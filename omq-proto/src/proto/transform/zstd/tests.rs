@@ -204,6 +204,11 @@ fn adapted_level_changes_frames_and_offload_work_counts_only_at_that_level() {
 }
 
 #[test]
+fn adaptation_window_is_the_walk_minimum() {
+    assert_eq!(super::super::ADAPT_WINDOW, zrip::adaptive::MIN_WINDOW_TIME);
+}
+
+#[test]
 fn custom_level_roundtrip() {
     let plain = vec![b'A'; 4096];
     let mut enc = ZstdEncoder::new().with_level(1);

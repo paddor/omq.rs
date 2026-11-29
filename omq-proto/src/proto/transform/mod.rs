@@ -19,8 +19,6 @@
 //! This split lets runtime code hold encoder and decoder state
 //! independently so dict-compressed sends do not contend with reads.
 
-#[cfg(feature = "zstd")]
-mod adaptive;
 /// Bounded inner framing shared by compression transports.
 #[cfg(any(feature = "lz4", feature = "zstd"))]
 pub mod arena;

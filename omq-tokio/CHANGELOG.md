@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.40.1] - 2026-11-29
+
+### Changed
+
+- Require `omq-proto` 0.42.4, which requires zrip 0.8.31. The adaptive
+  `zstd+tcp://` level walk is now zrip's `adaptive::LevelWalk`; levels adapt
+  as before.
+
 ## [0.40.0] - 2026-11-28
 
 ### Changed

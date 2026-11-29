@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Require zrip 0.8.31. The adaptive `zstd+tcp://` level walk is now zrip's
+  `adaptive::LevelWalk`; levels adapt as before (`zstd`).
+
 ## [0.42.3] - 2026-11-28
 
 ### Added

@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use bytes::{Bytes, BytesMut};
 use smallvec::SmallVec;
-use zrip::adaptive::{AdaptiveLevel, CompressStats, MIN_WINDOW_BYTES};
+use zrip::adaptive::{AdaptiveLevel, CompressStats, LevelWalk, MIN_WINDOW_BYTES};
 use zrip::dict::Dictionary;
 use zrip::{CompressContext, DecompressContext};
 
@@ -16,7 +16,6 @@ use crate::error::{Error, Result};
 use crate::message::{Message, Payload};
 
 pub use super::MAX_DICT_BYTES;
-use super::adaptive;
 use super::arena::{self, DecodedArena};
 pub use super::arena::{MAX_ARENA_BYTES, MAX_ARENA_MESSAGES, MAX_ARENA_PARTS, arena_message_size};
 use super::common::{
@@ -97,7 +96,7 @@ pub struct ZstdEncoder {
     send: SendDict,
     level: i32,
     cctx: Option<CompressContext>,
-    adaptive: Option<adaptive::LevelWalk>,
+    adaptive: Option<LevelWalk>,
     // Counted for an adaptive primary and its offload encoders.
     stats: Option<CompressStats>,
     train: Option<TrainState>,
@@ -210,7 +209,7 @@ impl ZstdEncoder {
     /// If `min..=max` holds no supported level.
     #[must_use]
     pub fn with_level_range(mut self, min: i32, max: i32) -> Self {
-        let walk = adaptive::LevelWalk::new(min..=max, DEFAULT_LEVEL);
+        let walk = LevelWalk::new(min..=max, DEFAULT_LEVEL);
         self.set_level(walk.level());
         self.adaptive = Some(walk);
         self.stats = Some(CompressStats::default());
@@ -255,6 +254,13 @@ impl ZstdEncoder {
             .stats
             .replace(CompressStats::default())
             .unwrap_or_default();
+        let output = zrip::adaptive::OutputWindow {
+            elapsed: output.elapsed,
+            blocked: output.blocked,
+            batches: output.batches,
+            overflowed: output.overflowed,
+            input_full: output.input_full,
+        };
         let level = walk.update(self.level, stats, output);
         self.set_level(level);
     }

@@ -49,6 +49,7 @@ Maven Central coordinates. Use the latest version listed on Maven Central:
 Use exactly one runtime classifier for your platform:
 
 - `linux-x86_64`
+- `linux-aarch64`
 - `macos-x86_64`
 - `macos-aarch64`
 - `windows-x86_64`

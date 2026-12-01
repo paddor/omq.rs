@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- `linux-aarch64` runtime classifier jar, built and tested on GitHub's
+  `ubuntu-24.04-arm` runners.
+
 ## [0.6.3] - 2026-11-21
 
 ### Changed

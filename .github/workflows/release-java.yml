@@ -29,6 +29,9 @@ jobs:
           - platform: linux-x86_64
             runner: ubuntu-latest
             library: libomq_java.so
+          - platform: linux-aarch64
+            runner: ubuntu-24.04-arm
+            library: libomq_java.so
           - platform: macos-x86_64
             runner: macos-15-intel
             library: libomq_java.dylib
@@ -155,10 +158,12 @@ jobs:
       fail-fast: false
       matrix:
         java: ["21", "25"]
-        platform: [linux-x86_64, macos-x86_64, macos-aarch64, windows-x86_64]
+        platform: [linux-x86_64, linux-aarch64, macos-x86_64, macos-aarch64, windows-x86_64]
         include:
           - platform: linux-x86_64
             runner: ubuntu-latest
+          - platform: linux-aarch64
+            runner: ubuntu-24.04-arm
           - platform: macos-x86_64
             runner: macos-15-intel
           - platform: macos-aarch64

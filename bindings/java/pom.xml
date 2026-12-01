@@ -392,6 +392,7 @@
                     </macrodef>
 
                     <runtime-jar classifier="linux-x86_64" library="libomq_java.so"/>
+                    <runtime-jar classifier="linux-aarch64" library="libomq_java.so"/>
                     <runtime-jar classifier="macos-x86_64" library="libomq_java.dylib"/>
                     <runtime-jar classifier="macos-aarch64" library="libomq_java.dylib"/>
                     <runtime-jar classifier="windows-x86_64" library="omq_java.dll"/>
@@ -455,6 +456,7 @@
                     </macrodef>
 
                     <verify-runtime-jar classifier="linux-x86_64" library="libomq_java.so"/>
+                    <verify-runtime-jar classifier="linux-aarch64" library="libomq_java.so"/>
                     <verify-runtime-jar classifier="macos-x86_64" library="libomq_java.dylib"/>
                     <verify-runtime-jar classifier="macos-aarch64" library="libomq_java.dylib"/>
                     <verify-runtime-jar classifier="windows-x86_64" library="omq_java.dll"/>
@@ -480,6 +482,11 @@
                       <file>${project.build.directory}/${project.build.finalName}-linux-x86_64.jar</file>
                       <type>jar</type>
                       <classifier>linux-x86_64</classifier>
+                    </artifact>
+                    <artifact>
+                      <file>${project.build.directory}/${project.build.finalName}-linux-aarch64.jar</file>
+                      <type>jar</type>
+                      <classifier>linux-aarch64</classifier>
                     </artifact>
                     <artifact>
                       <file>${project.build.directory}/${project.build.finalName}-macos-x86_64.jar</file>

@@ -196,8 +196,12 @@ never become send errors; sockets reconnect and replay subscriptions and
 groups.
 
 Close stops new sends. Nonzero linger lets accepted output drain under one
-socket-wide deadline; zero linger cancels at once. Wire completion does not
-prove remote delivery. Heartbeats detect silent peers, not slow ones.
+socket-wide deadline; zero linger cancels at once. A drained stream connection
+then shuts down its write side and reads until the peer closes too, within the
+deadline (10 s without one): bytes the peer sends to a closed socket would
+reset it and discard unsent output. Wire completion does not prove remote
+delivery. Heartbeats detect silent peers, not slow ones. A receive-only socket
+keeps reading after a write fails, until its input ends.
 
 ## Message storage and wire work
 

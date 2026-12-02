@@ -205,3 +205,104 @@ async fn heartbeat_detects_silent_peer() {
 
     let _ = silent.await;
 }
+
+const PUSH_READY: &[u8] = &[
+    0x04, 0x1A, // short cmd, 26 body bytes
+    0x05, b'R', b'E', b'A', b'D', b'Y', // name_len=5, "READY"
+    0x0B, b'S', b'o', b'c', b'k', b'e', b't', b'-', b'T', b'y', b'p',
+    b'e', // property name len=11, "Socket-Type"
+    0x00, 0x00, 0x00, 0x04, // value length = 4
+    b'P', b'U', b'S', b'H', // "PUSH"
+];
+
+/// A PULL with a full receive queue and heartbeats on, that reads only
+/// after its peer went away. Returns the message numbers it delivered.
+async fn read_after_peer_left(pull: &Socket) -> Vec<u32> {
+    // Many heartbeat periods: PINGs reach the peer's closed socket.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let mut got = Vec::new();
+
+    while let Ok(Ok(msg)) = tokio::time::timeout(Duration::from_millis(500), pull.recv()).await {
+        let body = msg.part_bytes(0).unwrap();
+        let body = std::str::from_utf8(&body).unwrap();
+        got.push(body.split(' ').next().unwrap().parse().unwrap());
+    }
+
+    got
+}
+
+fn slow_pull() -> Socket {
+    Socket::new(
+        SocketType::Pull,
+        Options::default()
+            .recv_hwm(10)
+            .heartbeat_interval(Duration::from_millis(10)),
+    )
+}
+
+#[tokio::test]
+async fn lingering_close_reaches_a_slow_heartbeating_reader() {
+    // The PUSH flushes more than the PULL's receive buffer holds into its
+    // kernel and closes. The PULL's PINGs must not make the closed socket
+    // reset the connection and discard what it hasn't sent yet.
+    let pull = slow_pull();
+    let ep = pull.bind(tcp_ep(0)).await.unwrap();
+
+    let push = Socket::new(
+        SocketType::Push,
+        Options::default().linger(Duration::from_secs(5)),
+    );
+    push.connect(ep).await.unwrap();
+
+    for i in 0..2000u32 {
+        let body = format!("{i} {}", "x".repeat(1000));
+        push.send(Message::single(body)).await.unwrap();
+    }
+
+    // Close waits for the PULL to read everything, so it runs on its own,
+    // as in another process.
+    let closing = tokio::spawn(async move { push.close().await });
+
+    let got = read_after_peer_left(&pull).await;
+    assert_eq!(got, (0..2000).collect::<Vec<_>>());
+    closing.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn receive_only_socket_reads_on_after_a_failed_write() {
+    // A raw PUSH peer writes messages and closes its socket, as libzmq does
+    // once its output is flushed. The PULL's next PING fails, but the
+    // messages in its kernel buffer still arrived.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let pull = slow_pull();
+    let ep = pull.bind(tcp_ep(0)).await.unwrap();
+
+    let Endpoint::Tcp { port, .. } = ep else {
+        unreachable!()
+    };
+
+    let mut peer = tokio::net::TcpStream::connect(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+        .await
+        .unwrap();
+    peer.write_all(&null_greeting_as_client()).await.unwrap();
+    peer.write_all(PUSH_READY).await.unwrap();
+
+    // Read the PULL's greeting and READY, so closing sends FIN, not RST.
+    let mut handshake = [0u8; 64 + 28];
+    peer.read_exact(&mut handshake).await.unwrap();
+
+    let mut frames = Vec::new();
+    for i in 0..200u32 {
+        let body = i.to_string();
+        frames.extend_from_slice(&[0x00, u8::try_from(body.len()).unwrap()]);
+        frames.extend_from_slice(body.as_bytes());
+    }
+
+    peer.write_all(&frames).await.unwrap();
+    drop(peer);
+
+    let got = read_after_peer_left(&pull).await;
+    assert_eq!(got, (0..200).collect::<Vec<_>>());
+}

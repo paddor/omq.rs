@@ -94,6 +94,13 @@ impl SocketType {
         )
     }
 
+    /// Whether the type sends application messages. PULL, SUB, DISH and
+    /// GATHER only receive; they send ZMTP commands at most.
+    #[must_use]
+    pub const fn sends_messages(self) -> bool {
+        !matches!(self, Self::Pull | Self::Sub | Self::Dish | Self::Gather)
+    }
+
     /// Frame count every received message must have, if the type fixes
     /// one. DISH messages carry a group frame and a body frame.
     #[must_use]

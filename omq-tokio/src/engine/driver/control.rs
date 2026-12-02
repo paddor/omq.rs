@@ -154,6 +154,16 @@ impl ControlState {
         self.close.and_then(|close| close.deadline)
     }
 
+    /// Our write half is shut down: wait for the peer's EOF until the
+    /// linger deadline, or for `PEER_CLOSE_TIMEOUT` without one.
+    pub(super) fn await_peer_close(&mut self) {
+        if let Some(close) = self.close.as_mut() {
+            close.deadline = close
+                .deadline
+                .or_else(|| Instant::now().checked_add(PEER_CLOSE_TIMEOUT));
+        }
+    }
+
     pub(super) fn expired(&self) -> bool {
         self.deadline()
             .is_some_and(|deadline| Instant::now() >= deadline)

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `SocketType::sends_messages`: false for the receive-only types PULL, SUB,
+  DISH and GATHER.
+- `Connection::socket_type`: our socket type.
+
 ### Changed
 
 - Require zrip 0.8.33. Trained dictionaries search FastCOVER's segment

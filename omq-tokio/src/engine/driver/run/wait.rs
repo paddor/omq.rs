@@ -126,7 +126,7 @@ impl Session<'_> {
             // the writer. Locally queued probes cannot prove silence.
             // Any actual peer input acknowledges the outstanding probe.
             () = sleep_until_opt(self.heartbeat.deadline),
-                if self.heartbeat.deadline.is_some() && !self.control.is_closing() && self.pending_input_error.is_none() => {
+                if self.heartbeat.deadline.is_some() && !self.control.is_closing() && self.pending_input_error.is_none() && !self.output.writer_closed() => {
                 self.on_heartbeat(turn.recv_blocked || io.reader.blocked())
             }
 
@@ -211,11 +211,36 @@ impl Session<'_> {
     }
 
     fn on_written(&mut self, res: io::Result<()>, shutdown: bool) -> Result<Flow> {
-        res?;
+        if let Err(error) = res {
+            // A receive-only socket has no messages a dead writer could
+            // strand. Its input may still hold what the peer sent before
+            // going away: deliver that, until the input ends.
+            if shutdown || self.connection.socket_type().sends_messages() {
+                return Err(error.into());
+            }
+
+            self.output.close_writer();
+            return Ok(Flow::Next);
+        }
 
         self.latency.note_progress();
 
-        Ok(Flow::exit_unless(!shutdown))
+        if !shutdown {
+            return Ok(Flow::Next);
+        }
+
+        // A WS close handshake ends both directions.
+        if self.connection.is_closed() {
+            return Ok(Flow::Exit);
+        }
+
+        // The peer may still be reading what we sent. Bytes it sends to a
+        // closed socket, such as a PING, make the kernel reset the
+        // connection and discard what it hasn't sent yet. Read until the
+        // peer closes too.
+        self.output.close_writer();
+        self.control.await_peer_close();
+        Ok(Flow::Next)
     }
 
     /// The persistent slot wait fired: re-arm it, then stage the slot.
@@ -246,7 +271,15 @@ impl Session<'_> {
             return Ok(Flow::Exit);
         }
 
-        let n = res?;
+        let n = match res {
+            Ok(n) => n,
+            // After our own shutdown the input is discarded, and ends with
+            // the peer's close, cleanly or not.
+            Err(_) if self.control.is_closing() && self.output.writer_closed() => {
+                return Ok(Flow::Exit);
+            }
+            Err(error) => return Err(error.into()),
+        };
 
         self.latency.note_progress();
 

@@ -109,11 +109,30 @@ pub(crate) fn reuse_addr_bind(addr: SocketAddr) -> Result<TokioTcpListener> {
 /// [`super::dns::first_connected`]: an address that drops SYNs does not
 /// hold up the ones after it.
 pub(crate) async fn connect_any(addrs: Vec<SocketAddr>) -> Result<TcpStream> {
-    super::dns::first_connected(addrs, TcpStream::connect)
-        .await
-        .map_err(|error| {
-            Error::Io(error.unwrap_or_else(|| io::Error::other("no addresses to connect")))
-        })
+    super::dns::first_connected(addrs, |addr| async move {
+        reject_self_connect(TcpStream::connect(addr).await?)
+    })
+    .await
+    .map_err(|error| {
+        Error::Io(error.unwrap_or_else(|| io::Error::other("no addresses to connect")))
+    })
+}
+
+/// A dial to a free local port can get that same port as its source and
+/// connect to itself (TCP simultaneous open). The handshake would then run
+/// against the socket itself. Nothing listens on that port, so this reports
+/// it as refused and the dialer retries.
+pub(crate) fn reject_self_connect(stream: TcpStream) -> io::Result<TcpStream> {
+    if let (Ok(local), Ok(peer)) = (stream.local_addr(), stream.peer_addr())
+        && local == peer
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::ConnectionRefused,
+            format!("connection to {peer} connected to itself"),
+        ));
+    }
+
+    Ok(stream)
 }
 
 #[cfg(test)]

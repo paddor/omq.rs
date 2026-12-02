@@ -112,3 +112,37 @@ async fn connect_does_not_wait_out_an_unanswering_address() {
         .unwrap();
     assert_eq!(stream.peer_addr().unwrap(), good_addr);
 }
+
+/// A socket bound to a port and connected to that same port opens a TCP
+/// connection to itself.
+#[cfg(target_os = "linux")]
+async fn self_connected_stream() -> TcpStream {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket
+        .bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .unwrap();
+    let addr = socket.local_addr().unwrap();
+    socket.connect(addr).await.unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn self_connected_stream_is_refused() {
+    let stream = self_connected_stream().await;
+    assert_eq!(stream.local_addr().unwrap(), stream.peer_addr().unwrap());
+
+    let error = reject_self_connect(stream).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
+}
+
+#[tokio::test]
+async fn stream_to_a_listener_is_kept() {
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let stream = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+
+    assert!(reject_self_connect(stream).is_ok());
+}

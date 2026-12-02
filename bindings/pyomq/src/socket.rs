@@ -328,6 +328,10 @@ impl SocketInner {
         }
         let opts = self.overlay.lock().unwrap().to_options()?;
         let (id, socket) = self.ctx.materialize_blocking(self.socket_type, opts)?;
+        // Subscribe before the endpoints, so no peer misses a prefix.
+        for prefix in self.subscriptions.lock().unwrap().clone() {
+            socket.subscribe(prefix).map_err(map_err)?;
+        }
         for (endpoint, is_bind) in self.endpoints.lock().unwrap().clone() {
             if is_bind {
                 socket.bind(endpoint).map_err(map_err)?;
@@ -820,15 +824,8 @@ impl Socket {
 
     fn connect(&self, py: Python<'_>, endpoint: &str) -> PyResult<()> {
         let ep = SocketInner::parse_endpoint(endpoint)?;
-        let subscriptions = self.inner.subscriptions.lock().unwrap().clone();
         let recorded_ep = ep.clone();
-        dispatch::blocking_unit(&self.inner, py, move |s| {
-            s.connect(ep)?;
-            for prefix in subscriptions {
-                s.subscribe(prefix)?;
-            }
-            Ok(())
-        })?;
+        dispatch::blocking_unit(&self.inner, py, move |s| s.connect(ep))?;
         self.inner
             .endpoints
             .lock()
@@ -1175,14 +1172,25 @@ impl Socket {
         conversions::message_to_frame_list(py, msg)
     }
 
+    /// Subscribe the blocking socket, then record the prefix. Building the
+    /// socket replays the recorded ones, also after a fork.
     fn subscribe(&self, py: Python<'_>, prefix: &Bound<'_, PyAny>) -> PyResult<()> {
         let bytes = Bytes::copy_from_slice(prefix.extract::<&[u8]>()?);
-        dispatch::blocking_unit(&self.inner, py, move |s| s.subscribe(bytes))
+        let recorded = bytes.clone();
+        dispatch::blocking_unit(&self.inner, py, move |s| s.subscribe(bytes))?;
+        self.inner.subscriptions.lock().unwrap().push(recorded);
+        Ok(())
     }
 
     fn unsubscribe(&self, py: Python<'_>, prefix: &Bound<'_, PyAny>) -> PyResult<()> {
         let bytes = Bytes::copy_from_slice(prefix.extract::<&[u8]>()?);
-        dispatch::blocking_unit(&self.inner, py, move |s| s.unsubscribe(bytes))
+        let recorded = bytes.clone();
+        dispatch::blocking_unit(&self.inner, py, move |s| s.unsubscribe(bytes))?;
+        let mut subscriptions = self.inner.subscriptions.lock().unwrap();
+        if let Some(index) = subscriptions.iter().position(|p| *p == recorded) {
+            subscriptions.remove(index);
+        }
+        Ok(())
     }
 
     fn join(&self, py: Python<'_>, group: &Bound<'_, PyAny>) -> PyResult<()> {
@@ -1238,7 +1246,12 @@ impl Socket {
     }
 
     fn setsockopt(&self, py: Python<'_>, option: i32, value: &Bound<'_, PyAny>) -> PyResult<()> {
-        options::setsockopt(self.inner.as_ref(), py, option, value)
+        // Subscriptions go to the blocking socket, which bind and connect use.
+        match option {
+            crate::constants::SUBSCRIBE => self.subscribe(py, value),
+            crate::constants::UNSUBSCRIBE => self.unsubscribe(py, value),
+            _ => options::setsockopt(self.inner.as_ref(), py, option, value),
+        }
     }
 
     fn getsockopt<'py>(&self, py: Python<'py>, option: i32) -> PyResult<Bound<'py, PyAny>> {

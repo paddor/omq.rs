@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A SUB socket that set `SUBSCRIBE` before `bind()` received nothing: the
+  prefix went to a second backend socket that never bound. Sync sockets now
+  keep subscriptions on the socket that binds and connects.
+- Each `connect()` subscribed every recorded prefix again, so an
+  `UNSUBSCRIBE` after a later `connect()` left the prefix active.
+
 ## [0.30.3] - 2026-11-28
 
 ### Changed

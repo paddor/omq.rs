@@ -73,3 +73,48 @@ def test_subscribe_helpers_accept_str_prefixes(tcp_endpoint):
         pub.close()
         sub.close()
         ctx.term()
+
+
+def test_subscribe_before_bind_reaches_connecting_pub(tcp_endpoint):
+    ctx = zmq.Context()
+    pub = ctx.socket(zmq.PUB)
+    sub = ctx.socket(zmq.SUB)
+    try:
+        sub.setsockopt(zmq.SUBSCRIBE, b"weather/")
+        sub.bind(tcp_endpoint)
+        pub.connect(sub.last_endpoint)
+        time.sleep(0.2)
+        pub.send(b"sports/score-12")  # filtered
+        pub.send(b"weather/sunny")  # delivered
+        sub.setsockopt(zmq.RCVTIMEO, 500)
+        assert sub.recv() == b"weather/sunny"
+    finally:
+        pub.close()
+        sub.close()
+        ctx.term()
+
+
+def test_later_connect_does_not_subscribe_again(tcp_endpoint):
+    ctx = zmq.Context()
+    pub = ctx.socket(zmq.PUB)
+    other = ctx.socket(zmq.PUB)
+    sub = ctx.socket(zmq.SUB)
+    try:
+        pub.bind(tcp_endpoint)
+        other.bind(tcp_endpoint)
+        sub.connect(pub.last_endpoint)
+        sub.setsockopt(zmq.SUBSCRIBE, b"a")
+        sub.connect(other.last_endpoint)
+        time.sleep(0.2)
+        sub.setsockopt(zmq.UNSUBSCRIBE, b"a")
+        sub.setsockopt(zmq.SUBSCRIBE, b"b")
+        time.sleep(0.2)
+        pub.send(b"a-one")  # filtered
+        pub.send(b"b-two")  # delivered
+        sub.setsockopt(zmq.RCVTIMEO, 500)
+        assert sub.recv() == b"b-two"
+    finally:
+        pub.close()
+        other.close()
+        sub.close()
+        ctx.term()

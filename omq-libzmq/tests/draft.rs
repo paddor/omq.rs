@@ -5,7 +5,7 @@ mod helpers;
 
 use std::ffi::{CString, c_void};
 use std::mem::size_of;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use omq_zmq::{
     zmq_bind, zmq_close, zmq_connect, zmq_connect_peer, zmq_ctx_new, zmq_ctx_term,
@@ -27,6 +27,7 @@ const ZMQ_RCVMORE: i32 = 13;
 const ZMQ_SNDMORE: i32 = 2;
 const ZMQ_TYPE: i32 = 16;
 const ZMQ_IDENTITY: i32 = 5;
+const ZMQ_ROUTER_MANDATORY: i32 = 33;
 // POSIX defines this code, so `zmq.h` keeps the system value there.
 #[cfg(unix)]
 const ZMQ_ENOTSUP: i32 = libc::ENOTSUP;
@@ -71,6 +72,37 @@ fn rcvmore(sock: *mut c_void) -> bool {
     zmq_getsockopt(sock, ZMQ_RCVMORE, (&mut v as *mut i32).cast(), &mut sz);
 
     v != 0
+}
+
+/// Sends `[identity, body]` from a PEER with `ZMQ_ROUTER_MANDATORY` set. A
+/// send fails with `EHOSTUNREACH` until the socket has registered the route
+/// to `identity`, so this retries until it routes or two seconds pass.
+fn send_when_routable(sock: *mut c_void, identity: &[u8], body: &[u8]) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+
+    loop {
+        let rc = zmq_send(sock, identity.as_ptr().cast(), identity.len(), ZMQ_SNDMORE);
+        let rc = if rc < 0 {
+            rc
+        } else {
+            zmq_send(sock, body.as_ptr().cast(), body.len(), 0)
+        };
+
+        if rc >= 0 {
+            assert_eq!(rc as usize, body.len());
+            return;
+        }
+
+        let errno = omq_zmq::zmq_errno();
+        assert_eq!(
+            errno,
+            libc::EHOSTUNREACH,
+            "PEER send failed (errno={errno})"
+        );
+        assert!(Instant::now() < deadline, "no route to {identity:?}");
+
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 #[test]
@@ -450,18 +482,17 @@ fn peer_inproc() {
 
     zmq_setsockopt(a, ZMQ_IDENTITY, b"peer-a".as_ptr().cast(), 6);
     zmq_setsockopt(b, ZMQ_IDENTITY, b"peer-b".as_ptr().cast(), 6);
+    helpers::set_int_opt(a, ZMQ_ROUTER_MANDATORY, 1);
+    helpers::set_int_opt(b, ZMQ_ROUTER_MANDATORY, 1);
 
     let addr = CString::new("inproc://test-peer").unwrap();
     zmq_bind(a, addr.as_ptr());
     zmq_connect(b, addr.as_ptr());
-    std::thread::sleep(Duration::from_millis(50));
     helpers::set_timeouts(a, 2000);
     helpers::set_timeouts(b, 2000);
 
     // B sends to A: [target_identity="peer-a", body].
-    zmq_send(b, b"peer-a".as_ptr().cast(), 6, ZMQ_SNDMORE);
-    let rc = zmq_send(b, b"hello-a".as_ptr().cast(), 7, 0);
-    assert_eq!(rc, 7, "peer B send failed (errno={})", omq_zmq::zmq_errno());
+    send_when_routable(b, b"peer-a", b"hello-a");
 
     // A receives: [sender_identity="peer-b", body].
     let mut buf = [0u8; 64];
@@ -479,9 +510,7 @@ fn peer_inproc() {
     assert_eq!(&buf[..7], b"hello-a");
 
     // A replies to B: [target_identity="peer-b", body].
-    zmq_send(a, b"peer-b".as_ptr().cast(), 6, ZMQ_SNDMORE);
-    let rc = zmq_send(a, b"hello-b".as_ptr().cast(), 7, 0);
-    assert_eq!(rc, 7);
+    send_when_routable(a, b"peer-b", b"hello-b");
 
     // B receives: [sender_identity="peer-a", body].
     let rc = zmq_recv(b, buf.as_mut_ptr().cast(), buf.len(), 0);

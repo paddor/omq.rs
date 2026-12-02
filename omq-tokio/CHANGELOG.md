@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.40.2] - 2026-12-02
+
 ### Changed
 
+- Require `omq-proto` 0.42.5, which requires lz4rip 0.12.12 and zrip 0.8.32.
+  LZ4 blocks without a dictionary decode short matches faster, and Zstd
+  compresses faster with a dictionary.
 - `Socket::send` on PUSH, DEALER, CLIENT, SCATTER, PAIR, and CHANNEL queues a
   message that finds room without building the async send future and copying
   it into the caller's. 32 B PUSH/PULL is about 10% faster over TCP and IPC,

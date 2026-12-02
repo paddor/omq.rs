@@ -749,6 +749,7 @@ fn message_group_is_not_staged_for_other_socket_types() {
 }
 
 /// Send `frame` without blocking, retrying while the socket has no peer.
+#[track_caller]
 fn send_when_ready(sock: *mut c_void, frame: &[u8], flags: i32) {
     const ZMQ_DONTWAIT: i32 = 1;
     for _ in 0..500 {
@@ -765,6 +766,30 @@ fn send_when_ready(sock: *mut c_void, frame: &[u8], flags: i32) {
         std::thread::sleep(Duration::from_millis(10));
     }
     panic!("the socket never became ready to send");
+}
+
+/// Wait until `ZMQ_EVENTS` stops reporting `POLLOUT`: the socket has no
+/// ready peer left.
+#[track_caller]
+fn wait_until_unwritable(sock: *mut c_void) {
+    const ZMQ_EVENTS: i32 = 15;
+    const ZMQ_POLLOUT: i32 = 2;
+    for _ in 0..500 {
+        let mut events: i32 = 0;
+        let mut size = size_of::<i32>();
+        let rc = zmq_getsockopt(
+            sock,
+            ZMQ_EVENTS,
+            (&mut events as *mut i32).cast(),
+            &mut size,
+        );
+        assert_eq!(rc, 0);
+        if events & ZMQ_POLLOUT == 0 {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the socket stayed writable without a peer");
 }
 
 /// A final frame that would block leaves the staged frames for a retry of
@@ -785,18 +810,10 @@ fn restarting_a_multipart_after_eagain_sends_it_once() {
     send_when_ready(push, b"first", ZMQ_SNDMORE);
     // The peer goes away before the final frame.
     zmq_close(pull);
-    let mut blocked = false;
-    for _ in 0..500 {
-        if zmq_send(push, b"last".as_ptr().cast(), 4, ZMQ_DONTWAIT) == -1 {
-            assert_eq!(omq_zmq::zmq_errno(), libc::EAGAIN);
-            blocked = true;
-            break;
-        }
-        // The peer was still there: stage the first frame again.
-        send_when_ready(push, b"first", ZMQ_SNDMORE);
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(blocked, "the final frame never hit a missing peer");
+    wait_until_unwritable(push);
+    let rc = zmq_send(push, b"last".as_ptr().cast(), 4, ZMQ_DONTWAIT);
+    assert_eq!(rc, -1, "the final frame went out without a peer");
+    assert_eq!(omq_zmq::zmq_errno(), libc::EAGAIN);
 
     // A new peer arrives and the caller restarts the whole message.
     let pull = zmq_socket(ctx, ZMQ_PULL);

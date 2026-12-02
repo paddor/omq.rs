@@ -895,3 +895,81 @@ async fn recv_many_accepts_any_maximum() {
         .unwrap();
     assert_eq!(messages.len(), 1);
 }
+
+/// One socket per send route that finishes ready sends synchronously:
+/// round-robin, exclusive, and latency round-robin.
+fn sync_send_routes() -> [(&'static str, SocketType, SocketType, Options); 3] {
+    let hwm = Options::default().send_hwm(2).recv_hwm(2);
+    let latency = hwm
+        .clone()
+        .workload_profile(omq_tokio::options::WorkloadProfile::Latency);
+
+    [
+        (
+            "round-robin",
+            SocketType::Push,
+            SocketType::Pull,
+            hwm.clone(),
+        ),
+        ("exclusive", SocketType::Pair, SocketType::Pair, hwm),
+        ("latency", SocketType::Push, SocketType::Pull, latency),
+    ]
+}
+
+#[tokio::test]
+async fn sends_past_hwm_wait_then_deliver_once_in_order() {
+    const COUNT: u32 = 64;
+
+    for (route, sender_type, receiver_type, options) in sync_send_routes() {
+        let name = format!("sync-send-{route}");
+        let receiver = Socket::new(receiver_type, options.clone());
+        receiver.bind(inproc_ep(&name)).await.unwrap();
+        let sender = Socket::new(sender_type, options);
+        sender.connect(inproc_ep(&name)).await.unwrap();
+
+        let mut sends = tokio::spawn({
+            let sender = sender.clone();
+            async move {
+                for id in 0..COUNT {
+                    sender.send(Message::single(id.to_string())).await.unwrap();
+                }
+            }
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut sends)
+                .await
+                .is_err(),
+            "{route}: sends past the HWM must wait"
+        );
+
+        for id in 0..COUNT {
+            assert_eq!(recv_body_string(&receiver).await, id.to_string(), "{route}");
+        }
+
+        tokio::time::timeout(Duration::from_secs(5), sends)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), receiver.recv())
+                .await
+                .is_err(),
+            "{route}: a message was delivered twice"
+        );
+    }
+}
+
+#[tokio::test]
+async fn send_on_closed_socket_fails_closed() {
+    for (route, sender_type, _, options) in sync_send_routes() {
+        let sender = Socket::new(sender_type, options);
+        sender.clone().close().await.unwrap();
+        assert!(
+            matches!(
+                sender.send(Message::single("x")).await,
+                Err(omq_tokio::Error::Closed)
+            ),
+            "{route}"
+        );
+    }
+}

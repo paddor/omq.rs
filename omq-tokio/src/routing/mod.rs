@@ -179,6 +179,27 @@ impl SendSubmitter {
         }
     }
 
+    /// One synchronous attempt for routes whose [`send`](Self::send) starts
+    /// with a plain `try_send`. Returns the message when the caller must await
+    /// `send`, so a send with space never builds the large send future.
+    #[inline]
+    pub(crate) fn send_now(&self, msg: Message) -> Result<Option<Message>> {
+        let attempt = match self {
+            Self::RoundRobin(s) => s.try_send(msg),
+            Self::Latency(s) => s.try_send(msg),
+            Self::Exclusive(s) => s.try_send(msg),
+            // Fan-out and identity sends do more than one `try_send`.
+            Self::None | Self::FanOut(_) | Self::Identity(_) => return Ok(Some(msg)),
+        };
+
+        match attempt {
+            Ok(()) => Ok(None),
+            Err(omq_proto::error::TrySendError::Full(msg)) => Ok(Some(msg)),
+            Err(omq_proto::error::TrySendError::Error(error)) => Err(error),
+            Err(omq_proto::error::TrySendError::Closed) => Err(Error::Closed),
+        }
+    }
+
     pub(crate) async fn send(&self, msg: Message) -> Result<()> {
         match self {
             Self::None => Err(Error::Protocol("socket type does not support send".into())),

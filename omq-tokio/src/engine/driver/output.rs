@@ -28,6 +28,8 @@ pub(super) struct QueuedOutput {
     pub(super) data: Option<data_inbox::Receiver>,
     pub(super) encoding: OutboundState,
     owned_chunks: bool,
+    /// The write half is shut down or failed: nothing is written again.
+    writer_closed: bool,
 }
 
 impl QueuedOutput {
@@ -47,7 +49,17 @@ impl QueuedOutput {
             data,
             encoding,
             owned_chunks,
+            writer_closed: false,
         }
+    }
+
+    /// Stop writing for good. The driver only reads from now on.
+    pub(super) fn close_writer(&mut self) {
+        self.writer_closed = true;
+    }
+
+    pub(super) fn writer_closed(&self) -> bool {
+        self.writer_closed
     }
 
     pub(super) fn has_pending_write(&self, connection: &Connection) -> bool {

@@ -665,9 +665,10 @@ impl<'c> Session<'c> {
         self.output.encoding.drain_shm(&mut self.output.frames)?;
 
         let input_failed = self.pending_input_error.is_some();
+        let writer_closed = self.output.writer_closed();
         self.control
             .observe_peer_close(&self.connection, input_failed, self.output.data.as_mut());
-        let data_plane_open = self.control.data_plane_open(input_failed);
+        let data_plane_open = !writer_closed && self.control.data_plane_open(input_failed);
 
         if self.control.expired() {
             return Ok(None);
@@ -677,7 +678,7 @@ impl<'c> Session<'c> {
             &self.connection,
             self.transmit_slot.as_deref(),
             &self.inbox,
-            input_failed,
+            input_failed || writer_closed,
         );
 
         Ok(Some(data_plane_open))
@@ -827,6 +828,10 @@ impl<'c> Session<'c> {
     /// Whether a graceful close may shut the transport down now: every
     /// accepted input and output is drained.
     fn shutdown_ready(&mut self, data_plane_open: bool) -> bool {
+        if self.output.writer_closed() {
+            return false;
+        }
+
         let receive_drained = self.control.discard_receive
             || (!self.delivery.message_blocked() && !self.peer_events.blocked());
 
@@ -858,7 +863,15 @@ impl<'c> Session<'c> {
         self.shm_driver
             .arm_credit_wait(self.output.encoding.has_pending_shm(), slot);
 
-        let want_write = self.output.has_pending_write(&self.connection);
+        // Nothing reaches the peer any more. Drop queued commands and PONG
+        // replies, so their backlog doesn't stop reads.
+        if self.output.writer_closed() {
+            self.connection
+                .advance_transmit(self.connection.pending_transmit_size());
+        }
+
+        let want_write =
+            !self.output.writer_closed() && self.output.has_pending_write(&self.connection);
         let can_accept_data = data_plane_open && self.output.idle(&self.connection);
         let message_blocked = !self.control.discard_receive && self.delivery.message_blocked();
 
@@ -912,7 +925,7 @@ impl<'c> Session<'c> {
             &self.connection,
             self.transmit_slot.as_deref(),
             &self.inbox,
-            self.pending_input_error.is_some(),
+            self.pending_input_error.is_some() || self.output.writer_closed(),
         );
 
         // Use the same snapshot for suppressing SHM wakes and yielding.

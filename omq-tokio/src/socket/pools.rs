@@ -69,10 +69,7 @@ impl Configuration {
     pub(crate) fn initialize(&self) -> Result<SocketPools> {
         let mut state = self.state.lock().expect("payload pool configuration");
         ensure_mutable(&state)?;
-        let sends = !matches!(
-            self.socket_type,
-            SocketType::Pull | SocketType::Gather | SocketType::Sub | SocketType::Dish
-        );
+        let sends = self.socket_type.sends_messages();
         let receives = !matches!(
             self.socket_type,
             SocketType::Push | SocketType::Scatter | SocketType::Pub | SocketType::Radio

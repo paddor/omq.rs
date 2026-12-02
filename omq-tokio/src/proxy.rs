@@ -300,7 +300,7 @@ impl Proxy {
         }
 
         socket_can_recv(self.source(direction).socket_type())
-            && socket_can_send(self.target(direction).socket_type())
+            && self.target(direction).socket_type().sends_messages()
     }
 
     fn finish_pending(&self, sent: Result<()>, pending: &mut Option<Pending>) -> Result<()> {
@@ -494,12 +494,5 @@ fn socket_can_recv(socket_type: SocketType) -> bool {
     !matches!(
         socket_type,
         SocketType::Pub | SocketType::Push | SocketType::Radio | SocketType::Scatter
-    )
-}
-
-fn socket_can_send(socket_type: SocketType) -> bool {
-    !matches!(
-        socket_type,
-        SocketType::Pull | SocketType::Sub | SocketType::Dish | SocketType::Gather
     )
 }

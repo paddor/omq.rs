@@ -15,6 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Before, PAIR, DEALER, ROUTER, CHANNEL, and PEER sockets completed the
   handshake with themselves and stayed connected to themselves. Exclusive
   sockets drop such connections too.
+- A graceful close with linger keeps a TCP or IPC connection open after its
+  output is flushed, reading until the peer closes too or the linger runs
+  out (10 s with `linger_forever`). Closing right away made bytes the peer
+  still sent, such as a heartbeat PING, reset the connection, and the kernel
+  discarded what it hadn't sent yet. `Socket::close` now waits for the peer
+  to read everything, within the linger.
+- PULL, SUB, DISH and GATHER keep reading after a write fails, until the
+  input ends. Before, a heartbeat PING to a peer that had closed dropped the
+  connection with the peer's last messages still unread in the socket
+  buffer.
 
 ## [0.40.2] - 2026-12-02
 

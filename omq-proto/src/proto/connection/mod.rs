@@ -533,6 +533,12 @@ impl Connection {
         self.ws.role
     }
 
+    /// Our socket type.
+    #[must_use]
+    pub const fn socket_type(&self) -> SocketType {
+        self.config.socket_type
+    }
+
     /// Permanently close the connection; further input is rejected.
     pub fn close(&mut self) {
         self.state = State::Closed;

@@ -52,7 +52,8 @@ Port `0` selects a free TCP port, returned by `bind()`.
 
 New to ZeroMQ? Start with [GETTING_STARTED.md](GETTING_STARTED.md). More
 examples in [examples/zguide/](examples/zguide/), a port of the ZeroMQ Guide
-patterns to OMQ.
+patterns to OMQ. Coding agents can load the [`omq` skill](.agents/skills/omq/)
+by copying it into a project's `.agents/skills/` or `.claude/skills/`.
 
 ## Performance
 

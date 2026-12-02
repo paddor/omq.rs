@@ -1,0 +1,4 @@
+interface:
+  display_name: "OMQ messaging"
+  short_description: "Write and debug Rust code on OMQ, the ZeroMQ-compatible messaging library: sockets, patterns, runtimes, and lost-message pitfalls"
+  default_prompt: "Use $omq when writing or debugging code that uses OMQ sockets, so it follows ZeroMQ semantics and avoids the common pitfalls"

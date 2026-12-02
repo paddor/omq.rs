@@ -24,9 +24,8 @@ fn msg_str(msg: &Message, idx: usize) -> String {
 
 async fn new_req(ctx: &Context, ep: &Endpoint) -> omq_tokio::Socket {
     let req = ctx.socket(SocketType::Req, Options::default());
+    // No wait for the handshake: the request queues until the server is up.
     req.connect(ep.clone()).await.unwrap();
-    // Brief pause so the connection can establish.
-    tokio::time::sleep(Duration::from_millis(20)).await;
 
     req
 }

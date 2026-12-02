@@ -37,8 +37,9 @@ async fn main() -> Result<()> {
 - **Bind and connect are independent of direction.** Either side may bind.
   `connect()` works before the peer binds; the socket retries until it can.
 - **Peers come and go silently.** Disconnects, restarts, and slow peers never
-  make `send` or `recv` fail. Sockets reconnect with backoff and replay
-  subscriptions. Errors mean misuse or a closed socket.
+  make `send` or `recv` fail. Sockets reconnect on their own (every 100 ms
+  by default) and replay subscriptions. Errors mean misuse or a closed
+  socket.
 - **Queues are bounded.** The high-water mark (`send_hwm`, `recv_hwm`) caps
   queued messages per peer. When a peer is full, round-robin and exclusive
   sockets block (or `try_send` returns `Full`); PUB, XPUB, and RADIO drop for

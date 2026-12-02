@@ -183,7 +183,10 @@ impl Socket {
             SocketType::XSub => self.send_xsub_raw_command(&msg).await,
             _ => {
                 check_pre_send_frame_count(self.inner.socket_type, &msg)?;
-                self.send_submitter.send(msg).await
+                match self.send_submitter.send_now(msg)? {
+                    None => Ok(()),
+                    Some(msg) => self.send_submitter.send(msg).await,
+                }
             }
         }
     }

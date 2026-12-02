@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `Socket::send` on PUSH, DEALER, CLIENT, SCATTER, PAIR, and CHANNEL queues a
+  message that finds room without building the async send future and copying
+  it into the caller's. 32 B PUSH/PULL is about 10% faster over TCP and IPC,
+  inproc about 12%.
+
 ## [0.40.1] - 2026-11-29
 
 ### Changed

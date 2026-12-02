@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Require lz4rip 0.12.12 and zrip 0.8.32. LZ4 blocks without a dictionary
+  decode short matches faster (`lz4`). Zstd messages compress faster with a
+  dictionary, and short literal runs with no common byte stay raw without
+  building a Huffman table first (`zstd`).
+
 ## [0.42.4] - 2026-11-29
 
 ### Changed

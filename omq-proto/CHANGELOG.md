@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Require zrip 0.8.33. Trained dictionaries search FastCOVER's segment
+  size and hold sequence tables trained on the samples. With the default
+  2 KiB dictionary on JSON messages, frames shrink 9-13% at 64 B, 14-22%
+  at 256 B and 20-29% at 1 KiB (`zstd`). Training takes about 25 ms
+  instead of 8 ms on 100 KiB of samples, once per dictionary.
+
 ## [0.42.5] - 2026-12-02
 
 ### Changed

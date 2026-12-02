@@ -54,7 +54,7 @@ features = ["std"]
 optional = true
 
 [dependencies.zrip]
-version = "0.8.32"
+version = "0.8.33"
 default-features = false
 features = ["std", "frame", "dict_builder"]
 optional = true

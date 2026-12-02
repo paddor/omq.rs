@@ -69,7 +69,13 @@ pub fn train_zdict(samples: &[&[u8]], capacity: usize) -> Option<Bytes> {
     }
 
     let capacity = capacity.min(MAX_DICT_BYTES);
-    let content = select_segments(samples, capacity, &FastCoverParams::default());
+    // k 0 tries several segment sizes on held-out samples: smaller frames
+    // for a few times the one-time training cost.
+    let params = FastCoverParams {
+        k: 0,
+        ..FastCoverParams::default()
+    };
+    let content = select_segments(samples, capacity, &params);
     let mut dict = finalize_dictionary(&content, samples, capacity);
     patch_user_dict_id(&mut dict).ok()?;
     Dictionary::from_bytes(&dict).ok()?;

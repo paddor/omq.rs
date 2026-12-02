@@ -2,10 +2,30 @@
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-02
+
 ### Added
 
 - `linux-aarch64` runtime classifier jar, built and tested on GitHub's
   `ubuntu-24.04-arm` runners.
+
+### Changed
+
+- Bundle `omq-tokio` 0.40.2 with lz4rip 0.12.12 and zrip 0.8.32. Queue
+  rings start at 1024 slots and grow toward the HWM, so idle peers stay
+  small. PUB, XPUB, and RADIO drop for a slow peer only at
+  `sendHighWaterMark` messages, as in libzmq, not once 512 KiB is queued.
+  Without `heartbeatTimeout`, a connection closes after three
+  `heartbeatInterval`s of silence, not one.
+- A Zstd dictionary whose repeat offsets exceed its content is rejected, as
+  C zstd does.
+
+### Fixed
+
+- ROUTER and PEER accept identities that start with a zero byte, as libzmq
+  does.
+- A send waiting on an inproc connection no longer stays blocked when the
+  peer opens its receive queue just as the wait begins.
 
 ## [0.6.3] - 2026-11-21
 

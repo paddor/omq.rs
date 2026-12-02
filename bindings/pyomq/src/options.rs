@@ -450,20 +450,12 @@ pub fn setsockopt(
             }
             ov.identity = Bytes::copy_from_slice(v);
         }
+        // Only AsyncSocket gets here: Socket::setsockopt handles its own.
         constants::SUBSCRIBE => {
             let v: &[u8] = value.extract()?;
             let bytes = Bytes::copy_from_slice(v);
             sock.subscriptions.lock().unwrap().push(bytes.clone());
             drop(ov);
-            if let Some(s) = sock
-                .blocking_materialized
-                .read()
-                .unwrap()
-                .as_ref()
-                .map(|m| m.socket.clone())
-            {
-                return py.detach(|| s.subscribe(bytes)).map_err(map_err);
-            }
             let ctx = sock.ctx.clone();
             let s = sock.ensure_socket()?;
             let r =
@@ -480,15 +472,6 @@ pub fn setsockopt(
                 }
             }
             drop(ov);
-            if let Some(s) = sock
-                .blocking_materialized
-                .read()
-                .unwrap()
-                .as_ref()
-                .map(|m| m.socket.clone())
-            {
-                return py.detach(|| s.unsubscribe(bytes)).map_err(map_err);
-            }
             let ctx = sock.ctx.clone();
             let s = sock.ensure_socket()?;
             let r = py

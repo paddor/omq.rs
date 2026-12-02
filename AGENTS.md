@@ -202,43 +202,17 @@ Tests:
 
 ## Socket fundamentals
 
-The user-facing crash course is [`GETTING_STARTED.md`](GETTING_STARTED.md).
-These rules bind every change. Reliability is non-negotiable: never propose a
-fix that weakens self-healing or trades reliability for convenience.
+The [`omq` skill](.agents/skills/omq/SKILL.md) holds the socket
+fundamentals, socket types, and lost-message pitfalls. Read it before
+debugging or changing socket behavior; its fundamentals bind every change.
+Reliability is non-negotiable: never propose a fix that weakens
+self-healing or trades reliability for convenience. Never blame
+bind/connect order. Implementation rules on top:
 
-- Send/recv never fail because of peers. Only misuse (protocol violations) or
-  a closed socket return errors.
-- Connect-before-bind works; never blame connection order.
-- Sockets reconnect with backoff; applications never manage connections.
-- Heartbeats detect dead peers, not slow ones. Never expect them to resolve
-  slow-consumer backpressure.
-- Messages are atomic: delivered whole or not at all.
-- HWM means backpressure, not errors. Fan-out (`PUB`, `XPUB`, `RADIO`) drops
-  for mute peers unless `xpub_nodrop`; round-robin and exclusive sockets block
-  per `OnMute`.
-- Fast peers never starve slow ones; slow peers never block fast ones.
-  Receives fair-queue across connections.
 - Control commands (subscribe, cancel, add/remove peer, shutdown) use their
   own channels, drained every iteration, never behind a data backlog.
-- One socket binds several transports at once; inproc has no kernel or
-  serialization.
 - omq-tokio sockets can be shared across tasks; omq-libzmq keeps one socket
   per thread.
-
-20 socket types in 10 pairs, checked during the handshake:
-
-| Pair | Semantics |
-| --- | --- |
-| PUSH/PULL, SCATTER/GATHER | Round-robin out, fair-queue in; SCATTER/GATHER are single-part |
-| PUB/SUB | PUB filters by subscribed prefix per subscriber |
-| XPUB/XSUB | Subscriptions surface as messages; used for proxies |
-| RADIO/DISH | Exact groups (`Message::with_group`, `join`/`leave`); UDP too |
-| REQ/REP | Strict alternation; REQ adds an empty delimiter, REP saves and restores the envelope |
-| DEALER/ROUTER | Free alternation; ROUTER prepends and routes by identity, errors on unknown identity with `router_mandatory`; a new peer with the same identity evicts the old one unless authenticated as a different principal |
-| CLIENT/SERVER | Single-part DEALER/ROUTER; SERVER routes by `routing_id` |
-| PAIR, CHANNEL | Exactly one peer; CHANNEL is single-part |
-| PEER | N:N, identity routing in both directions |
-| STREAM | Raw TCP only, no ZMTP; identity frame selects the peer |
 
 ## Concurrency
 

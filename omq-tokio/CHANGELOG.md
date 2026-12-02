@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A `tcp://` or `ws://` dial to a free local port can get that same port as
+  its source and connect to itself. The dial now drops that connection as
+  refused and retries with backoff; `reconnect_stop_conn_refused` stops it.
+  Before, PAIR, DEALER, ROUTER, CHANNEL, and PEER sockets completed the
+  handshake with themselves and stayed connected to themselves. Exclusive
+  sockets drop such connections too.
+
 ## [0.40.2] - 2026-12-02
 
 ### Changed

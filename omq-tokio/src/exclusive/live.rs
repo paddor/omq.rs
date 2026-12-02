@@ -111,6 +111,7 @@ pub(super) async fn connect_live(
     let stream = tokio::time::timeout(options.connect_timeout, connect)
         .await
         .map_err(|_| timed_out("exclusive socket connect timeout"))??;
+    let stream = crate::transport::tcp::reject_self_connect(stream)?;
 
     handshake_live(stream, Role::Client, socket_type, options).await
 }

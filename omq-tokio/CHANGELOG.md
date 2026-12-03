@@ -7,8 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.40.3] - 2026-12-03
+
 ### Changed
 
+- Require `omq-proto` 0.42.6, which requires lz4rip 0.12.14 and zrip 0.8.33.
+  Without a dictionary, `lz4` writes JSON messages up to 5% smaller and
+  compresses 1-64 KiB messages 6-10% faster. With a trained dictionary,
+  `zstd` frames of 64 B to 1 KiB JSON messages shrink 9-29%.
 - A connection driver with steady output pauses it once it has kept its
   IO thread for 1 ms, instead of after every 16 KiB. Each pause costs a
   turn and a yield, so since 0.35.1 TCP PUSH/PULL at 1 KiB and 16 KiB ran

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Require rustls 0.23.48. It deprecates its ring provider, which `wss://`
+  and `quic://` keep using, for lacking post-quantum key exchange.
+
 ## [0.40.3] - 2026-12-03
 
 ### Changed

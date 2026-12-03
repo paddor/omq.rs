@@ -8,6 +8,10 @@ use omq_proto::{Error, Result};
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 
+#[expect(
+    deprecated,
+    reason = "ring has no post-quantum key exchange; omq.rs keeps ring for now"
+)]
 pub(crate) fn install_provider() {
     // Respect a provider installed by the embedding application.
     let _ = rustls::crypto::ring::default_provider().install_default();

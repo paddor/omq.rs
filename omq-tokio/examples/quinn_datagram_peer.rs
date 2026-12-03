@@ -240,6 +240,10 @@ fn tls_configs(config: &Config) -> Result<(quinn::ServerConfig, quinn::ClientCon
     let cert = CertificateDer::from(std::fs::read(config.directory.join("cert.der"))?);
     let key = PrivatePkcs8KeyDer::from(std::fs::read(config.directory.join("key.der"))?);
 
+    #[expect(
+        deprecated,
+        reason = "ring has no post-quantum key exchange; omq.rs keeps ring for now"
+    )]
     let mut provider = rustls::crypto::ring::default_provider();
     provider.cipher_suites = vec![rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256];
     let provider = Arc::new(provider);

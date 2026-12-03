@@ -255,14 +255,17 @@ async fn lingering_close_reaches_a_slow_heartbeating_reader() {
     );
     push.connect(ep).await.unwrap();
 
-    for i in 0..2000u32 {
-        let body = format!("{i} {}", "x".repeat(1000));
-        push.send(Message::single(body)).await.unwrap();
-    }
+    // The PUSH sends and closes on its own, as in another process. Close
+    // waits for the PULL to read everything. With small socket buffers
+    // (Windows, macOS), the sends wait for it too.
+    let closing = tokio::spawn(async move {
+        for i in 0..2000u32 {
+            let body = format!("{i} {}", "x".repeat(1000));
+            push.send(Message::single(body)).await.unwrap();
+        }
 
-    // Close waits for the PULL to read everything, so it runs on its own,
-    // as in another process.
-    let closing = tokio::spawn(async move { push.close().await });
+        push.close().await
+    });
 
     let got = read_after_peer_left(&pull).await;
     assert_eq!(got, (0..2000).collect::<Vec<_>>());

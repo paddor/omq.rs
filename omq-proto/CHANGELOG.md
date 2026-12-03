@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   frames that use one name it in 2 bytes instead of 4.
 - `zstd` receivers accept dictionaries up to 8192 bytes, as the Zstd RFC
   (zeromq/rfc#201) requires. `max_recv_dict_size` limits LZ4 only.
+- `zstd` compresses a part above 2^30 - 1 bytes as several Zstandard
+  frames, back to back, instead of sending it uncompressed. Receivers
+  decode parts of several frames and charge each frame against
+  `max_message_size` before decoding it.
+- Require zrip 0.8.34. A `zstd` encoder no longer keeps an output buffer
+  the size of its largest part, and with a dictionary no longer copies a
+  part above 1 MiB after it.
 
 ### Deprecated
 
@@ -23,8 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `zstd` decodes a frame without a Dictionary_ID without the installed
   dictionary. It decoded such frames with the dictionary, which gave wrong
   output or a checksum error.
-- `zstd` closes the connection when a part or compressed arena holds
-  anything after its Zstandard frame, such as a skippable or empty frame.
+- `zstd` closes the connection when a compressed part holds a skippable
+  frame, a frame that declares no content, or stray bytes after its last
+  frame, and when a compressed arena holds more than one frame.
 
 ## [0.42.6] - 2026-12-03
 

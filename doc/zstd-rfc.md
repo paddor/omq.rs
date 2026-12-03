@@ -15,7 +15,7 @@
 Zstandard ([RFC 8878](https://datatracker.ietf.org/doc/html/rfc8878)).
 The greeting and security handshake run over TCP exactly as for
 `tcp://`. After the handshake, every data part starts with a 4-byte
-sentinel that selects its encoding: uncompressed, one Zstandard frame, a
+sentinel that selects its encoding: uncompressed, Zstandard frames, a
 dictionary shipment, or an arena of several complete messages. An
 optional dictionary, configured by the application or trained from early
 traffic, is shipped in-band at most once per direction per connection.
@@ -152,7 +152,7 @@ After the handshake, every wire part starts with one of four sentinels:
 | Sentinel (hex)         | Meaning                                      |
 |------------------------|----------------------------------------------|
 | `00 00 00 00`          | Uncompressed part (Sec. 6.3)                 |
-| `28 B5 2F FD`          | Compressed part: one Zstandard frame (Sec. 6.4) |
+| `28 B5 2F FD`          | Compressed part: Zstandard frames (Sec. 6.4) |
 | `37 A4 30 EC`          | Dictionary shipment (Sec. 7)                 |
 | `5A 53 54 41` (`ZSTA`) | Arena (Sec. 6.6)                             |
 
@@ -190,62 +190,71 @@ including leading bytes equal to a sentinel.
 ### 6.4 Compressed part
 
 ```
-+--------------------------------------------+
-| Zstandard frame, starting with 28 B5 2F FD |
-| (N bytes)                                  |
-+--------------------------------------------+
++-----------------+-----------------+-----+
+| Zstandard frame | Zstandard frame | ... |
+| (28 B5 2F FD..) | (28 B5 2F FD..) |     |
++-----------------+-----------------+-----+
 ```
 
-The wire part is exactly one Zstandard frame (RFC 8878 Sec. 3.1.1), with
-no prefix. The frame MUST meet these rules:
+The wire part is one or more Zstandard frames (RFC 8878 Sec. 3.1.1)
+back to back, with no prefix or separator. The decoded part is the
+concatenation of the frames' decoded contents, as for any Zstandard
+data of several frames. Each frame MUST meet these rules:
 
 1. FCS is present: Frame_Content_Size_Flag is not 0, or
    Single_Segment_Flag is set.
-2. FCS is at most `MAX_FRAME_CONTENT` (2^30 - 1 bytes).
+2. FCS is at least 1 and at most `MAX_FRAME_CONTENT` (2^30 - 1 bytes).
 3. Window_Size is at most `MAX_WINDOW` (2^27 bytes). In a single-segment
    frame, Window_Size is the FCS.
-4. The frame ends at the last byte of the wire part. Trailing bytes,
-   further frames, and skippable frames are not allowed.
-5. The Dictionary_ID field follows Sec. 7.4.
+4. The Dictionary_ID field follows Sec. 7.4.
 
-Content_Checksum is OPTIONAL. Senders MAY omit it.
+The last frame ends at the last byte of the wire part. Skippable frames
+and trailing bytes are not allowed. Content_Checksum is OPTIONAL in
+each frame. Senders MAY omit it.
+
+Frames decode independently, so a sender can compress the frames of
+one part in parallel.
 
 ### 6.5 Sender and receiver rules
 
 For each outgoing part, a sender:
 
-1. MUST send the part uncompressed if it is larger than
-   `MAX_FRAME_CONTENT` bytes.
-2. MAY send any other part uncompressed. It SHOULD send parts below a
-   size threshold uncompressed. The RECOMMENDED thresholds are 512
-   bytes without a dictionary and 64 bytes with one.
-3. SHOULD send the part uncompressed if the frame is not smaller than
-   the uncompressed wire part (plaintext size + 4).
+1. MAY send any part uncompressed. It SHOULD send parts below a size
+   threshold uncompressed. The RECOMMENDED thresholds are 512 bytes
+   without a dictionary and 64 bytes with one.
+2. MUST split a compressed part larger than `MAX_FRAME_CONTENT` bytes
+   into consecutive frames of at most `MAX_FRAME_CONTENT` bytes each.
+   It MAY split smaller parts too. Frame sizes are its choice.
+3. SHOULD send the part uncompressed if its frames together are not
+   smaller than the uncompressed wire part (plaintext size + 4).
 
 For each incoming wire part, a receiver:
 
 1. Closes the connection if the part is shorter than 4 bytes.
 2. On `00 00 00 00`: charges `N - 4` bytes to the budget (Sec. 8) and
    returns the plaintext.
-3. On `28 B5 2F FD`:
-   1. Parses the frame header. It MUST close the connection if the FCS
-      is absent or larger than `MAX_FRAME_CONTENT`. It MAY close the
+3. On `28 B5 2F FD`: decodes frames until the end of the part. For each
+   frame, it:
+   1. Parses the frame header. It MUST close the connection if the
+      bytes do not start with the frame magic number, or if the FCS is
+      absent, 0, or larger than `MAX_FRAME_CONTENT`. It MAY close the
       connection if Window_Size is larger than `MAX_WINDOW`.
-   2. Charges the FCS to the budget before decoding.
+   2. Charges the FCS to the budget before decoding the frame.
    3. Selects the dictionary as described in Sec. 7.4.
    4. Decodes the frame, writing at most FCS bytes. It MUST close the
       connection if the frame decodes to more or fewer bytes than the
-      FCS, if any bytes follow the frame, if a present checksum does
-      not match, or on any other decoding error.
-   5. Returns the plaintext.
+      FCS, if a present checksum does not match, or on any other
+      decoding error.
+
+   It returns the decoded frames, concatenated.
 4. On `37 A4 30 EC`: handles a dictionary shipment (Sec. 7.3).
 5. On `ZSTA`: handles an arena (Sec. 6.6).
 6. On any other sentinel: closes the connection.
 
-Because the FCS bounds the output, a receiver never needs a decoding
-buffer larger than the FCS, whatever the Window_Size. A small frame can
-declare a large FCS, so receivers SHOULD grow the output buffer as data
-is decoded instead of reserving a large FCS up front.
+Because the FCS bounds each frame's output, a receiver never needs a
+decoding buffer larger than the FCS, whatever the Window_Size. A small
+frame can declare a large FCS, so receivers SHOULD grow the output
+buffer as data is decoded instead of reserving a large FCS up front.
 
 ### 6.6 Arena
 
@@ -264,8 +273,9 @@ The header is 16 bytes.
 - `mode = 0`: `data` is the decoded arena. Its length MUST equal
   `decoded_size`.
 - `mode = 1`: `data` is exactly one Zstandard frame that meets the
-  rules of Sec. 6.4. Its FCS MUST equal `decoded_size`, and it MUST
-  decode to exactly `decoded_size` bytes.
+  rules of Sec. 6.4 and ends at the last byte of the wire part. Its FCS
+  MUST equal `decoded_size`, and it MUST decode to exactly
+  `decoded_size` bytes.
 
 The reserved bytes MUST be zero. A receiver MUST close the connection on
 any other mode or a nonzero reserved byte.
@@ -428,9 +438,9 @@ A receiver MAY limit the decoded size of a message, summed over its
 parts. This document calls that limit the budget.
 
 - An uncompressed part charges `N - 4` bytes.
-- A compressed part charges its FCS before it is decoded. A receiver
-  MUST close the connection before decoding a part whose charge exceeds
-  the remaining budget.
+- A compressed part charges the FCS of each frame before that frame is
+  decoded. A receiver MUST close the connection before decoding a frame
+  whose charge exceeds the remaining budget.
 - Each message of an arena is charged in the same way, as a message on
   its own. The arena limits of Sec. 6.6 bound the arena itself.
 - Dictionary shipments are not charged (Sec. 7.3).
@@ -441,7 +451,7 @@ dictionary shipments of up to `MAX_DICT` bytes, and uncompressed wire
 parts of up to the budget plus 4 bytes.
 
 Without a budget, `MAX_FRAME_CONTENT` and the arena limits still bound
-each decoding step.
+each decoding step, but not the size of a part.
 
 
 ## 9. ZMTP Interaction
@@ -513,8 +523,9 @@ Zstandard can expand data by a factor above 30,000. These rules bound
 the output:
 
 1. Every frame carries its FCS. The receiver charges it to the budget
-   before decoding (Sec. 8).
-2. The FCS is at most `MAX_FRAME_CONTENT`, even without a budget.
+   before decoding that frame (Sec. 8).
+2. The FCS is at most `MAX_FRAME_CONTENT`, even without a budget. A part
+   of many frames is bounded only by the budget.
 3. The receiver stops at FCS bytes and rejects a frame that would
    produce more.
 4. An arena decodes to at most 64 KiB.
@@ -536,7 +547,7 @@ Receivers SHOULD set a budget on connections from untrusted peers.
 | Arena messages        | 1 to 256                                     |
 | Arena frames          | at most 4096                                 |
 | Arena wire part       | at most 65552 bytes                          |
-| `MAX_FRAME_CONTENT`   | 1,073,741,823 bytes (2^30 - 1)               |
+| `MAX_FRAME_CONTENT`   | 1,073,741,823 bytes (2^30 - 1), per frame    |
 | `MAX_WINDOW`          | 134,217,728 bytes (2^27)                     |
 | `MAX_DICT`            | 8192 bytes                                   |
 

@@ -538,14 +538,51 @@ async fn failed_handshake_keeps_the_queued_request() {
     assert_eq!(reply.part_bytes(0).unwrap().as_ref(), b"reply");
 }
 
+/// Accept one dialer and complete a PULL handshake, then stop reading.
+/// Dropping the returned stream with unread input resets the connection.
+async fn silent_pull(listener: &tokio::net::TcpListener) -> tokio::net::TcpStream {
+    use omq_tokio::proto::connection::{Connection, ConnectionConfig, Role};
+    use omq_tokio::proto::mechanism::MechanismSetup;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .expect("the dialer never connected")
+        .unwrap();
+    let config =
+        ConnectionConfig::new(Role::Server, SocketType::Pull).mechanism(MechanismSetup::Null);
+    let mut connection = Connection::new(config);
+    let mut input = vec![0_u8; 4096];
+    loop {
+        let output = connection.poll_transmit();
+        stream.write_all(&output).await.unwrap();
+        connection.advance_transmit(output.len());
+        if connection.is_ready() {
+            return stream;
+        }
+
+        let n = stream.read(&mut input).await.unwrap();
+        assert_ne!(n, 0, "the dialer closed during the handshake");
+        connection
+            .handle_input(bytes::Bytes::copy_from_slice(&input[..n]))
+            .unwrap();
+    }
+}
+
 /// Messages still in the route's queue when a ready connection drops wait
 /// for the redial. Only what the connection already took out is lost.
 #[tokio::test]
 async fn lost_connection_keeps_the_messages_it_did_not_take() {
-    let pull = Socket::new(SocketType::Pull, Options::default().recv_hwm(1));
-    let ep = pull.bind(tcp_ep(0)).await.unwrap();
+    // A closing PULL reads and discards until its drain command arrives, so
+    // the connection could still take the queue. This peer never reads.
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let ep = tcp_ep(listener.local_addr().unwrap().port());
     let push = Socket::new(SocketType::Push, fast_reconnect().send_hwm(8));
     push.connect(ep.clone()).await.unwrap();
+    let peer = silent_pull(&listener).await;
+    drop(listener);
     push.wait_connected(1, Duration::from_secs(5))
         .await
         .unwrap();
@@ -568,7 +605,7 @@ async fn lost_connection_keeps_the_messages_it_did_not_take() {
         }
     }
 
-    pull.close().await.unwrap();
+    drop(peer);
     let pull = Socket::new(SocketType::Pull, Options::default());
     rebind(&pull, &ep).await;
     let mut previous = None;

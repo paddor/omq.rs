@@ -251,7 +251,7 @@ fn raw_zdict_blob_is_a_dict_shipment() {
 fn dict_cap_applies_to_zdict_blob() {
     let mut shipment = vec![0u8; MAX_DICT_BYTES + 1];
     shipment[..4].copy_from_slice(&ZDICT_MAGIC);
-    let mut dec = ZstdDecoder::new().with_max_recv_dict_size(usize::MAX);
+    let mut dec = ZstdDecoder::new();
     let err = dec
         .decode(Message::single(Bytes::from(shipment)))
         .unwrap_err();
@@ -296,5 +296,118 @@ fn auto_train_ships_dict_and_blocks_offload() {
     let dict = enc.send.dict.clone().unwrap();
     assert_eq!(&dict[..4], &ZDICT_MAGIC);
     let id = u32::from_le_bytes(dict[4..8].try_into().unwrap());
-    assert!((USER_DICT_ID_MIN..=USER_DICT_ID_MAX).contains(&id));
+    assert!(
+        (32_768..=65_535).contains(&id),
+        "trained ID {id} needs 4 bytes"
+    );
+
+    // Frames name the trained dictionary in a 2-byte Dictionary_ID field.
+    let wire = enc.encode(&Message::single(sample.repeat(3))).unwrap();
+    let frame = wire[0].part_bytes(0).unwrap();
+    assert_eq!(&frame[..4], &ZSTD_MAGIC);
+    assert_eq!(frame[4] & 0x03, 2);
+    let header = zrip::frame::header::parse_frame_header(&frame).unwrap();
+    assert_eq!(header.dict_id, Some(id));
+}
+
+/// A skippable frame (RFC 8878 Sec. 3.1.2) with 4 bytes of user data.
+pub(super) fn skippable_frame() -> Vec<u8> {
+    let mut frame = vec![0x50, 0x2A, 0x4D, 0x18];
+    frame.extend_from_slice(&4u32.to_le_bytes());
+    frame.extend_from_slice(b"skip");
+    frame
+}
+
+/// Mixed runs and noise, so frames use repeat offsets and entropy tables.
+fn mixed_input(seed: u32) -> Vec<u8> {
+    let mut input = Vec::new();
+    let mut state = seed.wrapping_mul(2_654_435_761).wrapping_add(1);
+    for _ in 0..40 {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let byte = b'a' + u8::try_from(state % 5).unwrap();
+        input.extend(std::iter::repeat_n(byte, (state % 7) as usize + 1));
+        input.extend_from_slice(&state.to_le_bytes()[..((state >> 8) % 4) as usize]);
+    }
+
+    input
+}
+
+#[test]
+fn frame_without_dict_id_decodes_without_the_installed_dict() {
+    let mut dec = ZstdDecoder::new();
+    assert!(
+        dec.decode(Message::single(trained_dict()))
+            .unwrap()
+            .is_none()
+    );
+
+    for seed in 0..20 {
+        let plain = mixed_input(seed);
+        let mut cctx = zrip::CompressContext::new(1).unwrap();
+        cctx.set_content_checksum(false);
+        let frame = cctx.compress(&plain).unwrap().into_owned();
+        assert_eq!(frame[4] & 0x03, 0, "no Dictionary_ID field");
+
+        let out = dec.decode(Message::single(frame)).unwrap().unwrap();
+        assert_eq!(out.part_bytes(0).unwrap().to_vec(), plain);
+    }
+}
+
+#[test]
+fn frame_with_dict_id_needs_the_shipped_dict() {
+    let plain = b"the-quick-brown-fox-jumps-over-the-lazy-dog\n".repeat(2);
+    let mut enc = ZstdEncoder::with_send_dict(trained_dict()).unwrap();
+    let wire = enc.encode(&Message::single(plain)).unwrap();
+    assert_eq!(wire.len(), 2);
+
+    assert!(ZstdDecoder::new().decode(wire[1].clone()).is_err());
+}
+
+#[test]
+fn part_is_exactly_one_frame() {
+    let plain = vec![b'A'; 4096];
+    let wire = ZstdEncoder::new()
+        .encode(&Message::single(plain.clone()))
+        .unwrap()
+        .remove(0);
+    let frame = wire.part_bytes(0).unwrap();
+    assert_eq!(&frame[..4], &ZSTD_MAGIC);
+
+    let empty = zrip::compress(b"", 1).unwrap();
+    for trailer in [skippable_frame(), empty, frame.to_vec(), vec![0]] {
+        let mut bad = frame.to_vec();
+        bad.extend_from_slice(&trailer);
+        assert!(
+            ZstdDecoder::new().decode(Message::single(bad)).is_err(),
+            "accepted a part with {} trailing bytes",
+            trailer.len()
+        );
+    }
+
+    let out = ZstdDecoder::new().decode(wire).unwrap().unwrap();
+    assert_eq!(out.part_bytes(0).unwrap().to_vec(), plain);
+}
+
+#[test]
+fn receiver_accepts_dicts_up_to_the_protocol_limit() {
+    let options = crate::Options {
+        max_recv_dict_size: Some(16),
+        ..crate::Options::default()
+    };
+    let (_, mut dec) = super::super::MessageEncoder::for_compression_kind(
+        super::super::CompressionKind::Zstd,
+        &options,
+    )
+    .unwrap()
+    .unwrap();
+
+    let dict = trained_dict();
+    assert!(dict.len() > 16);
+    assert!(dec.decode(Message::single(dict.clone())).unwrap().is_none());
+
+    #[expect(deprecated, reason = "the limit must stay a no-op")]
+    let mut dec = ZstdDecoder::new().with_max_recv_dict_size(16);
+    assert!(dec.decode(Message::single(dict)).unwrap().is_none());
 }

@@ -388,6 +388,10 @@ pub struct Options {
     /// Default: `false`. Enable for workloads with small structured
     /// records (JSON, protobuf) where dictionary compression can
     /// achieve 8-24x compression ratios on sub-1 KiB messages.
+    /// A trained dict holds byte strings copied from its samples. Fan-out
+    /// sockets train one dict for all peers with the same codec settings,
+    /// so a peer can receive a dict built from messages that only other
+    /// peers were sent.
     pub compression_auto_train: bool,
 
     /// Minimum part size (bytes) before compression is attempted, or aggregate
@@ -412,8 +416,9 @@ pub struct Options {
     /// Ignored when `compression_dict` is set.
     pub compression_dict_capacity: Option<usize>,
 
-    /// Maximum dictionary size (bytes) accepted from a peer. Dicts
-    /// larger than this are rejected. Default: 8192 for compression transports.
+    /// Maximum dictionary size (bytes) accepted from an `lz4+tcp://` peer.
+    /// Dicts larger than this are rejected. Default: 8192. `zstd+tcp://`
+    /// always accepts dicts up to 8192 bytes, as its RFC requires.
     pub max_recv_dict_size: Option<usize>,
 
     /// Minimum message size (bytes) before compression is offloaded to

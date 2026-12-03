@@ -47,7 +47,7 @@ use crate::proto::mechanism::MechanismSetup;
 /// Minimum wall time of one compression-level adaptation window.
 pub const ADAPT_WINDOW: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// Largest compression dictionary in bytes (RFC Sec. 6.2), shipped or trained.
+/// Largest compression dictionary in bytes (RFC Sec. 7.2), shipped or trained.
 /// Ungated so option validation works without compression features.
 pub const MAX_DICT_BYTES: usize = 8 * 1024;
 
@@ -353,12 +353,11 @@ impl MessageEncoder {
             enc.with_level_range(min, max)
         };
 
-        let mut dec = ZstdDecoder::new()
+        // The Zstd RFC requires accepting dictionaries up to MAX_DICT_BYTES,
+        // so `max_recv_dict_size` applies to LZ4 only.
+        let dec = ZstdDecoder::new()
             .with_max_message_size(options.max_message_size)
             .with_max_message_parts(options.max_message_parts);
-        if let Some(m) = options.max_recv_dict_size {
-            dec = dec.with_max_recv_dict_size(m);
-        }
 
         Ok((
             MessageEncoder::Zstd(Box::new(enc)),

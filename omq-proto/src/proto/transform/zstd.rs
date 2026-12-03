@@ -31,8 +31,10 @@ const MAX_DECOMPRESSED_SIZE: usize = super::common::DEFAULT_DECODED_MESSAGE_LIMI
 const TRAIN_MAX_SAMPLES: usize = 1000;
 const TRAIN_MAX_BYTES: usize = 100 * 1024;
 const TRAIN_MAX_SAMPLE_LEN: usize = 2048;
+// Trained dictionary IDs avoid the ranges RFC 8878 reserves and fit the
+// 2-byte Dictionary_ID field.
 const USER_DICT_ID_MIN: u32 = 32_768;
-const USER_DICT_ID_MAX: u32 = 0x7FFF_FFFF;
+const USER_DICT_ID_MAX: u32 = 0xFFFF;
 
 /// Default Zstd compression level, and the adaptive starting level.
 pub const DEFAULT_LEVEL: i32 = -1;
@@ -504,8 +506,11 @@ pub struct ZstdDecoder {
     max_message_size: Option<usize>,
     /// Most parts of one arena message. `None` = the arena ceiling.
     max_message_parts: Option<usize>,
-    max_recv_dict_size: usize,
+    /// Decodes frames with the received dictionary once one is installed.
     dctx: DecompressContext,
+    /// Decodes frames without a `Dictionary_ID` after a dictionary install.
+    /// Boxed: senders rarely send such frames.
+    plain_dctx: Option<Box<DecompressContext>>,
     arena: arena::PendingArena,
 }
 
@@ -524,8 +529,8 @@ impl Default for ZstdDecoder {
             recv_dict: None,
             max_message_size: None,
             max_message_parts: None,
-            max_recv_dict_size: MAX_DICT_BYTES,
             dctx: DecompressContext::new(),
+            plain_dctx: None,
             arena: arena::PendingArena::default(),
         }
     }
@@ -552,10 +557,11 @@ impl ZstdDecoder {
         self
     }
 
-    /// Set the maximum received dictionary size, capped at the protocol limit.
+    /// No effect: the Zstd RFC requires accepting dictionaries up to
+    /// [`MAX_DICT_BYTES`].
+    #[deprecated(note = "zstd+tcp:// accepts dictionaries up to MAX_DICT_BYTES")]
     #[must_use]
-    pub fn with_max_recv_dict_size(mut self, max: usize) -> Self {
-        self.max_recv_dict_size = max.min(MAX_DICT_BYTES);
+    pub fn with_max_recv_dict_size(self, _max: usize) -> Self {
         self
     }
 
@@ -641,7 +647,7 @@ impl ZstdDecoder {
             // Compressed output is used only when it beats plaintext. The
             // largest per-part overhead is the four-byte passthrough prefix.
             let data = limit.saturating_add(parts.saturating_mul(ENVELOPE_PLAIN));
-            let setup = self.max_recv_dict_size + size_of::<Payload>();
+            let setup = MAX_DICT_BYTES + size_of::<Payload>();
 
             wire_limit(data, setup)
         })
@@ -673,7 +679,7 @@ impl ZstdDecoder {
                         multipart,
                         self.recv_dict.is_some(),
                         "Zstd",
-                        self.max_recv_dict_size,
+                        MAX_DICT_BYTES,
                     )?;
                     let dict = Dictionary::from_bytes(&bytes).map_err(|e| decompress_err(&e))?;
                     self.dctx = DecompressContext::with_dict(dict);
@@ -704,12 +710,26 @@ impl ZstdDecoder {
         }
 
         take_budget(budget, decompressed_size)?;
+        // A frame without a Dictionary_ID never uses the installed dictionary.
+        let dctx: &mut DecompressContext = if header.dict_id.is_none() && self.recv_dict.is_some() {
+            self.plain_dctx
+                .get_or_insert_with(|| Box::new(DecompressContext::new()))
+        } else {
+            &mut self.dctx
+        };
+
         // Decode into the final owner instead of copying the context's scratch
         // output. zrip's destination API requires Vec rather than fixed slices.
         let mut result = Vec::new();
-        self.dctx
-            .decompress_into_with_limit(bytes, &mut result, decompressed_size)
+        let frame = dctx
+            .decompress_frame_into(bytes, &mut result, decompressed_size)
             .map_err(|e| decompress_err(&e))?;
+
+        if frame.consumed != bytes.len() {
+            return Err(Error::Protocol(
+                "zstd part has bytes after its frame".into(),
+            ));
+        }
 
         if result.len() != decompressed_size {
             return Err(Error::Protocol(

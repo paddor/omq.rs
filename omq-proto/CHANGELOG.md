@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `zstd` trains dictionaries with a Dictionary_ID from 32768 to 65535, so
+  frames that use one name it in 2 bytes instead of 4.
+- `zstd` receivers accept dictionaries up to 8192 bytes, as the Zstd RFC
+  (zeromq/rfc#201) requires. `max_recv_dict_size` limits LZ4 only.
+
+### Deprecated
+
+- `ZstdDecoder::with_max_recv_dict_size`. It has no effect.
+
+### Fixed
+
+- `zstd` decodes a frame without a Dictionary_ID without the installed
+  dictionary. It decoded such frames with the dictionary, which gave wrong
+  output or a checksum error.
+- `zstd` closes the connection when a part or compressed arena holds
+  anything after its Zstandard frame, such as a skippable or empty frame.
+
 ## [0.42.6] - 2026-12-03
 
 ### Added

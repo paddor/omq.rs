@@ -476,9 +476,9 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lz4rip"
-version = "0.12.12"
+version = "0.12.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9da9cffaa78e8733d5420119465e69efe1511a344a29a2a8a36db761ee3e0d76"
+checksum = "7f1c60a2e6b554444caac22588411ad67c878563856a08dd8e04cd37ef62df34"
 dependencies = [
  "lz4rip-core",
  "lz4rip-decode",
@@ -502,9 +502,9 @@ dependencies = [
 
 [[package]]
 name = "lz4rip-encode"
-version = "0.10.21"
+version = "0.10.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3556f79da64036aa84114fa4f670646ea3b1e721786678ba25eaf030d1decf7"
+checksum = "44690f784c0ff457f186a3748a9ffef5776ed280629e1078a15978ad85804890"
 dependencies = [
  "lz4rip-core",
 ]

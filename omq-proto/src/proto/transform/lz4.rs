@@ -32,7 +32,7 @@ pub use arena::{
 
 use bytes::{Bytes, BytesMut};
 pub use lz4rip::block::DictTrainer;
-use lz4rip::block::{self, Compressor, Decompressor, DictCompressor};
+use lz4rip::block::{self, Compressor, Decompressor, DictCompressor, Profile};
 use smallvec::SmallVec;
 
 use crate::error::{Error, Result};
@@ -91,6 +91,10 @@ pub fn is_dict_shipment(msg: &Message) -> bool {
             .is_some_and(|part| part.starts_with(&SENTINEL_LZ4D))
 }
 
+/// lz4rip profile for every compression unit. `Standard` writes smaller
+/// blocks than `Fast`, at about its speed on structured messages.
+const PROFILE: Profile = Profile::Standard;
+
 enum LzCompressor {
     NoDict(Compressor),
     /// Boxed so the enum stays small: `DictCompressor` is ten times the
@@ -102,12 +106,12 @@ impl LzCompressor {
     fn for_dict(dict: Option<&Bytes>) -> Self {
         match dict {
             Some(dict) => Self::dict(dict),
-            None => Self::NoDict(Compressor::new()),
+            None => Self::NoDict(Compressor::with_profile(PROFILE)),
         }
     }
 
     fn dict(dict: &Bytes) -> Self {
-        Self::Dict(Box::new(DictCompressor::new(dict)))
+        Self::Dict(Box::new(DictCompressor::with_profile(dict, PROFILE)))
     }
 
     fn compress_into(
@@ -147,7 +151,7 @@ impl Default for Lz4Encoder {
             block_size: LZ4M_BLOCK_SIZE,
             out_buf: Vec::new(),
             arena_buf: BytesMut::new(),
-            compressor: LzCompressor::NoDict(Compressor::new()),
+            compressor: LzCompressor::NoDict(Compressor::with_profile(PROFILE)),
             trainer: None,
             train_msgs_left: 0,
         }

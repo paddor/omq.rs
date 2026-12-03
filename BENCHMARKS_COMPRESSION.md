@@ -20,6 +20,7 @@ Wire ratio = payload bytes / TCP payload bytes received in that interval.
 - `lz4+tcp://` and `zstd+tcp://`: batch queued messages up to 8 KiB into arenas
   (16 KiB LZ4, 32 KiB Zstd), sharing compression history without a dictionary.
   Larger messages use per-part compression.
+- LZ4 compresses with lz4rip's `Standard` profile.
 - Zstd adapts its level within -7..4 to the sender bottleneck.
 - Auto-dict: trains once, ships once per direction per connection, then
   lowers the small-message compression threshold.

@@ -755,10 +755,10 @@ fn auto_train_soak_pattern() {
         v
     }
 
-    // Pure lz4rip repro: reuse one Compressor::new() for many
+    // Pure lz4rip repro: reuse one compressor for many
     // mixed-size calls, same pattern as the encoder accumulates
     // during auto-training.
-    let mut compressor = Compressor::new();
+    let mut compressor = Compressor::with_profile(PROFILE);
     for idx in 0..8000u64 {
         let size = SIZES[idx as usize % SIZES.len()];
         if size < 512 {
@@ -793,7 +793,7 @@ fn auto_train_soak_pattern() {
 fn reusable_compressor_survives_epoch_rollover() {
     let input = vec![b'x'; 1024];
     let mut output = vec![0u8; block::get_maximum_output_size(input.len())];
-    let mut compressor = Compressor::new();
+    let mut compressor = Compressor::with_profile(PROFILE);
 
     for _ in 0..70_000 {
         compressor.compress_into(&input, &mut output).unwrap();

@@ -1,6 +1,6 @@
 {
   "name": "@paddor/omq",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "ZMQ client library for browsers over WebSocket with LZ4 dictionary compression.",
   "license": "ISC",
   "type": "module",
@@ -72,7 +72,7 @@
     "ci": "npm run check && npm run lint && npm test && deno publish --dry-run --allow-dirty"
   },
   "dependencies": {
-    "@paddor/lz4rip": "^0.2.20"
+    "@paddor/lz4rip": "^0.2.32"
   },
   "devDependencies": {
     "@playwright/test": "^1.62.0",

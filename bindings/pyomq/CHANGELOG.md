@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.4] - 2026-12-03
+
+### Changed
+
+- Bundle `omq-tokio` 0.40.3 with lz4rip 0.12.14 and zrip 0.8.33. Without a
+  dictionary, `lz4` writes JSON messages up to 5% smaller and compresses
+  1-64 KiB messages 6-10% faster. With a trained dictionary, `zstd` frames
+  of 64 B to 1 KiB JSON messages shrink 9-29%.
+
 ### Fixed
 
 - A SUB socket that set `SUBSCRIBE` before `bind()` received nothing: the
@@ -14,6 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keep subscriptions on the socket that binds and connects.
 - Each `connect()` subscribed every recorded prefix again, so an
   `UNSUBSCRIBE` after a later `connect()` left the prefix active.
+- A `close()` with linger keeps a TCP or IPC connection open until the peer
+  has read everything or the linger runs out. Before, a heartbeat PING from
+  the peer could reset the connection and discard unsent messages.
+- PULL and SUB keep reading after a heartbeat PING to a closed peer fails,
+  so the peer's last messages arrive.
+- A `tcp://` dial to a free local port no longer connects to itself.
 
 ## [0.30.3] - 2026-11-28
 

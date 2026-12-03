@@ -95,9 +95,9 @@ impl Options {
         self
     }
 
-    /// Set the maximum dictionary size accepted from a peer.
+    /// Set the maximum dictionary size accepted from an `lz4+tcp://` peer.
     /// Dicts larger than this are rejected at decode time. Transport hard caps
-    /// still apply.
+    /// still apply. `zstd+tcp://` always accepts dicts up to 8192 bytes.
     #[must_use]
     pub fn max_recv_dict_size(mut self, max: usize) -> Self {
         self.max_recv_dict_size = Some(max);

@@ -23,7 +23,7 @@ pub(super) const SENTINEL_PLAIN: [u8; 4] = [0, 0, 0, 0];
 pub(super) const ENVELOPE_PLAIN: usize = 4;
 
 /// Below this part size, plaintext passthrough always wins net of the 4-byte
-/// envelope (RFC Sec. 5.4).
+/// envelope (RFC Sec. 6.5).
 pub(super) const MIN_COMPRESS_NO_DICT: usize = 512;
 
 /// Below this part size, plaintext passthrough wins when a dict is installed.

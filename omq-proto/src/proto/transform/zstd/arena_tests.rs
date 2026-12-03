@@ -33,9 +33,16 @@ fn compressed_arena_rejects_trailing_frames_and_content_size_mismatch() {
     bad.extend_from_slice(&bytes[arena::HEADER..]);
     assert!(ZstdDecoder::new().decode(Message::single(bad)).is_err());
 
-    let mut bad = bytes.to_vec();
-    bad.push(0);
-    assert!(ZstdDecoder::new().decode(Message::single(bad)).is_err());
+    let empty = zrip::compress(b"", 1).unwrap();
+    for trailer in [tests::skippable_frame(), empty, vec![0]] {
+        let mut bad = bytes.to_vec();
+        bad.extend_from_slice(&trailer);
+        assert!(
+            ZstdDecoder::new().decode(Message::single(bad)).is_err(),
+            "accepted an arena with {} trailing bytes",
+            trailer.len()
+        );
+    }
 
     let mut decoder = ZstdDecoder::new();
     assert_eq!(decode(&mut decoder, wire), vec![message; 32]);

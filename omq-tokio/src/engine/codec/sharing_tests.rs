@@ -176,16 +176,24 @@ fn static_dictionary_overrides_training_but_preserves_receiver_caps() {
         let (mut encoder, mut allowed) = MessageEncoder::for_compression_kind(kind, &first)
             .unwrap()
             .unwrap();
-        let (_, mut refused) = MessageEncoder::for_compression_kind(kind, &configured.options())
+        let (_, mut limited) = MessageEncoder::for_compression_kind(kind, &configured.options())
             .unwrap()
             .unwrap();
 
         let wire = encoder.encode(&Message::single("payload")).unwrap();
         assert_eq!(allowed.decode(wire[0].clone()).unwrap(), None);
-        assert!(
-            refused.decode(wire[0].clone()).is_err(),
-            "sharing must not relax decoder limits"
-        );
+        let decoded = limited.decode(wire[0].clone());
+
+        #[cfg(feature = "lz4")]
+        if kind == CompressionKind::Lz4 {
+            assert!(decoded.is_err(), "sharing must not relax decoder limits");
+        }
+
+        // Zstd receivers accept dictionaries up to the protocol limit.
+        #[cfg(feature = "zstd")]
+        if kind == CompressionKind::Zstd {
+            assert_eq!(decoded.unwrap(), None);
+        }
 
         assert_ne!(
             original.sharing_key(),

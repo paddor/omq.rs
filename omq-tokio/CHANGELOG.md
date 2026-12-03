@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-03
+
+### Changed
+
+- Require `omq-proto` 0.43.0 and zrip 0.8.34. `zstd+tcp://` follows the
+  Zstd RFC (zeromq/rfc#201): a part above 2^30 - 1 bytes goes out as
+  several Zstandard frames, and receivers refuse frames that declare more
+  than 2^30 - 1 bytes, skippable frames, and stray bytes after the last
+  frame. Receivers on `omq-tokio` 0.40 cannot decode a part of several
+  frames and close the connection, so parts above 2^30 - 1 bytes need 0.41
+  receivers.
+- Require rustls 0.23.48. It deprecates its ring provider, which `wss://`
+  and `quic://` keep using, for lacking post-quantum key exchange.
+
 ## [0.40.3] - 2026-12-03
 
 ### Changed

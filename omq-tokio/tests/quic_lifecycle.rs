@@ -84,6 +84,10 @@ async fn recv(socket: &Socket) -> Message {
 }
 
 /// Raw quinn client trusting `tls`, with the OMQ ALPN.
+#[expect(
+    deprecated,
+    reason = "ring has no post-quantum key exchange; omq.rs keeps ring for now"
+)]
 fn raw_client_config(tls: &Tls) -> quinn::ClientConfig {
     let mut roots = rustls::RootCertStore::empty();
     for cert in rustls_pki_types::CertificateDer::pem_slice_iter(&tls.cert) {

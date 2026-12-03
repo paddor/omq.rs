@@ -673,14 +673,18 @@ module OMQ
         @native.try_recv_monitor
       end
 
-      # Closes socket and releases native resources.
+      # Closes socket and releases native resources. Queued sends get the
+      # linger time to flush. The wait goes through the fiber scheduler when
+      # one is set, so other fibers, such as an in-process peer that has to
+      # read what is left, keep running.
       #
       # @return [nil]
       def close
         @materialize_lock.synchronize do
           return if closed?
 
-          @native.close
+          fd = @native.close_start
+          wait_for_close(fd) if fd
           close_wrapper(@recv_io)
           close_wrapper(@send_io)
         end
@@ -789,6 +793,13 @@ module OMQ
       def wait_for_native_fd(fd, timeout, message)
         io = IO.for_fd(fd, autoclose: false)
         wait_for(io, timeout, message)
+      ensure
+        close_wrapper(io)
+      end
+
+      def wait_for_close(fd)
+        io = IO.for_fd(fd, autoclose: false)
+        io.wait_readable until @native.close_done?
       ensure
         close_wrapper(io)
       end

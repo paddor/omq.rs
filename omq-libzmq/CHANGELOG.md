@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-03
+
+### Changed
+
+- Require `omq-tokio` 0.41.0. `zstd+tcp://` parts above 2^30 - 1 bytes go
+  out as several Zstandard frames, which 0.14 peers cannot decode.
+
 ## [0.14.3] - 2026-12-03
 
 ### Changed

@@ -1,9 +1,11 @@
-//! Zstd revision 2: per-part compression and bounded arenas backed by zrip.
+//! Zstd transport (54/ZSTDTCP): per-part compression and bounded arenas
+//! backed by zrip.
 //!
 //! Dict shipment is a single-part ZMTP message containing ZDICT-format bytes.
 //! The ZDICT magic (`37 A4 30 EC`) is the shipment discriminator. Compressed
-//! parts are raw Zstd frames and must carry `Frame_Content_Size`.
+//! parts are one or more raw Zstd frames, each carrying `Frame_Content_Size`.
 
+use std::borrow::Cow;
 use std::time::Instant;
 
 use bytes::{Bytes, BytesMut};
@@ -475,18 +477,25 @@ impl ZstdEncoder {
 
     fn encode_part(&mut self, part: &Payload) -> Result<Payload> {
         let plain = part.as_bytes();
-        if plain.len() < self.send.effective_threshold() || plain.len() > self.compress_limit {
+        if plain.len() < self.send.effective_threshold() {
             return Ok(plaintext_payload(&plain));
         }
 
         self.ensure_cctx()?;
         let started = self.stats.is_some().then(Instant::now);
-        let compressed = self
-            .cctx
-            .as_mut()
-            .unwrap()
-            .compress(&plain)
-            .map_err(|e| compress_err(&e))?;
+        let limit = self.compress_limit;
+        let cctx = self.cctx.as_mut().unwrap();
+        // A frame decodes to at most `limit` bytes. Larger parts take several.
+        let compressed = if plain.len() > limit {
+            let mut frames = Vec::new();
+            for chunk in plain.chunks(limit) {
+                frames.extend_from_slice(&cctx.compress(chunk).map_err(|e| compress_err(&e))?);
+            }
+
+            Cow::Owned(frames)
+        } else {
+            cctx.compress(&plain).map_err(|e| compress_err(&e))?
+        };
 
         if let (Some(started), Some(stats)) = (started, self.stats.as_mut()) {
             stats.record(plain.len(), compressed.len(), started.elapsed());
@@ -496,7 +505,14 @@ impl ZstdEncoder {
             return Ok(plaintext_payload(&plain));
         }
 
-        Ok(Payload::from_bytes(Bytes::copy_from_slice(&compressed)))
+        // A single large frame comes back in zrip's buffer, sized to the
+        // input. Copy it out rather than keep that capacity in the message.
+        let wire = match compressed {
+            Cow::Owned(frames) if plain.len() > limit => Bytes::from(frames),
+            frame => Bytes::copy_from_slice(&frame),
+        };
+
+        Ok(Payload::from_bytes(wire))
     }
 }
 
@@ -605,12 +621,14 @@ impl ZstdDecoder {
         let body = bytes.slice(arena::HEADER..);
 
         let payload = if compressed {
-            let payload = self.decode_zstd(&body, &mut Some(size))?;
-            if payload.len() != size {
+            // A compressed arena is exactly one frame.
+            let mut decoded = Vec::new();
+            let consumed = self.decode_frame(&body, &mut decoded, &mut Some(size))?;
+            if consumed != body.len() || decoded.len() != size {
                 return Err(invalid());
             }
 
-            payload
+            Payload::from_bytes(Bytes::from(decoded))
         } else {
             Payload::from_bytes(Bytes::copy_from_slice(&body))
         };
@@ -694,22 +712,43 @@ impl ZstdDecoder {
         Ok(Some(Message::from_parts(parts)))
     }
 
+    /// Decode a compressed part: one or more frames, back to back.
     fn decode_zstd(&mut self, bytes: &Bytes, budget: &mut Option<usize>) -> Result<Payload> {
+        // Decode into the final owner instead of copying the context's scratch
+        // output. zrip's destination API requires Vec rather than fixed slices.
+        let mut decoded = Vec::new();
+        let mut offset = 0;
+        while offset < bytes.len() {
+            offset += self.decode_frame(&bytes[offset..], &mut decoded, budget)?;
+        }
+
+        Ok(Payload::from_bytes(Bytes::from(decoded)))
+    }
+
+    /// Decode the frame at the start of `input` into `out`, charging its
+    /// declared size to `budget` first. Returns the frame's wire length.
+    fn decode_frame(
+        &mut self,
+        input: &[u8],
+        out: &mut Vec<u8>,
+        budget: &mut Option<usize>,
+    ) -> Result<usize> {
+        // Rejects anything but a Zstd frame, skippable frames included.
         let header =
-            zrip::frame::header::parse_frame_header(bytes).map_err(|e| decompress_err(&e))?;
+            zrip::frame::header::parse_frame_header(input).map_err(|e| decompress_err(&e))?;
         let declared = header.frame_content_size.ok_or_else(|| {
             Error::Protocol("zstd frame missing required Frame_Content_Size".into())
         })?;
-        let decompressed_size = usize::try_from(declared)
+        let size = usize::try_from(declared)
             .map_err(|_| Error::Protocol("zstd declared size exceeds usize".into()))?;
 
-        if decompressed_size > MAX_DECOMPRESSED_SIZE {
-            return Err(Error::Protocol(
-                "zstd declared size exceeds absolute limit".into(),
-            ));
+        if size == 0 || size > MAX_DECOMPRESSED_SIZE {
+            return Err(Error::Protocol(format!(
+                "zstd frame declares {size} bytes, outside 1..={MAX_DECOMPRESSED_SIZE}"
+            )));
         }
 
-        take_budget(budget, decompressed_size)?;
+        take_budget(budget, size)?;
         // A frame without a Dictionary_ID never uses the installed dictionary.
         let dctx: &mut DecompressContext = if header.dict_id.is_none() && self.recv_dict.is_some() {
             self.plain_dctx
@@ -718,26 +757,18 @@ impl ZstdDecoder {
             &mut self.dctx
         };
 
-        // Decode into the final owner instead of copying the context's scratch
-        // output. zrip's destination API requires Vec rather than fixed slices.
-        let mut result = Vec::new();
+        let start = out.len();
         let frame = dctx
-            .decompress_frame_into(bytes, &mut result, decompressed_size)
+            .decompress_frame_into(input, out, size)
             .map_err(|e| decompress_err(&e))?;
 
-        if frame.consumed != bytes.len() {
-            return Err(Error::Protocol(
-                "zstd part has bytes after its frame".into(),
-            ));
-        }
-
-        if result.len() != decompressed_size {
+        if out.len() - start != size {
             return Err(Error::Protocol(
                 "zstd decompressed length disagrees with declared".into(),
             ));
         }
 
-        Ok(Payload::from_bytes(Bytes::from(result)))
+        Ok(frame.consumed)
     }
 }
 

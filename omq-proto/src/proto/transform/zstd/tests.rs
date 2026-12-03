@@ -66,16 +66,32 @@ fn roundtrip_plain_and_compressed() {
     assert_eq!(&bytes[..4], &SENTINEL_PLAIN);
 }
 
+/// Decoded sizes of the frames in a compressed part.
+fn frame_sizes(part: &[u8]) -> Vec<u64> {
+    let mut sizes = Vec::new();
+    let mut rest = part;
+    while !rest.is_empty() {
+        let header = zrip::frame::header::parse_frame_header(rest).unwrap();
+        sizes.push(header.frame_content_size.unwrap());
+        rest = &rest[zrip::frame::find_frame_compressed_size(rest).unwrap()..];
+    }
+
+    sizes
+}
+
 #[test]
-fn part_above_the_decoder_limit_goes_out_as_plaintext() {
-    let plain = vec![b'A'; 4096];
+fn part_above_the_frame_limit_goes_out_as_several_frames() {
+    let plain: Vec<u8> = (0..4096u32).map(|i| b'A' + (i % 7) as u8).collect();
     let mut enc = ZstdEncoder::new();
     // The decoder refuses frames that declare more than this.
     assert_eq!(enc.compress_limit, MAX_DECOMPRESSED_SIZE);
 
-    enc.compress_limit = plain.len() - 1;
+    enc.compress_limit = 1000;
     let wire = enc.encode(&Message::single(plain.clone())).unwrap();
-    assert_eq!(&wire[0].part_bytes(0).unwrap()[..4], &SENTINEL_PLAIN);
+    let part = wire[0].part_bytes(0).unwrap();
+    assert_eq!(&part[..4], &ZSTD_MAGIC);
+    assert_eq!(frame_sizes(&part), [1000, 1000, 1000, 1000, 96]);
+
     let out = ZstdDecoder::new()
         .decode(wire.into_iter().next().unwrap())
         .unwrap()
@@ -84,7 +100,7 @@ fn part_above_the_decoder_limit_goes_out_as_plaintext() {
 
     enc.compress_limit = plain.len();
     let wire = enc.encode(&Message::single(plain)).unwrap();
-    assert_eq!(&wire[0].part_bytes(0).unwrap()[..4], &ZSTD_MAGIC);
+    assert_eq!(frame_sizes(&wire[0].part_bytes(0).unwrap()), [4096]);
 }
 
 #[test]
@@ -366,18 +382,29 @@ fn frame_with_dict_id_needs_the_shipped_dict() {
 }
 
 #[test]
-fn part_is_exactly_one_frame() {
-    let plain = vec![b'A'; 4096];
-    let wire = ZstdEncoder::new()
-        .encode(&Message::single(plain.clone()))
-        .unwrap()
-        .remove(0);
-    let frame = wire.part_bytes(0).unwrap();
-    assert_eq!(&frame[..4], &ZSTD_MAGIC);
+fn part_of_several_frames_decodes_to_their_concatenation() {
+    let first = vec![b'A'; 4096];
+    let second = b"the-quick-brown-fox-jumps-over-the-lazy-dog\n".repeat(30);
+    let mut part = zrip::compress(&first, 1).unwrap();
+    part.extend_from_slice(&zrip::compress(&second, 3).unwrap());
 
+    let out = ZstdDecoder::new()
+        .decode(Message::single(part))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        out.part_bytes(0).unwrap().to_vec(),
+        [first, second].concat()
+    );
+}
+
+#[test]
+fn part_holds_only_nonempty_frames() {
+    let frame = zrip::compress(&[b'A'; 4096], 1).unwrap();
     let empty = zrip::compress(b"", 1).unwrap();
-    for trailer in [skippable_frame(), empty, frame.to_vec(), vec![0]] {
-        let mut bad = frame.to_vec();
+
+    for trailer in [skippable_frame(), empty.clone(), vec![0]] {
+        let mut bad = frame.clone();
         bad.extend_from_slice(&trailer);
         assert!(
             ZstdDecoder::new().decode(Message::single(bad)).is_err(),
@@ -386,8 +413,23 @@ fn part_is_exactly_one_frame() {
         );
     }
 
-    let out = ZstdDecoder::new().decode(wire).unwrap().unwrap();
-    assert_eq!(out.part_bytes(0).unwrap().to_vec(), plain);
+    assert!(ZstdDecoder::new().decode(Message::single(empty)).is_err());
+}
+
+#[test]
+fn budget_charges_each_frame_before_decoding_it() {
+    let frame = zrip::compress(&[b'k'; 4096], 1).unwrap();
+    let part = [frame.clone(), frame].concat();
+
+    let mut dec = ZstdDecoder::new().with_max_message_size(Some(6000));
+    assert!(matches!(
+        dec.decode(Message::single(part.clone())).unwrap_err(),
+        Error::MessageTooLarge { .. }
+    ));
+
+    let mut dec = ZstdDecoder::new().with_max_message_size(Some(8192));
+    let out = dec.decode(Message::single(part)).unwrap().unwrap();
+    assert_eq!(out.part_bytes(0).unwrap().len(), 8192);
 }
 
 #[test]

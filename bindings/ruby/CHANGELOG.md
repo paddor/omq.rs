@@ -2,6 +2,40 @@
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-03
+
+### Changed
+
+- Bundle `omq-tokio` 0.41.0 with lz4rip 0.12.14 and zrip 0.8.34.
+- `zstd+tcp://` follows the Zstd RFC (zeromq/rfc#201). A part above
+  2^30 - 1 bytes goes out as several Zstandard frames, which omq-rs 0.3.6
+  cannot decode: it closes the connection. Trained dictionaries get a
+  Dictionary_ID that takes 2 bytes per frame instead of 4.
+- `lz4+tcp://` writes JSON messages up to 5% smaller without a dictionary
+  and compresses 1-64 KiB messages 6-10% faster. With a trained dictionary,
+  `zstd+tcp://` frames of 64 B to 1 KiB JSON messages shrink 9-29%.
+- A send on PUSH, DEALER, CLIENT, SCATTER, PAIR, and CHANNEL that finds
+  room queues the message directly. 32 B PUSH/PULL is about 10% faster over
+  TCP and IPC.
+
+### Fixed
+
+- `#close` waits for queued sends to flush and for the peer to close
+  through the fiber scheduler instead of blocking the thread. A peer
+  running as a fiber on the same thread, such as a Ruby-backed OMQ socket,
+  could not read what was left and close its side, so the close took the
+  whole linger time, 10 s without one.
+- A `tcp://` or `ws://` dial that got its own port as its source connected
+  to itself. It now drops that connection and retries.
+- A graceful close with linger reads until the peer closes too or the
+  linger runs out, so bytes the peer still sends no longer reset the
+  connection and discard unsent output.
+- PULL, SUB, DISH and GATHER keep reading after a write fails, so a failed
+  heartbeat PING no longer drops the peer's last messages.
+- `zstd+tcp://` decodes a frame without a Dictionary_ID without the
+  dictionary. It closes the connection on a skippable frame, a frame that
+  declares no content, or stray bytes after a part's last frame.
+
 ## [0.3.6] - 2026-11-28
 
 ### Changed

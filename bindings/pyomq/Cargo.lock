@@ -525,7 +525,7 @@ dependencies = [
 
 [[package]]
 name = "omq-proto"
-version = "0.42.6"
+version = "0.43.0"
 dependencies = [
  "bytes",
  "concurrent-queue",
@@ -545,7 +545,7 @@ dependencies = [
 
 [[package]]
 name = "omq-shm"
-version = "0.10.6"
+version = "0.11.0"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -557,7 +557,7 @@ dependencies = [
 
 [[package]]
 name = "omq-tokio"
-version = "0.40.3"
+version = "0.41.0"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -911,9 +911,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.46"
+version = "0.23.48"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
+checksum = "86c8de8f13bac4bb046743409c751e2343621c0293a805c143ede57c5c95c3f8"
 dependencies = [
  "once_cell",
  "ring",
@@ -1561,9 +1561,9 @@ dependencies = [
 
 [[package]]
 name = "zrip"
-version = "0.8.33"
+version = "0.8.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81ad2684a7eb4259d8970f41d0afa571b9c260fa87078cf750b9f61254ced173"
+checksum = "fe9fc7b123097fe013f1ace5c98df22aa2926f1a04246f32670de75b157c1262"
 dependencies = [
  "zrip-core",
  "zrip-decode",
@@ -1587,9 +1587,9 @@ dependencies = [
 
 [[package]]
 name = "zrip-encode"
-version = "0.10.10"
+version = "0.10.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "313b8e40867c4543cbe75ac30e9b148ad4107cd2a46e76af0f09a09fce008615"
+checksum = "9da2c55532dbf13078afbebe13275deedfca52a509ae6009d53eff22d129e9eb"
 dependencies = [
  "zrip-core",
 ]

@@ -4,6 +4,7 @@
 |----------|-----------------------------------------------------------------------|
 | Status   | Draft                                                                 |
 | Revision | 2                                                                     |
+| Upstream | [zeromq/rfc#200](https://github.com/zeromq/rfc/pull/200) (53/LZ4TCP)  |
 | Editor   | Patrik Wenger                                                         |
 | Scheme   | `lz4+tcp://`, `lz4+ws://`                                             |
 | Requires | [RFC 37/ZMTP 3.1](https://rfc.zeromq.org/spec/37/), LZ4 block format |
@@ -291,14 +292,15 @@ Protocol limits, checked before decompression:
 
 The receiver MUST validate the complete decoded arena before exposing any
 message. It MUST contain exactly `messages` complete messages and at most
-4096 parts total. Apply `max_message_size` separately to each logical
-message, including the implementation's per-part storage charge; the arena
-size is a separate bound, never one application's message budget.
+4096 parts total. The receiver applies `max_message_size` to each message
+of the arena, as for a message received on its own (Sec. 8). The arena
+limits above bound the arena itself.
 
-Receivers MAY retain one decoded arena and deliver it incrementally.
-Delivery MUST preserve message order, message-level HWM/rate accounting,
-and fair scheduling. Backpressure MUST retain the unread suffix. An arena
-is transport overhead and MUST NOT appear as an application message.
+The receiver MUST deliver the messages in order, as separate messages,
+and MUST NOT deliver the arena itself. It MAY keep one decoded arena and
+deliver its messages one at a time. It SHOULD apply high-water marks,
+fair queuing, and other per-message policies to each message of the
+arena, as if the messages had arrived on their own.
 
 ### 6.9 Arena sender rules
 
@@ -316,8 +318,9 @@ an arena. Training MAY sample logical messages before encoding the arena.
 Fan-out senders MUST filter and admit logical messages before sharing an
 arena. Recipients sharing compressed bytes MUST receive the same message
 sequence and dictionary. Limited credit or message-level eviction MAY
-require smaller arenas or per-message encoding; batching MUST NOT change
-the socket's drop policy or allow a slow peer to starve ready peers.
+require smaller arenas or per-message encoding. Batching MUST NOT change
+which messages a peer receives, and a slow peer SHOULD NOT delay arenas
+for ready peers.
 
 
 ## 7. Dictionary Shipment
@@ -392,7 +395,7 @@ shipment or per-message envelope. A dict mismatch between peers
 produces garbage plaintext at the receiver, not a transport-level
 error.
 
-Applications that need mismatch detection MUST validate at the
+Applications that need mismatch detection SHOULD validate at the
 application layer (schema validation, payload checksum, etc.).
 This reflects LZ4's minimal-overhead design goal.
 
@@ -407,9 +410,9 @@ respected:
   (Sec. 7.2: 8 KiB).
 - A sender MUST ship at most one dictionary per direction per
   connection (Sec. 7.2).
-- If training fails (the sample set was too small or too uniform),
-  the sender MUST stay in no-dictionary mode for the rest of the
-  socket's lifetime. It MUST NOT retry training.
+
+If training fails (the sample set was too small or too uniform), the
+sender continues without a dictionary.
 
 The following parameters are RECOMMENDED for implementations that
 support auto-training:
@@ -489,17 +492,16 @@ byte-by-byte oracle for the non-attacker-controlled portion. This
 class of attack applies to any compression-then-encryption
 transport, including `lz4+tcp://` used with CURVE.
 
-An arena shares compression history across its messages and parts.
-Separating secrets and attacker-controlled data into different messages
-does not isolate them inside an arena. OMQ rejects compression combined
-with encrypted mechanisms; implementations supporting that combination
-MUST account for this oracle across the whole compression unit.
+Arenas and dictionaries share compression history across messages, so
+separating secrets and attacker-controlled data into different messages
+does not prevent the attack. Implementations SHOULD refuse an encrypting
+mechanism on `lz4+tcp://` unless the application explicitly opts in.
 
 ### 10.2 Length side-channel
 
 Compressed part sizes leak structural information about the
 plaintext (entropy, repeating patterns) to a passive wire observer.
-Applications that require length-independent confidentiality MUST
+Applications that require length-independent confidentiality SHOULD
 pad at the application layer before compression, or use plain
 `tcp://`.
 

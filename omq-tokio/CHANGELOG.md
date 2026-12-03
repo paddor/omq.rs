@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A connection driver with steady output pauses it once it has kept its
+  IO thread for 1 ms, instead of after every 16 KiB. Each pause costs a
+  turn and a yield, so since 0.35.1 TCP PUSH/PULL at 1 KiB and 16 KiB ran
+  7-9% slower.
+
 ### Fixed
 
 - A `tcp://` or `ws://` dial to a free local port can get that same port as

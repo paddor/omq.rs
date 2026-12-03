@@ -59,10 +59,13 @@ const OUTBOUND_BATCH_TIME: Duration = Duration::from_millis(1);
 const BATCH_TIME_CHECK_MSGS: usize = 32;
 const IPC_LATENCY_POLL_WINDOW: Duration = Duration::from_micros(50);
 
-/// Output a driver writes before it pauses output for one turn. Timers and
-/// input get polled then, and tasks sharing its IO thread, such as Quinn's
-/// connection drivers, run.
-const WRITE_PAUSE_BYTES: usize = 16 * 1024;
+/// Time a driver keeps its IO thread with output ready before it pauses
+/// output for one turn. Timers and input get polled then, and tasks sharing
+/// its IO thread, such as other drivers and Quinn's connection drivers, run.
+const WRITE_PAUSE_TIME: Duration = Duration::from_millis(1);
+
+/// Output between two reads of the pause clock.
+const PAUSE_CHECK_BYTES: usize = 64 * 1024;
 
 /// Driver-level timing configuration: handshake deadline, heartbeat
 /// cadence, idle-close timeout.

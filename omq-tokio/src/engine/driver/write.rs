@@ -1,6 +1,8 @@
 //! Persistent partial writes and direct-writer ownership.
 
-use super::{DriverWrite, OUTBOUND_BATCH_TIME, control::HeartbeatProbe};
+use super::{
+    DriverWrite, OUTBOUND_BATCH_TIME, PAUSE_CHECK_BYTES, WRITE_PAUSE_TIME, control::HeartbeatProbe,
+};
 use crate::engine::transmit_slot::PeerTransmitSlot;
 use bytes::Bytes;
 use omq_proto::{
@@ -37,8 +39,43 @@ pub(super) struct PendingWrite {
     /// A short write left codec output, maybe half a frame, unsent. Its
     /// tail goes out before any output framed since.
     pub(super) codec_started: bool,
-    /// Bytes the transport accepted since the last output pause.
-    pub(super) written_since_pause: usize,
+    /// When steady output pauses next.
+    pub(super) pause: OutputPause,
+}
+
+/// Pauses steady output once it has kept the IO thread for
+/// `WRITE_PAUSE_TIME`. The clock is read once per `PAUSE_CHECK_BYTES` of
+/// output.
+#[derive(Debug, Default)]
+pub(super) struct OutputPause {
+    /// Bytes written since the last clock read.
+    unchecked: usize,
+    /// Start of the first write since the driver last gave its thread back.
+    busy_since: Option<Instant>,
+}
+
+impl OutputPause {
+    /// Count `written` bytes of a write call that started at `started`.
+    pub(super) fn note_written(&mut self, started: Instant, written: usize) {
+        self.busy_since.get_or_insert(started);
+        self.unchecked += written;
+    }
+
+    /// Whether output has kept the thread for `WRITE_PAUSE_TIME`.
+    pub(super) fn due(&mut self) -> bool {
+        if self.unchecked < PAUSE_CHECK_BYTES {
+            return false;
+        }
+
+        self.unchecked = 0;
+        self.busy_since
+            .is_some_and(|since| since.elapsed() >= WRITE_PAUSE_TIME)
+    }
+
+    /// The driver gave its thread back.
+    pub(super) fn restart(&mut self) {
+        *self = Self::default();
+    }
 }
 
 /// Merges runs of small owned chunks into one buffer each, in order.
@@ -293,7 +330,7 @@ pub(super) async fn write_driver_progress<W: DriverWrite>(
         };
 
         pending.unflushed = true;
-        pending.written_since_pause += written;
+        pending.pause.note_written(started, written);
 
         if !budget.account(written) || started.elapsed() >= OUTBOUND_BATCH_TIME {
             return Ok(());

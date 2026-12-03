@@ -3,7 +3,6 @@
 use super::{
     ConnectionDriver, DriverStep, DriverStream, DriverWrite, IPC_LATENCY_POLL_WINDOW, OutputSetup,
     PeerDriverConfig, PeerEvent, PreActivationStep, ReceiveProfile, ReceiveSetup, RecvSink,
-    WRITE_PAUSE_BYTES,
     control::{ControlState, Heartbeat, close_error_reason},
     outbound::OutboundState,
     output::QueuedOutput,
@@ -613,11 +612,11 @@ impl<'c> Session<'c> {
 
             let mut turn = self.plan_turn(io, control_exhausted, data_plane_open);
 
-            // Queued output never runs out under load. Without a pause, the
-            // write arm would starve later arms and other tasks until the
-            // transport blocks.
-            if self.output.pending.written_since_pause >= WRITE_PAUSE_BYTES {
-                self.output.pending.written_since_pause = 0;
+            // Queued output never runs out under load, and a write the
+            // transport accepts at once need not spend the Tokio budget.
+            // Without a pause, the write arm would starve later arms and
+            // other tasks until the transport blocks.
+            if self.output.pending.pause.due() {
                 turn.pause_output();
             }
 
@@ -630,6 +629,10 @@ impl<'c> Session<'c> {
             // its yield arm. The pause still yields.
             if turn.output_paused && !parked {
                 tokio::task::yield_now().await;
+            }
+
+            if parked || turn.output_paused {
+                self.output.pending.pause.restart();
             }
         }
     }

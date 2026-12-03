@@ -93,15 +93,21 @@ pub fn is_dict_shipment(msg: &Message) -> bool {
 
 enum LzCompressor {
     NoDict(Compressor),
-    Dict(DictCompressor),
+    /// Boxed so the enum stays small: `DictCompressor` is ten times the
+    /// size of `Compressor`.
+    Dict(Box<DictCompressor>),
 }
 
 impl LzCompressor {
     fn for_dict(dict: Option<&Bytes>) -> Self {
         match dict {
-            Some(dict) => Self::Dict(DictCompressor::new(dict)),
+            Some(dict) => Self::dict(dict),
             None => Self::NoDict(Compressor::new()),
         }
+    }
+
+    fn dict(dict: &Bytes) -> Self {
+        Self::Dict(Box::new(DictCompressor::new(dict)))
     }
 
     fn compress_into(
@@ -200,7 +206,7 @@ impl Lz4Encoder {
     /// [`MAX_DICT_BYTES`].
     pub fn with_send_dict(dict: Bytes) -> Result<Self> {
         validate_dict(&dict, "LZ4", MAX_DICT_BYTES)?;
-        let compressor = LzCompressor::Dict(DictCompressor::new(&dict));
+        let compressor = LzCompressor::dict(&dict);
 
         Ok(Self {
             send: SendDict::new(Some(dict)),
@@ -280,7 +286,7 @@ impl Lz4Encoder {
             && self.send.dict.is_none()
         {
             self.send.dict = Some(dict.clone());
-            self.compressor = LzCompressor::Dict(DictCompressor::new(dict));
+            self.compressor = LzCompressor::dict(dict);
         }
     }
 
@@ -328,7 +334,7 @@ impl Lz4Encoder {
 
                 if !dict_bytes.is_empty() {
                     let dict = Bytes::from(dict_bytes);
-                    self.compressor = LzCompressor::Dict(DictCompressor::new(&dict));
+                    self.compressor = LzCompressor::dict(&dict);
                     self.send.install(dict);
                 }
             }

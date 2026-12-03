@@ -45,6 +45,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "configured DART latency spin, bounded by its spin window",
     ),
     (
+        "omq-tokio/src/engine/driver/tests/write.rs",
+        "std::hint::spin_loop();",
+        "test writer models a per-byte write cost, bounded by its deadline",
+    ),
+    (
         "omq-libzmq/src/send_recv.rs",
         "std::hint::spin_loop();",
         "four bounded spins on the application thread before parking",

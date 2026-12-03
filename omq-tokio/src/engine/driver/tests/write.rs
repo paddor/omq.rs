@@ -1,5 +1,7 @@
 use super::*;
 use crate::engine::transmit_slot::SlotConfig;
+use std::sync::atomic::AtomicUsize;
+use std::time::{Duration, Instant};
 
 #[tokio::test]
 async fn driver_write_preserves_large_payload_after_partial_write() {
@@ -485,17 +487,40 @@ async fn output_framed_during_a_short_codec_write_stays_behind_its_tail() {
     drop(writer);
     assert_eq!(reader.await.unwrap(), expected);
 }
+#[test]
+fn output_pause_waits_for_busy_time_read_per_check_bytes() {
+    let long_ago = Instant::now().checked_sub(2 * WRITE_PAUSE_TIME).unwrap();
+    let later = Instant::now() + Duration::from_secs(3600);
+    let mut pause = OutputPause::default();
+
+    // Busy long enough, but the clock is read only per PAUSE_CHECK_BYTES.
+    pause.note_written(long_ago, PAUSE_CHECK_BYTES - 1);
+    assert!(!pause.due());
+    pause.note_written(later, 1);
+    assert!(pause.due());
+    assert!(
+        !pause.due(),
+        "a clock read takes the bytes counted before it"
+    );
+
+    // Busy time starts over once the driver gave its thread back.
+    pause.restart();
+    pause.note_written(later, PAUSE_CHECK_BYTES);
+    assert!(!pause.due());
+}
 
 #[tokio::test]
 async fn busy_sender_yields_to_tasks_on_its_thread() {
-    use futures::FutureExt;
-
     const MESSAGES: usize = 40_000;
     const WIRE_BYTES: usize = MESSAGES * (2 + 100);
 
     let (push, _pull) = ready_push_pull_connections();
-    // Room for all output, so a full transport never parks the driver.
-    let (stream, mut remote) = tokio::io::duplex(2 * WIRE_BYTES);
+    let written = Arc::new(AtomicUsize::new(0));
+    // Never readable, and room for all output, so the driver never parks.
+    let stream = EndlessStream {
+        input: Bytes::new(),
+        written: written.clone(),
+    };
     let (commands, inbox) = mpsc::channel(4);
     let (events, _event_inbox) = mpsc::channel(4);
     let (mut producer, consumer) = crate::engine::send_pipe(MESSAGES);
@@ -512,26 +537,7 @@ async fn busy_sender_yields_to_tasks_on_its_thread() {
         .unwrap();
 
     let task = tokio::spawn(driver.run());
-    let mut buffer = vec![0; 2 * WIRE_BYTES];
-    let mut received = 0;
-    let mut largest_burst = 0;
-
-    // This task shares the driver's thread. It runs only between driver
-    // polls, so each read sees what one driver poll wrote.
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while received < WIRE_BYTES {
-            if let Some(read) = remote.read(&mut buffer).now_or_never() {
-                let read = read.unwrap();
-                received += read;
-                largest_burst = largest_burst.max(read);
-            }
-
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("driver output stalled");
-
+    let largest_burst = largest_output_burst(&written, WIRE_BYTES).await;
     assert!(
         largest_burst < WIRE_BYTES / 4,
         "one driver poll wrote {largest_burst} of {WIRE_BYTES} bytes"
@@ -541,8 +547,6 @@ async fn busy_sender_yields_to_tasks_on_its_thread() {
 
 #[tokio::test]
 async fn busy_sender_yields_while_input_keeps_arriving() {
-    use std::sync::atomic::AtomicUsize;
-
     const MESSAGES: usize = 40_000;
     const WIRE_BYTES: usize = MESSAGES * (2 + 100);
 
@@ -580,13 +584,23 @@ async fn busy_sender_yields_while_input_keeps_arriving() {
         .unwrap();
 
     let task = tokio::spawn(driver.run());
+    let largest_burst = largest_output_burst(&written, WIRE_BYTES).await;
+    assert!(
+        largest_burst < WIRE_BYTES / 4,
+        "one driver poll wrote {largest_burst} of {WIRE_BYTES} bytes"
+    );
+    task.abort();
+}
+
+/// The most bytes written between two runs of this task, until `total`
+/// bytes are written. A driver on the same thread runs only between them,
+/// so each run sees what one driver poll wrote.
+async fn largest_output_burst(written: &AtomicUsize, total: usize) -> usize {
     let mut seen = 0;
     let mut largest_burst = 0;
 
-    // This task shares the driver's thread, so each pass sees what one
-    // driver poll wrote.
     tokio::time::timeout(Duration::from_secs(5), async {
-        while seen < WIRE_BYTES {
+        while seen < total {
             let now = written.load(Ordering::Relaxed);
             largest_burst = largest_burst.max(now - seen);
             seen = now;
@@ -596,19 +610,16 @@ async fn busy_sender_yields_while_input_keeps_arriving() {
     .await
     .expect("driver output stalled");
 
-    assert!(
-        largest_burst < WIRE_BYTES / 4,
-        "one driver poll wrote {largest_burst} of {WIRE_BYTES} bytes"
-    );
-    task.abort();
+    largest_burst
 }
 
-/// Always readable and writable, and never spends the Tokio budget, like the
-/// QUIC and SHM carriers. Reads repeat `input`; writes only count bytes.
+/// Never spends the Tokio budget, like the QUIC and SHM carriers. Reads
+/// repeat `input`, or stay pending when it is empty. Writes only count
+/// bytes.
 #[derive(Debug)]
 struct EndlessStream {
     input: Bytes,
-    written: Arc<std::sync::atomic::AtomicUsize>,
+    written: Arc<AtomicUsize>,
 }
 
 impl DriverStream for EndlessStream {
@@ -639,6 +650,10 @@ impl AsyncRead for EndlessReader {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = &mut *self;
+        if this.input.is_empty() {
+            return Poll::Pending;
+        }
+
         let n = buf.remaining().min(this.input.len() - this.offset);
         buf.put_slice(&this.input[this.offset..this.offset + n]);
         this.offset = (this.offset + n) % this.input.len();
@@ -646,8 +661,13 @@ impl AsyncRead for EndlessReader {
     }
 }
 
+/// Thread time a test write takes per byte, like a transport's own work.
+/// The output a driver writes before it pauses then does not depend on how
+/// fast the build is.
+const TEST_WRITE_COST_PER_BYTE: Duration = Duration::from_nanos(5);
+
 #[derive(Debug)]
-struct CountingWriter(Arc<std::sync::atomic::AtomicUsize>);
+struct CountingWriter(Arc<AtomicUsize>);
 
 impl AsyncWrite for CountingWriter {
     fn poll_write(
@@ -655,6 +675,12 @@ impl AsyncWrite for CountingWriter {
         _cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
+        let cost = TEST_WRITE_COST_PER_BYTE * u32::try_from(buf.len()).unwrap();
+        let done = Instant::now() + cost;
+        while Instant::now() < done {
+            std::hint::spin_loop();
+        }
+
         self.0.fetch_add(buf.len(), Ordering::Relaxed);
         Poll::Ready(Ok(buf.len()))
     }

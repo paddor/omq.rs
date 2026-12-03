@@ -511,15 +511,41 @@ async fn watch_rep_send_capacity(
     }
 }
 
+/// What closing a socket takes: its native socket, the send side of its
+/// binding queue, its pumps, and its linger time.
+pub struct Teardown {
+    pub sock: Arc<InnerSocket>,
+    pub send_prod: Mutex<yring::AsyncProducer<omq_tokio::Message>>,
+    pub tasks: SocketTasks,
+    pub linger: Option<Duration>,
+}
+
 /// Stop the pumps and close the socket, giving queued sends up to the
-/// linger time (30 s when unset, at least 10 ms) to flush.
-pub fn destroy_socket(
+/// linger time (30 s when unset, at least 10 ms) to flush. Blocks the
+/// calling thread until the socket is closed.
+pub fn destroy_socket(io_threads: usize, teardown: Teardown) {
+    let (otx, orx) = flume::bounded::<()>(1);
+    spawn_destroy_socket(io_threads, teardown, move || {
+        let _ = otx.send(());
+    });
+
+    recv_blocking(orx, "omq-rs: close failed");
+}
+
+/// Stop the pumps and close the socket on the IO runtime, as
+/// [`destroy_socket`] does, without waiting. `done` runs once the socket is
+/// closed.
+pub fn spawn_destroy_socket(
     io_threads: usize,
-    sock: Arc<InnerSocket>,
-    send_prod: Mutex<yring::AsyncProducer<omq_tokio::Message>>,
-    tasks: SocketTasks,
-    linger: Option<Duration>,
+    teardown: Teardown,
+    done: impl FnOnce() + Send + 'static,
 ) {
+    let Teardown {
+        sock,
+        send_prod,
+        tasks,
+        linger,
+    } = teardown;
     let SocketTasks {
         send: mut send_pump,
         recv: recv_pump,
@@ -552,11 +578,8 @@ pub fn destroy_socket(
         let _ = tokio::time::timeout(close_timeout, s.close()).await;
     };
 
-    let (otx, orx) = flume::bounded::<()>(1);
     handle.spawn(async move {
         fut.await;
-        let _ = otx.send(());
+        done();
     });
-
-    recv_blocking(orx, "omq-rs: close failed");
 }

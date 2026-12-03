@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `#close` waits for queued sends to flush and for the peer to close
+  through the fiber scheduler instead of blocking the thread. A peer
+  running as a fiber on the same thread, such as a Ruby-backed OMQ socket,
+  could not read what was left and close its side, so the close took the
+  whole linger time, 10 s without one.
+
 ## [0.3.6] - 2026-11-28
 
 ### Changed

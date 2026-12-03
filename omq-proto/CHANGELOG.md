@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.42.6] - 2026-12-03
+
 ### Added
 
 - `SocketType::sends_messages`: false for the receive-only types PULL, SUB,

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.3] - 2026-12-03
+
+### Changed
+
+- Require `omq-tokio` 0.40.3, which requires lz4rip 0.12.14 and zrip 0.8.33.
+
 ## [0.14.2] - 2026-12-02
 
 ### Changed

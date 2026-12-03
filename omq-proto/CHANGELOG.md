@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   frames, back to back, instead of sending it uncompressed. Receivers
   decode parts of several frames and charge each frame against
   `max_message_size` before decoding it.
+- Require zrip 0.8.34. A `zstd` encoder no longer keeps an output buffer
+  the size of its largest part, and with a dictionary no longer copies a
+  part above 1 MiB after it.
 
 ### Deprecated
 

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-03
+
 ### Changed
 
 - `zstd` trains dictionaries with a Dictionary_ID from 32768 to 65535, so

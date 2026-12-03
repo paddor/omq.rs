@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   2 KiB dictionary on JSON messages, frames shrink 9-13% at 64 B, 14-22%
   at 256 B and 20-29% at 1 KiB (`zstd`). Training takes about 25 ms
   instead of 8 ms on 100 KiB of samples, once per dictionary.
+- Require lz4rip 0.12.14. `lz4` compresses with lz4rip's `Standard` profile
+  instead of `Fast`. Without a dictionary, JSON messages come out up to 5%
+  smaller, saturated links carry 2.5-7% more payload, and a sender bound by
+  compression moves 6-10% more 1-64 KiB messages per second. With a 2 KiB
+  dictionary, size and speed stay the same. Incompressible 16 KiB arenas
+  compress at 6 GB/s instead of 10 GB/s.
 
 ## [0.42.5] - 2026-12-02
 

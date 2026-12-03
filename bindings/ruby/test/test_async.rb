@@ -2,6 +2,7 @@
 
 require_relative "test_helper"
 require "async"
+require "socket"
 
 class FiberSchedulerTest < Minitest::Test
   def setup
@@ -21,6 +22,38 @@ class FiberSchedulerTest < Minitest::Test
       end
 
       assert_equal ["from-fiber"], pull.recv
+    end.wait
+  end
+
+  # A close lingers until the peer has read everything and closed its side.
+  # A peer running as a fiber on the same thread can only do that while the
+  # close yields to it.
+  def test_close_yields_to_a_peer_fiber_that_reads_to_eof
+    Async do |task|
+      server = TCPServer.new("127.0.0.1", 0)
+      received = task.async do
+        client = server.accept
+        client.write(zmtp_greeting + zmtp_ready("PULL"))
+        data = +""
+        loop { data << client.readpartial(65_536) }
+      rescue EOFError
+        data
+      ensure
+        client&.close
+      end
+
+      push = socket(:push, linger: 5)
+      push.connect("tcp://127.0.0.1:#{server.local_address.ip_port}").wait_for_peer(timeout: 2)
+      100.times { |i| push << "message-#{i}" }
+
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      push.close
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+      assert_operator elapsed, :<, 2
+      assert_includes received.wait, "message-99"
+    ensure
+      server&.close
     end.wait
   end
 
@@ -85,6 +118,17 @@ class FiberSchedulerTest < Minitest::Test
   end
 
   private
+
+  # ZMTP 3.1 greeting for the NULL mechanism, as a client.
+  def zmtp_greeting
+    "\xFF#{"\x00" * 8}\x7F\x03\x01".b + "NULL".ljust(20, "\x00") + "\x00" * 32
+  end
+
+  # ZMTP READY command announcing `socket_type`.
+  def zmtp_ready(socket_type)
+    body = "\x05READY\x0BSocket-Type".b + [socket_type.bytesize].pack("N") + socket_type
+    [0x04, body.bytesize].pack("CC") + body
+  end
 
   def curve_pair(server_type, client_type, identity: nil)
     server_public, server_secret = OMQ::Rust.curve_keypair

@@ -27,6 +27,7 @@ pub struct RustSocket {
     options: Mutex<Option<omq_tokio::Options>>,
     materialized: RwLock<Option<Materialized>>,
     closed: AtomicBool,
+    closing: Mutex<Option<Arc<CloseWait>>>,
     linger: Mutex<Option<std::time::Duration>>,
     #[cfg(any(feature = "curve", feature = "plain"))]
     auth_worker: Mutex<Option<crate::auth::AuthWorker>>,
@@ -140,6 +141,7 @@ fn rust_socket_new_impl(class: VALUE, type_str: VALUE) -> RbResult<VALUE> {
                 options: Mutex::new(None),
                 materialized: RwLock::new(None),
                 closed: AtomicBool::new(false),
+                closing: Mutex::new(None),
                 linger: Mutex::new(None),
                 #[cfg(any(feature = "curve", feature = "plain"))]
                 auth_worker: Mutex::new(None),
@@ -923,7 +925,27 @@ unsafe extern "C" fn rust_socket_leave(rb_self: VALUE, group: VALUE) -> VALUE {
     })
 }
 
-fn rust_socket_close_impl(rb_self: &RustSocket, wait_for_auth_worker: bool) {
+/// A close running on the IO runtime. Its pipe turns readable once the
+/// socket is closed.
+struct CloseWait {
+    notify: PipeNotify,
+    done: AtomicBool,
+}
+
+/// Marks a close done when dropped, so a close task that never finishes
+/// still wakes the waiter.
+struct CloseSignal(Arc<CloseWait>);
+
+impl Drop for CloseSignal {
+    fn drop(&mut self) {
+        self.0.done.store(true, Ordering::Release);
+        self.0.notify.force_wake();
+    }
+}
+
+/// Marks the socket closed and takes what closing it needs, waking every
+/// waiter.
+fn take_for_close(rb_self: &RustSocket, wait_for_auth_worker: bool) -> Option<runtime::Teardown> {
     rb_self.closed.store(true, Ordering::Relaxed);
     #[cfg(any(feature = "curve", feature = "plain"))]
     {
@@ -936,16 +958,24 @@ fn rust_socket_close_impl(rb_self: &RustSocket, wait_for_auth_worker: bool) {
             }
         }
     }
-    let mat = rb_self.materialized.write().unwrap().take();
-    if let Some(m) = mat {
-        m.recv_notify.force_wake();
-        m.send_notify.force_wake();
-        m.peer_connected_notify.force_wake();
-        m.all_peers_gone_notify.force_wake();
-        m.subscriber_joined_notify.force_wake();
-        m.monitor_notify.force_wake();
-        let linger = *rb_self.linger.lock().unwrap();
-        runtime::destroy_socket(io_threads(), m.socket, m.send_prod, m.tasks, linger);
+    let m = rb_self.materialized.write().unwrap().take()?;
+    m.recv_notify.force_wake();
+    m.send_notify.force_wake();
+    m.peer_connected_notify.force_wake();
+    m.all_peers_gone_notify.force_wake();
+    m.subscriber_joined_notify.force_wake();
+    m.monitor_notify.force_wake();
+    Some(runtime::Teardown {
+        sock: m.socket,
+        send_prod: m.send_prod,
+        tasks: m.tasks,
+        linger: *rb_self.linger.lock().unwrap(),
+    })
+}
+
+fn rust_socket_close_impl(rb_self: &RustSocket, wait_for_auth_worker: bool) {
+    if let Some(teardown) = take_for_close(rb_self, wait_for_auth_worker) {
+        runtime::destroy_socket(io_threads(), teardown);
     }
 }
 
@@ -954,6 +984,55 @@ unsafe extern "C" fn rust_socket_close(rb_self: VALUE) -> VALUE {
         let rb_self = unsafe { rust_socket_ref(rb_self)? };
         rust_socket_close_impl(rb_self, true);
         Ok(rb::qnil())
+    })
+}
+
+/// Starts closing the socket on the IO runtime and returns the read end of
+/// a pipe that turns readable once it is closed, or nil when there is
+/// nothing to wait for. Ruby waits on the pipe through the fiber scheduler,
+/// so peers on the same thread keep running while the close lingers.
+fn rust_socket_close_start_impl(rb_self: &RustSocket) -> VALUE {
+    let Some(teardown) = take_for_close(rb_self, true) else {
+        return rb::qnil();
+    };
+
+    let wait = Arc::new(CloseWait {
+        notify: PipeNotify::new(),
+        done: AtomicBool::new(false),
+    });
+    let fd = wait.notify.read_fd();
+    *rb_self.closing.lock().unwrap() = Some(Arc::clone(&wait));
+
+    let signal = CloseSignal(wait);
+    runtime::spawn_destroy_socket(io_threads(), teardown, move || drop(signal));
+
+    rb::int_value(fd)
+}
+
+unsafe extern "C" fn rust_socket_close_start(rb_self: VALUE) -> VALUE {
+    rb::wrap(|| {
+        let rb_self = unsafe { rust_socket_ref(rb_self)? };
+        Ok(rust_socket_close_start_impl(rb_self))
+    })
+}
+
+/// Reports whether a close started by `close_start` has finished. When it
+/// has, releases its pipe.
+fn rust_socket_close_done_impl(rb_self: &RustSocket) -> bool {
+    let mut closing = rb_self.closing.lock().unwrap();
+    let done = closing
+        .as_ref()
+        .is_none_or(|wait| wait.done.load(Ordering::Acquire));
+    if done {
+        closing.take();
+    }
+    done
+}
+
+unsafe extern "C" fn rust_socket_close_done(rb_self: VALUE) -> VALUE {
+    rb::wrap(|| {
+        let rb_self = unsafe { rust_socket_ref(rb_self)? };
+        Ok(rb::bool_value(rust_socket_close_done_impl(rb_self)))
     })
 }
 
@@ -1172,6 +1251,8 @@ fn register_io_methods(class: VALUE) -> RbResult<()> {
         rb::define_method_1(class, c"join", rust_socket_join)?;
         rb::define_method_1(class, c"leave", rust_socket_leave)?;
         rb::define_method_0(class, c"close", rust_socket_close)?;
+        rb::define_method_0(class, c"close_start", rust_socket_close_start)?;
+        rb::define_method_0(class, c"close_done?", rust_socket_close_done)?;
         rb::define_method_0(class, c"closed?", rust_socket_closed)?;
         rb::define_method_0(class, c"socket_type_name", rust_socket_type_name)?;
     }

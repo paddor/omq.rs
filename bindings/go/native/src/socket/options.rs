@@ -249,9 +249,9 @@ pub extern "C" fn omq_go_socket_set_tcp_keepalive(
                 Err(error) => return OmqGoStatus::from_error(error),
             };
             KeepAlive::Enabled {
-                idle,
-                intvl,
-                cnt: count,
+                idle: Some(idle),
+                intvl: Some(intvl),
+                cnt: Some(count),
             }
         }
         other => return OmqGoStatus::err(CONFIG, format!("unknown TCP keepalive mode {other}")),

@@ -289,11 +289,11 @@ module OMQ
       # @option options [Boolean, nil] :tcp_keepalive +true+ enables TCP
       #   keepalive, +false+ disables it, +nil+ keeps the OS default
       # @option options [Integer] :tcp_keepalive_idle idle seconds before the
-      #   first probe, 7200 by default
+      #   first probe, the OS default if unset
       # @option options [Integer] :tcp_keepalive_interval seconds between
-      #   probes, 75 by default
+      #   probes, the OS default if unset
       # @option options [Integer] :tcp_keepalive_count failed probes before the
-      #   connection drops, 9 by default
+      #   connection drops, the OS default if unset
       # @option options [String] :compression_dict compression dictionary bytes
       # @option options [Boolean] :compression_auto_train train a zstd dictionary
       # @option options [Integer] :compression_threshold minimum bytes to compress

@@ -13,6 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as libzmq does, instead of every one. `XPUB_VERBOSE` reports every
   subscribe instead of being ignored, and `XPUB_VERBOSER` (new) every
   subscribe and cancel.
+- With `TCP_KEEPALIVE` 1, unset `TCP_KEEPALIVE_IDLE`, `_INTVL` and `_CNT`
+  keep the OS defaults instead of 60 s, 10 s and 3.
+
+### Fixed
+
+- Setting `TCP_KEEPALIVE_IDLE`, `_INTVL` or `_CNT` turned keepalive on,
+  even after `TCP_KEEPALIVE` 0. As in libzmq, they now apply only while
+  `TCP_KEEPALIVE` is 1.
 
 ## [0.30.4] - 2026-12-03
 

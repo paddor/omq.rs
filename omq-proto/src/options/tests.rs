@@ -492,16 +492,16 @@ fn tcp_keepalive_builder() {
     let o = Options::new().tcp_keepalive(KeepAlive::Disabled);
     assert_eq!(o.tcp_keepalive, KeepAlive::Disabled);
     let o = Options::new().tcp_keepalive(KeepAlive::Enabled {
-        idle: Duration::from_secs(30),
-        intvl: Duration::from_secs(5),
-        cnt: 3,
+        idle: Some(Duration::from_secs(30)),
+        intvl: None,
+        cnt: Some(3),
     });
 
     match o.tcp_keepalive {
         KeepAlive::Enabled { idle, intvl, cnt } => {
-            assert_eq!(idle, Duration::from_secs(30));
-            assert_eq!(intvl, Duration::from_secs(5));
-            assert_eq!(cnt, 3);
+            assert_eq!(idle, Some(Duration::from_secs(30)));
+            assert_eq!(intvl, None);
+            assert_eq!(cnt, Some(3));
         }
         _ => panic!("expected Enabled"),
     }

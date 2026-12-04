@@ -1230,6 +1230,8 @@ options_before_materialize_test() ->
     ?assertEqual({ok, 11}, omq:getsockopt(Sock, tcp_keepalive_idle)),
     ?assertEqual({ok, 12}, omq:getsockopt(Sock, tcp_keepalive_intvl)),
     ?assertEqual({ok, 13}, omq:getsockopt(Sock, tcp_keepalive_cnt)),
+    ok = omq:setsockopt(Sock, tcp_keepalive_intvl, -1),
+    ?assertEqual({ok, -1}, omq:getsockopt(Sock, tcp_keepalive_intvl)),
     ok = omq:setsockopt(Sock, plain_server, true),
     ok = omq:setsockopt(Sock, plain_username, <<"user">>),
     ok = omq:setsockopt(Sock, plain_password, <<"pass">>),

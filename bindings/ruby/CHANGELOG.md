@@ -7,7 +7,7 @@
 - `tcp_keepalive`, `tcp_keepalive_idle`, `tcp_keepalive_interval` and
   `tcp_keepalive_count` socket options. `true` enables TCP keepalive,
   `false` disables it, `nil` keeps the OS default. Unset timing options
-  take Linux's defaults: 7200 s idle, 75 s interval, 9 probes.
+  keep the OS defaults.
 - `xpub_verbose` and `xpub_verboser` socket options: XPUB reports every
   subscribe, or every subscribe and cancel.
 

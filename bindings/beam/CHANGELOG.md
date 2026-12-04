@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Unset `tcp_keepalive_idle`, `_intvl` and `_cnt` keep the OS defaults
+  instead of 60 s, 10 s and 3. A negative value unsets one instead of
+  setting it to 0.
+
 ## [0.4.3] - 2026-11-28
 
 ### Changed

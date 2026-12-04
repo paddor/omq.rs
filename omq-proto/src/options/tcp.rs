@@ -6,7 +6,8 @@ use std::time::Duration;
 
 /// TCP keepalive policy. `Default` leaves the OS defaults alone (matches
 /// libzmq's `ZMQ_TCP_KEEPALIVE = -1`); `Disabled` clears `SO_KEEPALIVE`;
-/// `Enabled` sets `SO_KEEPALIVE` and pins the three timing knobs.
+/// `Enabled` sets `SO_KEEPALIVE` and the timing knobs that are `Some`. A
+/// `None` knob keeps the OS default, as an unset libzmq knob does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum KeepAlive {
@@ -15,14 +16,14 @@ pub enum KeepAlive {
     Default,
     /// Explicitly disable `SO_KEEPALIVE`.
     Disabled,
-    /// Enable `SO_KEEPALIVE` and set the timing triplet.
+    /// Enable `SO_KEEPALIVE` and set the given timing knobs.
     Enabled {
         /// Idle time before the first probe is sent (`TCP_KEEPIDLE`).
-        idle: Duration,
+        idle: Option<Duration>,
         /// Interval between probes (`TCP_KEEPINTVL`).
-        intvl: Duration,
+        intvl: Option<Duration>,
         /// Failed probes before declaring the connection dead (`TCP_KEEPCNT`).
-        cnt: u32,
+        cnt: Option<u32>,
     },
 }
 
@@ -94,10 +95,18 @@ impl KeepAlive {
             KeepAlive::Default => Ok(()),
             KeepAlive::Disabled => sref.set_keepalive(false),
             KeepAlive::Enabled { idle, intvl, cnt } => {
-                let ka = socket2::TcpKeepalive::new()
-                    .with_time(*idle)
-                    .with_interval(*intvl)
-                    .with_retries(*cnt);
+                let mut ka = socket2::TcpKeepalive::new();
+                if let Some(idle) = idle {
+                    ka = ka.with_time(*idle);
+                }
+
+                if let Some(intvl) = intvl {
+                    ka = ka.with_interval(*intvl);
+                }
+
+                if let Some(cnt) = cnt {
+                    ka = ka.with_retries(*cnt);
+                }
 
                 sref.set_tcp_keepalive(&ka)
             }

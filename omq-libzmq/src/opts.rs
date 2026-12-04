@@ -151,9 +151,9 @@ impl TcpOverlay {
     fn keepalive_options(&self) -> KeepAlive {
         match self.keepalive {
             1 => KeepAlive::Enabled {
-                idle: self.idle.unwrap_or(Duration::from_mins(1)),
-                intvl: self.intvl.unwrap_or(Duration::from_secs(10)),
-                cnt: self.cnt.unwrap_or(6),
+                idle: self.idle,
+                intvl: self.intvl,
+                cnt: self.cnt,
             },
             0 => KeepAlive::Disabled,
             _ => KeepAlive::Default,

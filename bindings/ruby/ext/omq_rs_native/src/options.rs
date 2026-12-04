@@ -7,12 +7,6 @@ use rb_sys::VALUE;
 
 use crate::rb::{self, RbResult, RubyErr};
 
-/// Linux's keepalive defaults, for knobs left unset when keepalive is on:
-/// `tcp_keepalive_time`, `tcp_keepalive_intvl` and `tcp_keepalive_probes`.
-const KEEPALIVE_IDLE: u32 = 7200;
-const KEEPALIVE_INTERVAL: u32 = 75;
-const KEEPALIVE_COUNT: u32 = 9;
-
 pub fn build_options(hash: VALUE) -> RbResult<omq_tokio::Options> {
     rb::check_hash(hash)?;
 
@@ -143,7 +137,7 @@ fn apply_transport_options(hash: VALUE, opts: &mut omq_tokio::Options) -> RbResu
 
 /// TCP keepalive. `tcp_keepalive` true turns it on, false off, and nil
 /// leaves the OS default. The timing knobs count only when it is on; unset
-/// ones take Linux's defaults.
+/// ones keep the OS defaults.
 fn apply_keepalive_options(hash: VALUE, opts: &mut omq_tokio::Options) -> RbResult<()> {
     let idle = get_keepalive_knob(hash, "tcp_keepalive_idle")?;
     let interval = get_keepalive_knob(hash, "tcp_keepalive_interval")?;
@@ -153,9 +147,9 @@ fn apply_keepalive_options(hash: VALUE, opts: &mut omq_tokio::Options) -> RbResu
         None => KeepAlive::Default,
         Some(false) => KeepAlive::Disabled,
         Some(true) => KeepAlive::Enabled {
-            idle: Duration::from_secs(idle.unwrap_or(KEEPALIVE_IDLE).into()),
-            intvl: Duration::from_secs(interval.unwrap_or(KEEPALIVE_INTERVAL).into()),
-            cnt: count.unwrap_or(KEEPALIVE_COUNT),
+            idle: idle.map(|secs| Duration::from_secs(secs.into())),
+            intvl: interval.map(|secs| Duration::from_secs(secs.into())),
+            cnt: count,
         },
     };
     Ok(())

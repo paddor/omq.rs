@@ -356,13 +356,18 @@ public final class SocketOptions {
             return add(Socket::tcpKeepaliveOff);
         }
 
-        /** Enables TCP keepalive. */
+        /**
+         * Enables TCP keepalive. A null {@code idle} or {@code interval}, or a
+         * {@code count} of -1, keeps the operating-system default.
+         */
         public Builder tcpKeepalive(Duration idle, Duration interval, int count) {
-            Socket.millis(Objects.requireNonNull(idle, "idle"));
-            Socket.millis(Objects.requireNonNull(interval, "interval"));
-            if (count <= 0) {
-                throw new IllegalArgumentException("count must be greater than zero");
+            if (idle != null) {
+                Socket.millis(idle);
             }
+            if (interval != null) {
+                Socket.millis(interval);
+            }
+            Socket.requireKeepaliveCount(count);
             return add(socket -> socket.tcpKeepalive(idle, interval, count));
         }
 

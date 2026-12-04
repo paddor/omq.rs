@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the prefixes no other peer holds, once each. `xpub_verbose` reports every
   SUBSCRIBE, `xpub_verboser` every SUBSCRIBE and CANCEL and each prefix a
   lost peer held. ZMTP 3.0 message-form subscriptions count the same way.
+- `KeepAlive::Enabled` takes `Option`s for `idle`, `intvl` and `cnt`. A
+  `None` knob keeps the OS default.
 
 ## [0.41.0] - 2026-12-03
 

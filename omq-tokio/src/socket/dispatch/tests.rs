@@ -307,9 +307,9 @@ async fn tcp_options_reach_the_stream_under_a_websocket() {
     let any = AnyStream::Ws(Box::new(crate::transport::ws::WsTransport::Plain(tcp)));
     let options = omq_proto::Options {
         tcp_keepalive: KeepAlive::Enabled {
-            idle: Duration::from_secs(30),
-            intvl: Duration::from_secs(5),
-            cnt: 3,
+            idle: Some(Duration::from_secs(30)),
+            intvl: Some(Duration::from_secs(5)),
+            cnt: Some(3),
         },
         ..omq_proto::Options::default()
     };
@@ -336,9 +336,9 @@ async fn a_rejected_tcp_option_does_not_skip_the_later_ones() {
     let options = omq_proto::Options {
         // Linux rejects a zero keepalive idle time.
         tcp_keepalive: KeepAlive::Enabled {
-            idle: Duration::ZERO,
-            intvl: Duration::from_secs(1),
-            cnt: 1,
+            idle: Some(Duration::ZERO),
+            intvl: Some(Duration::from_secs(1)),
+            cnt: Some(1),
         },
         recv_buffer_size: Some(4096),
         ..omq_proto::Options::default()
@@ -350,4 +350,50 @@ async fn a_rejected_tcp_option_does_not_skip_the_later_ones() {
     };
     let size = socket2::SockRef::from(tcp).recv_buffer_size().unwrap();
     assert!(size < default_size, "recv buffer stayed at {default_size}");
+}
+
+/// Unset keepalive knobs keep the OS defaults, as unset libzmq knobs do.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn unset_tcp_keepalive_knobs_keep_the_os_defaults() {
+    use omq_proto::options::KeepAlive;
+    use std::time::Duration;
+
+    let sysctl = |name: &str| -> u64 {
+        std::fs::read_to_string(format!("/proc/sys/net/ipv4/{name}"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tcp = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let any = AnyStream::Tcp(tcp);
+    let options = omq_proto::Options {
+        tcp_keepalive: KeepAlive::Enabled {
+            idle: Some(Duration::from_secs(30)),
+            intvl: None,
+            cnt: None,
+        },
+        ..omq_proto::Options::default()
+    };
+
+    any.apply_tcp_options(&options).unwrap();
+
+    let AnyStream::Tcp(tcp) = &any else {
+        unreachable!()
+    };
+    let sock = socket2::SockRef::from(tcp);
+    assert!(sock.keepalive().unwrap());
+    assert_eq!(sock.tcp_keepalive_time().unwrap(), Duration::from_secs(30));
+    assert_eq!(
+        sock.tcp_keepalive_interval().unwrap(),
+        Duration::from_secs(sysctl("tcp_keepalive_intvl"))
+    );
+    assert_eq!(
+        sock.tcp_keepalive_retries().unwrap(),
+        u32::try_from(sysctl("tcp_keepalive_probes")).unwrap()
+    );
 }

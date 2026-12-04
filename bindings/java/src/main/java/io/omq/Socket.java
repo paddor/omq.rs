@@ -1426,17 +1426,19 @@ public final class Socket implements AutoCloseable {
         }
     }
 
-    /** Enables TCP keepalive before first I/O. */
+    /**
+     * Enables TCP keepalive before first I/O. A null {@code idle} or
+     * {@code interval}, or a {@code count} of -1, keeps the operating-system
+     * default for that setting.
+     */
     public Socket tcpKeepalive(Duration idle, Duration interval, int count) {
         operationLock.lock();
         try {
-            Objects.requireNonNull(idle, "idle");
-            Objects.requireNonNull(interval, "interval");
-            if (count <= 0) {
-                throw new IllegalArgumentException("count must be greater than zero");
-            }
+            requireKeepaliveCount(count);
+            long idleMillis = idle == null ? NONE : millis(idle);
+            long intervalMillis = interval == null ? NONE : millis(interval);
             withHandleVoid(handle -> Native.socketSetTcpKeepalive(
-                    handle, 2, millis(idle), millis(interval), count));
+                    handle, 2, idleMillis, intervalMillis, count));
             return this;
         } finally {
             operationLock.unlock();
@@ -1717,6 +1719,12 @@ public final class Socket implements AutoCloseable {
     public void close() {
         cleanable.clean();
         context.remove(state);
+    }
+
+    static void requireKeepaliveCount(int count) {
+        if (count == 0 || count < -1) {
+            throw new IllegalArgumentException("count must be greater than zero, or -1");
+        }
     }
 
     static long millis(Duration duration) {

@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Added
+
+- `xpubVerbose` and `xpubVerboser` socket options: XPUB reports every
+  subscribe, or every subscribe and cancel.
+
+### Changed
+
+- XPUB reports a prefix's first subscribe and last cancel among its peers,
+  as libzmq does, instead of every one.
+- `tcpKeepalive` takes a null `idle` or `interval`, or a `count` of -1, to
+  keep the OS default for that setting.
+
 ## [0.6.4] - 2026-12-02
 
 ### Added

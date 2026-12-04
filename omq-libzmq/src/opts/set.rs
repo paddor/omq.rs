@@ -475,9 +475,19 @@ fn set_pubsub_option(
     match option {
         ZMQ_SUBSCRIBE => do_subscribe(sock_arc, optval, true)?,
         ZMQ_UNSUBSCRIBE => do_subscribe(sock_arc, optval, false)?,
+        // As in libzmq: VERBOSE reports every subscribe and clears
+        // VERBOSER; VERBOSER reports every subscribe and cancel.
         ZMQ_XPUB_VERBOSE => {
             let v = optval.i32()?;
-            overlay(sock_arc)?.xpub_verbose = v != 0;
+            let mut options = overlay(sock_arc)?;
+            options.xpub_verbose = v != 0;
+            options.xpub_verboser = false;
+        }
+        ZMQ_XPUB_VERBOSER => {
+            let v = optval.i32()?;
+            let mut options = overlay(sock_arc)?;
+            options.xpub_verbose = v != 0;
+            options.xpub_verboser = v != 0;
         }
         ZMQ_XPUB_NODROP => {
             let v = optval.i32()?;

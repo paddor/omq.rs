@@ -700,6 +700,11 @@ pub fn xpub_verbose() -> Int {
   40
 }
 
+/// Return XPUB_VERBOSER constant.
+pub fn xpub_verboser() -> Int {
+  78
+}
+
 /// Return IPV6 constant.
 pub fn ipv6() -> Int {
   42

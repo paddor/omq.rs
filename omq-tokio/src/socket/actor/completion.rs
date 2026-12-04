@@ -75,7 +75,13 @@ impl SocketDriver {
         if data.notification {
             if let Some(peer) = self.peers.get_mut(&data.peer_id) {
                 peer.progress.handled_events = peer.progress.handled_events.wrapping_add(1);
-                if peer.handshake.ready && !self.close.started {
+                if peer.handshake.ready
+                    && !self.close.started
+                    && self
+                        .routing
+                        .xpub_reports
+                        .report(data.peer_id, data.message.part_slice(0).unwrap_or_default())
+                {
                     self.stage_receive(data.peer_id, data.message);
                 }
             }
@@ -285,11 +291,12 @@ impl SocketDriver {
         .await;
     }
 
-    /// XPUB reports the subscriptions a completed peer still held as
-    /// unsubscribes, as if the peer had canceled each one. Without them a
-    /// forwarder keeps every subscription of every past subscriber
-    /// upstream. Returns false while more are left to report; the peer is
-    /// queued and continues once the receive queue has space.
+    /// XPUB reports the prefixes a completed peer still held as
+    /// unsubscribes, those no other peer holds, or all with
+    /// `xpub_verboser`. Without them a forwarder keeps every subscription
+    /// of every past subscriber upstream. Returns false while more are
+    /// left to report; the peer is queued and continues once the receive
+    /// queue has space.
     fn report_lost_subscriptions(&mut self, peer_id: u64) -> bool {
         if self.socket_type != SocketType::XPub || self.close.started {
             return true;
@@ -306,14 +313,15 @@ impl SocketDriver {
             if self.pending_receive.is_some() {
                 break;
             }
-            let Some(prefix) = self.routing.send_strategy.peer_subscription(peer_id) else {
+            let Some((prefix, report)) = self.routing.xpub_reports.next_lost(peer_id) else {
                 return true;
             };
-            self.routing.send_strategy.peer_cancel(peer_id, &prefix);
-            self.stage_receive(
-                peer_id,
-                crate::engine::peer_events::xpub_unsubscribe(&prefix),
-            );
+            if report {
+                self.stage_receive(
+                    peer_id,
+                    crate::engine::peer_events::xpub_unsubscribe(&prefix),
+                );
+            }
             if !budget.account(prefix.len() + size_of::<crate::Message>()) {
                 break;
             }

@@ -69,6 +69,8 @@ func TestOptionsAcceptBeforeMaterialization(t *testing.T) {
 		TransmitSlotCapacity(2 * 1024 * 1024),
 		DefaultTransmitSlotCapacity(),
 		XPubNoDrop(false),
+		XPubVerbose(true),
+		XPubVerboser(false),
 	}
 	for _, option := range options {
 		if err := option(push); err != nil {
@@ -164,6 +166,8 @@ func TestOptionsSnapshotReportsConfiguredValues(t *testing.T) {
 		SendBufferSize(1024),
 		RecvBufferSize(2048),
 		XPubNoDrop(true),
+		XPubVerbose(true),
+		XPubVerboser(true),
 		CompressionAutoTrain(true),
 		CompressionThreshold(64),
 		CompressionLevel(1),
@@ -212,7 +216,9 @@ func TestOptionsSnapshotReportsConfiguredValues(t *testing.T) {
 	}
 	if !options.Conflate.Set || !options.Conflate.Value ||
 		!options.RouterMandatory.Set || !options.RouterMandatory.Value ||
-		!options.XPubNoDrop.Set || !options.XPubNoDrop.Value {
+		!options.XPubNoDrop.Set || !options.XPubNoDrop.Value ||
+		!options.XPubVerbose.Set || !options.XPubVerbose.Value ||
+		!options.XPubVerboser.Set || !options.XPubVerboser.Value {
 		t.Fatalf("bool options = %#v", options)
 	}
 	if !options.OnMute.Set || options.OnMute.Value != OnMuteDropNewest {

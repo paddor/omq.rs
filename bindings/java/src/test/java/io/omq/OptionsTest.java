@@ -63,6 +63,7 @@ final class OptionsTest {
                     .onMute(OnMute.DROP_NEWEST)
                     .onMute(OnMute.DROP_OLDEST)
                     .tcpKeepalive(Duration.ofSeconds(60), Duration.ofSeconds(10), 3)
+                    .tcpKeepalive(Duration.ofSeconds(60), null, -1)
                     .tcpKeepaliveOff()
                     .tcpKeepaliveDefault()
                     .sendBufferSize(65_536)
@@ -87,6 +88,8 @@ final class OptionsTest {
                     .defaultArenaThreshold()
                     .transmitSlotCapacity(2 * 1024 * 1024)
                     .defaultTransmitSlotCapacity()
+                    .xpubVerbose(true)
+                    .xpubVerboser(false)
                     .xpubNoDrop(false);
         }
     }
@@ -123,6 +126,7 @@ final class OptionsTest {
                 .onMute(OnMute.DROP_NEWEST)
                 .onMute(OnMute.DROP_OLDEST)
                 .tcpKeepalive(Duration.ofSeconds(60), Duration.ofSeconds(10), 3)
+                .tcpKeepalive(Duration.ofSeconds(60), null, -1)
                 .tcpKeepaliveOff()
                 .tcpKeepaliveDefault()
                 .sendBufferSize(65_536)
@@ -148,6 +152,8 @@ final class OptionsTest {
                 .defaultArenaThreshold()
                 .transmitSlotCapacity(2 * 1024 * 1024)
                 .defaultTransmitSlotCapacity()
+                .xpubVerbose(true)
+                .xpubVerboser(false)
                 .xpubNoDrop(false)
                 .build();
 
@@ -289,6 +295,7 @@ final class OptionsTest {
             assertThrows(IllegalArgumentException.class, () -> pull.maxPendingHandshakes(0));
             assertThrows(IllegalArgumentException.class,
                     () -> pull.tcpKeepalive(Duration.ofSeconds(1), Duration.ofSeconds(1), 0));
+            assertThrows(IllegalArgumentException.class, () -> pull.tcpKeepalive(null, null, -2));
             assertThrows(IllegalArgumentException.class, () -> pull.sendBufferSize(-1));
             assertThrows(IllegalArgumentException.class, () -> pull.receiveBufferSize(-1));
             assertThrows(IllegalArgumentException.class, () -> pull.compressionDictCapacity(-1));

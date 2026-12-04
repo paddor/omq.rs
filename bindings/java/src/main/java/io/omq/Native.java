@@ -181,6 +181,10 @@ final class Native {
 
     static native void socketSetXpubNoDrop(long handle, int enabled);
 
+    static native void socketSetXpubVerbose(long handle, int enabled);
+
+    static native void socketSetXpubVerboser(long handle, int enabled);
+
     @SuppressWarnings("restricted")
     private static void load() {
         String platform = platform();

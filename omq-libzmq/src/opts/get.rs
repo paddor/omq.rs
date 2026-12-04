@@ -451,6 +451,7 @@ fn get_pubsub_option(sock_arc: &Arc<OmqSocket>, option: c_int, out: OptOut) -> R
             let v = overlay(sock_arc)?.xpub_verbose;
             out.i32(i32::from(v))
         }
+        ZMQ_XPUB_VERBOSER => out.i32(i32::from(overlay(sock_arc)?.xpub_verboser)),
         ZMQ_XPUB_NODROP => out.i32(i32::from(overlay(sock_arc)?.xpub_nodrop)),
         _ => return Ok(false),
     }?;

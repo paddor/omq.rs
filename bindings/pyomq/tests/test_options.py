@@ -176,6 +176,22 @@ def test_tcp_keepalive_disabled():
         ctx.term()
 
 
+def test_tcp_keepalive_knobs_leave_the_mode_alone():
+    ctx, s = _push()
+    try:
+        s.setsockopt(zmq.TCP_KEEPALIVE_IDLE, 30)
+        assert s.getsockopt(zmq.TCP_KEEPALIVE) == -1
+        s.setsockopt(zmq.TCP_KEEPALIVE, 0)
+        s.setsockopt(zmq.TCP_KEEPALIVE_CNT, 3)
+        assert s.getsockopt(zmq.TCP_KEEPALIVE) == 0
+        assert s.getsockopt(zmq.TCP_KEEPALIVE_IDLE) == 30
+        assert s.getsockopt(zmq.TCP_KEEPALIVE_INTVL) == -1
+        assert s.getsockopt(zmq.TCP_KEEPALIVE_CNT) == 3
+    finally:
+        s.close()
+        ctx.term()
+
+
 def test_tcp_maxrt_round_trip():
     ctx, s = _push()
     try:
@@ -265,6 +281,25 @@ def test_conflate_round_trip():
         ctx.term()
 
 
+def test_xpub_verbose_options_round_trip_as_in_libzmq():
+    ctx = zmq.Context()
+    s = ctx.socket(zmq.XPUB)
+    try:
+        s.setsockopt(zmq.XPUB_VERBOSER, 1)
+        assert (s.getsockopt(zmq.XPUB_VERBOSE), s.getsockopt(zmq.XPUB_VERBOSER)) == (
+            1,
+            1,
+        )
+        s.setsockopt(zmq.XPUB_VERBOSE, 1)
+        assert (s.getsockopt(zmq.XPUB_VERBOSE), s.getsockopt(zmq.XPUB_VERBOSER)) == (
+            1,
+            0,
+        )
+    finally:
+        s.close()
+        ctx.term()
+
+
 def test_handshake_ivl_round_trip():
     ctx, s = _push()
     try:
@@ -323,7 +358,6 @@ def test_noop_options_accepted():
     ctx, s = _push()
     try:
         for opt in (
-            zmq.XPUB_VERBOSE,
             zmq.PROBE_ROUTER,
             zmq.REQ_CORRELATE,
             zmq.REQ_RELAXED,

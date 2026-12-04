@@ -1426,17 +1426,19 @@ public final class Socket implements AutoCloseable {
         }
     }
 
-    /** Enables TCP keepalive before first I/O. */
+    /**
+     * Enables TCP keepalive before first I/O. A null {@code idle} or
+     * {@code interval}, or a {@code count} of -1, keeps the operating-system
+     * default for that setting.
+     */
     public Socket tcpKeepalive(Duration idle, Duration interval, int count) {
         operationLock.lock();
         try {
-            Objects.requireNonNull(idle, "idle");
-            Objects.requireNonNull(interval, "interval");
-            if (count <= 0) {
-                throw new IllegalArgumentException("count must be greater than zero");
-            }
+            requireKeepaliveCount(count);
+            long idleMillis = idle == null ? NONE : millis(idle);
+            long intervalMillis = interval == null ? NONE : millis(interval);
             withHandleVoid(handle -> Native.socketSetTcpKeepalive(
-                    handle, 2, millis(idle), millis(interval), count));
+                    handle, 2, idleMillis, intervalMillis, count));
             return this;
         } finally {
             operationLock.unlock();
@@ -1654,6 +1656,34 @@ public final class Socket implements AutoCloseable {
         }
     }
 
+    /**
+     * Makes XPUB report every subscribe before first I/O, not only the first
+     * one for a prefix among its peers.
+     */
+    public Socket xpubVerbose(boolean enabled) {
+        operationLock.lock();
+        try {
+            withHandleVoid(handle -> Native.socketSetXpubVerbose(handle, enabled ? 1 : 0));
+            return this;
+        } finally {
+            operationLock.unlock();
+        }
+    }
+
+    /**
+     * Makes XPUB report every subscribe and cancel before first I/O, not only
+     * the first subscribe and last cancel for a prefix among its peers.
+     */
+    public Socket xpubVerboser(boolean enabled) {
+        operationLock.lock();
+        try {
+            withHandleVoid(handle -> Native.socketSetXpubVerboser(handle, enabled ? 1 : 0));
+            return this;
+        } finally {
+            operationLock.unlock();
+        }
+    }
+
     /** Enables or disables XPUB no-drop behavior before first I/O. */
     public Socket xpubNoDrop(boolean enabled) {
         operationLock.lock();
@@ -1717,6 +1747,12 @@ public final class Socket implements AutoCloseable {
     public void close() {
         cleanable.clean();
         context.remove(state);
+    }
+
+    static void requireKeepaliveCount(int count) {
+        if (count == 0 || count < -1) {
+            throw new IllegalArgumentException("count must be greater than zero, or -1");
+        }
     }
 
     static long millis(Duration duration) {

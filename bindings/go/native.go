@@ -873,6 +873,18 @@ func setXPubNoDropNative(socket *nativeSocket, value bool) error {
 	})
 }
 
+func setXPubVerboseNative(socket *nativeSocket, value bool) error {
+	return socketSetBoolNative(socket, value, func(s *C.OmqGoSocket, enabled C.int) C.OmqGoStatus {
+		return C.omq_go_socket_set_xpub_verbose(s, enabled)
+	})
+}
+
+func setXPubVerboserNative(socket *nativeSocket, value bool) error {
+	return socketSetBoolNative(socket, value, func(s *C.OmqGoSocket, enabled C.int) C.OmqGoStatus {
+		return C.omq_go_socket_set_xpub_verboser(s, enabled)
+	})
+}
+
 func setCompressionAutoTrainNative(socket *nativeSocket, value bool) error {
 	return socketSetBoolNative(socket, value, func(s *C.OmqGoSocket, enabled C.int) C.OmqGoStatus {
 		return C.omq_go_socket_set_compression_auto_train(s, enabled)

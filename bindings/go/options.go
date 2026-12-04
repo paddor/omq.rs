@@ -96,6 +96,10 @@ type SocketOptions struct {
 	DefaultRecvBufferSize bool
 	// XPubNoDrop is configured XPUB no-drop behavior.
 	XPubNoDrop OptionValue[bool]
+	// XPubVerbose is configured XPUB reporting of every subscribe.
+	XPubVerbose OptionValue[bool]
+	// XPubVerboser is configured XPUB reporting of every subscribe and cancel.
+	XPubVerboser OptionValue[bool]
 
 	// CompressionAutoTrain is configured dictionary auto-training.
 	CompressionAutoTrain OptionValue[bool]
@@ -705,6 +709,26 @@ func XPubNoDrop(enabled bool) SocketOption {
 		return setXPubNoDropNative(handle, enabled)
 	}, func(options *SocketOptions) {
 		options.XPubNoDrop = OptionValue[bool]{Value: enabled, Set: true}
+	})
+}
+
+// XPubVerbose makes XPUB report every subscribe, not only the first one for
+// a prefix among its peers.
+func XPubVerbose(enabled bool) SocketOption {
+	return trackedOption(func(handle *nativeSocket) error {
+		return setXPubVerboseNative(handle, enabled)
+	}, func(options *SocketOptions) {
+		options.XPubVerbose = OptionValue[bool]{Value: enabled, Set: true}
+	})
+}
+
+// XPubVerboser makes XPUB report every subscribe and cancel, not only the
+// first subscribe and last cancel for a prefix among its peers.
+func XPubVerboser(enabled bool) SocketOption {
+	return trackedOption(func(handle *nativeSocket) error {
+		return setXPubVerboserNative(handle, enabled)
+	}, func(options *SocketOptions) {
+		options.XPubVerboser = OptionValue[bool]{Value: enabled, Set: true}
 	})
 }
 

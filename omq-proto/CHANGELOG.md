@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Options::xpub_verbose` and `Options::xpub_verboser` (`ZMQ_XPUB_VERBOSE`,
+  `ZMQ_XPUB_VERBOSER`): XPUB reports every SUBSCRIBE, or every SUBSCRIBE
+  and CANCEL.
+
+### Changed
+
+- `KeepAlive::Enabled` takes `Option`s for `idle`, `intvl` and `cnt`. A
+  `None` knob keeps the OS default, as an unset libzmq knob does.
+
 ## [0.43.0] - 2026-12-03
 
 ### Changed

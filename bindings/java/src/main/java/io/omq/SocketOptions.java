@@ -356,13 +356,18 @@ public final class SocketOptions {
             return add(Socket::tcpKeepaliveOff);
         }
 
-        /** Enables TCP keepalive. */
+        /**
+         * Enables TCP keepalive. A null {@code idle} or {@code interval}, or a
+         * {@code count} of -1, keeps the operating-system default.
+         */
         public Builder tcpKeepalive(Duration idle, Duration interval, int count) {
-            Socket.millis(Objects.requireNonNull(idle, "idle"));
-            Socket.millis(Objects.requireNonNull(interval, "interval"));
-            if (count <= 0) {
-                throw new IllegalArgumentException("count must be greater than zero");
+            if (idle != null) {
+                Socket.millis(idle);
             }
+            if (interval != null) {
+                Socket.millis(interval);
+            }
+            Socket.requireKeepaliveCount(count);
             return add(socket -> socket.tcpKeepalive(idle, interval, count));
         }
 
@@ -467,6 +472,16 @@ public final class SocketOptions {
         /** Restores default per-peer transmit slot capacity. */
         public Builder defaultTransmitSlotCapacity() {
             return add(Socket::defaultTransmitSlotCapacity);
+        }
+
+        /** Makes XPUB report every subscribe. */
+        public Builder xpubVerbose(boolean enabled) {
+            return add(socket -> socket.xpubVerbose(enabled));
+        }
+
+        /** Makes XPUB report every subscribe and cancel. */
+        public Builder xpubVerboser(boolean enabled) {
+            return add(socket -> socket.xpubVerboser(enabled));
         }
 
         /** Enables or disables XPUB no-drop behavior. */

@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use bytes::Bytes;
+use omq_proto::options::KeepAlive;
 
 use rb_sys::VALUE;
 
@@ -15,6 +16,7 @@ pub fn build_options(hash: VALUE) -> RbResult<omq_tokio::Options> {
     apply_queue_options(hash, &mut opts)?;
     apply_timing_options(hash, &mut opts)?;
     apply_transport_options(hash, &mut opts)?;
+    apply_keepalive_options(hash, &mut opts)?;
     apply_compression_options(hash, &mut opts)?;
     apply_policy_options(hash, &mut opts)?;
     if let Some(mechanism_type) = mechanism_type(hash)? {
@@ -118,12 +120,38 @@ fn apply_transport_options(hash: VALUE, opts: &mut omq_tokio::Options) -> RbResu
     if let Some(v) = get_opt_bool(hash, "xpub_nodrop")? {
         opts.xpub_nodrop = v;
     }
+    if let Some(v) = get_opt_bool(hash, "xpub_verbose")? {
+        opts.xpub_verbose = v;
+    }
+    if let Some(v) = get_opt_bool(hash, "xpub_verboser")? {
+        opts.xpub_verboser = v;
+    }
     if let Some(v) = get_opt_i64(hash, "max_peer_subscriptions")? {
         opts.max_peer_subscriptions = limit_from_i64(v);
     }
     if let Some(v) = get_opt_bool(hash, "reconnect_stop_conn_refused")? {
         opts.reconnect_stop_conn_refused = v;
     }
+    Ok(())
+}
+
+/// TCP keepalive. `tcp_keepalive` true turns it on, false off, and nil
+/// leaves the OS default. The timing knobs count only when it is on; unset
+/// ones keep the OS defaults.
+fn apply_keepalive_options(hash: VALUE, opts: &mut omq_tokio::Options) -> RbResult<()> {
+    let idle = get_keepalive_knob(hash, "tcp_keepalive_idle")?;
+    let interval = get_keepalive_knob(hash, "tcp_keepalive_interval")?;
+    let count = get_keepalive_knob(hash, "tcp_keepalive_count")?;
+
+    opts.tcp_keepalive = match get_opt_bool(hash, "tcp_keepalive")? {
+        None => KeepAlive::Default,
+        Some(false) => KeepAlive::Disabled,
+        Some(true) => KeepAlive::Enabled {
+            idle: idle.map(|secs| Duration::from_secs(secs.into())),
+            intvl: interval.map(|secs| Duration::from_secs(secs.into())),
+            cnt: count,
+        },
+    };
     Ok(())
 }
 
@@ -430,6 +458,14 @@ fn get_opt_u32(hash: VALUE, key: &str) -> RbResult<Option<u32>> {
     u32::try_from(v)
         .map(Some)
         .map_err(|_| RubyErr::arg(format!("{key} must fit in a 32-bit unsigned integer")))
+}
+
+/// A keepalive time in whole seconds or a probe count, at least 1.
+fn get_keepalive_knob(hash: VALUE, key: &str) -> RbResult<Option<u32>> {
+    match get_opt_u32(hash, key)? {
+        Some(0) => Err(RubyErr::arg(format!("{key} must be at least 1"))),
+        value => Ok(value),
+    }
 }
 
 fn get_rate_limit(hash: VALUE, key: &str) -> RbResult<Option<omq_proto::MessageRateLimit>> {

@@ -154,6 +154,7 @@ RCVBUF: Final = 12
 RATE: Final = 8
 CONNECT_TIMEOUT: Final = 79
 XPUB_VERBOSE: Final = 40
+XPUB_VERBOSER: Final = 78
 PROBE_ROUTER: Final = 51
 REQ_CORRELATE: Final = 52
 REQ_RELAXED: Final = 53
@@ -1925,6 +1926,7 @@ __all__ = [  # noqa: RUF022
     "RATE",
     "CONNECT_TIMEOUT",
     "XPUB_VERBOSE",
+    "XPUB_VERBOSER",
     "PROBE_ROUTER",
     "REQ_CORRELATE",
     "REQ_RELAXED",

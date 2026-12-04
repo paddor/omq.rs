@@ -34,6 +34,7 @@ impl<'a> PeerLifecycle<'a> {
             .recv_strategy
             .connection_removed(peer_id);
         let peer = self.driver.peers.remove(&peer_id);
+        self.driver.routing.xpub_reports.forget_peer(peer_id);
 
         if let Some(ref p) = peer {
             if let Some(tx) = self

@@ -46,12 +46,19 @@ module OMQ
       transmit_slot_cap
 
       xpub_nodrop
+      xpub_verbose
+      xpub_verboser
       max_peer_subscriptions
       reconnect_stop_conn_refused
       on_mute
       reconnect_interval
       reconnect_interval_min
       reconnect_interval_max
+
+      tcp_keepalive
+      tcp_keepalive_idle
+      tcp_keepalive_interval
+      tcp_keepalive_count
 
       compression_dict
       compression_auto_train
@@ -268,6 +275,10 @@ module OMQ
       # @option options [Integer] :arena_threshold contiguous frame arena threshold
       # @option options [Integer] :transmit_slot_cap per-peer transmit bytes
       # @option options [Boolean] :xpub_nodrop block instead of dropping on mute
+      # @option options [Boolean] :xpub_verbose XPUB reports every subscribe,
+      #   not only a prefix's first among its peers
+      # @option options [Boolean] :xpub_verboser XPUB reports every subscribe
+      #   and cancel, not only a prefix's last cancel among its peers
       # @option options [Integer] :max_peer_subscriptions maximum prefixes or groups
       #   one peer may hold, 65536 by default; negative removes the limit
       # @option options [Boolean] :reconnect_stop_conn_refused stop refused reconnects
@@ -275,6 +286,14 @@ module OMQ
       # @option options [Numeric] :reconnect_interval fixed reconnect delay in seconds
       # @option options [Numeric] :reconnect_interval_min minimum backoff in seconds
       # @option options [Numeric] :reconnect_interval_max maximum backoff in seconds
+      # @option options [Boolean, nil] :tcp_keepalive +true+ enables TCP
+      #   keepalive, +false+ disables it, +nil+ keeps the OS default
+      # @option options [Integer] :tcp_keepalive_idle idle seconds before the
+      #   first probe, the OS default if unset
+      # @option options [Integer] :tcp_keepalive_interval seconds between
+      #   probes, the OS default if unset
+      # @option options [Integer] :tcp_keepalive_count failed probes before the
+      #   connection drops, the OS default if unset
       # @option options [String] :compression_dict compression dictionary bytes
       # @option options [Boolean] :compression_auto_train train a zstd dictionary
       # @option options [Integer] :compression_threshold minimum bytes to compress

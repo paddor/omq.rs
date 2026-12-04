@@ -192,19 +192,38 @@ async fn data_waits_for_its_control_prefix_and_completion_keeps_notifications() 
     receive.pop().unwrap();
     receive.release();
 
+    retire_after_lost_unsubscribe(&mut driver, &mut receive).await;
+}
+
+/// Peer 7 still held "topic": its unsubscribe waits for receive space
+/// behind 15 fillers and the subscribe, and the peer with it.
+async fn retire_after_lost_unsubscribe(
+    driver: &mut SocketDriver,
+    receive: &mut yring::Consumer<Message>,
+) {
     driver.retry_pending_receive();
     driver.retire_completed_peer(7).await;
-    assert!(!driver.peers.contains_key(&7));
+    assert!(driver.pending_receive.is_some());
+    assert!(driver.peers.contains_key(&7));
     receive.prefetch();
 
     for _ in 0..15 {
         receive.pop().unwrap();
     }
 
-    receive.prefetch();
     assert_eq!(
         receive.pop().unwrap().part_slice(0),
         Some(b"\x01topic".as_slice())
+    );
+    receive.release();
+
+    driver.retry_pending_receive();
+    driver.drain_stream_disconnects().await;
+    assert!(!driver.peers.contains_key(&7));
+    receive.prefetch();
+    assert_eq!(
+        receive.pop().unwrap().part_slice(0),
+        Some(b"\x00topic".as_slice())
     );
 }
 

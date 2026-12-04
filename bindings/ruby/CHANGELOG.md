@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Added
+
+- `tcp_keepalive`, `tcp_keepalive_idle`, `tcp_keepalive_interval` and
+  `tcp_keepalive_count` socket options. `true` enables TCP keepalive,
+  `false` disables it, `nil` keeps the OS default. Unset timing options
+  keep the OS defaults.
+- `xpub_verbose` and `xpub_verboser` socket options: XPUB reports every
+  subscribe, or every subscribe and cancel.
+
+### Changed
+
+- XPUB reports a prefix's first subscribe and last cancel among its peers,
+  as libzmq does, instead of every one.
+
 ## [0.3.7] - 2026-12-03
 
 ### Changed

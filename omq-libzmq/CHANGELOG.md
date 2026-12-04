@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `ZMQ_XPUB_VERBOSE` applies, and `ZMQ_XPUB_VERBOSER` is supported. As in
+  libzmq, XPUB reports a prefix's first subscribe and last cancel among
+  its peers without them.
+- With `ZMQ_TCP_KEEPALIVE` 1, unset `ZMQ_TCP_KEEPALIVE_IDLE`, `_INTVL` and
+  `_CNT` keep the OS defaults, as in libzmq, instead of 60 s, 10 s and 6.
+
 ## [0.15.0] - 2026-12-03
 
 ### Changed

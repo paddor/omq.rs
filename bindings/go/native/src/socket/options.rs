@@ -249,9 +249,9 @@ pub extern "C" fn omq_go_socket_set_tcp_keepalive(
                 Err(error) => return OmqGoStatus::from_error(error),
             };
             KeepAlive::Enabled {
-                idle,
-                intvl,
-                cnt: count,
+                idle: Some(idle),
+                intvl: Some(intvl),
+                cnt: Some(count),
             }
         }
         other => return OmqGoStatus::err(CONFIG, format!("unknown TCP keepalive mode {other}")),
@@ -289,6 +289,22 @@ pub extern "C" fn omq_go_socket_set_xpub_nodrop(
     enabled: i32,
 ) -> OmqGoStatus {
     set_socket_option(socket, |options| options.xpub_nodrop = enabled != 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn omq_go_socket_set_xpub_verbose(
+    socket: *mut OmqGoSocket,
+    enabled: i32,
+) -> OmqGoStatus {
+    set_socket_option(socket, |options| options.xpub_verbose = enabled != 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn omq_go_socket_set_xpub_verboser(
+    socket: *mut OmqGoSocket,
+    enabled: i32,
+) -> OmqGoStatus {
+    set_socket_option(socket, |options| options.xpub_verboser = enabled != 0)
 }
 
 #[unsafe(no_mangle)]

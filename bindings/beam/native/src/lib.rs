@@ -625,11 +625,17 @@ fn deadline_after(timeout: Duration) -> Option<Instant> {
     }
 }
 
-fn keepalive_parts(keepalive: KeepAlive) -> (Duration, Duration, u32) {
+/// The idle, interval and count knobs. `None` keeps the OS default.
+fn keepalive_parts(keepalive: KeepAlive) -> (Option<Duration>, Option<Duration>, Option<u32>) {
     match keepalive {
         KeepAlive::Enabled { idle, intvl, cnt } => (idle, intvl, cnt),
-        _ => (Duration::from_secs(60), Duration::from_secs(10), 3),
+        _ => (None, None, None),
     }
+}
+
+/// A keepalive time in seconds; negative keeps the OS default.
+fn keepalive_secs(value: i64) -> Option<Duration> {
+    u64::try_from(value).ok().map(Duration::from_secs)
 }
 
 #[rustler::nif]
@@ -1181,11 +1187,10 @@ fn setsockopt<'a>(
             options.tcp_keepalive = match int_value {
                 -1 => KeepAlive::Default,
                 0 => KeepAlive::Disabled,
-                _ => KeepAlive::Enabled {
-                    idle: Duration::from_secs(60),
-                    intvl: Duration::from_secs(10),
-                    cnt: 3,
-                },
+                _ => {
+                    let (idle, intvl, cnt) = keepalive_parts(options.tcp_keepalive);
+                    KeepAlive::Enabled { idle, intvl, cnt }
+                }
             };
         }
         35 => {
@@ -1193,16 +1198,20 @@ fn setsockopt<'a>(
             options.tcp_keepalive = KeepAlive::Enabled {
                 idle,
                 intvl,
-                cnt: match u32_option(env, "TCP_KEEPALIVE_CNT", int_value.max(0)) {
-                    Ok(value) => value,
-                    Err(error) => return error,
+                cnt: if int_value < 0 {
+                    None
+                } else {
+                    match u32_option(env, "TCP_KEEPALIVE_CNT", int_value) {
+                        Ok(value) => Some(value),
+                        Err(error) => return error,
+                    }
                 },
             };
         }
         36 => {
             let (_, intvl, cnt) = keepalive_parts(options.tcp_keepalive);
             options.tcp_keepalive = KeepAlive::Enabled {
-                idle: Duration::from_secs(int_value.max(0) as u64),
+                idle: keepalive_secs(int_value),
                 intvl,
                 cnt,
             };
@@ -1211,11 +1220,21 @@ fn setsockopt<'a>(
             let (idle, _, cnt) = keepalive_parts(options.tcp_keepalive);
             options.tcp_keepalive = KeepAlive::Enabled {
                 idle,
-                intvl: Duration::from_secs(int_value.max(0) as u64),
+                intvl: keepalive_secs(int_value),
                 cnt,
             };
         }
         54 => options.conflate = int_value != 0,
+        // As in libzmq: VERBOSE reports every subscribe and clears VERBOSER;
+        // VERBOSER reports every subscribe and cancel.
+        40 => {
+            options.xpub_verbose = int_value != 0;
+            options.xpub_verboser = false;
+        }
+        78 => {
+            options.xpub_verbose = int_value != 0;
+            options.xpub_verboser = options.xpub_verbose;
+        }
         66 => options.handshake_timeout = duration_from_millis(int_value),
         75 => options.heartbeat_interval = duration_from_millis(int_value),
         76 => options.heartbeat_ttl = duration_from_millis(int_value),
@@ -1294,7 +1313,7 @@ fn setsockopt<'a>(
         }
         1102 => options.max_peer_subscriptions = usize::try_from(int_value).ok(),
         109 => options.reconnect_stop_conn_refused = int_value != 0,
-        39 | 42 | 31 | 8 | 79 | 40 | 51 | 52 | 53 | 56 | 38 | 80 | 25 | 9 | 55 => {}
+        39 | 42 | 31 | 8 | 79 | 51 | 52 | 53 | 56 | 38 | 80 | 25 | 9 | 55 => {}
         6 | 7 => return err_term(env, atoms::badarg(), "use subscribe/unsubscribe"),
         16 | 13 => return err_term(env, atoms::badarg(), "read-only option"),
         _ => {
@@ -1352,26 +1371,28 @@ fn getsockopt<'a>(env: Env<'a>, socket: ResourceArc<NativeSocket>, option: i64) 
         }
         35 => {
             let value = match options.tcp_keepalive {
-                KeepAlive::Enabled { cnt, .. } => cnt as i64,
+                KeepAlive::Enabled { cnt, .. } => cnt.map_or(-1, i64::from),
                 _ => -1,
             };
             ok(env, value)
         }
         36 => {
             let value = match options.tcp_keepalive {
-                KeepAlive::Enabled { idle, .. } => idle.as_secs() as i64,
+                KeepAlive::Enabled { idle, .. } => idle.map_or(-1, |d| d.as_secs() as i64),
                 _ => -1,
             };
             ok(env, value)
         }
         37 => {
             let value = match options.tcp_keepalive {
-                KeepAlive::Enabled { intvl, .. } => intvl.as_secs() as i64,
+                KeepAlive::Enabled { intvl, .. } => intvl.map_or(-1, |d| d.as_secs() as i64),
                 _ => -1,
             };
             ok(env, value)
         }
         54 => ok(env, i64::from(options.conflate)),
+        40 => ok(env, i64::from(options.xpub_verbose)),
+        78 => ok(env, i64::from(options.xpub_verboser)),
         66 => ok(env, duration_to_millis(options.handshake_timeout)),
         75 => ok(env, duration_to_millis(options.heartbeat_interval)),
         76 => ok(env, duration_to_millis(options.heartbeat_ttl)),
@@ -1457,7 +1478,7 @@ fn getsockopt<'a>(env: Env<'a>, socket: ResourceArc<NativeSocket>, option: i64) 
         1101 => ok(env, options.max_message_parts.map_or(-1, |v| v as i64)),
         1102 => ok(env, options.max_peer_subscriptions.map_or(-1, |v| v as i64)),
         109 => ok(env, i64::from(options.reconnect_stop_conn_refused)),
-        43 | 39 | 42 | 31 | 8 | 79 | 40 | 51 | 52 | 53 | 56 | 80 | 25 | 9 => ok(env, 0i64),
+        43 | 39 | 42 | 31 | 8 | 79 | 51 | 52 | 53 | 56 | 80 | 25 | 9 => ok(env, 0i64),
         32 => ok_binary(env, &socket.last_endpoint.lock().unwrap()),
         38 | 55 => ok_binary(env, &[]),
         _ => {

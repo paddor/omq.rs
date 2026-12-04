@@ -568,16 +568,17 @@ pub extern "system" fn Java_io_omq_Native_socketSetTcpKeepalive(
             let keepalive = match mode {
                 0 => KeepAlive::Default,
                 1 => KeepAlive::Disabled,
+                // -1 keeps the OS default for a knob.
                 2 => {
-                    if count <= 0 {
+                    if count == 0 || count < -1 {
                         return Err(Error::Config(
-                            "TCP keepalive count must be greater than zero".to_string(),
+                            "TCP keepalive count must be greater than zero, or -1".to_string(),
                         ));
                     }
                     KeepAlive::Enabled {
-                        idle: duration_from_millis(idle_millis)?,
-                        intvl: duration_from_millis(interval_millis)?,
-                        cnt: count as u32,
+                        idle: optional_duration_from_millis(idle_millis)?,
+                        intvl: optional_duration_from_millis(interval_millis)?,
+                        cnt: u32::try_from(count).ok(),
                     }
                 }
                 other => return Err(Error::Config(format!("unknown TCP keepalive mode {other}"))),
@@ -788,6 +789,44 @@ pub extern "system" fn Java_io_omq_Native_socketSetXpubNoDrop(
         let result = (|| {
             let socket = socket_from_handle(handle)?;
             socket.set_option(move |options| options.xpub_nodrop = enabled != 0)
+        })();
+
+        if let Err(error) = result {
+            throw_omq(env, error);
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_omq_Native_socketSetXpubVerbose(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    enabled: jint,
+) {
+    guard(&mut env, (), |env| {
+        let result = (|| {
+            let socket = socket_from_handle(handle)?;
+            socket.set_option(move |options| options.xpub_verbose = enabled != 0)
+        })();
+
+        if let Err(error) = result {
+            throw_omq(env, error);
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_omq_Native_socketSetXpubVerboser(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    enabled: jint,
+) {
+    guard(&mut env, (), |env| {
+        let result = (|| {
+            let socket = socket_from_handle(handle)?;
+            socket.set_option(move |options| options.xpub_verboser = enabled != 0)
         })();
 
         if let Err(error) = result {

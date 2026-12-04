@@ -63,6 +63,8 @@ pub struct Overlay {
     pub heartbeat_timeout: Option<Duration>,
     pub handshake_ivl: Option<Duration>,
     pub conflate: bool,
+    pub xpub_verbose: bool,
+    pub xpub_verboser: bool,
     pub reconnect_ivl: Option<Duration>,
     pub reconnect_ivl_max: Option<Duration>,
     pub send_buffer_size: Option<usize>,
@@ -114,6 +116,8 @@ impl Default for Overlay {
             heartbeat_timeout: None,
             handshake_ivl: Some(omq_proto::options::DEFAULT_HANDSHAKE_TIMEOUT),
             conflate: false,
+            xpub_verbose: false,
+            xpub_verboser: false,
             reconnect_ivl: None,
             reconnect_ivl_max: None,
             send_buffer_size: None,
@@ -162,6 +166,8 @@ impl Overlay {
             heartbeat_timeout: self.heartbeat_timeout,
             handshake_timeout: self.handshake_ivl,
             conflate: self.conflate,
+            xpub_verbose: self.xpub_verbose,
+            xpub_verboser: self.xpub_verboser,
             tcp_keepalive: self.keepalive,
             tcp_user_timeout: self.tcp_user_timeout,
             send_buffer_size: self.send_buffer_size,
@@ -293,6 +299,7 @@ impl Overlay {
     }
 
     pub fn from_options(o: &backend::Options) -> Self {
+        let (keepalive_idle, keepalive_intvl, keepalive_cnt) = keepalive_knobs(o.tcp_keepalive);
         Self {
             rcvtimeo: None,
             sndtimeo: None,
@@ -301,9 +308,9 @@ impl Overlay {
             recv_hwm: Some(o.recv_hwm),
             identity: o.identity.clone(),
             keepalive: o.tcp_keepalive,
-            keepalive_idle: None,
-            keepalive_intvl: None,
-            keepalive_cnt: None,
+            keepalive_idle,
+            keepalive_intvl,
+            keepalive_cnt,
             tcp_user_timeout: o.tcp_user_timeout,
             max_message_size: o.max_message_size,
             max_message_parts: o.max_message_parts,
@@ -314,6 +321,8 @@ impl Overlay {
             heartbeat_timeout: o.heartbeat_timeout,
             handshake_ivl: o.handshake_timeout,
             conflate: o.conflate,
+            xpub_verbose: o.xpub_verbose,
+            xpub_verboser: o.xpub_verboser,
             reconnect_ivl: match o.reconnect {
                 ReconnectPolicy::Fixed(d) => Some(d),
                 ReconnectPolicy::Exponential { min, .. } => Some(min),
@@ -523,37 +532,51 @@ pub fn setsockopt(
         constants::CONFLATE => {
             ov.conflate = value.extract::<i64>()? != 0;
         }
-        // TCP keepalive (group C, the only one in v0.1).
-        constants::TCP_KEEPALIVE => match value.extract::<i64>()? {
-            -1 => ov.keepalive = KeepAlive::Default,
-            0 => ov.keepalive = KeepAlive::Disabled,
-            _ => {
-                let idle = ov.keepalive_idle.unwrap_or(Duration::from_secs(60));
-                let intvl = ov.keepalive_intvl.unwrap_or(Duration::from_secs(10));
-                let cnt = ov.keepalive_cnt.unwrap_or(3);
-                ov.keepalive = KeepAlive::Enabled { idle, intvl, cnt };
-            }
-        },
+        // As in libzmq: VERBOSE reports every subscribe and clears
+        // VERBOSER; VERBOSER reports every subscribe and cancel.
+        constants::XPUB_VERBOSE => {
+            ov.xpub_verbose = value.extract::<i64>()? != 0;
+            ov.xpub_verboser = false;
+        }
+        constants::XPUB_VERBOSER => {
+            ov.xpub_verbose = value.extract::<i64>()? != 0;
+            ov.xpub_verboser = ov.xpub_verbose;
+        }
+        // TCP keepalive (group C, the only one in v0.1). As in libzmq, the
+        // knobs apply only while TCP_KEEPALIVE is 1; unset ones keep the OS
+        // defaults.
+        constants::TCP_KEEPALIVE => {
+            ov.keepalive = match value.extract::<i64>()? {
+                -1 => KeepAlive::Default,
+                0 => KeepAlive::Disabled,
+                _ => KeepAlive::Enabled {
+                    idle: None,
+                    intvl: None,
+                    cnt: None,
+                },
+            };
+            refresh_keepalive(&mut ov);
+        }
         constants::TCP_KEEPALIVE_IDLE => {
             ov.keepalive_idle = match value.extract::<i64>()? {
                 v if v < 0 => None,
                 v => Some(Duration::from_secs(v as u64)),
             };
-            promote_keepalive(&mut ov);
+            refresh_keepalive(&mut ov);
         }
         constants::TCP_KEEPALIVE_INTVL => {
             ov.keepalive_intvl = match value.extract::<i64>()? {
                 v if v < 0 => None,
                 v => Some(Duration::from_secs(v as u64)),
             };
-            promote_keepalive(&mut ov);
+            refresh_keepalive(&mut ov);
         }
         constants::TCP_KEEPALIVE_CNT => {
             ov.keepalive_cnt = match value.extract::<i64>()? {
                 v if v < 0 => None,
                 v => Some(v as u32),
             };
-            promote_keepalive(&mut ov);
+            refresh_keepalive(&mut ov);
         }
         constants::TCP_MAXRT => {
             ov.tcp_user_timeout = match value.extract::<i64>()? {
@@ -655,7 +678,6 @@ pub fn setsockopt(
         | constants::IPV4ONLY
         | constants::RATE
         | constants::CONNECT_TIMEOUT
-        | constants::XPUB_VERBOSE
         | constants::PROBE_ROUTER
         | constants::REQ_CORRELATE
         | constants::REQ_RELAXED
@@ -676,14 +698,24 @@ pub fn setsockopt(
     Ok(())
 }
 
-/// Once any of {KEEPALIVE_IDLE, _INTVL, _CNT} is set, flip the policy
-/// from `Default` to `Enabled` so the next connect / accept actually
-/// applies it. Idempotent.
-fn promote_keepalive(ov: &mut Overlay) {
-    let idle = ov.keepalive_idle.unwrap_or(Duration::from_secs(60));
-    let intvl = ov.keepalive_intvl.unwrap_or(Duration::from_secs(10));
-    let cnt = ov.keepalive_cnt.unwrap_or(3);
-    ov.keepalive = KeepAlive::Enabled { idle, intvl, cnt };
+/// Copy the knobs into an enabled keepalive policy. A disabled or default
+/// policy stays as it is.
+fn refresh_keepalive(ov: &mut Overlay) {
+    if let KeepAlive::Enabled { .. } = ov.keepalive {
+        ov.keepalive = KeepAlive::Enabled {
+            idle: ov.keepalive_idle,
+            intvl: ov.keepalive_intvl,
+            cnt: ov.keepalive_cnt,
+        };
+    }
+}
+
+/// The idle, interval and count knobs of a keepalive policy.
+fn keepalive_knobs(keepalive: KeepAlive) -> (Option<Duration>, Option<Duration>, Option<u32>) {
+    match keepalive {
+        KeepAlive::Enabled { idle, intvl, cnt } => (idle, intvl, cnt),
+        _ => (None, None, None),
+    }
 }
 
 pub fn getsockopt<'py>(
@@ -780,24 +812,30 @@ pub fn getsockopt<'py>(
             Ok(int_to_bound(py, v))
         }
         constants::TCP_KEEPALIVE_IDLE => {
-            let v = match sock.overlay.lock().unwrap().keepalive {
-                KeepAlive::Enabled { idle, .. } => idle.as_secs() as i64,
-                _ => -1,
-            };
+            let v = sock
+                .overlay
+                .lock()
+                .unwrap()
+                .keepalive_idle
+                .map_or(-1, |d| d.as_secs() as i64);
             Ok(int_to_bound(py, v))
         }
         constants::TCP_KEEPALIVE_INTVL => {
-            let v = match sock.overlay.lock().unwrap().keepalive {
-                KeepAlive::Enabled { intvl, .. } => intvl.as_secs() as i64,
-                _ => -1,
-            };
+            let v = sock
+                .overlay
+                .lock()
+                .unwrap()
+                .keepalive_intvl
+                .map_or(-1, |d| d.as_secs() as i64);
             Ok(int_to_bound(py, v))
         }
         constants::TCP_KEEPALIVE_CNT => {
-            let v = match sock.overlay.lock().unwrap().keepalive {
-                KeepAlive::Enabled { cnt, .. } => cnt as i64,
-                _ => -1,
-            };
+            let v = sock
+                .overlay
+                .lock()
+                .unwrap()
+                .keepalive_cnt
+                .map_or(-1, i64::from);
             Ok(int_to_bound(py, v))
         }
         constants::RECONNECT_IVL => {
@@ -826,6 +864,14 @@ pub fn getsockopt<'py>(
         }
         constants::CONFLATE => {
             let v = sock.overlay.lock().unwrap().conflate as i64;
+            Ok(int_to_bound(py, v))
+        }
+        constants::XPUB_VERBOSE => {
+            let v = sock.overlay.lock().unwrap().xpub_verbose as i64;
+            Ok(int_to_bound(py, v))
+        }
+        constants::XPUB_VERBOSER => {
+            let v = sock.overlay.lock().unwrap().xpub_verboser as i64;
             Ok(int_to_bound(py, v))
         }
         constants::TCP_MAXRT => {
@@ -929,7 +975,6 @@ pub fn getsockopt<'py>(
         constants::MECHANISM => Ok(int_to_bound(py, 0_i64)),
         constants::RATE
         | constants::CONNECT_TIMEOUT
-        | constants::XPUB_VERBOSE
         | constants::PROBE_ROUTER
         | constants::REQ_CORRELATE
         | constants::REQ_RELAXED

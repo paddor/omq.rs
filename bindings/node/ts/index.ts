@@ -15,6 +15,8 @@ type NativeSocketOptions = {
   routerMandatory?: boolean;
   conflate?: boolean;
   xpubNodrop?: boolean;
+  xpubVerbose?: boolean;
+  xpubVerboser?: boolean;
   maxMessageParts?: number;
   maxPeerSubscriptions?: number;
   onMute?: "block" | "dropNewest" | "dropOldest";
@@ -159,6 +161,10 @@ export interface SocketOptions {
   conflate?: boolean;
   /** XPUB send fails instead of dropping when subscribers are muted. */
   xpubNodrop?: boolean;
+  /** XPUB reports every subscribe, not only the first for a prefix among its peers. */
+  xpubVerbose?: boolean;
+  /** XPUB reports every subscribe and cancel, not only the first subscribe and last cancel. */
+  xpubVerboser?: boolean;
   /** Most parts one received message may have. Defaults to 1024; negative means no limit. */
   maxMessageParts?: number;
   /**
@@ -872,6 +878,8 @@ function normalizeOptions(options: SocketOptions): NativeSocketOptions {
     routerMandatory: options.routerMandatory,
     conflate: options.conflate,
     xpubNodrop: options.xpubNodrop,
+    xpubVerbose: options.xpubVerbose,
+    xpubVerboser: options.xpubVerboser,
     maxMessageParts: options.maxMessageParts,
     maxPeerSubscriptions: options.maxPeerSubscriptions,
     onMute: options.onMute,

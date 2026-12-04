@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- `xpubVerbose` and `xpubVerboser` socket options: XPUB reports every
+  subscribe, or every subscribe and cancel.
+
+### Changed
+
+- XPUB reports a prefix's first subscribe and last cancel among its peers,
+  as libzmq does, instead of every one.
+
 ## [0.3.5] - 2026-11-28
 
 ### Changed

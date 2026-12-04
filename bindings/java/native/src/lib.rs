@@ -68,7 +68,8 @@ pub use socket::options::{
     Java_io_omq_Native_socketSetRouterMandatory, Java_io_omq_Native_socketSetSendBufferSize,
     Java_io_omq_Native_socketSetSendHighWaterMark, Java_io_omq_Native_socketSetTcpKeepalive,
     Java_io_omq_Native_socketSetTransmitSlotCap, Java_io_omq_Native_socketSetWorkloadProfile,
-    Java_io_omq_Native_socketSetXpubNoDrop,
+    Java_io_omq_Native_socketSetXpubNoDrop, Java_io_omq_Native_socketSetXpubVerbose,
+    Java_io_omq_Native_socketSetXpubVerboser,
 };
 #[cfg(feature = "quic")]
 pub use socket::options::{

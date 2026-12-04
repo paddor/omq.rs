@@ -709,6 +709,10 @@ required-features = ["quic"]
 name = "omq_xpub_xsub"
 path = "tests/xpub_xsub.rs"
 
+[[test]]
+name = "omq_xpub_verbose"
+path = "tests/xpub_verbose.rs"
+
 [package.metadata.docs.rs]
 all-features = true
 

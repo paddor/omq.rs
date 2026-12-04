@@ -33,6 +33,8 @@ test("selected typed options are accepted before socket use", () => {
       conflate: false,
       routerMandatory: false,
       xpubNodrop: false,
+      xpubVerbose: true,
+      xpubVerboser: false,
       maxMessageParts: 16,
       maxPeerSubscriptions: 0,
     },
@@ -105,6 +107,54 @@ test("maxPeerSubscriptions ignores a prefix over the limit", async () => {
     assert.equal((await xpub.recv()).string(), "\x01c");
   } finally {
     sub.close();
+    xpub.close();
+  }
+});
+
+test("XPUB reports a prefix's first subscribe and last cancel", async () => {
+  const xpub = new XPub();
+  const a = new Sub();
+  const b = new Sub();
+  try {
+    const endpoint = await xpub.bind("tcp://127.0.0.1:0");
+    await a.connect(endpoint);
+    await b.connect(endpoint);
+    xpub.waitConnectedSync(2);
+
+    await a.subscribe("news");
+    assert.equal((await xpub.recv()).string(), "\x01news");
+    await b.subscribe("news");
+    await b.subscribe("b");
+    assert.equal((await xpub.recv()).string(), "\x01b");
+    await a.unsubscribe("news");
+    await b.unsubscribe("news");
+    assert.equal((await xpub.recv()).string(), "\x00news");
+  } finally {
+    a.close();
+    b.close();
+    xpub.close();
+  }
+});
+
+test("xpubVerboser reports every subscribe and cancel", async () => {
+  const xpub = new XPub({ xpubVerboser: true });
+  const a = new Sub();
+  const b = new Sub();
+  try {
+    const endpoint = await xpub.bind("tcp://127.0.0.1:0");
+    await a.connect(endpoint);
+    await b.connect(endpoint);
+    xpub.waitConnectedSync(2);
+
+    await a.subscribe("news");
+    await b.subscribe("news");
+    assert.equal((await xpub.recv()).string(), "\x01news");
+    assert.equal((await xpub.recv()).string(), "\x01news");
+    await a.unsubscribe("news");
+    assert.equal((await xpub.recv()).string(), "\x00news");
+  } finally {
+    a.close();
+    b.close();
     xpub.close();
   }
 });

@@ -188,6 +188,8 @@ pub struct NativeSocketOptions {
     pub router_mandatory: Option<bool>,
     pub conflate: Option<bool>,
     pub xpub_nodrop: Option<bool>,
+    pub xpub_verbose: Option<bool>,
+    pub xpub_verboser: Option<bool>,
     pub max_message_parts: Option<i64>,
     pub max_peer_subscriptions: Option<i64>,
     pub on_mute: Option<String>,
@@ -881,6 +883,12 @@ fn build_options(input: Option<NativeSocketOptions>) -> Result<Options> {
     }
     if let Some(xpub_nodrop) = input.xpub_nodrop {
         options.xpub_nodrop = xpub_nodrop;
+    }
+    if let Some(xpub_verbose) = input.xpub_verbose {
+        options = options.xpub_verbose(xpub_verbose);
+    }
+    if let Some(xpub_verboser) = input.xpub_verboser {
+        options = options.xpub_verboser(xpub_verboser);
     }
     if let Some(parts) = input.max_message_parts {
         options = options.max_message_parts(optional_limit(parts));

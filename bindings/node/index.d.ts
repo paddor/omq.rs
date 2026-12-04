@@ -101,6 +101,8 @@ export interface NativeSocketOptions {
   routerMandatory?: boolean
   conflate?: boolean
   xpubNodrop?: boolean
+  xpubVerbose?: boolean
+  xpubVerboser?: boolean
   maxMessageParts?: number
   maxPeerSubscriptions?: number
   onMute?: string

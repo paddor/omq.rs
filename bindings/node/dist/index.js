@@ -609,6 +609,8 @@ function normalizeOptions(options) {
         routerMandatory: options.routerMandatory,
         conflate: options.conflate,
         xpubNodrop: options.xpubNodrop,
+        xpubVerbose: options.xpubVerbose,
+        xpubVerboser: options.xpubVerboser,
         maxMessageParts: options.maxMessageParts,
         maxPeerSubscriptions: options.maxPeerSubscriptions,
         onMute: options.onMute,

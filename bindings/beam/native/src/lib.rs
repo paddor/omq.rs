@@ -1225,6 +1225,16 @@ fn setsockopt<'a>(
             };
         }
         54 => options.conflate = int_value != 0,
+        // As in libzmq: VERBOSE reports every subscribe and clears VERBOSER;
+        // VERBOSER reports every subscribe and cancel.
+        40 => {
+            options.xpub_verbose = int_value != 0;
+            options.xpub_verboser = false;
+        }
+        78 => {
+            options.xpub_verbose = int_value != 0;
+            options.xpub_verboser = options.xpub_verbose;
+        }
         66 => options.handshake_timeout = duration_from_millis(int_value),
         75 => options.heartbeat_interval = duration_from_millis(int_value),
         76 => options.heartbeat_ttl = duration_from_millis(int_value),
@@ -1303,7 +1313,7 @@ fn setsockopt<'a>(
         }
         1102 => options.max_peer_subscriptions = usize::try_from(int_value).ok(),
         109 => options.reconnect_stop_conn_refused = int_value != 0,
-        39 | 42 | 31 | 8 | 79 | 40 | 51 | 52 | 53 | 56 | 38 | 80 | 25 | 9 | 55 => {}
+        39 | 42 | 31 | 8 | 79 | 51 | 52 | 53 | 56 | 38 | 80 | 25 | 9 | 55 => {}
         6 | 7 => return err_term(env, atoms::badarg(), "use subscribe/unsubscribe"),
         16 | 13 => return err_term(env, atoms::badarg(), "read-only option"),
         _ => {
@@ -1381,6 +1391,8 @@ fn getsockopt<'a>(env: Env<'a>, socket: ResourceArc<NativeSocket>, option: i64) 
             ok(env, value)
         }
         54 => ok(env, i64::from(options.conflate)),
+        40 => ok(env, i64::from(options.xpub_verbose)),
+        78 => ok(env, i64::from(options.xpub_verboser)),
         66 => ok(env, duration_to_millis(options.handshake_timeout)),
         75 => ok(env, duration_to_millis(options.heartbeat_interval)),
         76 => ok(env, duration_to_millis(options.heartbeat_ttl)),
@@ -1466,7 +1478,7 @@ fn getsockopt<'a>(env: Env<'a>, socket: ResourceArc<NativeSocket>, option: i64) 
         1101 => ok(env, options.max_message_parts.map_or(-1, |v| v as i64)),
         1102 => ok(env, options.max_peer_subscriptions.map_or(-1, |v| v as i64)),
         109 => ok(env, i64::from(options.reconnect_stop_conn_refused)),
-        43 | 39 | 42 | 31 | 8 | 79 | 40 | 51 | 52 | 53 | 56 | 80 | 25 | 9 => ok(env, 0i64),
+        43 | 39 | 42 | 31 | 8 | 79 | 51 | 52 | 53 | 56 | 80 | 25 | 9 => ok(env, 0i64),
         32 => ok_binary(env, &socket.last_endpoint.lock().unwrap()),
         38 | 55 => ok_binary(env, &[]),
         _ => {

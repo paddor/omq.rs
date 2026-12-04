@@ -549,6 +549,9 @@ defmodule OMQ do
   @doc "XPUB_VERBOSE option ID."
   def xpub_verbose, do: call(:xpub_verbose, [])
 
+  @doc "XPUB_VERBOSER option ID."
+  def xpub_verboser, do: call(:xpub_verboser, [])
+
   @doc "PROBE_ROUTER option ID."
   def probe_router, do: call(:probe_router, [])
 

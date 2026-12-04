@@ -1232,6 +1232,11 @@ options_before_materialize_test() ->
     ?assertEqual({ok, 13}, omq:getsockopt(Sock, tcp_keepalive_cnt)),
     ok = omq:setsockopt(Sock, tcp_keepalive_intvl, -1),
     ?assertEqual({ok, -1}, omq:getsockopt(Sock, tcp_keepalive_intvl)),
+    ok = omq:setsockopt(Sock, xpub_verboser, 1),
+    ?assertEqual({ok, 1}, omq:getsockopt(Sock, xpub_verbose)),
+    ?assertEqual({ok, 1}, omq:getsockopt(Sock, xpub_verboser)),
+    ok = omq:setsockopt(Sock, xpub_verbose, 1),
+    ?assertEqual({ok, 0}, omq:getsockopt(Sock, xpub_verboser)),
     ok = omq:setsockopt(Sock, plain_server, true),
     ok = omq:setsockopt(Sock, plain_username, <<"user">>),
     ok = omq:setsockopt(Sock, plain_password, <<"pass">>),
@@ -1249,7 +1254,7 @@ options_before_materialize_test() ->
     ok = omq:setsockopt(Sock, immediate, true),
     ?assertEqual({ok, 0}, omq:getsockopt(Sock, immediate)),
     NoopOptions = [
-        xpub_verbose, probe_router, req_correlate, req_relaxed, router_handover,
+        probe_router, req_correlate, req_relaxed, router_handover,
         zap_domain, rate, connect_timeout, recovery_ivl, ipv6, ipv4only,
         tcp_accept_filter, tcp_maxrt, multicast_hops
     ],

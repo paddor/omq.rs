@@ -134,7 +134,7 @@
     tcp_keepalive_cnt/0, tcp_keepalive_idle/0, tcp_keepalive_intvl/0,
     sndbuf/0, rcvbuf/0, conflate/0, handshake_ivl/0, heartbeat_ivl/0,
     heartbeat_ttl/0, heartbeat_timeout/0, reconnect_stop/0, immediate/0,
-    ipv6/0, ipv4only/0, rate/0, connect_timeout/0, xpub_verbose/0,
+    ipv6/0, ipv4only/0, rate/0, connect_timeout/0, xpub_verbose/0, xpub_verboser/0,
     probe_router/0, req_correlate/0, req_relaxed/0, router_handover/0,
     tcp_accept_filter/0, tcp_maxrt/0, multicast_hops/0, recovery_ivl/0,
     zap_domain/0, mechanism/0, plain_server/0, plain_username/0,
@@ -1109,6 +1109,8 @@ ipv4only() -> 31.
 tcp_accept_filter() -> 38.
 %% @doc Return XPUB_VERBOSE constant.
 xpub_verbose() -> 40.
+%% @doc Return XPUB_VERBOSER constant.
+xpub_verboser() -> 78.
 %% @doc Return PROBE_ROUTER constant.
 probe_router() -> 51.
 %% @doc Return REQ_CORRELATE constant.
@@ -1298,6 +1300,7 @@ option_code(ipv4only) -> ipv4only();
 option_code(rate) -> rate();
 option_code(connect_timeout) -> connect_timeout();
 option_code(xpub_verbose) -> xpub_verbose();
+option_code(xpub_verboser) -> xpub_verboser();
 option_code(probe_router) -> probe_router();
 option_code(req_correlate) -> req_correlate();
 option_code(req_relaxed) -> req_relaxed();

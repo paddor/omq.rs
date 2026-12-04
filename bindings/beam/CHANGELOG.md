@@ -4,6 +4,10 @@
 
 ### Changed
 
+- XPUB reports a prefix's first subscribe and last cancel among its peers,
+  as libzmq does, instead of every one. `xpub_verbose` reports every
+  subscribe instead of being ignored, and `xpub_verboser` (new) every
+  subscribe and cancel.
 - Unset `tcp_keepalive_idle`, `_intvl` and `_cnt` keep the OS defaults
   instead of 60 s, 10 s and 3. A negative value unsets one instead of
   setting it to 0.

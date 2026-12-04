@@ -10,7 +10,7 @@
 
 mod test_support;
 
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -19,11 +19,6 @@ use omq_tokio::{Endpoint, Message, Options, Socket, SocketType};
 
 fn inproc(name: &str) -> Endpoint {
     Endpoint::Inproc { name: name.into() }
-}
-
-fn free_tcp_port() -> u16 {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    listener.local_addr().unwrap().port()
 }
 
 fn tcp(port: u16) -> Endpoint {
@@ -56,16 +51,16 @@ async fn router_dealer_rep_single_cycle() {
 
 #[tokio::test]
 async fn router_dealer_rep_single_cycle_tcp() {
-    let frontend = tcp(free_tcp_port());
-    let backend = tcp(free_tcp_port());
+    let frontend = tcp(0);
+    let backend = tcp(0);
 
     router_dealer_rep_single_cycle_with(frontend, backend).await;
 }
 
 #[tokio::test]
 async fn router_dealer_rep_multi_hop_envelope_tcp() {
-    let frontend = tcp(free_tcp_port());
-    let backend = tcp(free_tcp_port());
+    let frontend = tcp(0);
+    let backend = tcp(0);
 
     router_dealer_rep_multi_hop_envelope_with(frontend, backend).await;
 }
@@ -73,8 +68,8 @@ async fn router_dealer_rep_multi_hop_envelope_tcp() {
 #[tokio::test]
 #[cfg(feature = "lz4")]
 async fn router_dealer_rep_single_cycle_lz4_tcp() {
-    let frontend = lz4_tcp(free_tcp_port());
-    let backend = lz4_tcp(free_tcp_port());
+    let frontend = lz4_tcp(0);
+    let backend = lz4_tcp(0);
 
     router_dealer_rep_single_cycle_with(frontend, backend).await;
 }
@@ -82,8 +77,8 @@ async fn router_dealer_rep_single_cycle_lz4_tcp() {
 #[tokio::test]
 #[cfg(feature = "lz4")]
 async fn router_dealer_rep_multi_hop_envelope_lz4_tcp() {
-    let frontend = lz4_tcp(free_tcp_port());
-    let backend = lz4_tcp(free_tcp_port());
+    let frontend = lz4_tcp(0);
+    let backend = lz4_tcp(0);
 
     router_dealer_rep_multi_hop_envelope_with(frontend, backend).await;
 }
@@ -99,10 +94,10 @@ async fn router_dealer_rep_single_cycle_ipc() {
 
 async fn router_dealer_rep_single_cycle_with(frontend: Endpoint, backend: Endpoint) {
     let router = Socket::new(SocketType::Router, Options::default());
-    router.bind(frontend.clone()).await.unwrap();
+    let frontend = router.bind(frontend).await.unwrap();
 
     let dealer = Socket::new(SocketType::Dealer, Options::default());
-    dealer.bind(backend.clone()).await.unwrap();
+    let backend = dealer.bind(backend).await.unwrap();
 
     let req = Socket::new(SocketType::Req, Options::default());
     req.connect(frontend).await.unwrap();
@@ -153,10 +148,10 @@ async fn router_dealer_rep_single_cycle_with(frontend: Endpoint, backend: Endpoi
 
 async fn router_dealer_rep_multi_hop_envelope_with(frontend: Endpoint, backend: Endpoint) {
     let router = Socket::new(SocketType::Router, Options::default());
-    router.bind(frontend.clone()).await.unwrap();
+    let frontend = router.bind(frontend).await.unwrap();
 
     let dealer = Socket::new(SocketType::Dealer, Options::default());
-    dealer.bind(backend.clone()).await.unwrap();
+    let backend = dealer.bind(backend).await.unwrap();
 
     let client = Socket::new(
         SocketType::Dealer,
@@ -221,10 +216,10 @@ async fn router_dealer_rep_multiple_rounds() {
     let backend = inproc("broker-rounds-be-tok");
 
     let router = Socket::new(SocketType::Router, Options::default());
-    router.bind(frontend.clone()).await.unwrap();
+    let frontend = router.bind(frontend).await.unwrap();
 
     let dealer = Socket::new(SocketType::Dealer, Options::default());
-    dealer.bind(backend.clone()).await.unwrap();
+    let backend = dealer.bind(backend).await.unwrap();
 
     let req = Socket::new(SocketType::Req, Options::default());
     req.connect(frontend).await.unwrap();
@@ -277,10 +272,10 @@ async fn router_dealer_rep_two_concurrent_clients() {
     let backend = inproc("broker-multi-be-tok");
 
     let router = Socket::new(SocketType::Router, Options::default());
-    router.bind(frontend.clone()).await.unwrap();
+    let frontend = router.bind(frontend).await.unwrap();
 
     let dealer = Socket::new(SocketType::Dealer, Options::default());
-    dealer.bind(backend.clone()).await.unwrap();
+    let backend = dealer.bind(backend).await.unwrap();
 
     let req1 = Socket::new(SocketType::Req, Options::default());
     req1.connect(frontend.clone()).await.unwrap();

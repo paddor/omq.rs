@@ -63,6 +63,8 @@ pub struct Overlay {
     pub heartbeat_timeout: Option<Duration>,
     pub handshake_ivl: Option<Duration>,
     pub conflate: bool,
+    pub xpub_verbose: bool,
+    pub xpub_verboser: bool,
     pub reconnect_ivl: Option<Duration>,
     pub reconnect_ivl_max: Option<Duration>,
     pub send_buffer_size: Option<usize>,
@@ -114,6 +116,8 @@ impl Default for Overlay {
             heartbeat_timeout: None,
             handshake_ivl: Some(omq_proto::options::DEFAULT_HANDSHAKE_TIMEOUT),
             conflate: false,
+            xpub_verbose: false,
+            xpub_verboser: false,
             reconnect_ivl: None,
             reconnect_ivl_max: None,
             send_buffer_size: None,
@@ -162,6 +166,8 @@ impl Overlay {
             heartbeat_timeout: self.heartbeat_timeout,
             handshake_timeout: self.handshake_ivl,
             conflate: self.conflate,
+            xpub_verbose: self.xpub_verbose,
+            xpub_verboser: self.xpub_verboser,
             tcp_keepalive: self.keepalive,
             tcp_user_timeout: self.tcp_user_timeout,
             send_buffer_size: self.send_buffer_size,
@@ -314,6 +320,8 @@ impl Overlay {
             heartbeat_timeout: o.heartbeat_timeout,
             handshake_ivl: o.handshake_timeout,
             conflate: o.conflate,
+            xpub_verbose: o.xpub_verbose,
+            xpub_verboser: o.xpub_verboser,
             reconnect_ivl: match o.reconnect {
                 ReconnectPolicy::Fixed(d) => Some(d),
                 ReconnectPolicy::Exponential { min, .. } => Some(min),
@@ -523,6 +531,16 @@ pub fn setsockopt(
         constants::CONFLATE => {
             ov.conflate = value.extract::<i64>()? != 0;
         }
+        // As in libzmq: VERBOSE reports every subscribe and clears
+        // VERBOSER; VERBOSER reports every subscribe and cancel.
+        constants::XPUB_VERBOSE => {
+            ov.xpub_verbose = value.extract::<i64>()? != 0;
+            ov.xpub_verboser = false;
+        }
+        constants::XPUB_VERBOSER => {
+            ov.xpub_verbose = value.extract::<i64>()? != 0;
+            ov.xpub_verboser = ov.xpub_verbose;
+        }
         // TCP keepalive (group C, the only one in v0.1).
         constants::TCP_KEEPALIVE => match value.extract::<i64>()? {
             -1 => ov.keepalive = KeepAlive::Default,
@@ -655,7 +673,6 @@ pub fn setsockopt(
         | constants::IPV4ONLY
         | constants::RATE
         | constants::CONNECT_TIMEOUT
-        | constants::XPUB_VERBOSE
         | constants::PROBE_ROUTER
         | constants::REQ_CORRELATE
         | constants::REQ_RELAXED
@@ -828,6 +845,14 @@ pub fn getsockopt<'py>(
             let v = sock.overlay.lock().unwrap().conflate as i64;
             Ok(int_to_bound(py, v))
         }
+        constants::XPUB_VERBOSE => {
+            let v = sock.overlay.lock().unwrap().xpub_verbose as i64;
+            Ok(int_to_bound(py, v))
+        }
+        constants::XPUB_VERBOSER => {
+            let v = sock.overlay.lock().unwrap().xpub_verboser as i64;
+            Ok(int_to_bound(py, v))
+        }
         constants::TCP_MAXRT => {
             let timeout = sock.overlay.lock().unwrap().tcp_user_timeout;
             Ok(int_to_bound(py, as_ms(timeout).max(0)))
@@ -929,7 +954,6 @@ pub fn getsockopt<'py>(
         constants::MECHANISM => Ok(int_to_bound(py, 0_i64)),
         constants::RATE
         | constants::CONNECT_TIMEOUT
-        | constants::XPUB_VERBOSE
         | constants::PROBE_ROUTER
         | constants::REQ_CORRELATE
         | constants::REQ_RELAXED

@@ -101,6 +101,7 @@ pub const REQ_CORRELATE: i32 = 52;
 pub const REQ_RELAXED: i32 = 53;
 pub const ZAP_DOMAIN: i32 = 55;
 pub const ROUTER_HANDOVER: i32 = 56;
+pub const XPUB_VERBOSER: i32 = 78;
 pub const CONNECT_TIMEOUT: i32 = 79;
 pub const TCP_MAXRT: i32 = 80;
 pub const MULTICAST_HOPS: i32 = 25;

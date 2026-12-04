@@ -97,6 +97,8 @@ def test_duplicate_subscription_retains_one_copy(transport, prefix):
     pub, sub = ctx.socket(zmq.XPUB), ctx.socket(zmq.SUB)
     pub.linger = sub.linger = 0
     pub.rcvtimeo = sub.rcvtimeo = 2000
+    # XPUB_VERBOSER reports every copy, so notifications serve as a barrier.
+    pub.setsockopt(zmq.XPUB_VERBOSER, 1)
     try:
         sub.subscribe(prefix)
         sub.subscribe(prefix)

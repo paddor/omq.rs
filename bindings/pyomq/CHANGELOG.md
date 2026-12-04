@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- XPUB reports a prefix's first subscribe and last cancel among its peers,
+  as libzmq does, instead of every one. `XPUB_VERBOSE` reports every
+  subscribe instead of being ignored, and `XPUB_VERBOSER` (new) every
+  subscribe and cancel.
+
 ## [0.30.4] - 2026-12-03
 
 ### Changed

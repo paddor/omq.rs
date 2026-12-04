@@ -265,6 +265,25 @@ def test_conflate_round_trip():
         ctx.term()
 
 
+def test_xpub_verbose_options_round_trip_as_in_libzmq():
+    ctx = zmq.Context()
+    s = ctx.socket(zmq.XPUB)
+    try:
+        s.setsockopt(zmq.XPUB_VERBOSER, 1)
+        assert (s.getsockopt(zmq.XPUB_VERBOSE), s.getsockopt(zmq.XPUB_VERBOSER)) == (
+            1,
+            1,
+        )
+        s.setsockopt(zmq.XPUB_VERBOSE, 1)
+        assert (s.getsockopt(zmq.XPUB_VERBOSE), s.getsockopt(zmq.XPUB_VERBOSER)) == (
+            1,
+            0,
+        )
+    finally:
+        s.close()
+        ctx.term()
+
+
 def test_handshake_ivl_round_trip():
     ctx, s = _push()
     try:
@@ -323,7 +342,6 @@ def test_noop_options_accepted():
     ctx, s = _push()
     try:
         for opt in (
-            zmq.XPUB_VERBOSE,
             zmq.PROBE_ROUTER,
             zmq.REQ_CORRELATE,
             zmq.REQ_RELAXED,

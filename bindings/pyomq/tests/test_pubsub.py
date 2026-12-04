@@ -118,3 +118,48 @@ def test_later_connect_does_not_subscribe_again(tcp_endpoint):
         other.close()
         sub.close()
         ctx.term()
+
+
+def _xpub_with_two_subs(ctx, tcp_endpoint, verbose):
+    xpub = ctx.socket(zmq.XPUB)
+    xpub.setsockopt(zmq.XPUB_VERBOSE, verbose)
+    xpub.setsockopt(zmq.RCVTIMEO, 2000)
+    xpub.bind(tcp_endpoint)
+    subs = [ctx.socket(zmq.SUB) for _ in range(2)]
+    for sub in subs:
+        sub.connect(xpub.last_endpoint)
+    return xpub, subs
+
+
+def test_xpub_reports_a_prefixs_first_subscribe_and_last_cancel(tcp_endpoint):
+    ctx = zmq.Context()
+    xpub, (a, b) = _xpub_with_two_subs(ctx, tcp_endpoint, 0)
+    try:
+        a.setsockopt(zmq.SUBSCRIBE, b"news")
+        assert xpub.recv() == b"\x01news"
+        # One peer's commands arrive in order: its "b" shows that its
+        # "news" was not reported.
+        b.setsockopt(zmq.SUBSCRIBE, b"news")
+        b.setsockopt(zmq.SUBSCRIBE, b"b")
+        assert xpub.recv() == b"\x01b"
+        a.setsockopt(zmq.UNSUBSCRIBE, b"news")
+        b.setsockopt(zmq.UNSUBSCRIBE, b"news")
+        assert xpub.recv() == b"\x00news"
+    finally:
+        for s in (a, b, xpub):
+            s.close()
+        ctx.term()
+
+
+def test_xpub_verbose_reports_every_subscribe(tcp_endpoint):
+    ctx = zmq.Context()
+    xpub, (a, b) = _xpub_with_two_subs(ctx, tcp_endpoint, 1)
+    try:
+        a.setsockopt(zmq.SUBSCRIBE, b"news")
+        assert xpub.recv() == b"\x01news"
+        b.setsockopt(zmq.SUBSCRIBE, b"news")
+        assert xpub.recv() == b"\x01news"
+    finally:
+        for s in (a, b, xpub):
+            s.close()
+        ctx.term()

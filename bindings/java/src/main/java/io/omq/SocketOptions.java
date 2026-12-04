@@ -474,6 +474,16 @@ public final class SocketOptions {
             return add(Socket::defaultTransmitSlotCapacity);
         }
 
+        /** Makes XPUB report every subscribe. */
+        public Builder xpubVerbose(boolean enabled) {
+            return add(socket -> socket.xpubVerbose(enabled));
+        }
+
+        /** Makes XPUB report every subscribe and cancel. */
+        public Builder xpubVerboser(boolean enabled) {
+            return add(socket -> socket.xpubVerboser(enabled));
+        }
+
         /** Enables or disables XPUB no-drop behavior. */
         public Builder xpubNoDrop(boolean enabled) {
             return add(socket -> socket.xpubNoDrop(enabled));

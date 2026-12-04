@@ -796,3 +796,41 @@ pub extern "system" fn Java_io_omq_Native_socketSetXpubNoDrop(
         }
     });
 }
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_omq_Native_socketSetXpubVerbose(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    enabled: jint,
+) {
+    guard(&mut env, (), |env| {
+        let result = (|| {
+            let socket = socket_from_handle(handle)?;
+            socket.set_option(move |options| options.xpub_verbose = enabled != 0)
+        })();
+
+        if let Err(error) = result {
+            throw_omq(env, error);
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_omq_Native_socketSetXpubVerboser(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    enabled: jint,
+) {
+    guard(&mut env, (), |env| {
+        let result = (|| {
+            let socket = socket_from_handle(handle)?;
+            socket.set_option(move |options| options.xpub_verboser = enabled != 0)
+        })();
+
+        if let Err(error) = result {
+            throw_omq(env, error);
+        }
+    });
+}

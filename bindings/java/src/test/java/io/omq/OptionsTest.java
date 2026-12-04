@@ -88,6 +88,8 @@ final class OptionsTest {
                     .defaultArenaThreshold()
                     .transmitSlotCapacity(2 * 1024 * 1024)
                     .defaultTransmitSlotCapacity()
+                    .xpubVerbose(true)
+                    .xpubVerboser(false)
                     .xpubNoDrop(false);
         }
     }
@@ -150,6 +152,8 @@ final class OptionsTest {
                 .defaultArenaThreshold()
                 .transmitSlotCapacity(2 * 1024 * 1024)
                 .defaultTransmitSlotCapacity()
+                .xpubVerbose(true)
+                .xpubVerboser(false)
                 .xpubNoDrop(false)
                 .build();
 

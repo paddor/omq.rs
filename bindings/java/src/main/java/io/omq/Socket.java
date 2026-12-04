@@ -1656,6 +1656,34 @@ public final class Socket implements AutoCloseable {
         }
     }
 
+    /**
+     * Makes XPUB report every subscribe before first I/O, not only the first
+     * one for a prefix among its peers.
+     */
+    public Socket xpubVerbose(boolean enabled) {
+        operationLock.lock();
+        try {
+            withHandleVoid(handle -> Native.socketSetXpubVerbose(handle, enabled ? 1 : 0));
+            return this;
+        } finally {
+            operationLock.unlock();
+        }
+    }
+
+    /**
+     * Makes XPUB report every subscribe and cancel before first I/O, not only
+     * the first subscribe and last cancel for a prefix among its peers.
+     */
+    public Socket xpubVerboser(boolean enabled) {
+        operationLock.lock();
+        try {
+            withHandleVoid(handle -> Native.socketSetXpubVerboser(handle, enabled ? 1 : 0));
+            return this;
+        } finally {
+            operationLock.unlock();
+        }
+    }
+
     /** Enables or disables XPUB no-drop behavior before first I/O. */
     public Socket xpubNoDrop(boolean enabled) {
         operationLock.lock();

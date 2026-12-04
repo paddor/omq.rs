@@ -19,6 +19,7 @@ mod peer_materialize;
 mod route_queue;
 mod subscriptions;
 mod udp_endpoints;
+mod xpub_reports;
 
 use close::{CloseState, PEER_TASK_JOIN_TIMEOUT, stop_peer_task};
 pub(crate) use link::{CloseLinger, DriverEnv, HandleLink, HandleShared, SocketCommand};
@@ -342,6 +343,8 @@ struct Routing {
     /// UDP listener tasks via `Arc<Mutex<HashSet<Bytes>>>` so JOIN /
     /// LEAVE is visible without a control channel.
     joined_groups: JoinedGroups,
+    /// Which XPUB subscription notifications reach the application.
+    xpub_reports: xpub_reports::XpubReports,
 }
 
 /// Runtime resources and receive sinks the actor hands to its peers.
@@ -403,6 +406,7 @@ impl SocketDriver {
                 recv_strategy: RecvStrategy::for_socket_type(socket_type),
                 subscriptions: Vec::new(),
                 joined_groups: new_joined_groups(),
+                xpub_reports: xpub_reports::XpubReports::new(&options),
             },
             resources,
             #[cfg(feature = "dart")]

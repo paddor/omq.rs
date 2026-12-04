@@ -162,11 +162,14 @@ set. Lane control uses its own channel, drained every iteration.
 
 PUB and XPUB pass each peer SUBSCRIBE through `Options::subscription_admission`
 before registration; rejected ones never reach XPUB receive and surface as
-`SubscribeRejected` monitor events. `disconnect_peer()` closes one connection;
-its reconnect resubscribes through admission. The actor publishes peer
-readiness, subscription, and disconnect events in step with its routing
-table, so `monitor_with_subscriptions()` snapshots that table in step with a
-new monitor stream.
+`SubscribeRejected` monitor events. XPUB reports a prefix's first SUBSCRIBE
+and last CANCEL among its peers, unless `xpub_verbose` or `xpub_verboser` is
+set; the actor decides when it stages each notification, so the reports stay
+consistent in the order the application reads them. `disconnect_peer()`
+closes one connection; its reconnect resubscribes through admission. The
+actor publishes peer readiness, subscription, and disconnect events in step
+with its routing table, so `monitor_with_subscriptions()` snapshots that
+table in step with a new monitor stream.
 
 ROUTER routes by identity, SERVER by routing ID, and REP by the saved request
 route. PEER routes by identity in both directions; outbound PEER sends use

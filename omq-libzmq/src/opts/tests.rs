@@ -179,6 +179,19 @@ fn on_mute_maps_to_backend_options() {
 }
 
 #[test]
+fn xpub_verbose_flags_map_to_backend_options() {
+    let overlay = SocketOverlay {
+        xpub_verbose: true,
+        xpub_verboser: true,
+        ..Default::default()
+    };
+    let opts = overlay.to_options();
+
+    assert!(opts.xpub_verbose);
+    assert!(opts.xpub_verboser);
+}
+
+#[test]
 fn workload_profile_defaults_to_backend_socket_type_selection() {
     let overlay = SocketOverlay::default();
 
@@ -236,5 +249,5 @@ fn fixed_option_lists_are_disjoint() {
         assert!(is_ignored_on_set(*code));
     }
 
-    assert_eq!(seen.len(), 62);
+    assert_eq!(seen.len(), 61);
 }

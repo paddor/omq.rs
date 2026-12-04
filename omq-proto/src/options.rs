@@ -462,6 +462,15 @@ pub struct Options {
     /// transmit slot is at capacity.
     pub xpub_nodrop: bool,
 
+    /// `XPUB_VERBOSE`: XPUB reports every SUBSCRIBE. By default it reports
+    /// only the first subscription to a prefix among its peers.
+    pub xpub_verbose: bool,
+
+    /// `XPUB_VERBOSER`: XPUB reports every SUBSCRIBE and CANCEL, and each
+    /// prefix a lost peer held. By default it reports a cancel only once
+    /// no peer holds the prefix.
+    pub xpub_verboser: bool,
+
     /// Stop reconnecting on `ECONNREFUSED` (`ZMQ_RECONNECT_STOP`).
     pub reconnect_stop_conn_refused: bool,
 
@@ -558,6 +567,8 @@ impl Default for Options {
             arena_threshold: None,
             transmit_slot_cap: None,
             xpub_nodrop: false,
+            xpub_verbose: false,
+            xpub_verboser: false,
             reconnect_stop_conn_refused: false,
             monitor_capacity: DEFAULT_MONITOR_CAPACITY,
             subscription_admission: None,
@@ -591,6 +602,21 @@ impl Options {
     /// Require ROUTER sends to target a known peer.
     pub fn router_mandatory(mut self, m: bool) -> Self {
         self.router_mandatory = m;
+        self
+    }
+
+    /// Report every SUBSCRIBE on XPUB. See [`Self::xpub_verbose`].
+    #[must_use]
+    pub fn xpub_verbose(mut self, verbose: bool) -> Self {
+        self.xpub_verbose = verbose;
+        self
+    }
+
+    /// Report every SUBSCRIBE and CANCEL on XPUB. See
+    /// [`Self::xpub_verboser`].
+    #[must_use]
+    pub fn xpub_verboser(mut self, verboser: bool) -> Self {
+        self.xpub_verboser = verboser;
         self
     }
 

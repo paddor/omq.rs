@@ -106,7 +106,8 @@ impl SocketDriver {
     /// Handle a subscribe/cancel sent as a single-frame message with a
     /// 0x01/0x00 prefix (ZMTP 3.0 style, accepted from any peer). It is
     /// registered and reported like the SUBSCRIBE/CANCEL command. Returns
-    /// true if the message was consumed.
+    /// true if the message was consumed: always on PUB, on XPUB unless
+    /// it is to be reported.
     pub(super) fn handle_legacy_subscribe(&mut self, peer_id: u64, msg: &Message) -> bool {
         use omq_proto::proto::Command;
         if !matches!(self.socket_type, SocketType::Pub | SocketType::XPub) || msg.len() != 1 {
@@ -126,8 +127,9 @@ impl SocketDriver {
                     return true;
                 }
 
-                self.handle_peer_command(peer_id, Command::Subscribe(prefix));
+                self.handle_peer_command(peer_id, Command::Subscribe(prefix.clone()));
                 self.socket_type != SocketType::XPub
+                    || !self.routing.xpub_reports.subscribe(peer_id, &prefix)
             }
             0x00 => {
                 if let Some(ledger) = self
@@ -137,8 +139,9 @@ impl SocketDriver {
                 {
                     ledger.cancel(&prefix);
                 }
-                self.handle_peer_command(peer_id, Command::Cancel(prefix));
+                self.handle_peer_command(peer_id, Command::Cancel(prefix.clone()));
                 self.socket_type != SocketType::XPub
+                    || !self.routing.xpub_reports.cancel(peer_id, &prefix)
             }
             _ => false,
         }

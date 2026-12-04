@@ -228,7 +228,14 @@ async fn expect_notification(publisher: &Socket, tag: u8, prefix: &str) {
 }
 
 async fn check_duplicate_subscription(transport: &str, kind: SocketType, prefix: &'static str) {
-    let publisher = Socket::new(SocketType::XPub, Options::default().linger(Duration::ZERO));
+    // xpub_verboser reports every copy, so the notifications serve as a
+    // control-plane barrier.
+    let publisher = Socket::new(
+        SocketType::XPub,
+        Options::default()
+            .linger(Duration::ZERO)
+            .xpub_verboser(true),
+    );
     let subscriber = Socket::new(kind, Options::default().linger(Duration::ZERO));
     // Two copies of the same prefix: one cancel must leave the other live.
     subscriber.subscribe(prefix).await.unwrap();

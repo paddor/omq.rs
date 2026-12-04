@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- XPUB reports a prefix's first SUBSCRIBE and last CANCEL among its peers,
+  as libzmq does, instead of every one. A lost peer's unsubscribes cover
+  the prefixes no other peer holds, once each. `xpub_verbose` reports every
+  SUBSCRIBE, `xpub_verboser` every SUBSCRIBE and CANCEL and each prefix a
+  lost peer held. ZMTP 3.0 message-form subscriptions count the same way.
+
 ## [0.41.0] - 2026-12-03
 
 ### Changed

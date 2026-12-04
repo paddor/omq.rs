@@ -504,6 +504,62 @@ async fn pub_accepts_zmtp30_message_form_subscribe() {
     );
 }
 
+#[tokio::test]
+async fn xpub_reports_zmtp30_message_form_subscriptions_like_commands() {
+    // A message-form subscription counts like a SUBSCRIBE command: XPUB
+    // reports a prefix's first subscribe and last cancel among its peers.
+    use std::io::Write;
+
+    async fn next(xpub: &Socket) -> Vec<u8> {
+        let message = tokio::time::timeout(Duration::from_secs(2), xpub.recv())
+            .await
+            .expect("no XPUB notification")
+            .unwrap();
+
+        message.part_bytes(0).unwrap().to_vec()
+    }
+
+    let xpub = Socket::new(SocketType::XPub, Options::default().linger(Duration::ZERO));
+    let endpoint = xpub.bind("tcp://127.0.0.1:0".to_owned()).await.unwrap();
+    let Endpoint::Tcp { port, .. } = endpoint else {
+        panic!("{endpoint:?}");
+    };
+    let sub = Socket::new(SocketType::Sub, Options::default().linger(Duration::ZERO));
+    sub.connect(endpoint).await.unwrap();
+    sub.subscribe("foo").await.unwrap();
+    assert_eq!(next(&xpub).await, b"\x01foo");
+
+    let addr = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
+    let raw = tokio::task::spawn_blocking(move || {
+        let mut stream = zmtp30_sub_handshake(addr);
+        stream
+            .write_all(&[0x00, 0x04, 0x01, b'f', b'o', b'o'])
+            .unwrap();
+        stream
+            .write_all(&[0x00, 0x04, 0x01, b'b', b'a', b'r'])
+            .unwrap();
+        stream
+            .write_all(&[0x00, 0x04, 0x00, b'f', b'o', b'o'])
+            .unwrap();
+        stream
+            .write_all(&[0x00, 0x04, 0x00, b'b', b'a', b'r'])
+            .unwrap();
+        stream
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(next(&xpub).await, b"\x01bar");
+    assert_eq!(next(&xpub).await, b"\x00bar");
+
+    sub.unsubscribe("foo").await.unwrap();
+    assert_eq!(next(&xpub).await, b"\x00foo");
+
+    drop(raw);
+    sub.close().await.unwrap();
+    xpub.close().await.unwrap();
+}
+
 /// XPUB with subscriber churn over TCP. Exercises subscription cache
 /// invalidation across connect/subscribe/disconnect cycles.
 #[tokio::test]
@@ -689,8 +745,9 @@ async fn rejected_subscription_reaches_monitors() {
     }
 }
 
-/// A lost subscriber never sends CANCEL. XPUB reports the subscriptions it
-/// still held as unsubscribes, so a forwarder can drop them upstream.
+/// A lost subscriber never sends CANCEL. XPUB reports the prefixes it still
+/// held as unsubscribes, so a forwarder can drop them upstream. A prefix
+/// the peer subscribed to twice is reported once, as libzmq does.
 #[tokio::test]
 async fn xpub_reports_unsubscribes_for_a_lost_subscriber() {
     for endpoint in ["tcp://127.0.0.1:0", "inproc://xpub-lost-subscriber"] {
@@ -701,20 +758,17 @@ async fn xpub_reports_unsubscribes_for_a_lost_subscriber() {
         sub.subscribe("b").await.unwrap();
         sub.subscribe("b").await.unwrap();
         sub.connect(endpoint.clone()).await.unwrap();
-        let mut subscribed = recv_notices(&xpub, 3).await;
+        let mut subscribed = recv_notices(&xpub, 2).await;
         subscribed.sort();
-        assert_eq!(
-            subscribed,
-            [b"\x01a".to_vec(), b"\x01b".to_vec(), b"\x01b".to_vec()]
-        );
+        assert_eq!(subscribed, [b"\x01a".to_vec(), b"\x01b".to_vec()]);
 
         sub.close().await.unwrap();
 
-        let mut unsubscribed = recv_notices(&xpub, 3).await;
+        let mut unsubscribed = recv_notices(&xpub, 2).await;
         unsubscribed.sort();
         assert_eq!(
             unsubscribed,
-            [b"\x00a".to_vec(), b"\x00b".to_vec(), b"\x00b".to_vec()],
+            [b"\x00a".to_vec(), b"\x00b".to_vec()],
             "{endpoint}"
         );
         xpub.close().await.unwrap();

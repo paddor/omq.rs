@@ -292,6 +292,22 @@ pub extern "C" fn omq_go_socket_set_xpub_nodrop(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn omq_go_socket_set_xpub_verbose(
+    socket: *mut OmqGoSocket,
+    enabled: i32,
+) -> OmqGoStatus {
+    set_socket_option(socket, |options| options.xpub_verbose = enabled != 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn omq_go_socket_set_xpub_verboser(
+    socket: *mut OmqGoSocket,
+    enabled: i32,
+) -> OmqGoStatus {
+    set_socket_option(socket, |options| options.xpub_verboser = enabled != 0)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn omq_go_socket_set_compression_auto_train(
     socket: *mut OmqGoSocket,
     enabled: i32,

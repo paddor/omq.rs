@@ -67,6 +67,7 @@ pub use socket::options::{
     omq_go_socket_set_send_buffer_size, omq_go_socket_set_send_hwm,
     omq_go_socket_set_tcp_keepalive, omq_go_socket_set_transmit_slot_cap,
     omq_go_socket_set_workload_profile, omq_go_socket_set_xpub_nodrop,
+    omq_go_socket_set_xpub_verbose, omq_go_socket_set_xpub_verboser,
 };
 pub use socket::recv::{
     omq_go_receive_any, omq_go_socket_recv, omq_go_socket_recv_cancelable,

@@ -191,6 +191,8 @@ OmqGoStatus omq_go_socket_set_tcp_keepalive(OmqGoSocket *socket, int32_t mode, i
 OmqGoStatus omq_go_socket_set_send_buffer_size(OmqGoSocket *socket, int64_t bytes);
 OmqGoStatus omq_go_socket_set_recv_buffer_size(OmqGoSocket *socket, int64_t bytes);
 OmqGoStatus omq_go_socket_set_xpub_nodrop(OmqGoSocket *socket, int enabled);
+OmqGoStatus omq_go_socket_set_xpub_verbose(OmqGoSocket *socket, int enabled);
+OmqGoStatus omq_go_socket_set_xpub_verboser(OmqGoSocket *socket, int enabled);
 OmqGoStatus omq_go_socket_set_compression_auto_train(OmqGoSocket *socket, int enabled);
 OmqGoStatus omq_go_socket_set_compression_threshold(OmqGoSocket *socket, int64_t bytes);
 OmqGoStatus omq_go_socket_set_compression_level(OmqGoSocket *socket, int64_t level);

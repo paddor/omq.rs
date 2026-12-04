@@ -117,6 +117,69 @@ func TestXPubReceivesSubscriptionFrame(t *testing.T) {
 	}
 }
 
+func TestXPubReportsFirstSubscribeAndLastCancel(t *testing.T) {
+	ctx := openTestContext(t)
+	defer closeContext(t, ctx)
+
+	xpub, a, b := newXPubWithTwoSubs(t, ctx)
+	defer closeSocket(t, xpub)
+	defer closeSocket(t, a)
+	defer closeSocket(t, b)
+
+	mustDo(t, a.SubscribeString("news"))
+	assertRecvString(t, xpub, "\x01news")
+	mustDo(t, b.SubscribeString("news"))
+	mustDo(t, b.SubscribeString("b"))
+	assertRecvString(t, xpub, "\x01b")
+	mustDo(t, a.UnsubscribeString("news"))
+	mustDo(t, b.UnsubscribeString("news"))
+	assertRecvString(t, xpub, "\x00news")
+}
+
+func TestXPubVerboserReportsEverySubscribeAndCancel(t *testing.T) {
+	ctx := openTestContext(t)
+	defer closeContext(t, ctx)
+
+	xpub, a, b := newXPubWithTwoSubs(t, ctx, XPubVerboser(true))
+	defer closeSocket(t, xpub)
+	defer closeSocket(t, a)
+	defer closeSocket(t, b)
+
+	mustDo(t, a.SubscribeString("news"))
+	mustDo(t, b.SubscribeString("news"))
+	assertRecvString(t, xpub, "\x01news")
+	assertRecvString(t, xpub, "\x01news")
+	mustDo(t, a.UnsubscribeString("news"))
+	assertRecvString(t, xpub, "\x00news")
+}
+
+func newXPubWithTwoSubs(t *testing.T, ctx *Context, options ...SocketOption) (*Socket, *Socket, *Socket) {
+	t.Helper()
+	xpub, err := ctx.Socket(XPub, options...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint, err := xpub.Bind("tcp://127.0.0.1:*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newTestSocket(t, ctx, Sub)
+	b := newTestSocket(t, ctx, Sub)
+	mustDo(t, a.Connect(endpoint))
+	mustDo(t, b.Connect(endpoint))
+	if _, err := xpub.WaitConnectedTimeout(2, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	return xpub, a, b
+}
+
+func mustDo(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMaxPeerSubscriptionsIgnoresExtraSubscription(t *testing.T) {
 	ctx := openTestContext(t)
 	defer closeContext(t, ctx)

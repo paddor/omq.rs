@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.8] - 2026-12-04
+
 ### Added
 
 - `tcp_keepalive`, `tcp_keepalive_idle`, `tcp_keepalive_interval` and
@@ -13,6 +15,7 @@
 
 ### Changed
 
+- Bundle `omq-tokio` 0.42.0 with lz4rip 0.12.14 and zrip 0.8.34.
 - XPUB reports a prefix's first subscribe and last cancel among its peers,
   as libzmq does, instead of every one.
 

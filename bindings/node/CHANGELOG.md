@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-04
+
 ### Added
 
 - `xpubVerbose` and `xpubVerboser` socket options: XPUB reports every
@@ -9,8 +11,21 @@
 
 ### Changed
 
+- Bundle `omq-tokio` 0.42.0 with lz4rip 0.12.14.
+- Without a dictionary, `lz4+tcp://` writes JSON messages up to 5% smaller
+  and compresses 1-64 KiB messages 6-10% faster.
 - XPUB reports a prefix's first subscribe and last cancel among its peers,
   as libzmq does, instead of every one.
+
+### Fixed
+
+- A `tcp://` or `ws://` dial that got its own port as its source connected
+  to itself. It now drops that connection and retries.
+- A graceful close with linger reads until the peer closes too or the
+  linger runs out, so bytes the peer still sends no longer reset the
+  connection and discard unsent output.
+- PULL, SUB, DISH and GATHER keep reading after a write fails, so a failed
+  heartbeat PING no longer drops the peer's last messages.
 
 ## [0.3.5] - 2026-11-28
 

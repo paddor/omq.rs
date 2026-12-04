@@ -7,8 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.5] - 2026-12-04
+
 ### Changed
 
+- Bundle `omq-tokio` 0.42.0 with lz4rip 0.12.14 and zrip 0.8.34.
+- `zstd+tcp://` follows the Zstd RFC (zeromq/rfc#201). A part above
+  2^30 - 1 bytes goes out as several Zstandard frames, which pyomq 0.30.4
+  cannot decode: it closes the connection. Trained dictionaries get a
+  Dictionary_ID that takes 2 bytes per frame instead of 4.
 - XPUB reports a prefix's first subscribe and last cancel among its peers,
   as libzmq does, instead of every one. `XPUB_VERBOSE` reports every
   subscribe instead of being ignored, and `XPUB_VERBOSER` (new) every
@@ -18,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `zstd+tcp://` decodes a frame without a Dictionary_ID without the
+  dictionary. It closes the connection on a skippable frame, a frame that
+  declares no content, or stray bytes after a part's last frame.
 - Setting `TCP_KEEPALIVE_IDLE`, `_INTVL` or `_CNT` turned keepalive on,
   even after `TCP_KEEPALIVE` 0. As in libzmq, they now apply only while
   `TCP_KEEPALIVE` is 1.

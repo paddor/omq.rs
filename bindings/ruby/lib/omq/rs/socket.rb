@@ -46,6 +46,8 @@ module OMQ
       transmit_slot_cap
 
       xpub_nodrop
+      xpub_verbose
+      xpub_verboser
       max_peer_subscriptions
       reconnect_stop_conn_refused
       on_mute
@@ -273,6 +275,10 @@ module OMQ
       # @option options [Integer] :arena_threshold contiguous frame arena threshold
       # @option options [Integer] :transmit_slot_cap per-peer transmit bytes
       # @option options [Boolean] :xpub_nodrop block instead of dropping on mute
+      # @option options [Boolean] :xpub_verbose XPUB reports every subscribe,
+      #   not only a prefix's first among its peers
+      # @option options [Boolean] :xpub_verboser XPUB reports every subscribe
+      #   and cancel, not only a prefix's last cancel among its peers
       # @option options [Integer] :max_peer_subscriptions maximum prefixes or groups
       #   one peer may hold, 65536 by default; negative removes the limit
       # @option options [Boolean] :reconnect_stop_conn_refused stop refused reconnects

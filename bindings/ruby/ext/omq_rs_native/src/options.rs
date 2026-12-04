@@ -126,6 +126,12 @@ fn apply_transport_options(hash: VALUE, opts: &mut omq_tokio::Options) -> RbResu
     if let Some(v) = get_opt_bool(hash, "xpub_nodrop")? {
         opts.xpub_nodrop = v;
     }
+    if let Some(v) = get_opt_bool(hash, "xpub_verbose")? {
+        opts.xpub_verbose = v;
+    }
+    if let Some(v) = get_opt_bool(hash, "xpub_verboser")? {
+        opts.xpub_verboser = v;
+    }
     if let Some(v) = get_opt_i64(hash, "max_peer_subscriptions")? {
         opts.max_peer_subscriptions = limit_from_i64(v);
     }

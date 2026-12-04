@@ -163,6 +163,38 @@ class PatternsTest < Minitest::Spec
       assert_equal ["weather.ch", "sunny"], sub.recv
     end
 
+    it "reports a prefix's first subscribe and last cancel on XPUB" do
+      xpub = socket(:xpub, recv_timeout: 2)
+      endpoint = tcp_endpoint(xpub)
+      a = socket(:sub)
+      b = socket(:sub)
+      a.connect(endpoint).wait_for_peer(timeout: 2)
+      b.connect(endpoint).wait_for_peer(timeout: 2)
+
+      a.subscribe("news")
+      assert_equal ["\x01news"], xpub.recv
+      b.subscribe("news").subscribe("b")
+      assert_equal ["\x01b"], xpub.recv
+      a.unsubscribe("news")
+      b.unsubscribe("news")
+      assert_equal ["\x00news"], xpub.recv
+    end
+
+    it "reports every subscribe and cancel on XPUB with xpub_verboser" do
+      xpub = socket(:xpub, recv_timeout: 2, xpub_verboser: true)
+      endpoint = tcp_endpoint(xpub)
+      a = socket(:sub)
+      b = socket(:sub)
+      a.connect(endpoint).wait_for_peer(timeout: 2)
+      b.connect(endpoint).wait_for_peer(timeout: 2)
+
+      a.subscribe("news")
+      b.subscribe("news")
+      assert_equal [["\x01news"], ["\x01news"]], [xpub.recv, xpub.recv]
+      a.unsubscribe("news")
+      assert_equal ["\x00news"], xpub.recv
+    end
+
     it "routes CLIENT/SERVER replies" do
       server = socket(:server, recv_timeout: 2)
       endpoint = tcp_endpoint(server)

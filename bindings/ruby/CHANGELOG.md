@@ -8,6 +8,13 @@
   `tcp_keepalive_count` socket options. `true` enables TCP keepalive,
   `false` disables it, `nil` keeps the OS default. Unset timing options
   take Linux's defaults: 7200 s idle, 75 s interval, 9 probes.
+- `xpub_verbose` and `xpub_verboser` socket options: XPUB reports every
+  subscribe, or every subscribe and cancel.
+
+### Changed
+
+- XPUB reports a prefix's first subscribe and last cancel among its peers,
+  as libzmq does, instead of every one.
 
 ## [0.3.7] - 2026-12-03
 

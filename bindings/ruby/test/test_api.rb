@@ -86,6 +86,19 @@ class ApiTest < Minitest::Test
     assert_match(/max_message_parts/, error.message)
   end
 
+  def test_tcp_keepalive_options
+    refute socket(:pull, tcp_keepalive: true).closed?
+    refute socket(:pull, tcp_keepalive: false).closed?
+    refute socket(:pull, tcp_keepalive: nil, tcp_keepalive_idle: 30).closed?
+    refute socket(:pull, tcp_keepalive: true, tcp_keepalive_idle: 30,
+                         tcp_keepalive_interval: 5, tcp_keepalive_count: 3).closed?
+
+    error = assert_raises(ArgumentError) { OMQ.rs(:pull, tcp_keepalive: true, tcp_keepalive_count: 0) }
+    assert_match(/tcp_keepalive_count must be at least 1/, error.message)
+    assert_raises(ArgumentError) { OMQ.rs(:pull, tcp_keepalive_idle: -1) }
+    assert_raises(TypeError) { OMQ.rs(:pull, tcp_keepalive: 1) }
+  end
+
   def test_invalid_options
     assert_raises(ArgumentError) { OMQ.rs(:pull, send_hwm: -1) }
     assert_raises(ArgumentError) { OMQ.rs(:pull, workload_profile: :fast) }

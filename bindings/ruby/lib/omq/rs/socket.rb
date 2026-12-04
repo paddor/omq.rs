@@ -53,6 +53,11 @@ module OMQ
       reconnect_interval_min
       reconnect_interval_max
 
+      tcp_keepalive
+      tcp_keepalive_idle
+      tcp_keepalive_interval
+      tcp_keepalive_count
+
       compression_dict
       compression_auto_train
       compression_threshold
@@ -275,6 +280,14 @@ module OMQ
       # @option options [Numeric] :reconnect_interval fixed reconnect delay in seconds
       # @option options [Numeric] :reconnect_interval_min minimum backoff in seconds
       # @option options [Numeric] :reconnect_interval_max maximum backoff in seconds
+      # @option options [Boolean, nil] :tcp_keepalive +true+ enables TCP
+      #   keepalive, +false+ disables it, +nil+ keeps the OS default
+      # @option options [Integer] :tcp_keepalive_idle idle seconds before the
+      #   first probe, 7200 by default
+      # @option options [Integer] :tcp_keepalive_interval seconds between
+      #   probes, 75 by default
+      # @option options [Integer] :tcp_keepalive_count failed probes before the
+      #   connection drops, 9 by default
       # @option options [String] :compression_dict compression dictionary bytes
       # @option options [Boolean] :compression_auto_train train a zstd dictionary
       # @option options [Integer] :compression_threshold minimum bytes to compress

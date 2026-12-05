@@ -137,6 +137,11 @@ func (s *socketState) ownerLoop() {
 		result := runSocketOp(s, handle, op)
 		s.nativeMu.Unlock()
 		op.call.resp <- result
+		// Senders may race with close, so ops is never closed: the close
+		// op ends the loop, and later callers see ownerDone.
+		if op.kind == socketOpClose {
+			break
+		}
 	}
 	if handle != nil {
 		s.nativeMu.Lock()
@@ -370,8 +375,7 @@ func (s *socketState) do(ctx context.Context, allowClosed bool, op socketOp) (re
 	case result := <-call.resp:
 		return result, result.err
 	case <-s.ownerDone:
-		putCall = false
-		return socketResult{}, ErrClosed
+		return afterOwnerDone(call, &putCall)
 	case <-ctx.Done():
 		if call.started.Load() &&
 			(op.kind == socketOpRecvWait || op.kind == socketOpRecvIntoWait ||
@@ -380,12 +384,23 @@ func (s *socketState) do(ctx context.Context, allowClosed bool, op socketOp) (re
 			case result := <-call.resp:
 				return result, result.err
 			case <-s.ownerDone:
-				putCall = false
-				return socketResult{}, ErrClosed
+				return afterOwnerDone(call, &putCall)
 			}
 		}
 		putCall = false
 		return socketResult{}, errFromContext(ctx)
+	}
+}
+
+// afterOwnerDone returns the owner's answer to call, which it sends before
+// exiting, or ErrClosed for an op it never ran.
+func afterOwnerDone(call *socketCall, putCall *bool) (socketResult, error) {
+	select {
+	case result := <-call.resp:
+		return result, result.err
+	default:
+		*putCall = false
+		return socketResult{}, ErrClosed
 	}
 }
 
@@ -440,12 +455,14 @@ func (s *socketState) clearActiveCancel(cancel *nativeCancel) {
 	s.activeCancelMu.Unlock()
 }
 
+// cancelActive cancels while holding activeCancelMu: the owner clears the
+// handle under the same lock before freeing it, so a receive that returns
+// meanwhile can't free it under this call.
 func (s *socketState) cancelActive() {
 	s.activeCancelMu.Lock()
-	cancel := s.activeCancel
-	s.activeCancelMu.Unlock()
-	if cancel != nil {
-		cancelNative(cancel)
+	defer s.activeCancelMu.Unlock()
+	if s.activeCancel != nil {
+		cancelNative(s.activeCancel)
 	}
 }
 
@@ -921,7 +938,6 @@ func (s *socketState) startClose(op socketOp) {
 	s.cancelActive()
 	go func() {
 		_, err := s.do(context.Background(), true, op)
-		close(s.ops)
 		<-s.ownerDone
 		s.releaseAuthCallbacks()
 		if s.owner != nil {

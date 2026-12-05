@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Closing a socket while a goroutine receives on it no longer corrupts the
+  heap: close canceled the receive through a handle the receive could free
+  meanwhile. This aborted with `malloc(): unaligned tcache chunk detected`.
+- A call racing with close no longer sends on a closed channel, a data
+  race `go test -race` reported.
+
 ## [0.2.7] - 2026-12-04
 
 ### Added

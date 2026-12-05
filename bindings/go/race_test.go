@@ -219,3 +219,25 @@ func TestConcurrentCloseAndReceive(t *testing.T) {
 		t.Fatal("receive did not unblock after close")
 	}
 }
+
+func TestCloseDuringReceiveDoesNotTouchFreedCancel(t *testing.T) {
+	ctx := openTestContext(t)
+	defer closeContext(t, ctx)
+
+	for i := 0; i < 500; i++ {
+		pull := newTestSocket(t, ctx, Pull)
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := pull.Recv(context.Background())
+			errCh <- err
+		}()
+		runtime.Gosched()
+
+		if err := pull.Close(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-errCh; !errors.Is(err, ErrClosed) {
+			t.Fatalf("Recv err = %v, want ErrClosed", err)
+		}
+	}
+}

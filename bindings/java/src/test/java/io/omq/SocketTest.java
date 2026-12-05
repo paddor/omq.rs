@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.BufferOverflowException;
@@ -746,6 +747,24 @@ final class SocketTest {
 
             assertEquals("{\"kind\":\"json\",\"value\":42}",
                     pull.receive(Duration.ofSeconds(5)).orElseThrow().text());
+        }
+    }
+
+    @Test
+    void closeWithZeroLingerDropsQueuedSendsAtOnce() {
+        String endpoint = TestSupport.unboundTcpEndpoint();
+        try (Context context = OMQ.context()) {
+            Socket push = context.socket(SocketType.PUSH).linger(Duration.ofSeconds(30));
+            push.connect(endpoint);
+            push.send(Message.multipart(utf8("dropped"), utf8("message")));
+
+            // close() would wait out the 30 s linger for a peer.
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> push.close(Duration.ZERO));
+
+            try (Socket pull = context.socket(SocketType.PULL)) {
+                pull.bind(endpoint);
+                assertTrue(pull.receive(Duration.ofMillis(500)).isEmpty());
+            }
         }
     }
 

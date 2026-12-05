@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- `Socket.close(Duration linger)` closes with this linger instead of the
+  configured one. `Duration.ZERO` drops queued sends.
+
 ## [0.6.5] - 2026-12-04
 
 ### Added

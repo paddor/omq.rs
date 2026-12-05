@@ -1,7 +1,10 @@
 //! Socket handles, materialization, and endpoint operations.
 
 use crate::context::context_from_handle;
-use crate::convert::{byte_array, duration_from_millis, java_string, socket_type_from_code};
+use crate::convert::{
+    byte_array, duration_from_millis, java_string, optional_duration_from_millis,
+    socket_type_from_code,
+};
 use crate::error::{guard, jni_error, throw_java, throw_omq, throw_omq_for_endpoint};
 use bytes::Bytes;
 use jni::JNIEnv;
@@ -62,6 +65,16 @@ impl JavaSocket {
     }
 
     fn shutdown(&self) {
+        self.shutdown_with(BlockingSocket::close);
+    }
+
+    /// Closes with `linger` instead of the configured linger; `None` waits
+    /// forever.
+    fn shutdown_with_linger(&self, linger: Option<std::time::Duration>) {
+        self.shutdown_with(|socket| socket.close_with_linger(linger));
+    }
+
+    fn shutdown_with(&self, close: impl FnOnce(BlockingSocket) -> Result<(), Error>) {
         let _guard = self
             .materialize_lock
             .lock()
@@ -70,7 +83,7 @@ impl JavaSocket {
             return;
         }
         if let Some(socket) = self.socket.get() {
-            let _ = socket.clone().close();
+            let _ = close(socket.clone());
         }
     }
 
@@ -150,15 +163,32 @@ pub extern "system" fn Java_io_omq_Native_socketCreate(
     })
 }
 
+/// `linger_millis` for the configured linger.
+const CONFIGURED_LINGER: jlong = -2;
+
+/// Closes the socket. `linger_millis` overrides the configured linger unless
+/// it is [`CONFIGURED_LINGER`]; -1 waits forever.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_omq_Native_socketShutdown(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
     handle: jlong,
+    linger_millis: jlong,
 ) {
-    guard(&mut env, (), |env| match socket_from_handle(handle) {
-        Ok(socket) => socket.shutdown(),
-        Err(error) => throw_omq(env, error),
+    guard(&mut env, (), |env| {
+        let result = socket_from_handle(handle).and_then(|socket| {
+            if linger_millis == CONFIGURED_LINGER {
+                socket.shutdown();
+            } else {
+                socket.shutdown_with_linger(optional_duration_from_millis(linger_millis)?);
+            }
+
+            Ok(())
+        });
+
+        if let Err(error) = result {
+            throw_omq(env, error);
+        }
     });
 }
 

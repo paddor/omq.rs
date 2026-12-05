@@ -697,12 +697,15 @@ module OMQ
       # one is set, so other fibers, such as an in-process peer that has to
       # read what is left, keep running.
       #
+      # @param linger [Numeric, nil] seconds for this close instead of the
+      #   configured linger; 0 drops queued sends, Float::INFINITY waits
+      #   for them
       # @return [nil]
-      def close
+      def close(linger: nil)
         @materialize_lock.synchronize do
           return if closed?
 
-          fd = @native.close_start
+          fd = @native.close_start(linger)
           wait_for_close(fd) if fd
           close_wrapper(@recv_io)
           close_wrapper(@send_io)

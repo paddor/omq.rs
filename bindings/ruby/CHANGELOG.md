@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- `Socket#close(linger:)` closes with this linger instead of the configured
+  one. `linger: 0` drops queued sends.
+
 ## [0.3.8] - 2026-12-04
 
 ### Added

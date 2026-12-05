@@ -575,7 +575,7 @@ pub fn spawn_destroy_socket(
         }
 
         let s = Arc::try_unwrap(sock).unwrap_or_else(|arc| (*arc).clone());
-        let _ = tokio::time::timeout(close_timeout, s.close()).await;
+        let _ = tokio::time::timeout(close_timeout, s.close_with_linger(linger)).await;
     };
 
     handle.spawn(async move {

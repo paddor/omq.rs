@@ -945,7 +945,11 @@ impl Drop for CloseSignal {
 
 /// Marks the socket closed and takes what closing it needs, waking every
 /// waiter.
-fn take_for_close(rb_self: &RustSocket, wait_for_auth_worker: bool) -> Option<runtime::Teardown> {
+fn take_for_close(
+    rb_self: &RustSocket,
+    wait_for_auth_worker: bool,
+    linger: CloseLinger,
+) -> Option<runtime::Teardown> {
     rb_self.closed.store(true, Ordering::Relaxed);
     #[cfg(any(feature = "curve", feature = "plain"))]
     {
@@ -969,12 +973,34 @@ fn take_for_close(rb_self: &RustSocket, wait_for_auth_worker: bool) -> Option<ru
         sock: m.socket,
         send_prod: m.send_prod,
         tasks: m.tasks,
-        linger: *rb_self.linger.lock().unwrap(),
+        linger: match linger {
+            CloseLinger::Configured => *rb_self.linger.lock().unwrap(),
+            CloseLinger::Override(linger) => linger,
+        },
     })
 }
 
+/// The linger one close uses.
+#[derive(Clone, Copy)]
+enum CloseLinger {
+    /// The socket's configured linger.
+    Configured,
+    /// This linger instead; `None` waits forever.
+    Override(Option<std::time::Duration>),
+}
+
+/// A per-close linger from Ruby: nil keeps the configured one.
+fn close_linger(value: VALUE) -> RbResult<CloseLinger> {
+    if value == rb::qnil() {
+        return Ok(CloseLinger::Configured);
+    }
+
+    let linger = crate::options::linger_from_seconds(rb::value_to_f64(value)?)?;
+    Ok(CloseLinger::Override(linger))
+}
+
 fn rust_socket_close_impl(rb_self: &RustSocket, wait_for_auth_worker: bool) {
-    if let Some(teardown) = take_for_close(rb_self, wait_for_auth_worker) {
+    if let Some(teardown) = take_for_close(rb_self, wait_for_auth_worker, CloseLinger::Configured) {
         runtime::destroy_socket(io_threads(), teardown);
     }
 }
@@ -991,8 +1017,9 @@ unsafe extern "C" fn rust_socket_close(rb_self: VALUE) -> VALUE {
 /// a pipe that turns readable once it is closed, or nil when there is
 /// nothing to wait for. Ruby waits on the pipe through the fiber scheduler,
 /// so peers on the same thread keep running while the close lingers.
-fn rust_socket_close_start_impl(rb_self: &RustSocket) -> VALUE {
-    let Some(teardown) = take_for_close(rb_self, true) else {
+/// `linger` overrides the configured linger for this close.
+fn rust_socket_close_start_impl(rb_self: &RustSocket, linger: CloseLinger) -> VALUE {
+    let Some(teardown) = take_for_close(rb_self, true, linger) else {
         return rb::qnil();
     };
 
@@ -1009,10 +1036,11 @@ fn rust_socket_close_start_impl(rb_self: &RustSocket) -> VALUE {
     rb::int_value(fd)
 }
 
-unsafe extern "C" fn rust_socket_close_start(rb_self: VALUE) -> VALUE {
+unsafe extern "C" fn rust_socket_close_start(rb_self: VALUE, linger: VALUE) -> VALUE {
     rb::wrap(|| {
         let rb_self = unsafe { rust_socket_ref(rb_self)? };
-        Ok(rust_socket_close_start_impl(rb_self))
+        let linger = close_linger(linger)?;
+        Ok(rust_socket_close_start_impl(rb_self, linger))
     })
 }
 
@@ -1251,7 +1279,7 @@ fn register_io_methods(class: VALUE) -> RbResult<()> {
         rb::define_method_1(class, c"join", rust_socket_join)?;
         rb::define_method_1(class, c"leave", rust_socket_leave)?;
         rb::define_method_0(class, c"close", rust_socket_close)?;
-        rb::define_method_0(class, c"close_start", rust_socket_close_start)?;
+        rb::define_method_1(class, c"close_start", rust_socket_close_start)?;
         rb::define_method_0(class, c"close_done?", rust_socket_close_done)?;
         rb::define_method_0(class, c"closed?", rust_socket_closed)?;
         rb::define_method_0(class, c"socket_type_name", rust_socket_type_name)?;

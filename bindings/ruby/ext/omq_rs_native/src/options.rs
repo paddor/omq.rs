@@ -54,11 +54,7 @@ fn apply_queue_options(hash: VALUE, opts: &mut omq_tokio::Options) -> RbResult<(
         });
     }
     if let Some(v) = get_opt_f64(hash, "linger")? {
-        opts.linger = if v.is_infinite() && v.is_sign_positive() {
-            None
-        } else {
-            Some(duration_from_seconds("linger", v)?)
-        };
+        opts.linger = linger_from_seconds(v)?;
     }
     if let Some(v) = get_opt_bytes(hash, "identity")?
         && !v.is_empty()
@@ -498,6 +494,15 @@ fn get_opt_duration(hash: VALUE, key: &str) -> RbResult<Option<Duration>> {
         Some(v) => Ok(Some(duration_from_seconds(key, v)?)),
         None => Ok(None),
     }
+}
+
+/// A linger in seconds: infinity waits forever (`None`).
+pub(crate) fn linger_from_seconds(value: f64) -> RbResult<Option<Duration>> {
+    if value.is_infinite() && value.is_sign_positive() {
+        return Ok(None);
+    }
+
+    Ok(Some(duration_from_seconds("linger", value)?))
 }
 
 fn duration_from_seconds(label: &str, value: f64) -> RbResult<Duration> {

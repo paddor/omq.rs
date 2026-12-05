@@ -122,6 +122,24 @@ class LifecycleTest < Minitest::Spec
       assert_operator auth_workers.length, :<=, baseline + 1
     end
 
+    it "drops queued sends on close(linger: 0) despite a configured linger" do
+      skip "abstract namespace only on Linux" unless RbConfig::CONFIG["host_os"].include?("linux")
+
+      endpoint = "ipc://@omq-rs-close-linger-#{$$}"
+      push     = OMQ.rs(:push, linger: 30)
+      push.connect(endpoint)
+
+      push << "dropped"
+      push.close(linger: 0)
+      pull = OMQ.rs(:pull, linger: 0, recv_timeout: 0.5)
+      pull.bind(endpoint)
+
+      assert push.closed?
+      assert_raises(IO::TimeoutError) { pull.recv }
+    ensure
+      pull&.close
+    end
+
     private
 
     def auth_workers

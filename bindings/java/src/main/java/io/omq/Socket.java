@@ -25,6 +25,7 @@ public final class Socket implements AutoCloseable {
     private static final Cleaner CLEANER = Cleaner.create();
     private static final long FOREVER = -1;
     private static final long NONE = -1;
+    private static final long CONFIGURED_LINGER = -2;
     private static final int ZMTP_MAX_SHORT_STRING_BYTES = 255;
     private static final int COMPRESSION_DICT_MAX_BYTES = 8 * 1024;
     private static final int ZSTD_LEVEL_MIN = -7;
@@ -1749,6 +1750,16 @@ public final class Socket implements AutoCloseable {
         context.remove(state);
     }
 
+    /**
+     * Closes the socket with {@code linger} instead of the configured linger.
+     * {@link Duration#ZERO} drops queued sends.
+     */
+    public void close(Duration linger) {
+        Objects.requireNonNull(linger, "linger");
+        state.close(millis(linger));
+        close();
+    }
+
     static void requireKeepaliveCount(int count) {
         if (count == 0 || count < -1) {
             throw new IllegalArgumentException("count must be greater than zero, or -1");
@@ -1904,12 +1915,16 @@ public final class Socket implements AutoCloseable {
         }
 
         void close() {
+            close(CONFIGURED_LINGER);
+        }
+
+        void close(long lingerMillis) {
             long handle = this.handle.getAndSet(0);
             if (handle != 0) {
                 if (usesSendRing) {
                     sendRing.shutdown();
                 }
-                Native.socketShutdown(handle);
+                Native.socketShutdown(handle, lingerMillis);
                 synchronized (this) {
                     sendRing.close();
                     recvRing.close();

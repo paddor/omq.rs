@@ -45,7 +45,7 @@ final class Native {
 
     static native long socketCreate(long contextHandle, int socketType);
 
-    static native void socketShutdown(long handle);
+    static native void socketShutdown(long handle, long lingerMillis);
 
     static native void socketClose(long handle);
 

@@ -3,6 +3,7 @@ package omq
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -132,6 +133,129 @@ func TestRunRecvInto(t *testing.T) {
 	}
 	if err := <-errCh; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRunKeepsQueuedSendsAfterReturning(t *testing.T) {
+	ctx := openTestContext(t)
+	defer closeContext(t, ctx)
+
+	push := newTestSocket(t, ctx, Push)
+	defer closeSocket(t, push)
+	pull := newTestSocket(t, ctx, Pull)
+	defer closeSocket(t, pull)
+
+	endpoint, err := push.Bind("inproc://go-run-queued-send")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The send ring takes the message while the PUSH has no peer yet.
+	err = push.Run(context.Background(), func(socket *BoundSocket) error {
+		return socket.SendBlocking(String("queued"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pull.Connect(endpoint); err != nil {
+		t.Fatal(err)
+	}
+
+	msg, err := pull.RecvTimeout(time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := msg.String(); got != "queued" {
+		t.Fatalf("message = %q, want queued", got)
+	}
+}
+
+func TestSendAfterRunWaitsBehindQueuedSends(t *testing.T) {
+	ctx := openTestContext(t)
+	defer closeContext(t, ctx)
+
+	push := newTestSocket(t, ctx, Push)
+	defer closeSocket(t, push)
+	pull := newTestSocket(t, ctx, Pull)
+	defer closeSocket(t, pull)
+
+	endpoint, err := push.Bind("inproc://go-run-queued-send-order")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const queued = 100
+	err = push.Run(context.Background(), func(socket *BoundSocket) error {
+		for i := 0; i < queued; i++ {
+			if err := socket.SendBlocking(String(fmt.Sprintf("run-%d", i))); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sendErr := make(chan error, 1)
+	go func() {
+		sendErr <- push.SendTimeout(String("after"), 5*time.Second)
+	}()
+	if err := pull.Connect(endpoint); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := <-sendErr; err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i <= queued; i++ {
+		want := "after"
+		if i < queued {
+			want = fmt.Sprintf("run-%d", i)
+		}
+		msg, err := pull.RecvTimeout(time.Second)
+		if err != nil {
+			t.Fatalf("message %d: %v", i, err)
+		}
+		if got := msg.String(); got != want {
+			t.Fatalf("message %d = %q, want %q", i, got, want)
+		}
+	}
+}
+
+func TestCloseLingersOnQueuedRunSends(t *testing.T) {
+	ctx := openTestContext(t)
+	defer closeContext(t, ctx)
+
+	push := newTestSocket(t, ctx, Push)
+	defer closeSocket(t, push)
+	pull := newTestSocket(t, ctx, Pull)
+	defer closeSocket(t, pull)
+
+	endpoint, err := push.Bind("inproc://go-run-queued-send-linger")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = push.Run(context.Background(), func(socket *BoundSocket) error {
+		return socket.SendBlocking(String("lingered"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeErr := make(chan error, 1)
+	go func() {
+		closeErr <- push.CloseLinger(context.Background(), 5*time.Second)
+	}()
+	if err := pull.Connect(endpoint); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := <-closeErr; err != nil {
+		t.Fatal(err)
+	}
+	msg, err := pull.RecvTimeout(time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := msg.String(); got != "lingered" {
+		t.Fatalf("message = %q, want lingered", got)
 	}
 }
 

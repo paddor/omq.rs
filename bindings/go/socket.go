@@ -36,6 +36,12 @@ type socketState struct {
 	closeErr       error
 	authMu         sync.Mutex
 	authIDs        []uint64
+	// closing ends when Close starts, so waits on the owner goroutine end.
+	closing     context.Context
+	stopClosing context.CancelFunc
+	// pendingSendRing is a send ring a Run left behind while its worker hands
+	// the last messages to the socket. Only the owner goroutine touches it.
+	pendingSendRing *sendRing
 }
 
 type socketOpKind uint8
@@ -100,12 +106,15 @@ func newSocket(
 	ringSize int,
 	overrun OverrunPolicy,
 ) *Socket {
+	closing, stopClosing := context.WithCancel(context.Background())
 	state := &socketState{
-		handle:    handle,
-		owner:     ownerState,
-		ops:       make(chan socketOp, 1024),
-		ownerDone: make(chan struct{}),
-		closeDone: make(chan struct{}),
+		handle:      handle,
+		owner:       ownerState,
+		ops:         make(chan socketOp, 1024),
+		ownerDone:   make(chan struct{}),
+		closeDone:   make(chan struct{}),
+		closing:     closing,
+		stopClosing: stopClosing,
 	}
 	socket := &Socket{
 		state:      state,
@@ -180,8 +189,14 @@ func runSocketOp(state *socketState, handle *nativeSocket, op socketOp) socketRe
 	case socketOpDisconnect:
 		return socketResult{err: socketDisconnectNative(handle, op.endpoint)}
 	case socketOpSend:
+		if err := state.settleSendRing(op.ctx, false); err != nil {
+			return socketResult{err: err}
+		}
 		return socketResult{err: socketMessageSendNative(handle, op.msg)}
 	case socketOpSendBatch:
+		if err := state.settleSendRing(op.ctx, false); err != nil {
+			return socketResult{err: err}
+		}
 		count, err := socketMessagesTrySendNative(handle, op.messages)
 		return socketResult{count: count, err: err}
 	case socketOpRecv:
@@ -195,6 +210,9 @@ func runSocketOp(state *socketState, handle *nativeSocket, op socketOp) socketRe
 	case socketOpRecvIntoWait:
 		return runCancelableRecvOp(state, handle, op, true)
 	case socketOpSendWait:
+		if err := state.settleSendRing(op.ctx, true); err != nil {
+			return socketResult{err: err}
+		}
 		return runCancelableSendOp(state, handle, op)
 	case socketOpSubscribe:
 		return socketResult{err: socketSubscribeNative(handle, op.data)}
@@ -205,6 +223,7 @@ func runSocketOp(state *socketState, handle *nativeSocket, op socketOp) socketRe
 	case socketOpLeave:
 		return socketResult{err: socketLeaveNative(handle, op.data)}
 	case socketOpClose:
+		state.closeSendRing(op.linger)
 		return socketResult{err: socketCloseNative(handle, op.linger, op.useConfigured)}
 	case socketOpRun:
 		ctx := op.ctx
@@ -222,6 +241,7 @@ func runSocketOp(state *socketState, handle *nativeSocket, op socketOp) socketRe
 			close(cancelDone)
 		})
 		bound := &BoundSocket{
+			state:      state,
 			handle:     handle,
 			socketType: op.socketType,
 			ringSize:   op.ringSize,
@@ -453,6 +473,54 @@ func (s *socketState) clearActiveCancel(cancel *nativeCancel) {
 		s.activeCancel = nil
 	}
 	s.activeCancelMu.Unlock()
+}
+
+// settleSendRing waits until the send ring a Run left behind has handed its
+// last messages to the socket, so later sends can't overtake them. Without
+// wait, it returns ErrAgain while that ring still holds messages.
+func (s *socketState) settleSendRing(ctx context.Context, wait bool) error {
+	ring := s.pendingSendRing
+	if ring == nil {
+		return nil
+	}
+	if !ring.finished() {
+		if !wait {
+			return ErrAgain
+		}
+		waitCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(s.closing, cancel)
+		defer stop()
+		if err := ring.waitFinished(waitCtx); err != nil {
+			if s.closed.Load() {
+				return ErrClosed
+			}
+			return err
+		}
+	}
+
+	s.pendingSendRing = nil
+	return ring.free()
+}
+
+// closeSendRing gives the send ring a Run left behind until linger ends to
+// hand its last messages to the socket, then drops the rest. A negative
+// linger waits forever.
+func (s *socketState) closeSendRing(linger time.Duration) {
+	ring := s.pendingSendRing
+	if ring == nil {
+		return
+	}
+	s.pendingSendRing = nil
+
+	ctx := context.Background()
+	if linger >= 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, linger)
+		defer cancel()
+	}
+	_ = ring.waitFinished(ctx)
+	_ = ring.free()
 }
 
 // cancelActive cancels while holding activeCancelMu: the owner clears the
@@ -852,10 +920,19 @@ func (s *Socket) Close(ctx context.Context) error {
 	if state == nil {
 		return nil
 	}
-	err := state.close(ctx, socketOp{kind: socketOpClose, useConfigured: true})
+	err := state.close(ctx, socketOp{kind: socketOpClose, useConfigured: true, linger: s.configuredLinger()})
 	s.cleanup.Stop()
 	keepAlive(s)
 	return err
+}
+
+// configuredLinger returns the linger Close uses, negative for forever.
+func (s *Socket) configuredLinger() time.Duration {
+	options := s.Options()
+	if options.LingerNever {
+		return -1
+	}
+	return options.Linger.Value
 }
 
 // CloseLinger closes the socket with an explicit linger.
@@ -935,6 +1012,7 @@ func (s *socketState) close(ctx context.Context, op socketOp) error {
 
 func (s *socketState) startClose(op socketOp) {
 	s.closed.Store(true)
+	s.stopClosing()
 	s.cancelActive()
 	go func() {
 		_, err := s.do(context.Background(), true, op)
@@ -1052,6 +1130,7 @@ func cloneSocketOptions(options SocketOptions) SocketOptions {
 
 // BoundSocket is a socket handle valid only inside Socket.Run.
 type BoundSocket struct {
+	state      *socketState
 	handle     *nativeSocket
 	socketType SocketType
 	ringSize   int
@@ -1074,6 +1153,12 @@ func (s *BoundSocket) Context() context.Context {
 func (s *BoundSocket) Send(ctx context.Context, msg Message) error {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if err := s.ensureOpen(); err != nil {
+		return err
+	}
+	if err := s.state.settleSendRing(ctx, true); err != nil {
+		return err
 	}
 	for i := 0; ; i++ {
 		if err := errFromContext(ctx); err != nil {
@@ -1114,6 +1199,9 @@ func (s *BoundSocket) waitSendRing(ctx context.Context, iteration int) error {
 // TrySend sends without waiting from the owner goroutine.
 func (s *BoundSocket) TrySend(msg Message) error {
 	if err := s.ensureOpen(); err != nil {
+		return err
+	}
+	if err := s.state.settleSendRing(s.Context(), false); err != nil {
 		return err
 	}
 	handled, err := s.trySendRing(msg)
@@ -1301,7 +1389,10 @@ func (s *BoundSocket) close() error {
 	if s.sendRing == nil {
 		return nil
 	}
-	closeErr := s.sendRing.close()
+	// Run returns without waiting for a peer. The worker hands the last
+	// messages to the socket meanwhile, and later sends wait behind them.
+	s.sendRing.finish()
+	s.state.pendingSendRing = s.sendRing
 	s.sendRing = nil
-	return closeErr
+	return nil
 }

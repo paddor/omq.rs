@@ -214,6 +214,7 @@ OmqGoStatus omq_go_send_ring_memory(OmqGoSendRing *ring, OmqGoSendRingMemory *ou
 OmqGoStatus omq_go_send_ring_error(OmqGoSendRing *ring);
 void omq_go_send_ring_wake(OmqGoSendRing *ring);
 void omq_go_send_ring_wait(OmqGoSendRing *ring, uint64_t seen_head, uint64_t seen_epoch, int64_t timeout_millis);
+void omq_go_send_ring_finish(OmqGoSendRing *ring);
 void omq_go_send_ring_close(OmqGoSendRing *ring);
 
 OmqGoStatus omq_go_recv_ring_create(OmqGoSocket *socket, size_t desc_capacity, size_t payload_capacity, OmqGoRecvRing **out);

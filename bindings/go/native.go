@@ -540,6 +540,12 @@ func sendRingWakeNative(ring *nativeSendRing) {
 	C.omq_go_send_ring_wake((*C.OmqGoSendRing)(ring))
 }
 
+// sendRingFinishNative makes the worker hand every queued message to the
+// socket, then exit and close the ring.
+func sendRingFinishNative(ring *nativeSendRing) {
+	C.omq_go_send_ring_finish((*C.OmqGoSendRing)(ring))
+}
+
 // sendRingWaitNative parks until the ring head or wake epoch moves, the ring
 // closes, or the timeout elapses. Callers recheck their condition.
 func sendRingWaitNative(ring *nativeSendRing, seenHead, seenEpoch uint64, timeoutMillis int64) {

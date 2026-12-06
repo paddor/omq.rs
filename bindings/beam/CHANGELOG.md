@@ -2,8 +2,18 @@
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-06
+
 ### Changed
 
+- Bundle `omq-tokio` 0.42.0 with lz4rip 0.12.14 and zrip 0.8.34.
+- Without a dictionary, `lz4+tcp://` writes JSON messages up to 5% smaller
+  and compresses 1-64 KiB messages 6-10% faster. With a trained dictionary,
+  `zstd+tcp://` frames of 64 B to 1 KiB JSON messages shrink 9-29%.
+- `zstd+tcp://` follows the Zstd RFC (zeromq/rfc#201). A part above
+  2^30 - 1 bytes goes out as several Zstandard frames, which omq 0.4.3
+  cannot decode: it closes the connection. Trained dictionaries get a
+  Dictionary_ID that takes 2 bytes per frame instead of 4.
 - XPUB reports a prefix's first subscribe and last cancel among its peers,
   as libzmq does, instead of every one. `xpub_verbose` reports every
   subscribe instead of being ignored, and `xpub_verboser` (new) every
@@ -11,6 +21,19 @@
 - Unset `tcp_keepalive_idle`, `_intvl` and `_cnt` keep the OS defaults
   instead of 60 s, 10 s and 3. A negative value unsets one instead of
   setting it to 0.
+
+### Fixed
+
+- A `tcp://` or `ws://` dial that got its own port as its source connected
+  to itself. It now drops that connection and retries.
+- A graceful close with linger reads until the peer closes too or the
+  linger runs out, so bytes the peer still sends no longer reset the
+  connection and discard unsent output.
+- PULL, SUB, DISH and GATHER keep reading after a write fails, so a failed
+  heartbeat PING no longer drops the peer's last messages.
+- `zstd+tcp://` decodes a frame without a Dictionary_ID without the
+  dictionary. It closes the connection on a skippable frame, a frame that
+  declares no content, or stray bytes after a part's last frame.
 
 ## [0.4.3] - 2026-11-28
 

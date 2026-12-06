@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-06
+
 ### Added
 
 - `Socket.close(Duration linger)` closes with this linger instead of the

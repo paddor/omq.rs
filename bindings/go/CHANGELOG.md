@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-06
+
 ### Fixed
 
 - Closing a socket while a goroutine receives on it no longer corrupts the

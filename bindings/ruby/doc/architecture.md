@@ -68,7 +68,9 @@ there should use threads.
 ## Lifecycle
 
 Each socket is a typed Ruby data object holding `RustSocket`. `close` is
-idempotent. GC finalization closes the native socket as a leak fallback.
+idempotent. GC finalization closes the native socket as a leak fallback. It
+doesn't wait: the close lingers on the IO runtime, since waiting would release
+the GVL during GC.
 
 Close aborts receive and monitor pumps, drains pending sends until linger
 expires, then closes the OMQ socket. Ractors may create sockets, but each

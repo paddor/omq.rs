@@ -7,6 +7,14 @@
 - `Socket#close(linger:)` closes with this linger instead of the configured
   one. `linger: 0` drops queued sends.
 
+### Fixed
+
+- GC of a socket that was never closed no longer waits for its close. It
+  released the GVL in the middle of the sweep, so another Ruby thread could
+  allocate and abort the process with `[BUG] object allocation during
+  garbage collection phase`. The close lingers on the IO runtime instead
+  of blocking GC for up to the linger.
+
 ## [0.3.8] - 2026-12-04
 
 ### Added

@@ -56,6 +56,40 @@ class LifecycleTest < Minitest::Spec
       end
     end
 
+    it "collects sockets with queued sends while other threads run" do
+      script = <<~'RUBY'
+        require "socket"
+        require "weakref"
+
+        server = TCPServer.new("127.0.0.1", 0)
+        port   = server.addr[1]
+        server.close
+
+        def abandon_push(port)
+          push = OMQ.rs(:push, linger: 30)
+          push.connect("tcp://127.0.0.1:#{port}")
+          push << "queued"
+          WeakRef.new(push.instance_variable_get(:@native))
+        end
+
+        allocator = Thread.new { loop { Array.new(8) { +"x" } } }
+        refs      = Array.new(20) { abandon_push(port) }
+        5.times { GC.start(full_mark: true, immediate_sweep: true) }
+        allocator.kill
+        raise "no socket was collected" if refs.all?(&:weakref_alive?)
+      RUBY
+      pid = Process.spawn(RbConfig.ruby, "-I", File.expand_path("../lib", __dir__),
+                          "-romq/rs", "-e", script)
+      _, status = Timeout.timeout(10) { Process.wait2(pid) }
+      pid = nil
+      assert status.success?, "collecting lingering sockets failed: #{status.inspect}"
+    ensure
+      if pid
+        Process.kill("KILL", pid)
+        Process.wait(pid)
+      end
+    end
+
     it "stops CURVE callback workers on close" do
       workers = []
       10.times do

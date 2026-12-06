@@ -91,7 +91,12 @@ unsafe extern "C" fn rust_socket_free(ptr: *mut c_void) {
 
     let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
         let socket = Box::from_raw(ptr.cast::<RustSocket>());
-        rust_socket_close_impl(&socket, false);
+        // GC calls this. Waiting would release the GVL mid-sweep and let
+        // other Ruby threads allocate, so the close lingers on the IO
+        // runtime instead.
+        if let Some(teardown) = take_for_close(&socket, false, CloseLinger::Configured) {
+            runtime::spawn_destroy_socket(io_threads(), teardown, || {});
+        }
         drop(socket);
     }));
 }
@@ -999,16 +1004,12 @@ fn close_linger(value: VALUE) -> RbResult<CloseLinger> {
     Ok(CloseLinger::Override(linger))
 }
 
-fn rust_socket_close_impl(rb_self: &RustSocket, wait_for_auth_worker: bool) {
-    if let Some(teardown) = take_for_close(rb_self, wait_for_auth_worker, CloseLinger::Configured) {
-        runtime::destroy_socket(io_threads(), teardown);
-    }
-}
-
 unsafe extern "C" fn rust_socket_close(rb_self: VALUE) -> VALUE {
     rb::wrap(|| {
         let rb_self = unsafe { rust_socket_ref(rb_self)? };
-        rust_socket_close_impl(rb_self, true);
+        if let Some(teardown) = take_for_close(rb_self, true, CloseLinger::Configured) {
+            runtime::destroy_socket(io_threads(), teardown);
+        }
         Ok(rb::qnil())
     })
 }

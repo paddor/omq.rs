@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.9] - 2026-12-06
+
 ### Added
 
 - `Socket#close(linger:)` closes with this linger instead of the configured

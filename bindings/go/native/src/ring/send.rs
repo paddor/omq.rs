@@ -87,6 +87,9 @@ struct OmqGoSendRingShared {
     last_error_message: Mutex<CString>,
     reclaim: Mutex<SendRingReclaim>,
     worker: OnceLock<thread::Thread>,
+    /// Set by `finish`: the worker hands off every published message, then
+    /// exits instead of parking.
+    finishing: AtomicBool,
     /// Interrupts a worker send blocked on a muted socket at close.
     send_cancel: BlockingRecvCancel,
     space: Mutex<()>,
@@ -119,6 +122,7 @@ impl OmqGoSendRing {
             last_error_message: Mutex::new(empty_cstring()),
             reclaim: Mutex::new(SendRingReclaim { cursor: 0 }),
             worker: OnceLock::new(),
+            finishing: AtomicBool::new(false),
             send_cancel: BlockingRecvCancel::new(),
             space: Mutex::new(()),
             space_changed: Condvar::new(),
@@ -145,7 +149,7 @@ impl OmqGoSendRing {
     fn status(&self) -> OmqGoStatus {
         let code = self.shared.last_error_code.load(Ordering::Acquire);
         if code == OK {
-            if self.shared.closed() {
+            if self.shared.closed() && !self.shared.finishing() {
                 return OmqGoStatus::err(CLOSED, "send ring closed");
             }
             return OmqGoStatus::ok();
@@ -200,6 +204,10 @@ impl OmqGoSendRingShared {
         self.control.closed.load(Ordering::Acquire) != 0
     }
 
+    fn finishing(&self) -> bool {
+        self.finishing.load(Ordering::SeqCst)
+    }
+
     /// Wake a parked worker and any producer waiting for space.
     fn wake(&self) {
         self.control.wake_epoch.fetch_add(1, Ordering::SeqCst);
@@ -213,7 +221,8 @@ impl OmqGoSendRingShared {
     /// Park the worker until the producer publishes past `cursor` or closes.
     fn park_worker(&self, cursor: usize) {
         self.control.worker_parked.store(1, Ordering::SeqCst);
-        if self.control.tail.load(Ordering::SeqCst) == cursor && !self.closed() {
+        if self.control.tail.load(Ordering::SeqCst) == cursor && !self.closed() && !self.finishing()
+        {
             thread::park();
         }
         self.control.worker_parked.store(0, Ordering::Relaxed);
@@ -307,6 +316,15 @@ fn send_ring_worker(shared: Arc<OmqGoSendRingShared>) {
         if batch.is_empty() {
             if shared.closed() {
                 break;
+            }
+            if shared.finishing() {
+                // The producer publishes its last message before it finishes,
+                // so this reload sees every message.
+                cached_tail = shared.control.tail.load(Ordering::Acquire);
+                if cached_tail == head {
+                    break;
+                }
+                continue;
             }
             if spins < 512 {
                 send_ring_spin(&mut spins);
@@ -456,6 +474,18 @@ pub extern "C" fn omq_go_send_ring_wait(
             .shared
             .wait_space(seen_head as usize, seen_epoch as usize, timeout);
     }
+}
+
+/// Make the worker hand every published message to the socket, then exit
+/// and close the ring without an error. The producer waits for `closed`.
+#[unsafe(no_mangle)]
+pub extern "C" fn omq_go_send_ring_finish(ring: *mut OmqGoSendRing) {
+    if ring.is_null() {
+        return;
+    }
+    let shared = unsafe { &(*ring).shared };
+    shared.finishing.store(true, Ordering::SeqCst);
+    shared.wake();
 }
 
 #[unsafe(no_mangle)]

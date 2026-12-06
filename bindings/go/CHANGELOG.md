@@ -9,6 +9,11 @@
   meanwhile. This aborted with `malloc(): unaligned tcache chunk detected`.
 - A call racing with close no longer sends on a closed channel, a data
   race `go test -race` reported.
+- `Socket.Run` on PUSH and SCATTER no longer drops messages that
+  `BoundSocket` sends queued but the socket could not take yet, such as
+  before the first peer attached. `Run` still returns at once; the ring's
+  worker hands those messages to the socket afterwards. Later sends wait
+  behind them, and `Close` gives them the linger.
 
 ## [0.2.7] - 2026-12-04
 

@@ -48,7 +48,7 @@ pub use ring::recv::{
 };
 pub use ring::send::{
     OmqGoSendRing, omq_go_send_ring_close, omq_go_send_ring_create, omq_go_send_ring_error,
-    omq_go_send_ring_memory, omq_go_send_ring_wait, omq_go_send_ring_wake,
+    omq_go_send_ring_finish, omq_go_send_ring_memory, omq_go_send_ring_wait, omq_go_send_ring_wake,
 };
 pub use socket::options::{
     omq_go_socket_set_arena_threshold, omq_go_socket_set_compression_auto_train,

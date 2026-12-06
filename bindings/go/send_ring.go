@@ -136,11 +136,48 @@ func (r *sendRing) waitSpace(ctx context.Context, seenHead uint64) error {
 	return errFromContext(ctx)
 }
 
-func (r *sendRing) close() error {
+// finish makes the worker hand every queued message to the socket and then
+// exit. It doesn't wait; see waitFinished.
+func (r *sendRing) finish() {
+	sendRingFinishNative(r.handle)
+}
+
+// finished reports whether the worker of a finishing ring has exited.
+func (r *sendRing) finished() bool {
+	return r.closedAcquire()
+}
+
+// waitFinished waits until the worker of a finishing ring has exited or ctx
+// ends.
+func (r *sendRing) waitFinished(ctx context.Context) error {
+	woken := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		sendRingWakeNative(r.handle)
+		close(woken)
+	})
+	for errFromContext(ctx) == nil {
+		epoch := atomic.LoadUint64(r.wakeEpochPtr())
+		if r.finished() {
+			break
+		}
+		sendRingWaitNative(r.handle, r.headAcquire(), epoch, -1)
+	}
+	if !stop() {
+		<-woken
+	}
+	if r.finished() {
+		return nil
+	}
+	return errFromContext(ctx)
+}
+
+// free stops the worker, dropping the messages it still holds, and frees the
+// ring. It returns the error that stopped the worker early, if any.
+func (r *sendRing) free() error {
 	if r == nil || r.handle == nil {
 		return nil
 	}
-	_, err := r.drain(0)
+	err := sendRingErrorNative(r.handle)
 	sendRingCloseNative(r.handle)
 	r.handle = nil
 	r.control = nil

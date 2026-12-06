@@ -128,6 +128,13 @@ func TestPollerRotatesReadySockets(t *testing.T) {
 	if err := push2.SendTimeout(String("two"), time.Second); err != nil {
 		t.Fatal(err)
 	}
+	// SendTimeout returns once the PUSH queues the message. A lingering close
+	// returns once the PULL holds it, so both PULLs are ready.
+	for _, push := range []*Socket{push1, push2} {
+		if err := push.CloseLinger(context.Background(), time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	poller, err := NewPoller(pull1, pull2)
 	if err != nil {

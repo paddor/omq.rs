@@ -968,7 +968,12 @@ func (s *Socket) Options() SocketOptions {
 	return cloneSocketOptions(s.options)
 }
 
-// Run executes fn on the socket owner goroutine.
+// Run executes fn on the socket owner goroutine. It is meant for one
+// long-running hot loop per socket, not for a call per message.
+//
+// NOTE: BoundSocket receives read ahead up to 512 messages into a ring. When
+// Run returns, messages the ring took but fn didn't read are dropped, as on
+// close. Sends fn queued are kept and still go out.
 func (s *Socket) Run(ctx context.Context, fn func(*BoundSocket) error) error {
 	if fn == nil {
 		return &ConfigError{Err: "nil socket run function"}
@@ -1382,6 +1387,8 @@ func (s *BoundSocket) close() error {
 	defer func() {
 		s.handle = nil
 	}()
+	// NOTE: This drops messages the ring read ahead that fn didn't take; see
+	// Socket.Run.
 	if s.recvRing != nil {
 		s.recvRing.close()
 		s.recvRing = nil

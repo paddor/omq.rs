@@ -17,6 +17,7 @@ use crate::engine::signal::{DataSignal, StateSignal};
 
 mod budget;
 mod sink;
+mod slab;
 mod source;
 
 pub use source::{ReceiveLane, ReceiveReceipt, UnshiftError};

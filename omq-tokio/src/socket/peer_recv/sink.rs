@@ -3,6 +3,7 @@
 
 use std::task::{Context, Waker};
 
+use super::slab::CopySlab;
 use super::{Arc, Coordinated, Message, Ordering, QueueState, RecvItem, RecvShared, mpsc};
 
 #[derive(Debug)]
@@ -15,6 +16,7 @@ pub(crate) struct PeerRecvSink {
     dirty: bool,
     /// The receiver has this lane's source state.
     announced: bool,
+    slab: CopySlab,
 }
 
 impl PeerRecvSink {
@@ -31,6 +33,7 @@ impl PeerRecvSink {
             pending: None,
             dirty: false,
             announced: false,
+            slab: CopySlab::default(),
         }
     }
 
@@ -76,7 +79,7 @@ impl PeerRecvSink {
         );
         // Keep unknown byte owners from pinning arbitrarily large backing
         // allocations behind a small visible frame. Known buffers stay shared.
-        message.bound_storage();
+        message.bound_storage_with(&mut |src| self.slab.copy(src));
 
         if !self.alive() || self.state.budget.oversize(&message) {
             return false;

@@ -474,3 +474,26 @@ fn accounted_storage_keeps_large_backing_charge_and_ownership() {
     assert_eq!(message.retained_size(), Some(size));
     assert_eq!(message.part_slice(0).unwrap().as_ptr(), huge.as_ptr());
 }
+
+#[test]
+fn bound_storage_with_copies_only_opaque_parts_through_the_given_copier() {
+    let opaque = Bytes::from(vec![5; 300]);
+    let mut message = Message::multipart([Bytes::from_static(b"id"), opaque.clone()]);
+    assert!(message.retained_size().is_none());
+
+    let mut copied = Vec::new();
+    message.bound_storage_with(&mut |src| {
+        copied.push(src.to_vec());
+        Payload::from_bytes_with_retained_size(Bytes::copy_from_slice(src), 4096)
+    });
+
+    assert_eq!(copied, [vec![5; 300]]);
+    assert_eq!(message.part_slice(0), Some(b"id".as_slice()));
+    assert_eq!(message.part_slice(1), Some(opaque.as_ref()));
+    assert_ne!(message.part_slice(1).unwrap().as_ptr(), opaque.as_ptr());
+    assert!(message.retained_size().unwrap() >= 4096);
+
+    let mut exact = Message::multipart([Bytes::from_static(b"id"), opaque]);
+    exact.bound_storage();
+    assert!(exact.retained_size().unwrap() < message.retained_size().unwrap());
+}

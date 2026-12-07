@@ -36,11 +36,18 @@ impl Message {
     /// Copy payloads with opaque allocation backing into exactly sized
     /// storage. Known backing remains shared. Preserves frames and routing.
     pub fn bound_storage(&mut self) {
+        self.bound_storage_with(&mut Payload::exact_copy);
+    }
+
+    /// Like [`Message::bound_storage`], but `copy` makes each replacement
+    /// from the opaque bytes. It must return a payload with a known retained
+    /// size, such as [`Payload::from_bytes_with_retained_size`].
+    pub fn bound_storage_with(&mut self, copy: &mut dyn FnMut(&[u8]) -> Payload) {
         if let MessageInner::Identified(message) = &self.inner {
             if message.retained_size().is_none() {
                 let mut parts = std::mem::take(self).into_parts_payload();
                 for part in parts.iter_mut() {
-                    part.bound_storage();
+                    part.bound_storage_with(copy);
                 }
 
                 self.inner = MessageInner::Multi(parts);
@@ -50,14 +57,14 @@ impl Message {
         }
 
         match &mut self.inner {
-            MessageInner::Single(payload) => payload.bound_storage(),
+            MessageInner::Single(payload) => payload.bound_storage_with(copy),
             MessageInner::PrefixedShared { prefix, body } => {
                 let mut prefix = Payload::from_bytes(prefix.clone());
                 let mut body = Payload {
                     inner: PayloadInner::Shared(body.clone()),
                 };
-                prefix.bound_storage();
-                body.bound_storage();
+                prefix.bound_storage_with(copy);
+                body.bound_storage_with(copy);
                 self.inner = MessageInner::Multi(vec![prefix, body].into());
             }
             MessageInner::RoutedShared { body, routing_id } => {
@@ -65,7 +72,7 @@ impl Message {
                     let mut payload = Payload {
                         inner: PayloadInner::Shared(body.clone()),
                     };
-                    payload.bound_storage();
+                    payload.bound_storage_with(copy);
                     self.inner = MessageInner::RoutedMulti {
                         routing_id: *routing_id,
                         parts: vec![payload].into(),
@@ -74,7 +81,7 @@ impl Message {
             }
             MessageInner::Multi(parts) | MessageInner::RoutedMulti { parts, .. } => {
                 for payload in parts.iter_mut() {
-                    payload.bound_storage();
+                    payload.bound_storage_with(copy);
                 }
             }
             MessageInner::EmptyDelimitedBytes(bytes) => {

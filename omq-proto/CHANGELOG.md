@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `Message::discard_front` removes the first part without returning it.
+- `Message::bound_storage_with` bounds opaque payloads with a caller-supplied
+  copy, so a receiver can pack small copies into shared storage.
 
 ### Changed
 

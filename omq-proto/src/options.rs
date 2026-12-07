@@ -149,7 +149,8 @@ pub struct Options {
     pub peer_send_max_bytes: Option<usize>,
 
     /// Native PEER receive queue byte budget per connection, including claimed
-    /// and held messages. Counts retained backing allocations and frame tables.
+    /// and held messages. Counts retained backing allocations and frame tables;
+    /// small payloads share copy slabs and count their own length.
     /// `None` uses the larger of 16 MiB and [`Self::max_message_size`]. An
     /// explicit nonzero budget is used exactly; an oversized message closes
     /// that connection. Decoder storage and one pending message are excluded.

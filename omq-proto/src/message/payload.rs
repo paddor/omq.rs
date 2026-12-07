@@ -55,12 +55,17 @@ impl Payload {
         }
     }
 
-    pub(super) fn bound_storage(&mut self) {
+    /// Replace opaque backing with `copy` of the bytes.
+    pub(super) fn bound_storage_with(&mut self, copy: &mut dyn FnMut(&[u8]) -> Self) {
         if self.retained_size().is_none() {
             crate::copy_stats::record(crate::copy_stats::Site::BoundStorage, self.len());
-            let bytes = Bytes::copy_from_slice(self.as_slice());
-            *self = Self::from_bytes_with_retained_size(bytes, self.len());
+            *self = copy(self.as_slice());
         }
+    }
+
+    /// An exactly sized copy of `src`.
+    pub(super) fn exact_copy(src: &[u8]) -> Self {
+        Self::from_bytes_with_retained_size(Bytes::copy_from_slice(src), src.len())
     }
 
     /// Creates an inline payload by copying `src` into the struct.

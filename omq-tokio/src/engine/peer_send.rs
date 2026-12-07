@@ -24,30 +24,53 @@ struct Shared {
     space: Arc<StateSignal>,
 }
 
+/// One admitted message and its budget share. The drain that takes it
+/// releases the share, once for the whole batch. No per-message reference to
+/// [`Shared`] keeps producer and consumer off one shared counter per message.
 #[derive(Debug)]
 struct Queued {
-    message: Option<Message>,
+    message: Message,
     bytes: usize,
-    shared: Arc<Shared>,
-}
-
-impl Queued {
-    /// Take the message. The drain that takes it releases its budget share,
-    /// once for the whole batch.
-    fn take(mut self) -> Message {
-        self.message.take().expect("queued message")
-    }
-}
-
-impl Drop for Queued {
-    fn drop(&mut self) {
-        if self.message.is_some() {
-            self.shared.release(1, self.bytes);
-        }
-    }
 }
 
 impl Shared {
+    /// A closed consumer delivers nothing more, so the count no longer
+    /// matters: a message published after its final drain is never counted
+    /// back.
+    fn is_empty(&self) -> bool {
+        self.closed.load(Ordering::Acquire) || self.messages.load(Ordering::Acquire) == 0
+    }
+
+    /// Charge one message of `bytes` against the shared budget, or nothing
+    /// if either limit would be exceeded.
+    // Atomic::try_update is unstable on MSRV 1.93.
+    #[allow(deprecated)]
+    fn admit(&self, bytes: usize) -> bool {
+        if self
+            .messages
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                n.checked_add(1).filter(|n| *n <= self.max_messages)
+            })
+            .is_err()
+        {
+            return false;
+        }
+
+        if self
+            .bytes
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                n.checked_add(bytes).filter(|n| *n <= self.max_bytes)
+            })
+            .is_err()
+        {
+            self.messages.fetch_sub(1, Ordering::AcqRel);
+            self.space.notify_changed();
+            return false;
+        }
+
+        true
+    }
+
     fn release(&self, messages: usize, bytes: usize) {
         if messages != 0 {
             self.bytes.fetch_sub(bytes, Ordering::AcqRel);
@@ -171,7 +194,7 @@ impl Producer {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.shared.messages.load(Ordering::Acquire) == 0
+        self.shared.is_empty()
     }
 
     pub(crate) fn space(&self) -> Arc<StateSignal> {
@@ -226,8 +249,6 @@ impl Producer {
         self.try_send_prepared(message, SendPreparation::Plain, |_| false)
     }
 
-    // Atomic::try_update is unstable on MSRV 1.93.
-    #[allow(deprecated)]
     pub(crate) fn try_send_prepared(
         &mut self,
         message: Message,
@@ -254,39 +275,18 @@ impl Producer {
         }
 
         self.waiting_budget = true;
-        if !self.ready()
-            || self
-                .shared
-                .messages
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                    n.checked_add(1).filter(|n| *n <= self.shared.max_messages)
-                })
-                .is_err()
-        {
-            return Err(SendPipeError::Full(message));
-        }
-
-        if self
-            .shared
-            .bytes
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                n.checked_add(bytes).filter(|n| *n <= self.shared.max_bytes)
-            })
-            .is_err()
-        {
-            self.shared.messages.fetch_sub(1, Ordering::AcqRel);
-            self.shared.space.notify_changed();
+        if !self.ready() || !self.shared.admit(bytes) {
             return Err(SendPipeError::Full(message));
         }
 
         self.waiting_budget = false;
         let queued = Queued {
-            message: Some(preparation.prepare(message)),
+            message: preparation.prepare(message),
             bytes,
-            shared: self.shared.clone(),
         };
 
-        if direct(queued.message.as_ref().expect("admitted message")) {
+        if direct(&queued.message) {
+            self.shared.release(1, bytes);
             return Ok(());
         }
 
@@ -300,7 +300,10 @@ impl Producer {
             }
             // The receiver can disappear after admission, just as it can
             // immediately after publication. Never retry an accepted message.
-            Err(mpsc::TrySendError::Disconnected(_)) => Ok(()),
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                self.shared.release(1, bytes);
+                Ok(())
+            }
         }
     }
 }
@@ -317,7 +320,7 @@ impl Drop for Producer {
 
 impl Consumer {
     pub(crate) fn is_empty(&self) -> bool {
-        self.shared.messages.load(Ordering::Acquire) == 0
+        self.shared.is_empty()
     }
 
     pub(crate) fn is_disconnected(&self) -> bool {
@@ -356,12 +359,9 @@ impl Consumer {
                 break;
             };
 
-            bytes += cost(
-                queued.message.as_ref().expect("queued message"),
-                queued.bytes,
-            );
+            bytes += cost(&queued.message, queued.bytes);
             admitted += queued.bytes;
-            out.push(queued.take());
+            out.push(queued.message);
         }
 
         receiver.release_consumed();
@@ -373,8 +373,17 @@ impl Consumer {
 
     pub(crate) fn close(&mut self) {
         self.shared.closed.store(true, Ordering::Release);
-        self.receiver.take();
-        self.shared.space.notify_changed();
+        let (mut messages, mut bytes) = (0, 0);
+
+        if let Some(mut receiver) = self.receiver.take() {
+            // Unread messages never reach the wire; return their shares.
+            while let Ok(queued) = receiver.try_recv() {
+                messages += 1;
+                bytes += queued.bytes;
+            }
+        }
+
+        self.shared.release(messages, bytes);
     }
 }
 

@@ -244,6 +244,8 @@ impl PeerReceiver {
     ) -> Result<(ReceiveReceipt, Message)> {
         let source = source.map(ReceiveLane::peer).transpose()?;
         self.process_source_changes();
+        // A targeted wait must not hold back charges of plain receives.
+        self.deferred.flush();
 
         if self.shared.closed.load(Ordering::Acquire) {
             return Err(Error::Closed);
@@ -251,36 +253,7 @@ impl PeerReceiver {
 
         self.yield_pending = false;
         if let Some(source) = source {
-            if !self.belongs(source) {
-                return Err(Error::Protocol(
-                    "receive lane belongs to another socket".into(),
-                ));
-            }
-
-            if !source.state.live() {
-                return Err(Error::Closed);
-            }
-
-            if let Some(entry) = self
-                .paused
-                .iter_mut()
-                .find(|entry| Arc::ptr_eq(&entry.state, &source.state))
-            {
-                let held = entry.held.take().ok_or(Error::WouldBlock)?;
-                return Ok(Self::receipt(&self.shared, source.state.clone(), held));
-            }
-
-            let receiver = self.receiver.as_mut().ok_or(Error::Closed)?;
-            let item = match receiver.try_recv_from(&source.state.lane) {
-                Ok(item) => item,
-                Err(mpsc::TryRecvError::Empty) => {
-                    receiver.release_consumed();
-                    return Err(Error::WouldBlock);
-                }
-                Err(mpsc::TryRecvError::Disconnected) => return Err(Error::Closed),
-            };
-
-            return self.claim(item);
+            return self.try_recv_from_source(source);
         }
 
         self.shared.data.begin_drain();
@@ -295,7 +268,6 @@ impl PeerReceiver {
                 }
             } else {
                 receiver.release_consumed();
-                self.observed_empty = true;
 
                 if self.shared.data.clear_after(true) {
                     self.shared.blocking.wake();
@@ -316,6 +288,39 @@ impl PeerReceiver {
         Err(Error::WouldBlock)
     }
 
+    fn try_recv_from_source(&mut self, source: &PeerSource) -> Result<(ReceiveReceipt, Message)> {
+        if !self.belongs(source) {
+            return Err(Error::Protocol(
+                "receive lane belongs to another socket".into(),
+            ));
+        }
+
+        if !source.state.live() {
+            return Err(Error::Closed);
+        }
+
+        if let Some(entry) = self
+            .paused
+            .iter_mut()
+            .find(|entry| Arc::ptr_eq(&entry.state, &source.state))
+        {
+            let held = entry.held.take().ok_or(Error::WouldBlock)?;
+            return Ok(Self::receipt(&self.shared, source.state.clone(), held));
+        }
+
+        let receiver = self.receiver.as_mut().ok_or(Error::Closed)?;
+        let item = match receiver.try_recv_from(&source.state.lane) {
+            Ok(item) => item,
+            Err(mpsc::TryRecvError::Empty) => {
+                receiver.release_consumed();
+                return Err(Error::WouldBlock);
+            }
+            Err(mpsc::TryRecvError::Disconnected) => return Err(Error::Closed),
+        };
+
+        self.claim(item)
+    }
+
     fn claim(&mut self, item: RecvItem) -> Result<(ReceiveReceipt, Message)> {
         self.receiver
             .as_mut()
@@ -333,7 +338,8 @@ impl PeerReceiver {
 
         self.observed_empty = false;
         self.wake_waiter();
-        Ok(Self::receipt(&self.shared, item.state, item.body))
+        let (state, body) = item.into_claim();
+        Ok(Self::receipt(&self.shared, state, body))
     }
 
     fn receipt(

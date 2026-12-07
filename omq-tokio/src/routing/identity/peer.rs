@@ -94,12 +94,14 @@ impl Route {
         core::result::Result<(), SendPipeError>,
         Option<Arc<StateSignal>>,
     ) {
+        // The wait signal is needed only when the send is refused.
         if let Some(lane) = lane {
             let mut producer = lane.producer.lock().expect("peer producer poisoned");
             return match producer.as_mut() {
                 Some(producer) => {
                     let result = producer.try_send_prepared(message, preparation);
-                    (result, Some(producer.space_available()))
+                    let space = result.is_err().then(|| producer.space_available());
+                    (result, space)
                 }
                 None => (Err(SendPipeError::Closed(message)), None),
             };
@@ -107,10 +109,15 @@ impl Route {
 
         let mut target = self.target.lock().expect("peer send queue poisoned");
         match target.as_mut() {
-            Some(target) => (
-                target.try_send_prepared(message, preparation, data),
-                target.space_available(),
-            ),
+            Some(target) => {
+                let result = target.try_send_prepared(message, preparation, data);
+                let space = if result.is_err() {
+                    target.space_available()
+                } else {
+                    None
+                };
+                (result, space)
+            }
             None => (Err(SendPipeError::Closed(message)), None),
         }
     }
@@ -177,19 +184,32 @@ impl SenderLanes {
         }
     }
 
-    fn get(
+    /// Run `send` with this clone's lane for `route`, registering the lane on
+    /// first use. The cached lane is borrowed, not cloned, on the hot path.
+    fn with_lane<R>(
+        &self,
+        route: &Route,
+        routes: &Table,
+        send: impl FnOnce(Option<&Lane>) -> R,
+    ) -> core::result::Result<R, Option<Arc<StateSignal>>> {
+        if route.max_bytes.is_none() {
+            return Ok(send(None));
+        }
+
+        if let Some(lane) = self.table.load().get(&route.id) {
+            return Ok(send(Some(lane)));
+        }
+
+        let lane = self.register(route, routes)?;
+        Ok(send(lane.as_deref()))
+    }
+
+    #[cold]
+    fn register(
         &self,
         route: &Route,
         routes: &Table,
     ) -> core::result::Result<Option<Arc<Lane>>, Option<Arc<StateSignal>>> {
-        if route.max_bytes.is_none() {
-            return Ok(None);
-        }
-
-        if let Some(lane) = self.table.load().get(&route.id) {
-            return Ok(Some(lane.clone()));
-        }
-
         let _update = self.update.lock().expect("sender routes poisoned");
         let current = self.table.load();
 
@@ -475,13 +495,19 @@ impl PeerRoutes {
                 ));
             }
 
-            let lane = match lanes.get(route, table) {
-                Ok(lane) => lane,
-                Err(space) => return Ok(Err(SendRetry::Full(message, space))),
-            };
+            let mut pending = Some(message);
+            let pushed = lanes.with_lane(route, table, |lane| {
+                let message = pending.take().expect("unsent message");
+                route.push(lane, message, address.preparation, &lanes.data)
+            });
 
-            let (result, space) =
-                route.push(lane.as_deref(), message, address.preparation, &lanes.data);
+            let (result, space) = match pushed {
+                Ok(pushed) => pushed,
+                Err(space) => {
+                    let message = pending.take().expect("unsent message");
+                    return Ok(Err(SendRetry::Full(message, space)));
+                }
+            };
 
             match result {
                 Ok(()) => return Ok(Ok(())),

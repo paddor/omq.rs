@@ -92,20 +92,22 @@ impl PeerRecvSink {
             return true;
         }
 
-        let message = match self.state.budget.reserve(message) {
-            Ok(message) => message,
-            Err(message) => {
-                self.pending = Some(message);
-                return true;
-            }
+        let Some(bytes) = self.state.budget.reserve(&message) else {
+            self.pending = Some(message);
+            return true;
         };
 
         match producer.try_send(RecvItem {
-            body: message,
+            message: Some(message),
+            bytes,
             state: self.state.clone(),
         }) {
             Ok(()) => self.dirty = true,
-            Err(mpsc::TrySendError::Full(item)) => self.pending = Some(item.body.into_message()),
+            Err(mpsc::TrySendError::Full(mut item)) => {
+                // Taking the message leaves its charge to this sink.
+                self.pending = item.message.take();
+                self.state.budget.release(1, bytes);
+            }
             Err(mpsc::TrySendError::Disconnected(_)) => return false,
         }
 

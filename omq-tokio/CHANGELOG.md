@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is registered, so a change nobody waits for skips the waiter lock.
 - PEER send pipes release their message and byte budget once per drained
   batch instead of once per message.
+- Queued PEER messages carry no reference to their pipe, so sender and
+  driver no longer update one shared reference count per message.
+- PEER receives return delivered messages' budget per source in batches of
+  up to a quarter of the limit (at most 64 messages), and always before
+  reporting an empty queue.
 
 ## [0.42.0] - 2026-12-04
 

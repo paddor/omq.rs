@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `Message::pop_front_payload` on a small two-part message leaves an inline
   single-part body without building a payload for it.
+- `Options::peer_send_queue_capacity` defaults to 1024 instead of 64, like
+  the default send HWM. Small queues stalled PEER fan-out to several peers.
 
 ## [0.44.0] - 2026-12-04
 

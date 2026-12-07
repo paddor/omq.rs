@@ -228,3 +228,44 @@ fn a_drain_releases_exactly_the_budget_of_the_messages_it_took() {
     assert_eq!(root.shared.messages.load(Ordering::Acquire), 0);
     assert_eq!(root.shared.bytes.load(Ordering::Acquire), 0);
 }
+
+#[test]
+fn default_budget_admits_to_a_nonempty_queue_only_within_the_queue_watermark() {
+    let (mut sender, mut receiver) = queue(16);
+    let large = || Message::single(vec![0; 600 * 1024]);
+
+    // An empty queue admits one message beyond the watermark.
+    sender.try_send(Message::single(vec![0; 2 << 20])).unwrap();
+    assert!(matches!(
+        sender.try_send(large()),
+        Err(SendPipeError::Full(_))
+    ));
+    assert!(!sender.has_space());
+
+    let mut out = Vec::new();
+    receiver.drain_into(&mut out, 16, usize::MAX);
+    assert!(sender.ready());
+    sender.try_send(large()).unwrap();
+    assert!(matches!(
+        sender.try_send(large()),
+        Err(SendPipeError::Full(_))
+    ));
+    // Small messages still fit under the watermark.
+    assert!(!sender.has_space());
+    sender.try_send(Message::single("small")).unwrap();
+}
+
+#[test]
+fn an_explicit_byte_budget_is_used_exactly() {
+    let options = Options::default().peer_send_max_bytes(4 << 20);
+    let (mut sender, _receiver) = queue_with_options(16, &options);
+
+    for _ in 0..2 {
+        sender.try_send(Message::single(vec![0; 3 << 19])).unwrap();
+    }
+
+    assert!(matches!(
+        sender.try_send(Message::single(vec![0; 3 << 19])),
+        Err(SendPipeError::Full(_))
+    ));
+}

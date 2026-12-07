@@ -80,6 +80,11 @@ impl Budget {
         Self::charge(message) > self.max_bytes
     }
 
+    /// No queued or claimed message holds a charge.
+    pub(super) fn is_empty(&self) -> bool {
+        self.messages.load(Ordering::Acquire) == 0
+    }
+
     pub(super) fn room(&self, bytes: usize) -> bool {
         bytes <= self.max_bytes
             && self.messages.load(Ordering::Acquire) < self.max_messages

@@ -3,13 +3,13 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
 
-use fanring::{mpsc, teardown::Coordinated};
+use fanring::{mpsc, teardown::Teardown};
 
 /// The caller serializes producer access. A ready probe that cancels a
 /// pending ring waiter must notify the inbox's other capacity waiters.
 #[inline]
-pub(super) fn ready<T>(
-    sender: &mut mpsc::Sender<T, Coordinated>,
+pub(super) fn ready<T, P: Teardown>(
+    sender: &mut mpsc::Sender<T, P>,
     waiting: &AtomicBool,
     waker: &Waker,
     notify_ready: impl FnOnce(),
@@ -23,8 +23,8 @@ pub(super) fn ready<T>(
 }
 
 #[cold]
-fn wait_ready<T>(
-    sender: &mut mpsc::Sender<T, Coordinated>,
+fn wait_ready<T, P: Teardown>(
+    sender: &mut mpsc::Sender<T, P>,
     waiting: &AtomicBool,
     waker: &Waker,
     notify_ready: impl FnOnce(),

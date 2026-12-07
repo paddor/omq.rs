@@ -257,7 +257,7 @@ fn defaults_are_per_socket_hwm_block() {
     let o = Options::default();
     assert_eq!(o.send_hwm, 1000);
     assert_eq!(o.recv_hwm, 1000);
-    assert_eq!(o.peer_send_queue_capacity, 64);
+    assert_eq!(o.peer_send_queue_capacity, 1024);
     assert_eq!(o.peer_max_senders, 64);
     assert_eq!(o.peer_max_peers, 128);
     assert_eq!(o.peer_recv_max_messages, 8192);

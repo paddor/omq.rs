@@ -5,12 +5,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Wake, Waker};
 
-use fanring::{mpsc, teardown::Coordinated};
+use fanring::mpsc;
 use omq_proto::{Message, Options, options::DEFAULT_PEER_MAX_BYTES};
 
 use super::SendPipeError;
 use super::send_pipe::SendPreparation;
 use super::signal::{DataSignal, StateSignal};
+
+/// Queued bytes within which the default byte budget admits a message to a
+/// nonempty queue. A deep queue of large messages fills caches without
+/// adding throughput; one message alone may still use the whole budget.
+const DEFAULT_QUEUE_BYTES: usize = 1 << 20;
+
+/// Messages staged per drain step. Bounds the staging memory each
+/// connection keeps.
+const STAGE_MESSAGES: usize = 64;
 
 #[derive(Debug)]
 struct Shared {
@@ -18,6 +27,8 @@ struct Shared {
     bytes: AtomicUsize,
     max_messages: usize,
     max_bytes: usize,
+    /// At most `max_bytes`. Bounds a nonempty queue.
+    queue_bytes: usize,
     max_senders: usize,
     closed: AtomicBool,
     data: Arc<DataSignal>,
@@ -59,7 +70,7 @@ impl Shared {
         if self
             .bytes
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                n.checked_add(bytes).filter(|n| *n <= self.max_bytes)
+                n.checked_add(bytes).filter(|total| self.fits(n, *total))
             })
             .is_err()
         {
@@ -69,6 +80,11 @@ impl Shared {
         }
 
         true
+    }
+
+    /// Whether a message raising `queued` bytes to `total` stays in budget.
+    const fn fits(&self, queued: usize, total: usize) -> bool {
+        total <= self.max_bytes && (queued == 0 || total <= self.queue_bytes)
     }
 
     fn release(&self, messages: usize, bytes: usize) {
@@ -95,7 +111,7 @@ impl Wake for SpaceWake {
 
 #[derive(Debug)]
 pub(crate) struct Producer {
-    sender: Option<mpsc::Sender<Queued, Coordinated>>,
+    sender: Option<mpsc::Sender<Queued>>,
     shared: Arc<Shared>,
     space: Arc<StateSignal>,
     waker: Waker,
@@ -106,8 +122,10 @@ pub(crate) struct Producer {
 
 #[derive(Debug)]
 pub(crate) struct Consumer {
-    receiver: Option<mpsc::Receiver<Queued, Coordinated>>,
+    receiver: Option<mpsc::Receiver<Queued>>,
     shared: Arc<Shared>,
+    /// Drain staging, reused across drains.
+    staged: Vec<Queued>,
 }
 
 pub(crate) fn channel(
@@ -116,16 +134,22 @@ pub(crate) fn channel(
     data: Arc<DataSignal>,
     space: Arc<StateSignal>,
 ) -> (Producer, Consumer) {
-    let (sender, receiver) =
-        mpsc::channel_with_policy(capacity.max(1).min(options.peer_send_queue_capacity));
+    let (sender, receiver) = mpsc::channel(capacity.max(1).min(options.peer_send_queue_capacity));
+
+    let (max_bytes, queue_bytes) = options.peer_send_max_bytes.map_or_else(
+        || {
+            let max = DEFAULT_PEER_MAX_BYTES.max(options.max_message_size.unwrap_or(0));
+            (max, DEFAULT_QUEUE_BYTES.min(max))
+        },
+        |bytes| (bytes, bytes),
+    );
 
     let shared = Arc::new(Shared {
         messages: AtomicUsize::new(0),
         bytes: AtomicUsize::new(0),
         max_messages: capacity.max(1),
-        max_bytes: options
-            .peer_send_max_bytes
-            .unwrap_or_else(|| DEFAULT_PEER_MAX_BYTES.max(options.max_message_size.unwrap_or(0))),
+        max_bytes,
+        queue_bytes,
         max_senders: options.peer_max_senders,
         closed: AtomicBool::new(false),
         data,
@@ -137,12 +161,13 @@ pub(crate) fn channel(
         Consumer {
             receiver: Some(receiver),
             shared,
+            staged: Vec::new(),
         },
     )
 }
 
 impl Producer {
-    fn new(sender: mpsc::Sender<Queued, Coordinated>, shared: Arc<Shared>) -> Self {
+    fn new(sender: mpsc::Sender<Queued>, shared: Arc<Shared>) -> Self {
         let space = Arc::new(StateSignal::new());
         let ring_space = Arc::new(SpaceWake {
             signal: space.clone(),
@@ -227,9 +252,11 @@ impl Producer {
         let bytes = self.shared.bytes.load(Ordering::Acquire);
         self.shared.messages.load(Ordering::Acquire) < self.shared.max_messages
             && if self.waiting_budget {
-                bytes <= self.shared.max_bytes.saturating_sub(self.waiting_bytes)
+                bytes
+                    .checked_add(self.waiting_bytes)
+                    .is_some_and(|total| self.shared.fits(bytes, total))
             } else {
-                bytes < self.shared.max_bytes
+                bytes < self.shared.queue_bytes
             }
     }
 
@@ -290,7 +317,14 @@ impl Producer {
             return Ok(());
         }
 
-        match self.sender.as_mut().expect("live sender").try_send(queued) {
+        // `data` is the wake: its mark fences before reading the drain state,
+        // and the drain fences after writing it before scanning every lane.
+        match self
+            .sender
+            .as_mut()
+            .expect("live sender")
+            .try_send_unsignaled(queued)
+        {
             Ok(()) => {
                 self.shared.data.mark();
                 Ok(())
@@ -350,25 +384,40 @@ impl Consumer {
             return 0;
         };
 
-        let start = out.len();
         let mut bytes = 0;
         let mut admitted = 0;
-
-        while out.len() - start < max && bytes < max_bytes {
-            let Ok(queued) = receiver.try_recv() else {
-                break;
-            };
+        // Stops at the first message past the byte limit without taking it.
+        let mut admit = |queued: &Queued| {
+            if bytes >= max_bytes {
+                return false;
+            }
 
             bytes += cost(&queued.message, queued.bytes);
             admitted += queued.bytes;
-            out.push(queued.message);
+            true
+        };
+
+        // Sends are unsignaled, so the drain visits every lane.
+        receiver.poll_all_lanes();
+        let mut drained = 0;
+        while drained < max {
+            let step = (max - drained).min(STAGE_MESSAGES);
+            let moved = receiver
+                .try_recv_batch_into_while(&mut self.staged, step, &mut admit)
+                .unwrap_or(0);
+            drained += moved;
+            out.extend(self.staged.drain(..).map(|queued| queued.message));
+
+            if moved < step {
+                break;
+            }
         }
 
         receiver.release_consumed();
         // Includes ring retirement even when no payload was received.
-        self.shared.release(out.len() - start, admitted);
+        self.shared.release(drained, admitted);
 
-        out.len() - start
+        drained
     }
 
     pub(crate) fn close(&mut self) {
@@ -377,6 +426,8 @@ impl Consumer {
 
         if let Some(mut receiver) = self.receiver.take() {
             // Unread messages never reach the wire; return their shares.
+            // Unsignaled sends are found only by visiting every lane.
+            receiver.poll_all_lanes();
             while let Ok(queued) = receiver.try_recv() {
                 messages += 1;
                 bytes += queued.bytes;

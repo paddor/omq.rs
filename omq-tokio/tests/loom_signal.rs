@@ -161,6 +161,36 @@ fn byte_ledger_handles_cumulative_counter_wrap_without_duplicate_credit() {
 }
 
 #[test]
+fn a_drain_pass_resumed_without_a_fence_cannot_lose_a_publication() {
+    loom::model(|| {
+        let published = Arc::new(AtomicUsize::new(0));
+        let signal = Arc::new(AtomicDataSignal::new(AtomicDataSignal::IDLE, true));
+
+        let producer = {
+            let published = published.clone();
+            let signal = signal.clone();
+
+            thread::spawn(move || {
+                for _ in 0..2 {
+                    published.fetch_add(1, Ordering::Release);
+                    signal.mark();
+                }
+            })
+        };
+
+        // Two passes without a clear between them, as a receiver takes one
+        // message per call. Only a pass that writes the state fences.
+        signal.begin_drain();
+        let mut seen = published.load(Ordering::Acquire);
+        signal.begin_drain();
+        seen = seen.max(published.load(Ordering::Acquire));
+        signal.clear_after(true);
+        producer.join().unwrap();
+        assert!(seen == 2 || !signal.is_idle());
+    });
+}
+
+#[test]
 fn byte_grant_publication_cannot_be_lost_during_lane_drain() {
     loom::model(|| {
         let granted = Arc::new(AtomicUsize::new(0));
@@ -550,7 +580,12 @@ impl AtomicDataSignal {
     }
 
     fn begin_drain(&self) {
-        if self.state.load(Ordering::Acquire) == Self::PENDING {
+        let state = self.state.load(Ordering::Acquire);
+        if self.fenced && matches!(state, Self::DRAINING | Self::DIRTY) {
+            return;
+        }
+
+        if state == Self::PENDING {
             let _ = self.state.compare_exchange(
                 Self::PENDING,
                 Self::DRAINING,

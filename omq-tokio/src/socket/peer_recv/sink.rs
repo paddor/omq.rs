@@ -13,6 +13,8 @@ pub(crate) struct PeerRecvSink {
     shared: Arc<RecvShared>,
     pending: Option<Message>,
     dirty: bool,
+    /// The receiver has this lane's source state.
+    announced: bool,
 }
 
 impl PeerRecvSink {
@@ -28,6 +30,7 @@ impl PeerRecvSink {
             shared,
             pending: None,
             dirty: false,
+            announced: false,
         }
     }
 
@@ -97,18 +100,25 @@ impl PeerRecvSink {
             return true;
         };
 
+        // The lane's first item tells the receiver its source.
+        let announce = (!self.announced).then(|| self.state.clone());
         match producer.try_send(RecvItem {
-            message: Some(message),
+            message,
             bytes,
-            state: self.state.clone(),
+            announce,
         }) {
-            Ok(()) => self.dirty = true,
-            Err(mpsc::TrySendError::Full(mut item)) => {
-                // Taking the message leaves its charge to this sink.
-                self.pending = item.message.take();
+            Ok(()) => {
+                self.announced = true;
+                self.dirty = true;
+            }
+            Err(mpsc::TrySendError::Full(item)) => {
+                self.pending = Some(item.message);
                 self.state.budget.release(1, bytes);
             }
-            Err(mpsc::TrySendError::Disconnected(_)) => return false,
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                self.state.budget.release(1, bytes);
+                return false;
+            }
         }
 
         true

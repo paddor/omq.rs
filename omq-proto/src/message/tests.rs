@@ -222,6 +222,27 @@ fn message_pop_front_empty() {
 }
 
 #[test]
+fn discard_front_leaves_what_pop_front_payload_leaves() {
+    let large = Bytes::from(vec![3; 128]);
+    for message in [
+        Message::new(),
+        Message::from_slice(b"body"),
+        Message::with_prefix(Bytes::from_static(b"id"), Message::from_slice(b"body")),
+        Message::with_prefix(Bytes::from_static(b"id"), Message::single(large.clone())),
+        Message::multipart([Bytes::from_static(b"id"), large.clone(), large.clone()]),
+        Message::from_slice(b"id").with_routing_id(7),
+    ] {
+        let mut popped = message.clone();
+        let mut discarded = message;
+        assert_eq!(
+            discarded.discard_front(),
+            popped.pop_front_payload().is_some()
+        );
+        assert_eq!(discarded, popped);
+    }
+}
+
+#[test]
 fn message_pop_front_payload_keeps_inline_and_shared_storage() {
     let large = Bytes::from(vec![3; 128]);
     for mut message in [

@@ -124,10 +124,12 @@ fn producer_count_and_payload_budget_stay_bounded_through_churn() {
         senders[4].try_send(Message::single("x")),
         Err(SendPipeError::Full(_))
     ));
-    assert_eq!(root.shared.messages.load(Ordering::Acquire), 4);
     assert_eq!(
-        root.shared.bytes.load(Ordering::Acquire),
-        4 * (1 + std::mem::size_of::<omq_proto::message::Payload>())
+        root.shared.load(),
+        (
+            4,
+            4 * (1 + std::mem::size_of::<omq_proto::message::Payload>())
+        )
     );
 
     drop(senders);
@@ -136,8 +138,7 @@ fn producer_count_and_payload_budget_stay_bounded_through_churn() {
     let mut out = Vec::new();
     assert_eq!(receiver.drain_into(&mut out, 8, 1024), 4);
     assert!(root.register().is_some());
-    assert_eq!(root.shared.messages.load(Ordering::Acquire), 0);
-    assert_eq!(root.shared.bytes.load(Ordering::Acquire), 0);
+    assert_eq!(root.shared.load(), (0, 0));
     assert!(root.sender.as_ref().unwrap().registered_lanes() <= 2);
 }
 
@@ -148,8 +149,7 @@ fn receiver_drop_reclaims_payloads_while_idle_senders_live() {
     sender.try_send(Message::single("held")).unwrap();
 
     drop(receiver);
-    assert_eq!(root.shared.messages.load(Ordering::Acquire), 0);
-    assert_eq!(root.shared.bytes.load(Ordering::Acquire), 0);
+    assert_eq!(root.shared.load(), (0, 0));
     assert!(!sender.alive());
     assert!(matches!(
         sender.try_send(Message::single("returned")),
@@ -219,14 +219,12 @@ fn a_drain_releases_exactly_the_budget_of_the_messages_it_took() {
 
     let mut out = Vec::new();
     assert_eq!(receiver.drain_into(&mut out, 2, usize::MAX), 2);
-    assert_eq!(root.shared.messages.load(Ordering::Acquire), 1);
-    assert_eq!(root.shared.bytes.load(Ordering::Acquire), each);
+    assert_eq!(root.shared.load(), (1, each));
     assert_ne!(space.generation(), seen);
 
     // A message never drained returns its own share.
     drop(receiver);
-    assert_eq!(root.shared.messages.load(Ordering::Acquire), 0);
-    assert_eq!(root.shared.bytes.load(Ordering::Acquire), 0);
+    assert_eq!(root.shared.load(), (0, 0));
 }
 
 #[test]
@@ -268,4 +266,44 @@ fn an_explicit_byte_budget_is_used_exactly() {
         sender.try_send(Message::single(vec![0; 3 << 19])),
         Err(SendPipeError::Full(_))
     ));
+}
+
+#[test]
+fn packed_budget_keeps_message_and_byte_charges_apart() {
+    let options = Options::default().peer_send_max_bytes(usize::MAX);
+    let (mut sender, mut receiver) = queue_with_options(usize::MAX, &options);
+    assert_eq!(sender.shared.max_messages, MAX_COUNT);
+    assert_eq!(sender.max_bytes(), usize::try_from(BYTES_MASK).unwrap());
+
+    let body = Message::single(vec![0; 1000]);
+    let each = SendPreparation::Plain.bytes(&body);
+    for _ in 0..3 {
+        sender.try_send(body.clone()).unwrap();
+    }
+    assert_eq!(sender.shared.load(), (3, 3 * each));
+
+    let mut out = Vec::new();
+    assert_eq!(receiver.drain_into(&mut out, 2, usize::MAX), 2);
+    assert_eq!(sender.shared.load(), (1, each));
+    assert_eq!(receiver.drain_into(&mut out, 2, usize::MAX), 1);
+    assert_eq!(sender.shared.load(), (0, 0));
+}
+
+#[test]
+fn a_full_message_count_rejects_without_charging_bytes() {
+    let (mut sender, mut receiver) = queue(2);
+    sender.try_send(Message::single("a")).unwrap();
+    sender.try_send(Message::single("b")).unwrap();
+    let charged = sender.shared.load();
+
+    assert!(matches!(
+        sender.try_send(Message::single("c")),
+        Err(SendPipeError::Full(_))
+    ));
+    assert_eq!(sender.shared.load(), charged);
+
+    let mut out = Vec::new();
+    assert_eq!(receiver.drain_into(&mut out, 4, usize::MAX), 2);
+    assert!(sender.has_space());
+    sender.try_send(Message::single("c")).unwrap();
 }

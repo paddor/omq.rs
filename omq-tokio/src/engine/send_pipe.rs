@@ -35,7 +35,7 @@ impl SendPreparation {
 
     pub(crate) fn prepare(self, mut message: Message) -> Message {
         if matches!(self, Self::StripIdentity) {
-            message.pop_front_payload();
+            message.discard_front();
         }
 
         message

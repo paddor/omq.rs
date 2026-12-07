@@ -24,6 +24,8 @@ mod ws_bench_config;
 mod fanin;
 #[path = "bench_peer_blocking/inproc.rs"]
 mod inproc;
+#[path = "bench_peer_blocking/peer.rs"]
+mod peer;
 #[path = "bench_peer_blocking/pubsub.rs"]
 mod pubsub;
 
@@ -31,6 +33,7 @@ use bench_common::{ModeArgs, RecvWindow, cpu_time_secs, quantile, warmup_duratio
 use fanin::{run_multi_pull, run_multi_push};
 use inproc::{run_inproc, run_inproc_2ut, run_inproc_latency};
 use json_payload::bench_payload;
+use peer::{run_multi_peer, run_peer_fanout};
 use pubsub::{run_multi_sub, run_pub};
 
 fn multi_pull_drain_batch(size: usize) -> usize {
@@ -133,8 +136,8 @@ fn run_pipeline_mode(ctx: &omq_tokio::Context, mode: Option<&str>, args: &ModeAr
     true
 }
 
-/// PUB/SUB and REQ/REP modes over a network endpoint. Returns false for
-/// other modes.
+/// PUB/SUB, PEER, and REQ/REP modes over a network endpoint. Returns false
+/// for other modes.
 fn run_pattern_mode(ctx: &omq_tokio::Context, mode: Option<&str>, args: &ModeArgs<'_>) -> bool {
     match mode {
         Some("pub") => {
@@ -144,6 +147,14 @@ fn run_pattern_mode(ctx: &omq_tokio::Context, mode: Option<&str>, args: &ModeArg
         Some("multi-sub") => {
             let (ep, size, duration) = (args.ep(), args.size(), args.secs(4));
             run_multi_sub(ctx, ep, size, duration, args.parse(5, "socket_count"));
+        }
+        Some("peer-fanout") => {
+            let (ep, size) = (args.ep(), args.size());
+            run_peer_fanout(ctx, ep, size, args.parse(4, "peers"));
+        }
+        Some("multi-peer") => {
+            let (ep, size, duration) = (args.ep(), args.size(), args.secs(4));
+            run_multi_peer(ctx, ep, size, duration, args.parse(5, "socket_count"));
         }
         Some("rep") => run_rep(ctx, args.ep(), args.size()),
         Some("req") => {
@@ -191,6 +202,8 @@ fn print_usage() {
     eprintln!("       bench_peer_blocking multi-push <addr> <size> <count>");
     eprintln!("       bench_peer_blocking pub <addr> <size>");
     eprintln!("       bench_peer_blocking multi-sub <addr> <size> <duration_secs> <count>");
+    eprintln!("       bench_peer_blocking peer-fanout <addr> <size> <peers>");
+    eprintln!("       bench_peer_blocking multi-peer <addr> <size> <duration_secs> <count>");
     eprintln!("       bench_peer_blocking rep <addr> <size>");
     eprintln!("       bench_peer_blocking req <addr> <size> <iterations> <warmup>");
     eprintln!("       bench_peer_blocking inproc <name> <size> <duration_secs>");

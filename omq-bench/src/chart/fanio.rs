@@ -1,3 +1,5 @@
+//! Multi-row fan charts: one panel row per peer count.
+
 use std::collections::BTreeMap;
 
 use super::common::{
@@ -33,20 +35,35 @@ const FANIO_IMPLS: &[Impl] = &[
     },
 ];
 
-const PEER_COUNTS: &[u64] = &[4, 32];
+/// One TCP fan chart.
+struct FanChart<'a> {
+    /// JSONL `kind`.
+    kind: &'a str,
+    /// Output path under `doc/charts`.
+    path: &'a str,
+    title: &'a str,
+    peer_counts: &'a [u64],
+    snd_label: &'a str,
+    rcv_label: &'a str,
+}
 
-fn generate_fanio(kind: &str, dir_name: &str, title_fn: &dyn Fn(u64) -> String) {
-    let dir = out_dir();
-    let sub = dir.join("pushpull").join(dir_name);
-    std::fs::create_dir_all(&sub).ok();
+/// Panel row title.
+fn peers_label(peers: u64) -> String {
+    if peers == 1 {
+        "1 peer".to_owned()
+    } else {
+        format!("{peers} peers")
+    }
+}
 
+fn generate_fan_chart(chart: &FanChart<'_>) {
     #[expect(clippy::type_complexity)]
     let mut panel_data: Vec<(u64, ValMap, ValMap, BTreeMap<String, CpuData>, FairnessMap)> =
         Vec::new();
 
-    for &peers in PEER_COUNTS {
-        let (tput, msgs, cpu) = load_tput(kind, "tcp", Some(peers), FANIO_IMPLS);
-        let fair = load_fairness(kind, "tcp", Some(peers), FANIO_IMPLS);
+    for &peers in chart.peer_counts {
+        let (tput, msgs, cpu) = load_tput(chart.kind, "tcp", Some(peers), FANIO_IMPLS);
+        let fair = load_fairness(chart.kind, "tcp", Some(peers), FANIO_IMPLS);
 
         if !tput.is_empty() {
             panel_data.push((peers, tput, msgs, cpu, fair));
@@ -68,39 +85,68 @@ fn generate_fanio(kind: &str, dir_name: &str, title_fn: &dyn Fn(u64) -> String) 
         })
         .collect();
 
-    let out = sub.join("tcp.svg");
-    let chart_title = title_fn(0);
-    let _ = kind;
+    let out = out_dir().join(chart.path);
+    std::fs::create_dir_all(out.parent().expect("chart directory")).ok();
     let spec = ChartSpec {
         out_path: &out,
-        title: &chart_title,
+        title: chart.title,
         sizes: COMPARISON_SIZES,
         impls: FANIO_IMPLS,
     };
     let columns = CpuColumns {
         cpu: &merged_cpu,
-        snd_label: "push CPU%",
-        rcv_label: "pull CPU%",
+        snd_label: chart.snd_label,
+        rcv_label: chart.rcv_label,
     };
 
     draw_multirow_throughput(
         &spec,
         &rows,
         &columns,
-        &|peers| format!("{peers} peers"),
+        &peers_label,
         super::common::detect_hardware().as_deref(),
     )
-    .expect("draw fanio chart");
+    .expect("draw fan chart");
 
     eprintln!("Written: {}", out.display());
 }
 
+/// PUSH fan-out and fan-in charts.
 pub(crate) fn generate() {
-    generate_fanio("fan_out", "fanout", &|_| {
-        "PUSH fan-out, TCP loopback, 2-process".to_string()
-    });
+    for (kind, path, title) in [
+        (
+            "fan_out",
+            "pushpull/fanout/tcp.svg",
+            "PUSH fan-out, TCP loopback, 2-process",
+        ),
+        (
+            "fan_in",
+            "pushpull/fanin/tcp.svg",
+            "PUSH fan-in, TCP loopback, 2-process",
+        ),
+    ] {
+        generate_fan_chart(&FanChart {
+            kind,
+            path,
+            title,
+            peer_counts: &[4, 32],
+            snd_label: "push CPU%",
+            rcv_label: "pull CPU%",
+        });
+    }
+}
 
-    generate_fanio("fan_in", "fanin", &|_| {
-        "PUSH fan-in, TCP loopback, 2-process".to_string()
+/// PEER fan-out chart: one PEER sends to N PEERs in turn.
+pub(crate) fn generate_peer() {
+    generate_fan_chart(&FanChart {
+        kind: "peer_fan_out",
+        path: "peer/tcp.svg",
+        title: "PEER fan-out, TCP loopback, 2-process",
+        peer_counts: &[1, 4, 32],
+        snd_label: "send CPU%",
+        rcv_label: "recv CPU%",
     });
 }
+
+#[cfg(test)]
+mod tests;

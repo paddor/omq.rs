@@ -173,7 +173,8 @@ pub(crate) struct RecvWindow {
 
 impl RecvWindow {
     /// Print totals, per-socket rate spread and quantiles, then every rate.
-    pub(crate) fn print_multi_pull(&self, size: usize) {
+    /// `mode` labels the stderr summary.
+    pub(crate) fn print_multi_recv(&self, size: usize, mode: &str) {
         let Self { elapsed, cpu, .. } = *self;
         let socket_count = self.per_socket.len();
         let (total, per_min_rate, per_max_rate) = self.spread();
@@ -200,7 +201,7 @@ impl RecvWindow {
         }
 
         println!();
-        self.eprint_summary("multi-pull");
+        self.eprint_summary(mode);
     }
 
     /// Print totals and the per-socket rate spread.

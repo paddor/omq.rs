@@ -486,6 +486,132 @@ static void run_multi_sub(void *ctx, const char *addr, int size,
     for (int i = 0; i < count; i++) zmq_close(sockets[i]);
 }
 
+/* Receives on each connected socket in its own thread from the start
+ * barrier, warms up for 500 ms, then counts for `duration` seconds. */
+static void measure_multi_recv(void **sockets, int count, int size,
+                               double duration) {
+    RecvWorker workers[256];
+    pthread_t threads[256];
+
+    for (int i = 0; i < count; i++) {
+        workers[i].sock = sockets[i];
+        atomic_store(&workers[i].counter, 0);
+        workers[i].stop = 0;
+    }
+
+    wait_for_start_barrier();
+
+    /* warmup: let sockets receive for 500 ms, then zero counters */
+    for (int i = 0; i < count; i++)
+        pthread_create(&threads[i], NULL, recv_thread, &workers[i]);
+
+    struct timespec warmup_ts = {0, 500000000};
+    nanosleep(&warmup_ts, NULL);
+    for (int i = 0; i < count; i++)
+        atomic_store(&workers[i].counter, 0);
+
+    double cpu_before = cpu_time_secs();
+    double t0 = now_secs();
+    long sleep_secs = (long)duration;
+    long sleep_ns = (long)((duration - sleep_secs) * 1e9);
+    struct timespec dur_ts = { sleep_secs, sleep_ns };
+    nanosleep(&dur_ts, NULL);
+    double elapsed = now_secs() - t0;
+    double cpu = cpu_time_secs() - cpu_before;
+
+    for (int i = 0; i < count; i++)
+        workers[i].stop = 1;
+
+    /* unblock threads stuck in zmq_msg_recv by setting a short timeout */
+    int timeout_ms = 1;
+    for (int i = 0; i < count; i++)
+        zmq_setsockopt(sockets[i], ZMQ_RCVTIMEO, &timeout_ms,
+                       sizeof(timeout_ms));
+    for (int i = 0; i < count; i++)
+        pthread_join(threads[i], NULL);
+
+    long long total = 0;
+    double rates[256] = {0};
+    double per_min = 1e18, per_max = 0;
+    for (int i = 0; i < count; i++) {
+        long long c = atomic_load(&workers[i].counter);
+        total += c;
+        rates[i] = (double)c / elapsed;
+        if (rates[i] < per_min) per_min = rates[i];
+        if (rates[i] > per_max) per_max = rates[i];
+    }
+    printf("%lld %.6f %d %.6f %d %.1f %.1f",
+           total, elapsed, size, cpu, count, per_min, per_max);
+    print_fairness(rates, count, elapsed);
+
+    for (int i = 0; i < count; i++)
+        zmq_close(sockets[i]);
+}
+
+#ifdef ZMQ_BUILD_DRAFT_API
+/* PEER fan-out: binds, learns each receiver's routing id from its hello,
+ * then sends to the receivers in turn until one leaves. */
+static void run_peer_fanout(void *ctx, const char *addr, int size, int peers) {
+    if (peers < 1 || peers > 256) die("peers must be 1..256");
+    void *sock = zmq_socket(ctx, ZMQ_PEER);
+    if (!sock) die("zmq_socket PEER");
+    bench_curve_bind(sock);
+    if (zmq_bind(sock, addr) != 0) die("zmq_bind");
+    report_bound_port(ctx, sock);
+
+    uint32_t routes[256];
+    for (int i = 0; i < peers; i++) {
+        zmq_msg_t hello;
+        zmq_msg_init(&hello);
+        if (zmq_msg_recv(&hello, sock, 0) < 0) die("PEER hello");
+        routes[i] = zmq_msg_routing_id(&hello);
+        zmq_msg_close(&hello);
+    }
+
+    char *buf = calloc(1, size);
+    if (!buf) die("calloc");
+    memset(buf, 'x', size);
+    wait_for_start_barrier();
+
+    for (int i = 0;; i = (i + 1) % peers) {
+        zmq_msg_t msg;
+        if (zmq_msg_init_size(&msg, size) != 0) die("zmq_msg_init_size");
+        memcpy(zmq_msg_data(&msg), buf, size);
+        zmq_msg_set_routing_id(&msg, routes[i]);
+        if (zmq_msg_send(&msg, sock, 0) < 0) {
+            zmq_msg_close(&msg);
+            if (zmq_errno() == EHOSTUNREACH) break;
+            die("zmq_msg_send PEER");
+        }
+    }
+
+    /* A receiver left. Stay idle until the runner kills this process. */
+    for (;;) pause();
+}
+
+/* Connects `count` PEERs, says hello to the binder from each, then
+ * measures like multi-pull. */
+static void run_multi_peer(void *ctx, const char *addr, int size,
+                           double duration, int count) {
+    void *sockets[256];
+    for (int i = 0; i < count; i++) {
+        sockets[i] = zmq_socket(ctx, ZMQ_PEER);
+        if (!sockets[i]) die("zmq_socket PEER");
+        bench_curve_connect(sockets[i]);
+        uint32_t binder = zmq_connect_peer(sockets[i], addr);
+        if (binder == 0) die("zmq_connect_peer");
+
+        zmq_msg_t hello;
+        if (zmq_msg_init_size(&hello, 5) != 0) die("zmq_msg_init_size");
+        memcpy(zmq_msg_data(&hello), "hello", 5);
+        zmq_msg_set_routing_id(&hello, binder);
+        if (zmq_msg_send(&hello, sockets[i], 0) < 0) die("PEER hello");
+    }
+
+    measure_multi_recv(sockets, count, size, duration);
+}
+#endif
+
 int main(int argc, char **argv) {
     if (argc < 4) goto usage;
 
@@ -878,68 +1004,38 @@ done_inproc_pubsub:;
             return 1;
         }
 
-        RecvWorker workers[256];
         void *sockets[256];
-        pthread_t threads[256];
-
         for (int i = 0; i < count; i++) {
             sockets[i] = zmq_socket(ctx, ZMQ_PULL);
             if (!sockets[i]) die("zmq_socket PULL");
             bench_curve_connect(sockets[i]);
             if (zmq_connect(sockets[i], addr) != 0) die("zmq_connect");
-            workers[i].sock = sockets[i];
-            atomic_store(&workers[i].counter, 0);
-            workers[i].stop = 0;
         }
 
-        wait_for_start_barrier();
+        measure_multi_recv(sockets, count, size, duration);
 
-        /* warmup: let sockets receive for 500 ms, then zero counters */
-        for (int i = 0; i < count; i++)
-            pthread_create(&threads[i], NULL, recv_thread, &workers[i]);
+    } else if (strcmp(role, "peer-fanout") == 0) {
+        if (argc < 5) goto usage;
+#ifdef ZMQ_BUILD_DRAFT_API
+        run_peer_fanout(ctx, addr, size, atoi(argv[4]));
+#else
+        fprintf(stderr, "peer-fanout needs libzmq built with draft APIs\n");
+        return 1;
+#endif
 
-        struct timespec warmup_ts = {0, 500000000};
-        nanosleep(&warmup_ts, NULL);
-        for (int i = 0; i < count; i++)
-            atomic_store(&workers[i].counter, 0);
-
-        double cpu_before = cpu_time_secs();
-        double t0 = now_secs();
-        double deadline_secs = duration;
-        long sleep_secs = (long)deadline_secs;
-        long sleep_ns = (long)((deadline_secs - sleep_secs) * 1e9);
-        struct timespec dur_ts = { sleep_secs, sleep_ns };
-        nanosleep(&dur_ts, NULL);
-        double elapsed = now_secs() - t0;
-        double cpu = cpu_time_secs() - cpu_before;
-
-        for (int i = 0; i < count; i++)
-            workers[i].stop = 1;
-
-        /* unblock threads stuck in zmq_msg_recv by setting a short timeout */
-        int timeout_ms = 1;
-        for (int i = 0; i < count; i++)
-            zmq_setsockopt(sockets[i], ZMQ_RCVTIMEO, &timeout_ms,
-                           sizeof(timeout_ms));
-        for (int i = 0; i < count; i++)
-            pthread_join(threads[i], NULL);
-
-        long long total = 0;
-        double rates[256];
-        double per_min = 1e18, per_max = 0;
-        for (int i = 0; i < count; i++) {
-            long long c = atomic_load(&workers[i].counter);
-            total += c;
-            rates[i] = (double)c / elapsed;
-            if (rates[i] < per_min) per_min = rates[i];
-            if (rates[i] > per_max) per_max = rates[i];
+    } else if (strcmp(role, "multi-peer") == 0) {
+        if (argc < 6) goto usage;
+        int count = atoi(argv[5]);
+        if (count < 1 || count > 256) {
+            fprintf(stderr, "socket_count must be 1..256\n");
+            return 1;
         }
-        printf("%lld %.6f %d %.6f %d %.1f %.1f",
-               total, elapsed, size, cpu, count, per_min, per_max);
-        print_fairness(rates, count, elapsed);
-
-        for (int i = 0; i < count; i++)
-            zmq_close(sockets[i]);
+#ifdef ZMQ_BUILD_DRAFT_API
+        run_multi_peer(ctx, addr, size, atof(argv[4]), count);
+#else
+        fprintf(stderr, "multi-peer needs libzmq built with draft APIs\n");
+        return 1;
+#endif
 
     } else if (strcmp(role, "multi-push") == 0) {
         if (argc < 5) goto usage;
@@ -1159,6 +1255,8 @@ usage:
     fprintf(stderr, "       %s multi-pull <addr> <size> <duration_secs> <count>\n", argv[0]);
     fprintf(stderr, "       %s multi-sub <addr> <size> <duration_secs> <count>\n", argv[0]);
     fprintf(stderr, "       %s multi-push <addr> <size> <count> [duration_secs]\n", argv[0]);
+    fprintf(stderr, "       %s peer-fanout <addr> <size> <peers>    (draft API)\n", argv[0]);
+    fprintf(stderr, "       %s multi-peer <addr> <size> <duration_secs> <count>    (draft API)\n", argv[0]);
     fprintf(stderr, "       %s inproc <name> <size> <duration_secs>\n", argv[0]);
     fprintf(stderr, "       %s rep <addr> <size>\n", argv[0]);
     fprintf(stderr, "       %s req <addr> <size> <iterations> <warmup>\n", argv[0]);

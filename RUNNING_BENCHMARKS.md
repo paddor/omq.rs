@@ -161,6 +161,27 @@ cargo run --release -p omq-bench -- chart main
 cargo run --release -p omq-bench -- chart comparison
 ```
 
+### PEER fan-out chart
+
+`doc/charts/peer/tcp.svg`: one PEER sends to 1, 4, and 32 PEERs in turn.
+libzmq PEER is a draft API that distribution packages omit.
+`OMQ_LIBZMQ_DRAFT_DIR` names the install prefix of a libzmq 4.3.5 built with
+drafts; without it, libzmq is skipped.
+
+```sh
+curl -fLsS https://github.com/zeromq/libzmq/releases/download/v4.3.5/zeromq-4.3.5.tar.gz \
+  | tar xz -C /tmp
+cmake -S /tmp/zeromq-4.3.5 -B /tmp/libzmq-draft -DENABLE_DRAFTS=ON -DBUILD_TESTS=OFF \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE=-O2 -DCMAKE_CXX_FLAGS_RELEASE=-O2 \
+  -DCMAKE_INSTALL_PREFIX="$HOME/.local/opt/libzmq-4.3.5-draft" -DCMAKE_INSTALL_LIBDIR=lib
+cmake --build /tmp/libzmq-draft -j && cmake --install /tmp/libzmq-draft
+OMQ_LIBZMQ_DRAFT_DIR="$HOME/.local/opt/libzmq-4.3.5-draft" OMQ_BENCH_TASKSET=1 \
+  cargo run --release -p omq-bench -- run comparisons \
+  --impl libzmq --impl libzmq-2t --omq --transport tcp \
+  --no-throughput --no-latency --no-pubsub --peer-fanout
+cargo run --release -p omq-bench -- chart peer
+```
+
 ### CURVE PUB/SUB chart
 
 `doc/charts/pubsub/curve_tcp.svg`. `--curve` adds the CURVE impls of the

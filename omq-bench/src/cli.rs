@@ -38,6 +38,8 @@ pub(crate) enum ChartSub {
     Pubsub,
     /// Fan-out and fan-in charts.
     Fanio,
+    /// PEER fan-out chart.
+    Peer,
     /// OMQ over QUIC against OMQ over TCP.
     Quic,
     /// DART against TCP, SCATTER/GATHER, CLIENT/SERVER, and RADIO/DISH.
@@ -213,7 +215,7 @@ pub(crate) struct LatencyArgs {
     pub latency_timeout: u64,
 }
 
-/// Fan-out and fan-in comparison options.
+/// Fan-out, fan-in, and PEER fan-out comparison options.
 #[derive(Args)]
 pub(crate) struct FanioArgs {
     /// Enable fan-out benchmarks.
@@ -231,6 +233,14 @@ pub(crate) struct FanioArgs {
     /// Fan-in peer counts (comma-separated).
     #[arg(long, value_delimiter = ',', default_values_t = [4, 32])]
     pub fanin_peers: Vec<u64>,
+
+    /// Enable PEER fan-out benchmarks: one PEER sends to N PEERs in turn.
+    #[arg(long)]
+    pub peer_fanout: bool,
+
+    /// PEER fan-out peer counts (comma-separated).
+    #[arg(long, value_delimiter = ',', default_values_t = [1, 4, 32])]
+    pub peer_fanout_peers: Vec<u64>,
 }
 
 /// CURVE comparison options.

@@ -474,6 +474,15 @@ pub(super) fn supports_fanio(def: &ImplDef) -> bool {
     !def.fanout_subcmd.is_empty()
 }
 
+/// PEER fan-out runs on the blocking OMQ peer and the libzmq peer.
+pub(super) fn supports_peer_fanout(def: &ImplDef) -> bool {
+    supports_fanio(def)
+        && matches!(
+            def.binary_from.unwrap_or(def.name),
+            "omq-tokio-1t" | "libzmq"
+        )
+}
+
 pub(super) fn latency_req_subcmd(def: &ImplDef) -> &'static str {
     if def.name == "omq-tokio-exclusive" {
         "req-exclusive"

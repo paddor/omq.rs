@@ -5,6 +5,9 @@ use crate::process;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+/// Binary key of the libzmq peer linked against a draft-API libzmq.
+pub(super) const LIBZMQ_DRAFT_PEER: &str = "libzmq-draft";
+
 /// Builds every selected peer once. `peer_features` are the OMQ peer Cargo
 /// features (`ws`, `quic`, `curve`).
 pub(super) fn build_peers(impl_names: &[&str], peer_features: &[&str]) -> HashMap<String, PathBuf> {
@@ -33,6 +36,12 @@ pub(super) fn build_peers(impl_names: &[&str], peer_features: &[&str]) -> HashMa
         let def = find_impl(name).unwrap();
         let source = def.binary_from.unwrap_or(def.name);
         result.insert(name.to_string(), binaries[source].clone());
+    }
+
+    if binaries.contains_key("libzmq")
+        && let Some(binary) = build_libzmq_draft_peer()
+    {
+        result.insert(LIBZMQ_DRAFT_PEER.to_string(), binary);
     }
 
     if binaries.contains_key("omq-tokio-1t") {
@@ -76,6 +85,32 @@ fn build_source(source: &str, peer_features: &[&str], needs_mt_runtime: bool) ->
         }
         _ => panic!("unknown impl source: {source}"),
     }
+}
+
+/// libzmq PEER is a draft API that distribution builds omit. With
+/// `OMQ_LIBZMQ_DRAFT_DIR` naming the install prefix of a draft libzmq build,
+/// builds the libzmq peer against it for PEER cells.
+fn build_libzmq_draft_peer() -> Option<PathBuf> {
+    let dir = std::env::var("OMQ_LIBZMQ_DRAFT_DIR").ok()?;
+    let include = format!("-I{dir}/include");
+    let lib = format!("-L{dir}/lib");
+    let rpath = format!("-Wl,-rpath,{dir}/lib");
+    let out = "scripts/omq_libzmq_draft_peer";
+    run_build(&[
+        "gcc",
+        "-O2",
+        "-DZMQ_BUILD_DRAFT_API",
+        &include,
+        "-o",
+        out,
+        "scripts/libzmq_bench_peer.c",
+        &lib,
+        &rpath,
+        "-lzmq",
+        "-lpthread",
+    ]);
+
+    Some(PathBuf::from(out))
 }
 
 fn build_external_comparison_peer(source: &str) -> PathBuf {

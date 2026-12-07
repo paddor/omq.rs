@@ -26,7 +26,7 @@ pub(super) async fn run_multi_pull(
     warm_up_receivers(&sockets).await;
     measure_fair_recv(sockets, duration, size)
         .await
-        .print_multi_pull(size);
+        .print_multi_recv(size, "multi-pull");
 }
 
 /// Pass the warmup barrier, drain every socket until `OMQ_BENCH_WARMUP_MS`

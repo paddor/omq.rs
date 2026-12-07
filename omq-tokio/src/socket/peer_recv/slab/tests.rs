@@ -39,8 +39,8 @@ fn slabs_grow_while_they_fill_up_to_the_largest_size() {
         }
     }
 
-    assert_eq!(&sizes[..4], [1024, 2048, 4096, SLAB_BYTES]);
-    assert!(sizes[4..].iter().all(|size| *size == SLAB_BYTES));
+    assert_eq!(&sizes[..5], [1024, 2048, 4096, 8192, SLAB_BYTES]);
+    assert!(sizes[5..].iter().all(|size| *size == SLAB_BYTES));
 }
 
 #[test]

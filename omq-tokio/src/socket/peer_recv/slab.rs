@@ -13,7 +13,7 @@ use omq_proto::Payload;
 /// First slab of a connection. Small, so a quiet connection stays small.
 const FIRST_SLAB_BYTES: usize = 1024;
 /// Largest slab. Slabs double toward it while they keep filling up.
-pub(super) const SLAB_BYTES: usize = 8 * 1024;
+pub(super) const SLAB_BYTES: usize = 16 * 1024;
 /// Largest payload copied into a slab. Larger payloads get their own copy.
 const SLAB_MAX_COPY: usize = SLAB_BYTES / 4;
 

@@ -205,3 +205,26 @@ fn readiness_after_a_budget_rejection_matches_admission() {
     sender.try_send(Message::single(vec![0; 8])).unwrap();
     assert!(sender.has_space());
 }
+
+#[test]
+fn a_drain_releases_exactly_the_budget_of_the_messages_it_took() {
+    let (root, mut receiver) = queue(4);
+    let mut sender = root.register().unwrap();
+    for _ in 0..3 {
+        sender.try_send(Message::single("x")).unwrap();
+    }
+    let each = 1 + std::mem::size_of::<omq_proto::message::Payload>();
+    let space = root.registration_space();
+    let seen = space.generation();
+
+    let mut out = Vec::new();
+    assert_eq!(receiver.drain_into(&mut out, 2, usize::MAX), 2);
+    assert_eq!(root.shared.messages.load(Ordering::Acquire), 1);
+    assert_eq!(root.shared.bytes.load(Ordering::Acquire), each);
+    assert_ne!(space.generation(), seen);
+
+    // A message never drained returns its own share.
+    drop(receiver);
+    assert_eq!(root.shared.messages.load(Ordering::Acquire), 0);
+    assert_eq!(root.shared.bytes.load(Ordering::Acquire), 0);
+}

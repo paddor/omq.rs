@@ -85,7 +85,8 @@ impl<'a> PeerLifecycle<'a> {
             producer,
             signal: Box::new(move || {
                 recv_signal.mark();
-                blocking_waker.wake();
+                // `mark` fences after the publication.
+                blocking_waker.wake_after_fence();
             }),
             space,
         })

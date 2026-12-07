@@ -382,50 +382,62 @@ fn source_receipt_release_racing_control_scan_is_resumed_or_pending() {
     });
 }
 
+/// Tokio `Notify` as `StateSignal` uses it: `enable` registers a waiter and
+/// `notify_waiters` wakes every registered one.
 #[derive(Debug, Default)]
-struct StateSignalState {
-    generation: u64,
-    waiters: usize,
+struct ModelNotify {
+    registered: usize,
     woken: bool,
 }
 
+/// `StateSignal` with the atomics and orderings of `engine/signal.rs`.
 #[derive(Debug)]
 struct ModelStateSignal {
-    state: Mutex<StateSignalState>,
+    generation: AtomicU64,
+    waiters: AtomicUsize,
+    notify: Mutex<ModelNotify>,
 }
 
 impl ModelStateSignal {
     fn new() -> Self {
         Self {
-            state: Mutex::new(StateSignalState::default()),
+            generation: AtomicU64::new(0),
+            waiters: AtomicUsize::new(0),
+            notify: Mutex::new(ModelNotify::default()),
         }
     }
 
     fn generation(&self) -> u64 {
-        self.state.lock().unwrap().generation
+        self.generation.load(Ordering::SeqCst)
     }
 
     fn notify_changed(&self) {
-        let mut state = self.state.lock().unwrap();
-        state.generation = state.generation.wrapping_add(1);
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
 
-        if state.waiters != 0 {
-            state.woken = true;
+        if self.waiters.load(Ordering::SeqCst) != 0 {
+            let mut notify = self.notify.lock().unwrap();
+            if notify.registered != 0 {
+                notify.woken = true;
+            }
         }
     }
 
+    /// `changed_after` up to its await: `true` when it returns at once. A
+    /// waiter that awaits stays counted, as a parked task does.
     fn register_and_check(&self, seen: u64) -> bool {
-        let mut state = self.state.lock().unwrap();
-        if state.generation != seen {
+        if self.generation() != seen {
             return true;
         }
 
-        state.waiters += 1;
-        state.generation != seen || state.woken
+        self.notify.lock().unwrap().registered += 1;
+        self.waiters.fetch_add(1, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        self.generation() != seen
     }
 
     fn has_woken_waiter(&self) -> bool {
-        self.state.lock().unwrap().woken
+        self.notify.lock().unwrap().woken
     }
 }
 

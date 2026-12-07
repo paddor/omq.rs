@@ -266,3 +266,26 @@ async fn state_signal_observes_change_before_await() {
         .await
         .expect("generation change should be stateful");
 }
+
+#[test]
+fn state_signal_counts_only_parked_waiters() {
+    let sig = StateSignal::new();
+    // No waiter: the notify only advances the generation.
+    sig.notify_changed();
+
+    let (counter, waker) = counting_waker();
+    let mut cx = std::task::Context::from_waker(&waker);
+    let mut wait = std::pin::pin!(sig.changed_after(sig.generation()));
+    assert!(wait.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(sig.waiters.load(Ordering::SeqCst), 1);
+
+    sig.notify_changed();
+    assert_eq!(counter.count(), 1);
+    assert!(wait.as_mut().poll(&mut cx).is_ready());
+    assert_eq!(sig.waiters.load(Ordering::SeqCst), 0);
+
+    let mut cancelled = Box::pin(sig.changed_after(sig.generation()));
+    assert!(cancelled.as_mut().poll(&mut cx).is_pending());
+    drop(cancelled);
+    assert_eq!(sig.waiters.load(Ordering::SeqCst), 0);
+}

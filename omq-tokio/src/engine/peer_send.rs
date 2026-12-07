@@ -32,16 +32,28 @@ struct Queued {
 }
 
 impl Queued {
-    fn into_message(mut self) -> Message {
+    /// Take the message. The drain that takes it releases its budget share,
+    /// once for the whole batch.
+    fn take(mut self) -> Message {
         self.message.take().expect("queued message")
     }
 }
 
 impl Drop for Queued {
     fn drop(&mut self) {
-        self.shared.bytes.fetch_sub(self.bytes, Ordering::AcqRel);
-        self.shared.messages.fetch_sub(1, Ordering::AcqRel);
-        self.shared.space.notify_changed();
+        if self.message.is_some() {
+            self.shared.release(1, self.bytes);
+        }
+    }
+}
+
+impl Shared {
+    fn release(&self, messages: usize, bytes: usize) {
+        if messages != 0 {
+            self.bytes.fetch_sub(bytes, Ordering::AcqRel);
+            self.messages.fetch_sub(messages, Ordering::AcqRel);
+        }
+        self.space.notify_changed();
     }
 }
 
@@ -337,6 +349,7 @@ impl Consumer {
 
         let start = out.len();
         let mut bytes = 0;
+        let mut admitted = 0;
 
         while out.len() - start < max && bytes < max_bytes {
             let Ok(queued) = receiver.try_recv() else {
@@ -347,12 +360,13 @@ impl Consumer {
                 queued.message.as_ref().expect("queued message"),
                 queued.bytes,
             );
-            out.push(queued.into_message());
+            admitted += queued.bytes;
+            out.push(queued.take());
         }
 
         receiver.release_consumed();
         // Includes ring retirement even when no payload was received.
-        self.shared.space.notify_changed();
+        self.shared.release(out.len() - start, admitted);
 
         out.len() - start
     }

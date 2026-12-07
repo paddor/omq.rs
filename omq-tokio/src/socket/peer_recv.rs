@@ -61,6 +61,7 @@ pub(crate) struct PeerReceiver {
     handoff_pending: bool,
     paused: Vec<PausedSource>,
     observed_empty: bool,
+    deferred: DeferredRelease,
 }
 
 /// Registration spans only the async wait, never a drain. Cancellation must
@@ -176,18 +177,106 @@ impl Wake for QueueState {
     }
 }
 
+/// One queued message and its source charge. Dropping an item still holding
+/// its message returns the charge; a receiver that takes the message owns
+/// the release.
 #[derive(Debug)]
 struct RecvItem {
-    body: QueuedMessage,
+    message: Option<Message>,
+    bytes: usize,
     state: Arc<QueueState>,
 }
 
 impl RecvItem {
     fn budget_bytes(&self) -> usize {
-        self.body
-            .byte_len()
+        self.message
+            .as_ref()
+            .map_or(0, Message::max_message_size_len)
             .saturating_add(self.state.identity.as_ref().len())
             .saturating_add(std::mem::size_of::<omq_proto::message::Payload>())
+    }
+
+    /// Take the message for a receipt, which then holds the charge.
+    fn into_claim(mut self) -> (Arc<QueueState>, QueuedMessage) {
+        let message = self.message.take().expect("queued message");
+        let permit = budget::Permit::new(&self.state.budget, self.bytes);
+        (
+            self.state.clone(),
+            QueuedMessage::with_permit(message, permit),
+        )
+    }
+}
+
+impl Drop for RecvItem {
+    fn drop(&mut self) {
+        if self.message.is_some() {
+            self.state.budget.release(1, self.bytes);
+        }
+    }
+}
+
+/// Charges of delivered messages not yet returned, one entry per source.
+/// Returning them in batches keeps the receiver from writing a source's
+/// budget counters once per message.
+#[derive(Debug, Default)]
+struct DeferredRelease {
+    entries: Vec<DeferredCharge>,
+    /// Index of the entry used last.
+    last: usize,
+}
+
+#[derive(Debug)]
+struct DeferredCharge {
+    budget: Arc<Budget>,
+    messages: usize,
+    bytes: usize,
+}
+
+impl DeferredRelease {
+    fn add(&mut self, budget: &Arc<Budget>, bytes: usize) {
+        let index = match self.entries.get(self.last) {
+            Some(entry) if Arc::ptr_eq(&entry.budget, budget) => self.last,
+            _ => self.find_or_insert(budget),
+        };
+
+        self.last = index;
+        let entry = &mut self.entries[index];
+        entry.messages += 1;
+        entry.bytes = entry.bytes.saturating_add(bytes);
+
+        let (max_messages, max_bytes) = entry.budget.deferred_limit();
+        if entry.messages >= max_messages || entry.bytes >= max_bytes {
+            entry.budget.release(entry.messages, entry.bytes);
+            entry.messages = 0;
+            entry.bytes = 0;
+        }
+    }
+
+    fn find_or_insert(&mut self, budget: &Arc<Budget>) -> usize {
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| Arc::ptr_eq(&entry.budget, budget))
+        {
+            return index;
+        }
+
+        self.entries.push(DeferredCharge {
+            budget: budget.clone(),
+            messages: 0,
+            bytes: 0,
+        });
+        self.entries.len() - 1
+    }
+
+    /// Return every held charge. Called before the receiver reports empty,
+    /// so a source never waits on charges of messages already delivered.
+    fn flush(&mut self) {
+        for entry in self.entries.drain(..) {
+            entry.budget.release(entry.messages, entry.bytes);
+        }
+
+        self.last = 0;
     }
 }
 
@@ -235,6 +324,7 @@ impl PeerRecvRoutes {
             handoff_pending: false,
             paused: Vec::new(),
             observed_empty: true,
+            deferred: DeferredRelease::default(),
         };
 
         (
@@ -375,6 +465,7 @@ impl PeerReceiver {
 
         // Coordinated teardown reclaims unread payloads even while senders
         // remain alive. Never run payload drops under the registration lock.
+        self.deferred.flush();
         self.receiver.take();
         self.paused.clear();
         self.shared.wake_all();
@@ -398,14 +489,13 @@ impl PeerReceiver {
         let receiver = self.receiver.as_mut().ok_or(Error::Closed)?;
 
         while !budget.exhausted() {
-            if let Ok(item) = receiver.try_recv_fair() {
+            if let Ok(mut item) = receiver.try_recv_fair() {
                 let _ = budget.account(item.budget_bytes());
                 if item.state.current() {
                     self.observed_empty = false;
-                    let message = Message::with_identity(
-                        item.state.identity.clone(),
-                        item.body.into_message(),
-                    );
+                    let body = item.message.take().expect("queued message");
+                    self.deferred.add(&item.state.budget, item.bytes);
+                    let message = Message::with_identity(item.state.identity.clone(), body);
                     // Another caller may already be parked on this batch's
                     // coalesced signal. No handoff work for a sole receiver.
                     self.wake_waiter();
@@ -416,6 +506,7 @@ impl PeerReceiver {
             } else {
                 self.observed_empty = true;
                 receiver.release_consumed();
+                self.deferred.flush();
 
                 if self.shared.data.clear_after(true) {
                     self.shared.blocking.wake();
@@ -431,6 +522,7 @@ impl PeerReceiver {
 
         // Reconnect churn cannot bury runtime/control work behind stale data.
         receiver.release_consumed();
+        self.deferred.flush();
         self.yield_pending = true;
         self.shared.data.clear_after(false);
         self.shared.data.reschedule();

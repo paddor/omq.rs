@@ -14,6 +14,7 @@ pub(super) struct Budget {
     pub(super) space: StateSignal,
 }
 
+/// One claimed message's charge, held by its receipt or a returned message.
 #[derive(Debug)]
 pub(super) struct Permit {
     budget: Arc<Budget>,
@@ -27,14 +28,6 @@ pub(super) struct QueuedMessage {
 }
 
 impl QueuedMessage {
-    pub(super) fn byte_len(&self) -> usize {
-        self.message.max_message_size_len()
-    }
-
-    pub(super) fn into_message(self) -> Message {
-        self.message
-    }
-
     pub(super) fn into_parts(self) -> (Message, Permit) {
         (self.message, self.permit)
     }
@@ -45,6 +38,13 @@ impl QueuedMessage {
 }
 
 impl Permit {
+    pub(super) fn new(budget: &Arc<Budget>, bytes: usize) -> Self {
+        Self {
+            budget: budget.clone(),
+            bytes,
+        }
+    }
+
     pub(super) fn fits(&self, message: &Message) -> bool {
         Budget::charge(message) <= self.bytes
     }
@@ -52,10 +52,7 @@ impl Permit {
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        self.budget.bytes.fetch_sub(self.bytes, Ordering::AcqRel);
-        self.budget.messages.fetch_sub(1, Ordering::AcqRel);
-        self.budget.socket_messages.fetch_sub(1, Ordering::AcqRel);
-        self.budget.space.notify_changed();
+        self.budget.release(1, self.bytes);
     }
 }
 
@@ -89,26 +86,31 @@ impl Budget {
             && self.bytes.load(Ordering::Acquire) <= self.max_bytes.saturating_sub(bytes)
     }
 
+    /// Delivered charges a receiver may hold back before returning them:
+    /// a quarter of either limit, so a full source refills without waiting
+    /// for its queue to run empty.
+    pub(super) fn deferred_limit(&self) -> (usize, usize) {
+        ((self.max_messages / 4).clamp(1, 64), self.max_bytes / 4)
+    }
+
+    /// Admit one message. Returns its charge, which the caller must
+    /// [`release`](Self::release) once the message leaves the queue.
     // Atomic::try_update is unstable on MSRV 1.93.
     #[allow(deprecated)]
-    pub(super) fn reserve(self: &Arc<Self>, message: Message) -> Result<QueuedMessage, Message> {
-        let bytes = Self::charge(&message);
+    pub(super) fn reserve(&self, message: &Message) -> Option<usize> {
+        let bytes = Self::charge(message);
         // Avoid provisional reservations/rollback notifications while no room
         // exists: blocked producers must not continually wake each other.
         if !self.room(bytes) {
-            return Err(message);
+            return None;
         }
 
-        if self
-            .messages
+        self.messages
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 used.checked_add(1)
                     .filter(|next| *next <= self.max_messages)
             })
-            .is_err()
-        {
-            return Err(message);
-        }
+            .ok()?;
 
         if self
             .bytes
@@ -120,16 +122,22 @@ impl Budget {
         {
             self.messages.fetch_sub(1, Ordering::AcqRel);
             self.space.notify_changed();
-            return Err(message);
+            return None;
         }
 
         self.socket_messages.fetch_add(1, Ordering::AcqRel);
-        Ok(QueuedMessage {
-            message,
-            permit: Permit {
-                budget: self.clone(),
-                bytes,
-            },
-        })
+        Some(bytes)
+    }
+
+    /// Return the charges of `messages` messages totaling `bytes`.
+    pub(super) fn release(&self, messages: usize, bytes: usize) {
+        if messages == 0 {
+            return;
+        }
+
+        self.bytes.fetch_sub(bytes, Ordering::AcqRel);
+        self.messages.fetch_sub(messages, Ordering::AcqRel);
+        self.socket_messages.fetch_sub(messages, Ordering::AcqRel);
+        self.space.notify_changed();
     }
 }

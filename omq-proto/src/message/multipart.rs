@@ -80,9 +80,9 @@ impl Message {
                 })
             }
             MessageInner::InlinePair(pair) => {
-                let [first, second] = pair.payloads();
-                self.inner = MessageInner::Single(second);
-                Some(first)
+                let [first, second] = pair.slices();
+                *self = Self::from_inline(second);
+                Some(Payload::from_slice(first))
             }
             MessageInner::Empty | MessageInner::RoutedEmpty { .. } => None,
             MessageInner::Inline { len, data } => {

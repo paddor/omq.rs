@@ -144,10 +144,51 @@ fn receive_message_budget_can_exceed_old_limit() {
     put(&mut sink, "pending");
     assert!(sink.blocked());
     assert!(poll_once(sink.ready()).is_pending());
+
+    // Delivered charges return in batches of at most 64 messages.
+    for _ in 0..63 {
+        receiver.try_recv().unwrap();
+        assert!(poll_once(sink.ready()).is_pending());
+    }
+
     receiver.try_recv().unwrap();
     assert!(poll_once(sink.ready()).is_ready());
     assert!(sink.retry_pending());
     assert!(!sink.blocked());
+}
+
+#[test]
+fn an_empty_queue_returns_every_deferred_charge() {
+    let options = omq_proto::Options::default().peer_recv_max_messages(8);
+    let handles = SpscHandles::new(BlockingRecvWaker::new(), false);
+    let (mut routes, mut receiver) = PeerRecvRoutes::new(16, &handles, &options);
+    let mut sink = register(&mut routes, "a");
+
+    for _ in 0..8 {
+        put(&mut sink, "queued");
+    }
+
+    put(&mut sink, "pending");
+    assert!(sink.blocked());
+
+    // A limit of 8 returns charges after every 2 messages.
+    receiver.try_recv().unwrap();
+    assert!(poll_once(sink.ready()).is_pending());
+    receiver.try_recv().unwrap();
+    assert!(poll_once(sink.ready()).is_ready());
+
+    for _ in 0..6 {
+        receiver.try_recv().unwrap();
+    }
+
+    assert!(matches!(receiver.try_recv(), Err(Error::WouldBlock)));
+    let state = routes.previous[b"a".as_slice()].upgrade().unwrap();
+    assert!(
+        state
+            .budget
+            .room(Budget::charge(&Message::single("queued")) * 8)
+    );
+    assert!(receiver.is_empty());
 }
 
 #[test]

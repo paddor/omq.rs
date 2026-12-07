@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `Message::pop_front_payload` on a small two-part message leaves an inline
+  single-part body without building a payload for it.
+
 ## [0.44.0] - 2026-12-04
 
 ### Added

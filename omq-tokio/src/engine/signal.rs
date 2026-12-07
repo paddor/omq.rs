@@ -310,13 +310,17 @@ impl DataSignal {
 /// Stateful "something changed" signal.
 ///
 /// Unlike a bare [`Notify`], every wake bumps a generation counter.
-/// Waiters capture the generation, enable their waiter, re-check caller
-/// state, then await only if nothing changed meanwhile.
+/// Waiters capture the generation, enable their waiter, count themselves,
+/// re-check caller state, then await only if nothing changed meanwhile. A
+/// notify wakes waiters only while one is counted.
 #[derive(Debug)]
 pub struct StateSignal {
     #[cfg(feature = "dart")]
     endpoints: std::sync::OnceLock<Mutex<Arc<Vec<Weak<DataSignal>>>>>,
     generation: AtomicU64,
+    /// Waiters between their count and their wake. A notify that finds
+    /// none skips the `Notify` waiter lock.
+    waiters: AtomicUsize,
     notify: Notify,
 }
 
@@ -434,6 +438,7 @@ impl StateSignal {
             #[cfg(feature = "dart")]
             endpoints: std::sync::OnceLock::new(),
             generation: AtomicU64::new(0),
+            waiters: AtomicUsize::new(0),
             notify: new_notify(),
         }
     }
@@ -448,7 +453,13 @@ impl StateSignal {
     #[inline]
     pub fn notify_changed(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
-        self.notify.notify_waiters();
+        // A waiter counts itself before its last generation check. With a
+        // fence on both sides, a notify that finds no waiter is seen by that
+        // check (`tests/loom_signal.rs`).
+        fence(Ordering::SeqCst);
+        if self.waiters.load(Ordering::SeqCst) != 0 {
+            self.notify.notify_waiters();
+        }
 
         #[cfg(feature = "dart")]
         if let Some(endpoints) = self.endpoints.get() {
@@ -473,6 +484,9 @@ impl StateSignal {
         let notified = self.notify.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
+        self.waiters.fetch_add(1, Ordering::SeqCst);
+        let _parked = ParkedWaiter(&self.waiters);
+        fence(Ordering::SeqCst);
 
         if self.generation() != seen {
             return;
@@ -497,6 +511,9 @@ impl StateSignal {
             let notified = self.notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
+            self.waiters.fetch_add(1, Ordering::SeqCst);
+            let _parked = ParkedWaiter(&self.waiters);
+            fence(Ordering::SeqCst);
 
             if ready() || self.generation() != seen {
                 return;

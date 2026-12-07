@@ -46,7 +46,7 @@ impl ConflateRecvSlot {
 
         *self.slot.lock().unwrap() = Some(msg);
         self.notify.mark();
-        self.blocking_waker.wake();
+        self.blocking_waker.wake_after_fence();
 
         true
     }
@@ -107,7 +107,7 @@ impl SharedRecvPipe {
         producer.flush();
         drop(producer);
         self.notify.mark();
-        self.blocking_waker.wake();
+        self.blocking_waker.wake_after_fence();
 
         Ok(())
     }
@@ -152,7 +152,7 @@ impl SharedRecvPipe {
                         prod.flush();
                         drop(prod);
                         self.notify.mark();
-                        self.blocking_waker.wake();
+                        self.blocking_waker.wake_after_fence();
 
                         return Ok(());
                     }

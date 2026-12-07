@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A state change notifies waiters through tokio `Notify` only while a waiter
+  is registered, so a change nobody waits for skips the waiter lock.
+- PEER send pipes release their message and byte budget once per drained
+  batch instead of once per message.
+
 ## [0.42.0] - 2026-12-04
 
 ### Changed

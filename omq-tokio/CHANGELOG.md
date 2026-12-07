@@ -35,8 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   admission and release are one update each. Byte budgets above 1 TiB are
   capped there.
 - PEER sends drop the identity frame without building a payload for it.
-- PEER receives copy small payloads (up to 2 KiB) into per-connection slabs
-  of up to 8 KiB instead of one allocation each. The IO thread and the
+- PEER receives copy small payloads (up to 4 KiB) into per-connection slabs
+  of up to 16 KiB instead of one allocation each. The IO thread and the
   application no longer contend in the allocator per message. Each copy is
   charged its own length; a message the application keeps keeps its slab.
 

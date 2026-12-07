@@ -17,7 +17,7 @@ pub(crate) use common::fmt_size;
 use crate::cli::ChartSub;
 
 /// Chart sets a bare `chart` command generates, in this order.
-const ALL: [ChartSub; 10] = [
+const ALL: [ChartSub; 11] = [
     ChartSub::Main,
     ChartSub::Comparison,
     ChartSub::Pubsub,
@@ -25,6 +25,7 @@ const ALL: [ChartSub; 10] = [
         cached_baselines: false,
     },
     ChartSub::Fanio,
+    ChartSub::Peer,
     ChartSub::Quic,
     ChartSub::Dart,
     ChartSub::Lossy,
@@ -49,6 +50,7 @@ fn generate_set(sub: &ChartSub) {
         ChartSub::Comparison => comparison::generate(),
         ChartSub::Pubsub => pubsub::generate(),
         ChartSub::Fanio => fanio::generate(),
+        ChartSub::Peer => fanio::generate_peer(),
         ChartSub::Quic => quic::generate(),
         ChartSub::Dart => dart::generate(),
         ChartSub::Lossy => lossy::generate(),

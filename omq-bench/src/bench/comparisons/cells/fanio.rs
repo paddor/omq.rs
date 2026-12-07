@@ -1,4 +1,5 @@
 //! Fan-out and fan-in cells: one binder against many connecting peers.
+//! PUSH fan-out and PEER fan-out share the fan-out cell.
 
 use super::{
     BinderCmd, Cell, CellResult, push_start_env, representative_of, size_and_peers, spawn_binder,
@@ -9,16 +10,54 @@ use crate::parse;
 use crate::process;
 use std::time::Duration;
 
+/// Peer subcommands of one fan-out pattern.
+struct FanoutSockets<'a> {
+    /// Binding sender.
+    binder: &'a str,
+    /// The binder takes the peer count after the size.
+    binder_peers: bool,
+    /// Connecting receivers: `<receiver> <addr> <size> <secs> <count>`.
+    receiver: &'a str,
+}
+
+/// PUSH fan-out: one bound PUSH round-robins to `peers` PULLs.
 pub(crate) fn run_fanout_cell(
     cell: &Cell<'_>,
     peers: u64,
     duration: f64,
     rounds: u32,
 ) -> CellResult {
-    representative_of(rounds, |_| run_fanout_once(cell, peers, duration))
+    let sockets = FanoutSockets {
+        binder: cell.def.fanout_subcmd,
+        binder_peers: cell.def.fanio_needs_peer_count,
+        receiver: "multi-pull",
+    };
+
+    representative_of(rounds, |_| run_fanout_once(cell, &sockets, peers, duration))
 }
 
-fn run_fanout_once(cell: &Cell<'_>, peers: u64, duration: f64) -> CellResult {
+/// PEER fan-out: one bound PEER sends to `peers` PEERs in turn.
+pub(crate) fn run_peer_fanout_cell(
+    cell: &Cell<'_>,
+    peers: u64,
+    duration: f64,
+    rounds: u32,
+) -> CellResult {
+    let sockets = FanoutSockets {
+        binder: "peer-fanout",
+        binder_peers: true,
+        receiver: "multi-peer",
+    };
+
+    representative_of(rounds, |_| run_fanout_once(cell, &sockets, peers, duration))
+}
+
+fn run_fanout_once(
+    cell: &Cell<'_>,
+    sockets: &FanoutSockets<'_>,
+    peers: u64,
+    duration: f64,
+) -> CellResult {
     let def = cell.def;
     let size_str = cell.size.to_string();
     let peers_str = peers.to_string();
@@ -30,20 +69,26 @@ fn run_fanout_once(cell: &Cell<'_>, peers: u64, duration: f64) -> CellResult {
     push_start_env(&mut push_env, &start_at);
     push_start_env(&mut pull_env, &start_at);
 
-    let tail = size_and_peers(&size_str, &peers_str, def.fanio_needs_peer_count);
+    let tail = size_and_peers(&size_str, &peers_str, sockets.binder_peers);
     let binder = BinderCmd {
-        head: [cell.binary.to_str().unwrap(), def.fanout_subcmd],
+        head: [cell.binary.to_str().unwrap(), sockets.binder],
         tail: &tail,
         env: &push_env,
         cpus: def.affinity(process::MEASURED_CPU),
-        role: "push",
+        role: sockets.binder,
         settle: Duration::from_millis(100),
     };
 
     let mut pusher = spawn_binder(cell.transport, &addr, &binder);
+    let receivers = ReceiverCmd {
+        subcmd: sockets.receiver,
+        connect_addr: &pusher.connect_addr,
+        peers,
+        duration,
+        env: &pull_env,
+    };
 
-    let (mut pull_procs, peers_per_process) =
-        spawn_fanout_receivers(cell, &pusher.connect_addr, peers, duration, &pull_env);
+    let (mut pull_procs, peers_per_process) = spawn_fanout_receivers(cell, &receivers);
 
     let timeout = process::peer_timeout(duration);
     let mut pull_results = Vec::new();
@@ -74,15 +119,29 @@ fn run_fanout_once(cell: &Cell<'_>, peers: u64, duration: f64) -> CellResult {
     receivers.combine(cell.size, push_cpu)
 }
 
-/// Spawns the PULL side, split across `OMQ_BENCH_RECEIVER_PROCS` processes
-/// (default 1), and returns them with the peer count of each process.
-fn spawn_fanout_receivers(
-    cell: &Cell<'_>,
-    connect_addr: &str,
+/// Receiving side of one fan-out cell.
+struct ReceiverCmd<'a> {
+    subcmd: &'a str,
+    connect_addr: &'a str,
     peers: u64,
     duration: f64,
-    env: &[(&str, &str)],
+    env: &'a [(&'a str, &'a str)],
+}
+
+/// Spawns the receiving side, split across `OMQ_BENCH_RECEIVER_PROCS`
+/// processes (default 1), and returns them with the peer count of each
+/// process.
+fn spawn_fanout_receivers(
+    cell: &Cell<'_>,
+    receivers: &ReceiverCmd<'_>,
 ) -> (Vec<process::ProcessGuard>, u64) {
+    let &ReceiverCmd {
+        subcmd,
+        connect_addr,
+        peers,
+        duration,
+        env,
+    } = receivers;
     let receiver_processes = std::env::var("OMQ_BENCH_RECEIVER_PROCS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
@@ -99,7 +158,7 @@ fn spawn_fanout_receivers(
         pull_procs.push(process::spawn(
             &[
                 cell.peer_binary.to_str().unwrap(),
-                "multi-pull",
+                subcmd,
                 connect_addr,
                 &size_str,
                 &dur_str,

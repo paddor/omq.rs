@@ -104,6 +104,15 @@ N-to-1 PUSH/PULL over TCP.
   <img src="doc/charts/pushpull/fanin/tcp.svg" alt="PUSH fan-in: TCP" width="850">
 </p>
 
+### PEER Fan-Out
+
+One PEER sends to 1, 4, or 32 PEERs in turn over TCP. libzmq PEER is a
+draft API; its series uses libzmq 4.3.5 built with drafts.
+
+<p align="center">
+  <img src="doc/charts/peer/tcp.svg" alt="PEER fan-out: TCP" width="850">
+</p>
+
 ## REQ/REP Latency
 
 <p align="center">

@@ -116,14 +116,15 @@ GB/s and msg/s axes are linear. Latency plots p99 with p50-p99.9
 whiskers, non-spinning above spinning, on 0-120 us axes with 20 us ticks.
 Use the usual subtitle without hostnames or CPU counts.
 
-## Fan-out / fan-in charts (2 files)
+## Fan-out / fan-in charts (3 files)
 
-Data: `comparisons.jsonl`, kind `fan_out`/`fan_in`.
+Data: `comparisons.jsonl`, kind `fan_out`/`fan_in`/`peer_fan_out`.
 
 | file | panels | impls |
 |------|--------|-------|
 | `pushpull/fanout/tcp.svg` | 4, 32 peers | libzmq 1IO, libzmq 2IO, omq 1IO, omq 2IO |
 | `pushpull/fanin/tcp.svg` | 4, 32 peers | libzmq 1IO, libzmq 2IO, omq 1IO, omq 2IO |
+| `peer/tcp.svg` | 1, 4, 32 peers | libzmq 1IO, libzmq 2IO, omq 1IO, omq 2IO |
 
 No CT. 2IO omq must outperform 1IO omq from 256 B. Do not publish if it does
 not. At 16 B and 64 B the receiving application thread bounds both, so they

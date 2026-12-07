@@ -18,7 +18,6 @@ pub(super) fn run_multi_pull(
     duration: Duration,
     socket_count: usize,
 ) {
-    let drain_batch = multi_pull_drain_batch(size);
     let mut sockets = Vec::with_capacity(socket_count);
 
     for _ in 0..socket_count {
@@ -27,6 +26,18 @@ pub(super) fn run_multi_pull(
         sockets.push(s);
     }
 
+    measure_multi_recv(sockets, size, duration, "multi-pull");
+}
+
+/// Drains each connected socket on its own thread from the start barrier and
+/// prints the per-socket counts of the measured window, labeled `mode`.
+pub(super) fn measure_multi_recv(
+    sockets: Vec<blocking::Socket>,
+    size: usize,
+    duration: Duration,
+    mode: &str,
+) {
+    let drain_batch = multi_pull_drain_batch(size);
     std::thread::sleep(Duration::from_millis(500));
     wait_for_start_barrier();
 
@@ -56,7 +67,7 @@ pub(super) fn run_multi_pull(
         elapsed,
         cpu,
     }
-    .print_multi_pull(size);
+    .print_multi_recv(size, mode);
 }
 
 /// One drain thread per socket. Each counts messages received in whole

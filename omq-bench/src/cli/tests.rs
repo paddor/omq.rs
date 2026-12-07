@@ -57,3 +57,22 @@ fn grouped_comparison_flags_keep_their_names() {
     assert!(args.fanio.fanin && !args.fanio.fanout);
     assert_eq!(args.fanio.fanout_peers, [2, 3]);
 }
+
+#[test]
+fn peer_fanout_is_opt_in_with_one_four_and_thirty_two_peers() {
+    let RunSub::Comparisons(args) = run(&["comparisons"]) else {
+        panic!("not comparisons");
+    };
+
+    assert!(!args.fanio.peer_fanout);
+    assert_eq!(args.fanio.peer_fanout_peers, [1, 4, 32]);
+
+    let RunSub::Comparisons(args) =
+        run(&["comparisons", "--peer-fanout", "--peer-fanout-peers=2,8"])
+    else {
+        panic!("not comparisons");
+    };
+
+    assert!(args.fanio.peer_fanout && !args.fanio.fanout);
+    assert_eq!(args.fanio.peer_fanout_peers, [2, 8]);
+}

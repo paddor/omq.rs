@@ -12,14 +12,14 @@ mod impls;
 mod select;
 mod table;
 
-use build::build_peers;
+use build::{LIBZMQ_DRAFT_PEER, build_peers};
 use cells::{
     Cell, CellResult, LatencyResult, LatencyWorkload, run_fanin_cell, run_fanout_cell,
-    run_latency_cell, run_pubsub_cell, run_throughput_cell,
+    run_latency_cell, run_peer_fanout_cell, run_pubsub_cell, run_throughput_cell,
 };
 use impls::{
     ImplClass, ImplDef, TransportKind, find_impl, latency_env, supports_fanio,
-    supports_latency_pair, supports_pushpull,
+    supports_latency_pair, supports_peer_fanout, supports_pushpull,
 };
 use select::{
     COMPARISON_CHART_SIZES, duration_and_rounds, exit_on_unknown_impls, latency_sizes_from,
@@ -60,6 +60,7 @@ enum CellKind {
     PubSub,
     FanOut,
     FanIn,
+    PeerFanOut,
 }
 
 impl CellKind {
@@ -69,6 +70,7 @@ impl CellKind {
             Self::PubSub => "pub_sub",
             Self::FanOut => "fan_out",
             Self::FanIn => "fan_in",
+            Self::PeerFanOut => "peer_fan_out",
         }
     }
 }
@@ -121,6 +123,35 @@ impl ComparisonRun<'_> {
         }
     }
 
+    /// PEER fan-out cell. libzmq PEER is a draft API, so libzmq runs the
+    /// draft-linked peer.
+    fn peer_fanout_cell(&self, name: &str, transport: TransportKind, size: u64) -> Cell<'_> {
+        let mut cell = self.cell(name, transport, size);
+        if cell.def.binary_from.unwrap_or(name) == "libzmq" {
+            let binary = self.binaries[LIBZMQ_DRAFT_PEER].as_path();
+            cell.binary = binary;
+            cell.peer_binary = binary;
+        }
+
+        cell
+    }
+
+    /// Whether `name` can run PEER fan-out with the peers that were built.
+    fn runs_peer_fanout(&self, name: &str) -> bool {
+        let def = find_impl(name).unwrap();
+        if !supports_peer_fanout(def) {
+            return false;
+        }
+
+        let runs = def.binary_from.unwrap_or(name) != "libzmq"
+            || self.binaries.contains_key(LIBZMQ_DRAFT_PEER);
+        if !runs {
+            eprintln!("skipping {name} PEER fan-out: set OMQ_LIBZMQ_DRAFT_DIR to a draft libzmq");
+        }
+
+        runs
+    }
+
     fn record_cell(
         &self,
         cell: &Cell<'_>,
@@ -141,7 +172,7 @@ impl ComparisonRun<'_> {
                 (Some(push), None) => Some(push),
                 _ => None,
             },
-            CellKind::FanOut => result.push_cpu,
+            CellKind::FanOut | CellKind::PeerFanOut => result.push_cpu,
             CellKind::FanIn => match (result.push_cpu, result.pull_cpu) {
                 (Some(push), Some(pull)) => Some(push + pull),
                 _ => result.pull_cpu,
@@ -149,7 +180,7 @@ impl ComparisonRun<'_> {
         };
 
         match kind {
-            CellKind::Throughput | CellKind::FanOut | CellKind::FanIn => {
+            CellKind::Throughput | CellKind::FanOut | CellKind::FanIn | CellKind::PeerFanOut => {
                 row.push_cpu_time = result.push_cpu;
                 row.pull_cpu_time = result.pull_cpu;
             }
@@ -259,6 +290,10 @@ impl ComparisonRun<'_> {
 
             if self.args.fanio.fanin {
                 self.run_fanio(transport, &active, CellKind::FanIn);
+            }
+
+            if self.args.fanio.peer_fanout {
+                self.run_fanio(transport, &active, CellKind::PeerFanOut);
             }
         }
     }
@@ -415,13 +450,21 @@ impl ComparisonRun<'_> {
         let impls: Vec<&str> = active
             .iter()
             .copied()
-            .filter(|name| supports_fanio(find_impl(name).unwrap()) && self.multi_peer(name))
+            .filter(|name| {
+                let supported = match kind {
+                    CellKind::PeerFanOut => self.runs_peer_fanout(name),
+                    _ => supports_fanio(find_impl(name).unwrap()),
+                };
+
+                supported && self.multi_peer(name)
+            })
             .collect();
         let sizes = self.chart_sizes();
 
         let (label, peer_counts) = match kind {
             CellKind::FanOut => ("FanOut", &self.args.fanio.fanout_peers),
             CellKind::FanIn => ("FanIn", &self.args.fanio.fanin_peers),
+            CellKind::PeerFanOut => ("PeerFanOut", &self.args.fanio.peer_fanout_peers),
             _ => unreachable!(),
         };
 
@@ -430,10 +473,16 @@ impl ComparisonRun<'_> {
             print_throughput_header(&impls);
 
             run_table(&sizes, &impls, 8, |name, size| {
-                let cell = self.cell(name, transport, size);
+                let cell = match kind {
+                    CellKind::PeerFanOut => self.peer_fanout_cell(name, transport, size),
+                    _ => self.cell(name, transport, size),
+                };
                 let result = match kind {
                     CellKind::FanOut => run_fanout_cell(&cell, peers, self.duration, self.rounds),
                     CellKind::FanIn => run_fanin_cell(&cell, peers, self.duration, self.rounds),
+                    CellKind::PeerFanOut => {
+                        run_peer_fanout_cell(&cell, peers, self.duration, self.rounds)
+                    }
                     _ => unreachable!(),
                 };
 

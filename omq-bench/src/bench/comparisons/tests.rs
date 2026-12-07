@@ -108,3 +108,20 @@ fn exclusive_latency_uses_exclusive_req_and_rep() {
     assert_eq!(latency_req_subcmd(def), "req-exclusive");
     assert_eq!(latency_rep_subcmd(def), "rep-exclusive");
 }
+
+#[test]
+fn peer_fanout_runs_on_the_blocking_omq_and_libzmq_peers() {
+    for name in [
+        "omq-tokio-1t",
+        "omq-tokio-2t",
+        "omq-curve-1t",
+        "libzmq",
+        "libzmq-2t",
+    ] {
+        assert!(supports_peer_fanout(find_impl(name).unwrap()), "{name}");
+    }
+
+    for name in ["omq-tokio-ct", "omq-tokio-1t-spin50", "zmq.rs", "rzmq"] {
+        assert!(!supports_peer_fanout(find_impl(name).unwrap()), "{name}");
+    }
+}

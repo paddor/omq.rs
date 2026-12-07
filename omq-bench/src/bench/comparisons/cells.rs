@@ -12,7 +12,7 @@ use std::time::Duration;
 mod fanio;
 mod latency;
 
-pub(super) use fanio::{run_fanin_cell, run_fanout_cell};
+pub(super) use fanio::{run_fanin_cell, run_fanout_cell, run_peer_fanout_cell};
 pub(super) use latency::{LatencyResult, LatencyWorkload, run_latency_cell};
 
 #[derive(Default)]

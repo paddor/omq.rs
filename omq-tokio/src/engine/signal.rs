@@ -167,10 +167,20 @@ impl DataSignal {
     /// Consumer: enter a drain pass.
     #[inline]
     pub(crate) fn begin_drain(&self) {
-        if self.state.load(Ordering::Acquire) == PENDING {
-            let _ =
-                self.state
-                    .compare_exchange(PENDING, DRAINING, Ordering::AcqRel, Ordering::Acquire);
+        match self.state.load(Ordering::Acquire) {
+            // The pass that wrote `DRAINING` already fenced before its reads,
+            // and no clear followed. A mark from here on finds `DRAINING` or
+            // `DIRTY`, so the clear rearms for it.
+            DRAINING | DIRTY => return,
+            PENDING => {
+                let _ = self.state.compare_exchange(
+                    PENDING,
+                    DRAINING,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+            }
+            _ => {}
         }
 
         // Order the state write before the drain's reads. See the module

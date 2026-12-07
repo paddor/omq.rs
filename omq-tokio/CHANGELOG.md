@@ -18,6 +18,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PEER receives return delivered messages' budget per source in batches of
   up to a quarter of the limit (at most 64 messages), and always before
   reporting an empty queue.
+- PEER sends publish to their queue without a per-message readiness update;
+  the connection driver visits every sending handle's queue and takes
+  messages in batches.
+- Queued PEER receive messages name their source by queue. Only a
+  connection's first message carries a reference to its source.
+- With the default byte budget, a PEER connection admits a message to a
+  nonempty send queue only within 1 MiB. One message may still use the
+  whole budget.
+- A drain that is already in progress skips the data signal's sequentially
+  consistent fence on later passes.
 
 ## [0.42.0] - 2026-12-04
 

@@ -193,7 +193,13 @@ impl std::error::Error for UnshiftError {}
 
 impl PeerReceiver {
     pub(super) fn process_source_changes(&mut self) {
-        if !self.shared.control_pending.swap(false, Ordering::AcqRel) {
+        // Read before the swap: a write per receive would pull the shared
+        // line away from the driver, which reads `closed` beside it per push.
+        // A flag set after this load is seen at the next receive, as it would
+        // be after a swap.
+        if !self.shared.control_pending.load(Ordering::Acquire)
+            || !self.shared.control_pending.swap(false, Ordering::AcqRel)
+        {
             return;
         }
 
@@ -261,11 +267,19 @@ impl PeerReceiver {
 
         while !budget.exhausted() {
             let receiver = self.receiver.as_mut().ok_or(Error::Closed)?;
-            if let Ok(item) = receiver.try_recv_fair() {
-                let _ = budget.account(item.budget_bytes());
-                if item.state.current() {
-                    return self.claim(item);
+            if let Ok((lane, mut item)) = receiver.with_lane_ids().try_recv_fair() {
+                let Some(state) = self.sources.resolve(lane, item.announce.take()) else {
+                    debug_assert!(false, "PEER lane delivered before its source");
+                    continue;
+                };
+
+                let _ = budget.account(item.budget_bytes(state));
+                if state.current() {
+                    let state = state.clone();
+                    return self.claim(state, item);
                 }
+
+                state.budget.release(1, item.bytes);
             } else {
                 receiver.release_consumed();
 
@@ -309,7 +323,7 @@ impl PeerReceiver {
         }
 
         let receiver = self.receiver.as_mut().ok_or(Error::Closed)?;
-        let item = match receiver.try_recv_from(&source.state.lane) {
+        let mut item = match receiver.try_recv_from(&source.state.lane) {
             Ok(item) => item,
             Err(mpsc::TryRecvError::Empty) => {
                 receiver.release_consumed();
@@ -318,27 +332,36 @@ impl PeerReceiver {
             Err(mpsc::TryRecvError::Disconnected) => return Err(Error::Closed),
         };
 
-        self.claim(item)
+        // Record the lane's source if this is its first item.
+        let _ = self
+            .sources
+            .resolve(source.state.lane, item.announce.take());
+        self.claim(source.state.clone(), item)
     }
 
-    fn claim(&mut self, item: RecvItem) -> Result<(ReceiveReceipt, Message)> {
+    fn claim(
+        &mut self,
+        state: Arc<QueueState>,
+        item: RecvItem,
+    ) -> Result<(ReceiveReceipt, Message)> {
+        let permit = Permit::new(&state.budget, item.bytes);
         self.receiver
             .as_mut()
             .ok_or(Error::Closed)?
-            .pause(&item.state.lane)
+            .pause(&state.lane)
             .map_err(|_| Error::Closed)?;
         self.paused.push(PausedSource {
-            state: item.state.clone(),
+            state: state.clone(),
             held: None,
         });
 
-        if !item.state.claim() {
+        if !state.claim() {
             self.shared.source_changed();
         }
 
         self.observed_empty = false;
         self.wake_waiter();
-        let (state, body) = item.into_claim();
+        let body = QueuedMessage::with_permit(item.message, permit);
         Ok(Self::receipt(&self.shared, state, body))
     }
 

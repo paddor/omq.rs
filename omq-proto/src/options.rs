@@ -118,7 +118,7 @@ pub struct Options {
     /// Receive-side high-water mark as a message count.
     pub recv_hwm: u32,
 
-    /// Native PEER queue capacity per sending handle and destination. Default 64.
+    /// Native PEER queue capacity per sending handle and destination. Default 1024.
     /// Uses the smaller of this and [`Self::send_hwm`] (at least one), rounded
     /// up to a power of two. The shared per-connection `send_hwm` still applies.
     /// Must be positive and at most `1 << (usize::BITS - 2)`.
@@ -142,8 +142,9 @@ pub struct Options {
 
     /// Native PEER outbound queue byte budget per connection, shared by clones.
     /// Counts payload bytes and one payload slot per part, excluding identity.
-    /// `None` uses the larger of 16 MiB and [`Self::max_message_size`]. An
-    /// explicit nonzero budget is used exactly; oversized sends are rejected.
+    /// `None` uses the larger of 16 MiB and [`Self::max_message_size`], but
+    /// admits a message to a nonempty queue only within 1 MiB. An explicit
+    /// nonzero budget is used exactly; oversized sends are rejected.
     /// Driver buffers and messages already dequeued for transmission are excluded.
     pub peer_send_max_bytes: Option<usize>,
 
@@ -523,7 +524,7 @@ impl Default for Options {
             workload_profile: None,
             send_hwm: 1000,
             recv_hwm: 1000,
-            peer_send_queue_capacity: 64,
+            peer_send_queue_capacity: 1024,
             peer_max_senders: 64,
             peer_max_peers: 128,
             peer_recv_max_messages: 8192,

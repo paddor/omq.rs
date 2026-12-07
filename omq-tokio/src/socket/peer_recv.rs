@@ -62,6 +62,7 @@ pub(crate) struct PeerReceiver {
     paused: Vec<PausedSource>,
     observed_empty: bool,
     deferred: DeferredRelease,
+    sources: LaneSources,
 }
 
 /// Registration spans only the async wait, never a drain. Cancellation must
@@ -142,6 +143,10 @@ impl QueueState {
         self.status.load(Ordering::Acquire) & Self::LIVE == Self::LIVE
     }
 
+    fn connected(&self) -> bool {
+        self.status.load(Ordering::Acquire) & Self::CONNECTED != 0
+    }
+
     fn claim(&self) -> bool {
         // Claim and retirement modify the same atomic. Whichever runs second
         // observes the first and requests a control scan.
@@ -177,41 +182,55 @@ impl Wake for QueueState {
     }
 }
 
-/// One queued message and its source charge. Dropping an item still holding
-/// its message returns the charge; a receiver that takes the message owns
-/// the release.
+/// One queued message and its source charge. A lane's first item also
+/// carries its source state; later items name their source only by lane,
+/// so producer and receiver share no reference count per message.
+///
+/// The receiver returns the charge of every item it takes. Items left at
+/// receive teardown are dropped without it: a closed socket admits nothing.
 #[derive(Debug)]
 struct RecvItem {
-    message: Option<Message>,
+    message: Message,
     bytes: usize,
-    state: Arc<QueueState>,
+    announce: Option<Arc<QueueState>>,
 }
 
 impl RecvItem {
-    fn budget_bytes(&self) -> usize {
+    fn budget_bytes(&self, state: &QueueState) -> usize {
         self.message
-            .as_ref()
-            .map_or(0, Message::max_message_size_len)
-            .saturating_add(self.state.identity.as_ref().len())
+            .max_message_size_len()
+            .saturating_add(state.identity.as_ref().len())
             .saturating_add(std::mem::size_of::<omq_proto::message::Payload>())
-    }
-
-    /// Take the message for a receipt, which then holds the charge.
-    fn into_claim(mut self) -> (Arc<QueueState>, QueuedMessage) {
-        let message = self.message.take().expect("queued message");
-        let permit = budget::Permit::new(&self.state.budget, self.bytes);
-        (
-            self.state.clone(),
-            QueuedMessage::with_permit(message, permit),
-        )
     }
 }
 
-impl Drop for RecvItem {
-    fn drop(&mut self) {
-        if self.message.is_some() {
-            self.state.budget.release(1, self.bytes);
+/// Source state of each receive lane, learned from the lane's first item.
+/// Lane IDs never repeat, so a stale entry can never match a new lane.
+#[derive(Debug, Default)]
+struct LaneSources {
+    states: FxHashMap<mpsc::LaneId, Arc<QueueState>>,
+}
+
+impl LaneSources {
+    fn resolve(
+        &mut self,
+        lane: mpsc::LaneId,
+        announce: Option<Arc<QueueState>>,
+    ) -> Option<&Arc<QueueState>> {
+        if let Some(state) = announce {
+            self.adopt(lane, state);
         }
+
+        self.states.get(&lane)
+    }
+
+    /// New lanes arrive only with new connections. Each one also drops the
+    /// sources that can queue nothing more: disconnected with no charge left.
+    #[cold]
+    fn adopt(&mut self, lane: mpsc::LaneId, state: Arc<QueueState>) {
+        self.states
+            .retain(|_, state| state.connected() || !state.budget.is_empty());
+        self.states.insert(lane, state);
     }
 }
 
@@ -230,6 +249,10 @@ struct DeferredCharge {
     budget: Arc<Budget>,
     messages: usize,
     bytes: usize,
+    /// The budget's deferral limits, read once: the budget's own cache line
+    /// belongs to the producer while it admits messages.
+    max_messages: usize,
+    max_bytes: usize,
 }
 
 impl DeferredRelease {
@@ -244,8 +267,7 @@ impl DeferredRelease {
         entry.messages += 1;
         entry.bytes = entry.bytes.saturating_add(bytes);
 
-        let (max_messages, max_bytes) = entry.budget.deferred_limit();
-        if entry.messages >= max_messages || entry.bytes >= max_bytes {
+        if entry.messages >= entry.max_messages || entry.bytes >= entry.max_bytes {
             entry.budget.release(entry.messages, entry.bytes);
             entry.messages = 0;
             entry.bytes = 0;
@@ -261,10 +283,13 @@ impl DeferredRelease {
             return index;
         }
 
+        let (max_messages, max_bytes) = budget.deferred_limit();
         self.entries.push(DeferredCharge {
             budget: budget.clone(),
             messages: 0,
             bytes: 0,
+            max_messages,
+            max_bytes,
         });
         self.entries.len() - 1
     }
@@ -325,6 +350,7 @@ impl PeerRecvRoutes {
             paused: Vec::new(),
             observed_empty: true,
             deferred: DeferredRelease::default(),
+            sources: LaneSources::default(),
         };
 
         (
@@ -466,9 +492,27 @@ impl PeerReceiver {
         // Coordinated teardown reclaims unread payloads even while senders
         // remain alive. Never run payload drops under the registration lock.
         self.deferred.flush();
-        self.receiver.take();
+        if let Some(receiver) = self.receiver.take() {
+            self.release_unread(receiver);
+        }
+        self.sources.states.clear();
         self.paused.clear();
         self.shared.wake_all();
+    }
+
+    /// Return the charges of messages nobody will read, held lanes included.
+    /// A send racing this teardown can still publish; its charge is never
+    /// returned, which a closed socket no longer observes.
+    fn release_unread(&mut self, mut receiver: mpsc::Receiver<RecvItem, Coordinated>) {
+        for paused in &self.paused {
+            let _ = receiver.resume(&paused.state.lane);
+        }
+
+        while let Ok((lane, mut item)) = receiver.with_lane_ids().try_recv() {
+            if let Some(state) = self.sources.resolve(lane, item.announce.take()) {
+                state.budget.release(1, item.bytes);
+            }
+        }
     }
 
     pub(crate) fn take_yield_pending(&mut self) -> bool {
@@ -489,21 +533,7 @@ impl PeerReceiver {
         let receiver = self.receiver.as_mut().ok_or(Error::Closed)?;
 
         while !budget.exhausted() {
-            if let Ok(mut item) = receiver.try_recv_fair() {
-                let _ = budget.account(item.budget_bytes());
-                if item.state.current() {
-                    self.observed_empty = false;
-                    let body = item.message.take().expect("queued message");
-                    self.deferred.add(&item.state.budget, item.bytes);
-                    let message = Message::with_identity(item.state.identity.clone(), body);
-                    // Another caller may already be parked on this batch's
-                    // coalesced signal. No handoff work for a sole receiver.
-                    self.wake_waiter();
-
-                    return Ok(message);
-                }
-                // Dropping a stale generation releases its source's storage.
-            } else {
+            let Ok((lane, mut item)) = receiver.with_lane_ids().try_recv_fair() else {
                 self.observed_empty = true;
                 receiver.release_consumed();
                 self.deferred.flush();
@@ -517,7 +547,29 @@ impl PeerReceiver {
                 } else {
                     Err(Error::WouldBlock)
                 };
+            };
+
+            let Some(state) = self.sources.resolve(lane, item.announce.take()) else {
+                debug_assert!(false, "PEER lane delivered before its source");
+                continue;
+            };
+
+            let _ = budget.account(item.budget_bytes(state));
+            if !state.current() {
+                // A stale generation's message is dropped; its storage
+                // returns to its source.
+                state.budget.release(1, item.bytes);
+                continue;
             }
+
+            self.deferred.add(&state.budget, item.bytes);
+            let message = Message::with_identity(state.identity.clone(), item.message);
+            self.observed_empty = false;
+            // Another caller may already be parked on this batch's
+            // coalesced signal. No handoff work for a sole receiver.
+            self.wake_waiter();
+
+            return Ok(message);
         }
 
         // Reconnect churn cannot bury runtime/control work behind stale data.

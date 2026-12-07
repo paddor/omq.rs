@@ -28,6 +28,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whole budget.
 - A drain that is already in progress skips the data signal's sequentially
   consistent fence on later passes.
+- Each PEER socket handle caches the routes it sent to, keyed by identity,
+  so a send skips the shared route table until its route is replaced or
+  removed.
+- PEER send queues count messages and bytes in one atomic word, so
+  admission and release are one update each. Byte budgets above 1 TiB are
+  capped there.
+- PEER sends drop the identity frame without building a payload for it.
 
 ## [0.42.0] - 2026-12-04
 

@@ -122,7 +122,16 @@ fn handover_retires_every_clone_lane_and_ignores_old_disconnect() {
     routes.insert(2, Bytes::from_static(b"id"), PeerTarget::Pipe(new));
 
     for cache in [&old_first, &old_second] {
-        assert!(cache[&1].producer.lock().unwrap().is_none());
+        assert!(
+            cache[b"id".as_slice()]
+                .lane
+                .as_ref()
+                .unwrap()
+                .producer
+                .lock()
+                .unwrap()
+                .is_none()
+        );
     }
 
     assert!(old_table[b"id".as_slice()].target.lock().unwrap().is_none());
@@ -139,8 +148,48 @@ fn handover_retires_every_clone_lane_and_ignores_old_disconnect() {
     assert_eq!(received[0], Message::single("new"));
 
     routes.shutdown();
-    assert!(first.table.load()[&2].producer.lock().unwrap().is_none());
+    assert!(
+        first.table.load()[b"id".as_slice()]
+            .lane
+            .as_ref()
+            .unwrap()
+            .producer
+            .lock()
+            .unwrap()
+            .is_none()
+    );
     assert!(new_rx.is_disconnected());
+}
+
+#[test]
+fn cached_lane_send_follows_a_replaced_or_removed_identity() {
+    let routes = PeerRoutes::new();
+    let lanes = SenderLanes::default();
+    let (old, mut old_rx) = crate::engine::peer_send_pipe(4, &omq_proto::Options::default());
+    routes.insert(1, Bytes::from_static(b"id"), PeerTarget::Pipe(old));
+    routes
+        .try_send(Message::multipart(["id", "old"]), true, &lanes)
+        .unwrap();
+
+    // The cached lane of a replaced route holds no producer, so the next
+    // send reaches the replacement through the route table.
+    let (new, mut new_rx) = crate::engine::peer_send_pipe(4, &omq_proto::Options::default());
+    routes.insert(2, Bytes::from_static(b"id"), PeerTarget::Pipe(new));
+    routes
+        .try_send(Message::multipart(["id", "new"]), true, &lanes)
+        .unwrap();
+
+    let mut received = Vec::new();
+    assert_eq!(old_rx.drain_into(&mut received, 4, usize::MAX), 1);
+    assert_eq!(new_rx.drain_into(&mut received, 4, usize::MAX), 1);
+    assert_eq!(received, [Message::single("old"), Message::single("new")]);
+
+    // A removed identity is unroutable even though this clone cached it.
+    routes.remove(2);
+    assert!(matches!(
+        routes.try_send(Message::multipart(["id", "gone"]), true, &lanes),
+        Err(TrySendError::Error(Error::Unroutable))
+    ));
 }
 
 #[test]

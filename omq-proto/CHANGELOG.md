@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Message::discard_front` removes the first part without returning it.
+
 ### Changed
 
 - `Message::pop_front_payload` on a small two-part message leaves an inline

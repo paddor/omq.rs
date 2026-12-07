@@ -2,7 +2,7 @@
 //! registration limits include retired rings until the consumer reclaims them.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Wake, Waker};
 
 use fanring::mpsc;
@@ -21,11 +21,36 @@ const DEFAULT_QUEUE_BYTES: usize = 1 << 20;
 /// connection keeps.
 const STAGE_MESSAGES: usize = 64;
 
+/// Queued messages take the bits above this shift of [`Shared::queued`],
+/// queued bytes the bits below it.
+const COUNT_SHIFT: u32 = 40;
+const BYTES_MASK: u64 = (1 << COUNT_SHIFT) - 1;
+/// Largest message limit the packed count holds.
+const MAX_COUNT: usize = (1 << (64 - COUNT_SHIFT)) - 1;
+
+/// Pack a message count and byte total. Callers keep both within their
+/// fields: the count within `MAX_COUNT`, the bytes within `BYTES_MASK`.
+const fn pack(messages: usize, bytes: usize) -> u64 {
+    ((messages as u64) << COUNT_SHIFT) | bytes as u64
+}
+
+/// Split a packed word into its message count and byte total.
+fn unpack(word: u64) -> (usize, usize) {
+    // Both fields hold values that fit `usize`: they never exceed limits
+    // that were `usize` values.
+    let messages = usize::try_from(word >> COUNT_SHIFT).unwrap_or(usize::MAX);
+    let bytes = usize::try_from(word & BYTES_MASK).unwrap_or(usize::MAX);
+    (messages, bytes)
+}
+
 #[derive(Debug)]
 struct Shared {
-    messages: AtomicUsize,
-    bytes: AtomicUsize,
+    /// Queued messages and bytes in one word, so admission and release are
+    /// one atomic update each. See [`pack`].
+    queued: AtomicU64,
+    /// At most `MAX_COUNT`.
     max_messages: usize,
+    /// At most `BYTES_MASK`.
     max_bytes: usize,
     /// At most `max_bytes`. Bounds a nonempty queue.
     queue_bytes: usize,
@@ -49,7 +74,12 @@ impl Shared {
     /// matters: a message published after its final drain is never counted
     /// back.
     fn is_empty(&self) -> bool {
-        self.closed.load(Ordering::Acquire) || self.messages.load(Ordering::Acquire) == 0
+        self.closed.load(Ordering::Acquire) || self.load().0 == 0
+    }
+
+    /// Queued messages and bytes.
+    fn load(&self) -> (usize, usize) {
+        unpack(self.queued.load(Ordering::Acquire))
     }
 
     /// Charge one message of `bytes` against the shared budget, or nothing
@@ -57,29 +87,15 @@ impl Shared {
     // Atomic::try_update is unstable on MSRV 1.93.
     #[allow(deprecated)]
     fn admit(&self, bytes: usize) -> bool {
-        if self
-            .messages
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                n.checked_add(1).filter(|n| *n <= self.max_messages)
+        self.queued
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+                let (messages, queued) = unpack(word);
+                let total = queued
+                    .checked_add(bytes)
+                    .filter(|total| self.fits(queued, *total))?;
+                (messages < self.max_messages).then(|| pack(messages + 1, total))
             })
-            .is_err()
-        {
-            return false;
-        }
-
-        if self
-            .bytes
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                n.checked_add(bytes).filter(|total| self.fits(n, *total))
-            })
-            .is_err()
-        {
-            self.messages.fetch_sub(1, Ordering::AcqRel);
-            self.space.notify_changed();
-            return false;
-        }
-
-        true
+            .is_ok()
     }
 
     /// Whether a message raising `queued` bytes to `total` stays in budget.
@@ -89,8 +105,10 @@ impl Shared {
 
     fn release(&self, messages: usize, bytes: usize) {
         if messages != 0 {
-            self.bytes.fetch_sub(bytes, Ordering::AcqRel);
-            self.messages.fetch_sub(messages, Ordering::AcqRel);
+            // Releases return admitted charges only, so neither field
+            // underflows into the other.
+            self.queued
+                .fetch_sub(pack(messages, bytes), Ordering::AcqRel);
         }
         self.space.notify_changed();
     }
@@ -143,11 +161,14 @@ pub(crate) fn channel(
         },
         |bytes| (bytes, bytes),
     );
+    // Limits past the packed fields cannot bind: rings bound the count, and
+    // no message reaches a terabyte.
+    let max_bytes = max_bytes.min(usize::try_from(BYTES_MASK).unwrap_or(usize::MAX));
+    let queue_bytes = queue_bytes.min(max_bytes);
 
     let shared = Arc::new(Shared {
-        messages: AtomicUsize::new(0),
-        bytes: AtomicUsize::new(0),
-        max_messages: capacity.max(1),
+        queued: AtomicU64::new(0),
+        max_messages: capacity.clamp(1, MAX_COUNT),
         max_bytes,
         queue_bytes,
         max_senders: options.peer_max_senders,
@@ -249,8 +270,8 @@ impl Producer {
     /// or for any message otherwise. Readiness and admission must agree, or
     /// a poller wakes for a send that fails again.
     fn budget_has_room(&self) -> bool {
-        let bytes = self.shared.bytes.load(Ordering::Acquire);
-        self.shared.messages.load(Ordering::Acquire) < self.shared.max_messages
+        let (messages, bytes) = self.shared.load();
+        messages < self.shared.max_messages
             && if self.waiting_budget {
                 bytes
                     .checked_add(self.waiting_bytes)

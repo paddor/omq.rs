@@ -76,6 +76,19 @@ impl Route {
         retired
     }
 
+    fn check_size(&self, message: &Message, preparation: SendPreparation) -> Result<()> {
+        if self
+            .max_bytes
+            .is_some_and(|limit| preparation.bytes(message) > limit)
+        {
+            return Err(Error::Protocol(
+                "PEER message exceeds connection byte budget".into(),
+            ));
+        }
+
+        Ok(())
+    }
+
     fn notify_retired(&self) {
         if let Some(space) = &self.space {
             space.notify_changed();
@@ -140,6 +153,21 @@ struct Lane {
     producer: Mutex<Option<SendPipeProducer>>,
 }
 
+/// One clone's view of a route, cached under the route's identity, with the
+/// clone's own lane when the route has per-sender lanes. A send needs no
+/// shared route table: retirement empties the lane and the route target.
+#[derive(Debug, Clone)]
+struct CachedLane {
+    route: Arc<Route>,
+    lane: Option<Arc<Lane>>,
+}
+
+/// A send through a cached lane, or the message when no live lane exists.
+enum CachedSend {
+    Done(Result<core::result::Result<(), SendRetry>>),
+    Miss(Message),
+}
+
 /// How one PEER send picks its route and prepares the message.
 #[derive(Clone, Copy)]
 struct SendAddress<'a> {
@@ -155,7 +183,7 @@ struct SendAddress<'a> {
 #[derive(Debug)]
 pub(super) struct SenderLanes {
     data: crate::engine::data_inbox::SenderLanes,
-    table: Arc<ArcSwap<FxHashMap<u64, Arc<Lane>>>>,
+    table: Arc<ArcSwap<FxHashMap<Bytes, CachedLane>>>,
     update: Arc<Mutex<()>>,
 }
 
@@ -184,62 +212,127 @@ impl SenderLanes {
         }
     }
 
-    /// Run `send` with this clone's lane for `route`, registering the lane on
-    /// first use. The cached lane is borrowed, not cloned, on the hot path.
+    /// This clone's cached lane for `identity`, if it still belongs to `route`.
+    fn lane_for(&self, identity: &[u8], route: &Arc<Route>) -> Option<Arc<Lane>> {
+        self.table
+            .load()
+            .get(identity)
+            .filter(|cached| Arc::ptr_eq(&cached.route, route))
+            .and_then(|cached| cached.lane.clone())
+    }
+
+    /// Send through this clone's cached lane for the message's identity,
+    /// without loading the shared route table. A lane its route retired
+    /// holds no producer and returns the message for the table path.
+    fn try_cached(&self, address: SendAddress<'_>, message: Message) -> CachedSend {
+        let table = self.table.load();
+        let Some(cached) = address
+            .identity
+            .or_else(|| message.part_slice(0))
+            .and_then(|identity| table.get(identity))
+        else {
+            return CachedSend::Miss(message);
+        };
+
+        if let Err(error) = cached.route.check_size(&message, address.preparation) {
+            return CachedSend::Done(Err(error));
+        }
+
+        let (result, space) = cached.route.push(
+            cached.lane.as_deref(),
+            message,
+            address.preparation,
+            &self.data,
+        );
+        CachedSend::Done(match result {
+            Ok(()) => Ok(Ok(())),
+            #[cfg(feature = "dart")]
+            Err(SendPipeError::Invalid(error)) => Err(error),
+            Err(SendPipeError::Full(message)) => Ok(Err(SendRetry::Full(message, space))),
+            Err(SendPipeError::Closed(message)) => return CachedSend::Miss(message),
+        })
+    }
+
+    /// Run `send` with this clone's lane for `route`, caching the route and
+    /// registering the lane on first use. The cached lane is borrowed, not
+    /// cloned, on the hot path.
     fn with_lane<R>(
         &self,
-        route: &Route,
+        identity: &Bytes,
+        route: &Arc<Route>,
         routes: &Table,
         send: impl FnOnce(Option<&Lane>) -> R,
     ) -> core::result::Result<R, Option<Arc<StateSignal>>> {
-        if route.max_bytes.is_none() {
-            return Ok(send(None));
+        if let Some(cached) = self
+            .table
+            .load()
+            .get(identity)
+            .filter(|cached| Arc::ptr_eq(&cached.route, route))
+        {
+            return Ok(send(cached.lane.as_deref()));
         }
 
-        if let Some(lane) = self.table.load().get(&route.id) {
-            return Ok(send(Some(lane)));
-        }
-
-        let lane = self.register(route, routes)?;
+        let lane = self.register(identity, route, routes)?;
         Ok(send(lane.as_deref()))
     }
 
     #[cold]
     fn register(
         &self,
-        route: &Route,
+        identity: &Bytes,
+        route: &Arc<Route>,
         routes: &Table,
     ) -> core::result::Result<Option<Arc<Lane>>, Option<Arc<StateSignal>>> {
         let _update = self.update.lock().expect("sender routes poisoned");
         let current = self.table.load();
 
-        if let Some(lane) = current.get(&route.id) {
-            return Ok(Some(lane.clone()));
+        if let Some(cached) = current
+            .get(identity)
+            .filter(|cached| Arc::ptr_eq(&cached.route, route))
+        {
+            return Ok(cached.lane.clone());
         }
 
-        let mut registrations = route.lanes.lock().expect("peer lanes poisoned");
-        let target = route.target.lock().expect("peer send queue poisoned");
+        let lane = if route.max_bytes.is_some() {
+            let mut registrations = route.lanes.lock().expect("peer lanes poisoned");
+            let target = route.target.lock().expect("peer send queue poisoned");
 
-        let Some(PeerTarget::Pipe(root)) = target.as_ref() else {
-            return Ok(None);
+            // A retired route is not cached; its send reports it closed.
+            let Some(PeerTarget::Pipe(root)) = target.as_ref() else {
+                return Ok(None);
+            };
+
+            let Some(producer) = root.register_peer_lane() else {
+                return Err(Some(root.registration_space()));
+            };
+
+            let lane = Arc::new(Lane {
+                producer: Mutex::new(Some(producer)),
+            });
+            registrations.retain(|lane| lane.strong_count() != 0);
+            registrations.push(Arc::downgrade(&lane));
+            Some(lane)
+        } else {
+            None
         };
 
-        let Some(producer) = root.register_peer_lane() else {
-            return Err(Some(root.registration_space()));
-        };
-
-        let lane = Arc::new(Lane {
-            producer: Mutex::new(Some(producer)),
-        });
-        registrations.retain(|lane| lane.strong_count() != 0);
-        registrations.push(Arc::downgrade(&lane));
         let mut next = (**current).clone();
         // Reconnect churn cannot accumulate retired generations in idle caches.
-        next.retain(|id, _| routes.values().any(|route| route.id == *id));
-        next.insert(route.id, lane.clone());
+        next.retain(|identity, cached| {
+            routes
+                .get(identity)
+                .is_some_and(|route| Arc::ptr_eq(route, &cached.route))
+        });
+        next.insert(
+            identity.clone(),
+            CachedLane {
+                route: route.clone(),
+                lane: lane.clone(),
+            },
+        );
         self.table.store(Arc::new(next));
 
-        Ok(Some(lane))
+        Ok(lane)
     }
 }
 
@@ -468,6 +561,11 @@ impl PeerRoutes {
             return Err(Error::Closed);
         }
 
+        message = match lanes.try_cached(address, message) {
+            CachedSend::Done(sent) => return sent,
+            CachedSend::Miss(message) => message,
+        };
+
         // One replacement retry keeps churn from turning a send into an
         // unbounded loop. The async caller yields on a further replacement.
         for _ in 0..2 {
@@ -478,7 +576,7 @@ impl PeerRoutes {
                 .or_else(|| message.part_slice(0))
                 .ok_or(Error::Unroutable)?;
 
-            let Some(route) = table.get(identity) else {
+            let Some((identity, route)) = table.get_key_value(identity) else {
                 return if address.mandatory {
                     Err(Error::Unroutable)
                 } else {
@@ -486,17 +584,9 @@ impl PeerRoutes {
                 };
             };
 
-            if route
-                .max_bytes
-                .is_some_and(|limit| address.preparation.bytes(&message) > limit)
-            {
-                return Err(Error::Protocol(
-                    "PEER message exceeds connection byte budget".into(),
-                ));
-            }
-
+            route.check_size(&message, address.preparation)?;
             let mut pending = Some(message);
-            let pushed = lanes.with_lane(route, table, |lane| {
+            let pushed = lanes.with_lane(identity, route, table, |lane| {
                 let message = pending.take().expect("unsent message");
                 route.push(lane, message, address.preparation, &lanes.data)
             });
@@ -542,8 +632,7 @@ impl PeerRoutes {
             .and_then(|table| table.get(identity).cloned());
         let Some(route) = route else { return };
 
-        let lane = lanes.table.load().get(&route.id).cloned();
-        if let Some(lane) = lane {
+        if let Some(lane) = lanes.lane_for(identity, &route) {
             self.wait_lane_space(&lane).await;
             return;
         }

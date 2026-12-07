@@ -68,6 +68,19 @@ impl Message {
         Ok(self.pop_front().expect("one part"))
     }
 
+    /// Remove the first part without returning it. Returns whether a part
+    /// was removed. Cheaper than [`Message::pop_front_payload`] when the
+    /// caller drops the part, as a router dropping an identity does.
+    pub fn discard_front(&mut self) -> bool {
+        if let MessageInner::InlinePair(pair) = &self.inner {
+            let body = Self::from_inline(pair.slices()[1]);
+            *self = body;
+            return true;
+        }
+
+        self.pop_front_payload().is_some()
+    }
+
     /// Remove the first part without materializing inline bytes on the heap.
     /// Large payloads retain their existing backing storage.
     pub fn pop_front_payload(&mut self) -> Option<Payload> {

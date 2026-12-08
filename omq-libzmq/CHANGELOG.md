@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-08
+
+### Changed
+
+- Require `omq-tokio` 0.42.1, with faster PEER sends and receives.
+
 ## [0.16.0] - 2026-12-04
 
 ### Changed

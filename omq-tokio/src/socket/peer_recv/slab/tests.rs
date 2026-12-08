@@ -21,21 +21,17 @@ fn small_copies_share_a_slab_until_it_is_full() {
 
 #[test]
 fn slabs_grow_while_they_fill_up_to_the_largest_size() {
+    // Read capacities, not addresses: an allocator may place a new slab
+    // right after the old one.
     let mut slab = CopySlab::default();
     let mut sizes = Vec::new();
-    let mut slab_start = None;
-    let mut used = 0;
 
     for _ in 0..64 {
+        let fits = slab.free.capacity() >= 1024;
         let copy = slab.copy(&[7; 1024]);
-        if slab_start.is_some_and(|slab_start| start(&copy) == slab_start + used) {
-            used += 1024;
-        } else {
-            if slab_start.is_some() {
-                sizes.push(used);
-            }
-            slab_start = Some(start(&copy));
-            used = 1024;
+        assert_eq!(copy.as_slice(), [7; 1024]);
+        if !fits {
+            sizes.push(slab.free.capacity() + copy.len());
         }
     }
 

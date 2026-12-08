@@ -7,8 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.42.1] - 2026-12-08
+
 ### Changed
 
+- Require `omq-proto` 0.44.1 and `omq-shm` 0.12.1.
 - A state change notifies waiters through tokio `Notify` only while a waiter
   is registered, so a change nobody waits for skips the waiter lock.
 - PEER send pipes release their message and byte budget once per drained

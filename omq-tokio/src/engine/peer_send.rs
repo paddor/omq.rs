@@ -2,13 +2,14 @@
 //! registration limits include retired rings until the consumer reclaims them.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Wake, Waker};
 
 use fanring::mpsc;
 use omq_proto::{Message, Options, options::DEFAULT_PEER_MAX_BYTES};
 
 use super::SendPipeError;
+use super::charges::{self, Charges};
 use super::send_pipe::SendPreparation;
 use super::signal::{DataSignal, StateSignal};
 
@@ -21,36 +22,13 @@ const DEFAULT_QUEUE_BYTES: usize = 1 << 20;
 /// connection keeps.
 const STAGE_MESSAGES: usize = 64;
 
-/// Queued messages take the bits above this shift of [`Shared::queued`],
-/// queued bytes the bits below it.
-const COUNT_SHIFT: u32 = 40;
-const BYTES_MASK: u64 = (1 << COUNT_SHIFT) - 1;
-/// Largest message limit the packed count holds.
-const MAX_COUNT: usize = (1 << (64 - COUNT_SHIFT)) - 1;
-
-/// Pack a message count and byte total. Callers keep both within their
-/// fields: the count within `MAX_COUNT`, the bytes within `BYTES_MASK`.
-const fn pack(messages: usize, bytes: usize) -> u64 {
-    ((messages as u64) << COUNT_SHIFT) | bytes as u64
-}
-
-/// Split a packed word into its message count and byte total.
-fn unpack(word: u64) -> (usize, usize) {
-    // Both fields hold values that fit `usize`: they never exceed limits
-    // that were `usize` values.
-    let messages = usize::try_from(word >> COUNT_SHIFT).unwrap_or(usize::MAX);
-    let bytes = usize::try_from(word & BYTES_MASK).unwrap_or(usize::MAX);
-    (messages, bytes)
-}
-
 #[derive(Debug)]
 struct Shared {
-    /// Queued messages and bytes in one word, so admission and release are
-    /// one atomic update each. See [`pack`].
-    queued: AtomicU64,
-    /// At most `MAX_COUNT`.
+    /// Queued messages and bytes.
+    queued: Charges,
+    /// At most [`charges::MAX_MESSAGES`].
     max_messages: usize,
-    /// At most `BYTES_MASK`.
+    /// At most [`charges::max_bytes`].
     max_bytes: usize,
     /// At most `max_bytes`. Bounds a nonempty queue.
     queue_bytes: usize,
@@ -79,23 +57,15 @@ impl Shared {
 
     /// Queued messages and bytes.
     fn load(&self) -> (usize, usize) {
-        unpack(self.queued.load(Ordering::Acquire))
+        self.queued.load()
     }
 
     /// Charge one message of `bytes` against the shared budget, or nothing
     /// if either limit would be exceeded.
-    // Atomic::try_update is unstable on MSRV 1.93.
-    #[allow(deprecated)]
     fn admit(&self, bytes: usize) -> bool {
-        self.queued
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
-                let (messages, queued) = unpack(word);
-                let total = queued
-                    .checked_add(bytes)
-                    .filter(|total| self.fits(queued, *total))?;
-                (messages < self.max_messages).then(|| pack(messages + 1, total))
-            })
-            .is_ok()
+        self.queued.try_charge(bytes, |messages, queued, total| {
+            messages < self.max_messages && self.fits(queued, total)
+        })
     }
 
     /// Whether a message raising `queued` bytes to `total` stays in budget.
@@ -105,10 +75,7 @@ impl Shared {
 
     fn release(&self, messages: usize, bytes: usize) {
         if messages != 0 {
-            // Releases return admitted charges only, so neither field
-            // underflows into the other.
-            self.queued
-                .fetch_sub(pack(messages, bytes), Ordering::AcqRel);
+            self.queued.release(messages, bytes);
         }
         self.space.notify_changed();
     }
@@ -163,12 +130,12 @@ pub(crate) fn channel(
     );
     // Limits past the packed fields cannot bind: rings bound the count, and
     // no message reaches a terabyte.
-    let max_bytes = max_bytes.min(usize::try_from(BYTES_MASK).unwrap_or(usize::MAX));
+    let max_bytes = max_bytes.min(charges::max_bytes());
     let queue_bytes = queue_bytes.min(max_bytes);
 
     let shared = Arc::new(Shared {
-        queued: AtomicU64::new(0),
-        max_messages: capacity.clamp(1, MAX_COUNT),
+        queued: Charges::default(),
+        max_messages: capacity.clamp(1, charges::MAX_MESSAGES),
         max_bytes,
         queue_bytes,
         max_senders: options.peer_max_senders,

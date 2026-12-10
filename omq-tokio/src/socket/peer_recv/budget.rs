@@ -2,13 +2,15 @@
 //! or queue destruction. Socket-wide message counts are observation only.
 
 use super::{Arc, Message, Ordering, StateSignal};
+use crate::engine::charges::{self, Charges};
 use std::sync::atomic::AtomicUsize;
 
 #[derive(Debug)]
 pub(super) struct Budget {
-    messages: AtomicUsize,
-    bytes: AtomicUsize,
+    charges: Charges,
+    /// At most [`charges::MAX_MESSAGES`].
     max_messages: usize,
+    /// At most [`charges::max_bytes`].
     max_bytes: usize,
     socket_messages: Arc<AtomicUsize>,
     pub(super) space: StateSignal,
@@ -67,10 +69,11 @@ impl Budget {
         socket_messages: Arc<AtomicUsize>,
     ) -> Self {
         Self {
-            messages: AtomicUsize::new(0),
-            bytes: AtomicUsize::new(0),
-            max_messages,
-            max_bytes,
+            charges: Charges::default(),
+            // Limits past the packed fields cannot bind: rings bound the
+            // count, and no queue reaches a terabyte.
+            max_messages: max_messages.min(charges::MAX_MESSAGES),
+            max_bytes: max_bytes.min(charges::max_bytes()),
             socket_messages,
             space: StateSignal::new(),
         }
@@ -82,13 +85,14 @@ impl Budget {
 
     /// No queued or claimed message holds a charge.
     pub(super) fn is_empty(&self) -> bool {
-        self.messages.load(Ordering::Acquire) == 0
+        self.charges.load().0 == 0
     }
 
     pub(super) fn room(&self, bytes: usize) -> bool {
+        let (messages, charged) = self.charges.load();
         bytes <= self.max_bytes
-            && self.messages.load(Ordering::Acquire) < self.max_messages
-            && self.bytes.load(Ordering::Acquire) <= self.max_bytes.saturating_sub(bytes)
+            && messages < self.max_messages
+            && charged <= self.max_bytes.saturating_sub(bytes)
     }
 
     /// Delivered charges a receiver may hold back before returning them:
@@ -99,39 +103,23 @@ impl Budget {
     }
 
     /// Admit one message. Returns its charge, which the caller must
-    /// [`release`](Self::release) once the message leaves the queue.
-    // Atomic::try_update is unstable on MSRV 1.93.
-    #[allow(deprecated)]
+    /// [`cancel`](Self::cancel) if the message never enters the queue.
+    /// The socket count is the sender's to add once the message is queued.
     pub(super) fn reserve(&self, message: &Message) -> Option<usize> {
         let bytes = Self::charge(message);
-        // Avoid provisional reservations/rollback notifications while no room
-        // exists: blocked producers must not continually wake each other.
-        if !self.room(bytes) {
-            return None;
-        }
-
-        self.messages
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                used.checked_add(1)
-                    .filter(|next| *next <= self.max_messages)
+        // One update admits both limits, so a full budget writes nothing and
+        // wakes no one.
+        self.charges
+            .try_charge(bytes, |messages, _, total| {
+                messages < self.max_messages && total <= self.max_bytes
             })
-            .ok()?;
+            .then_some(bytes)
+    }
 
-        if self
-            .bytes
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                used.checked_add(bytes)
-                    .filter(|next| *next <= self.max_bytes)
-            })
-            .is_err()
-        {
-            self.messages.fetch_sub(1, Ordering::AcqRel);
-            self.space.notify_changed();
-            return None;
-        }
-
-        self.socket_messages.fetch_add(1, Ordering::AcqRel);
-        Some(bytes)
+    /// Return the charge of a reserved message that never entered the queue.
+    pub(super) fn cancel(&self, bytes: usize) {
+        self.charges.release(1, bytes);
+        self.space.notify_changed();
     }
 
     /// Return the charges of `messages` messages totaling `bytes`.
@@ -140,9 +128,10 @@ impl Budget {
             return;
         }
 
-        self.bytes.fetch_sub(bytes, Ordering::AcqRel);
-        self.messages.fetch_sub(messages, Ordering::AcqRel);
-        self.socket_messages.fetch_sub(messages, Ordering::AcqRel);
+        self.charges.release(messages, bytes);
+        // Relaxed: observation only. The queue publication orders the
+        // sender's add before this release.
+        self.socket_messages.fetch_sub(messages, Ordering::Relaxed);
         self.space.notify_changed();
     }
 }

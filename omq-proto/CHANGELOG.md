@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of six, and one instead of two before a server answers HELLO.
 - CURVE wipes a connection's copies of the long-term and transient secrets
   once the handshake step that needs them is done, not when it closes.
+- Require lz4rip 0.12.20. Its LZ4 block encoder and decoder run faster.
 
 ### Fixed
 

@@ -1,13 +1,13 @@
 {
   "version": "5",
   "specifiers": {
-    "jsr:@paddor/lz4rip@~0.2.32": "0.2.32",
+    "jsr:@paddor/lz4rip@~0.2.35": "0.2.35",
     "npm:@types/node@^26.1.2": "26.1.2",
     "npm:vitest@^4.1.10": "4.1.10_@types+node@26.1.2_vite@8.1.5__@types+node@26.1.2"
   },
   "jsr": {
-    "@paddor/lz4rip@0.2.32": {
-      "integrity": "1990aa8430397c3dd4924746b60cde2e066a4ffce93b19b5f0fba5a67465c54a"
+    "@paddor/lz4rip@0.2.35": {
+      "integrity": "9cb198a67b2af16894f299c6be59c01b8b197c4e275f726573781d2868c1cb9b"
     }
   },
   "npm": {
@@ -474,11 +474,11 @@
   },
   "workspace": {
     "dependencies": [
-      "jsr:@paddor/lz4rip@~0.2.32"
+      "jsr:@paddor/lz4rip@~0.2.35"
     ],
     "packageJson": {
       "dependencies": [
-        "npm:@paddor/lz4rip@~0.2.32",
+        "npm:@paddor/lz4rip@~0.2.35",
         "npm:@playwright/test@^1.62.0",
         "npm:@types/node@^26.1.2",
         "npm:typescript@^7.0.2",

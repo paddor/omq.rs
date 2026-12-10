@@ -2365,9 +2365,9 @@ dependencies = [
 
 [[package]]
 name = "zrip"
-version = "0.8.34"
+version = "0.8.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe9fc7b123097fe013f1ace5c98df22aa2926f1a04246f32670de75b157c1262"
+checksum = "bbd672771defaad6be6f2e1162a3d7dca0e48de549e53fc30903385200a01591"
 dependencies = [
  "zrip-core",
  "zrip-decode",

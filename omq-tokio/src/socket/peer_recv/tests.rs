@@ -266,6 +266,24 @@ fn put(sink: &mut PeerRecvSink, value: &'static str) {
 }
 
 #[test]
+fn pushed_messages_reach_the_receiver_at_flush() {
+    let (mut routes, mut receiver) = receive_pair(RecvLimits::default(), 16);
+    let mut sink = register(&mut routes, "a");
+    assert!(sink.push(Message::single("first")));
+    assert!(sink.push(Message::single("second")));
+    assert!(matches!(receiver.try_recv(), Err(Error::WouldBlock)));
+
+    sink.flush();
+    for expected in ["first", "second"] {
+        assert_eq!(
+            receiver.try_recv().unwrap().part_slice(1),
+            Some(expected.as_bytes())
+        );
+    }
+    assert!(matches!(receiver.try_recv(), Err(Error::WouldBlock)));
+}
+
+#[test]
 fn held_message_and_live_receipt_exclude_source_from_ordinary_receives() {
     let (mut routes, mut receiver) = receive_pair(RecvLimits::default(), 16);
     let mut a = register(&mut routes, "a");

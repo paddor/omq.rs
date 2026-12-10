@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   thread for up to 1 ms while the send queues of the others fill.
 - The blocking bench peer blocks on an empty receive queue instead of
   polling it, as the libzmq bench peer does.
+- PEER receive publishes each connection's driver batch at once: one fanring
+  cleanup handshake, ready mark and socket count update per batch instead of
+  per message. Each source's message and byte budget is one atomic word, as
+  on the PEER send side.
 
 ## [0.42.1] - 2026-12-08
 

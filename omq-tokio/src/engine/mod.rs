@@ -10,6 +10,7 @@
 //! The socket actor composes one of these per peer.
 
 pub(crate) mod actor_output;
+pub(crate) mod charges;
 pub(crate) mod codec;
 /// Bounded blocking workers for compression transforms.
 pub mod compression_pool;

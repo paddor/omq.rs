@@ -272,8 +272,8 @@ fn an_explicit_byte_budget_is_used_exactly() {
 fn packed_budget_keeps_message_and_byte_charges_apart() {
     let options = Options::default().peer_send_max_bytes(usize::MAX);
     let (mut sender, mut receiver) = queue_with_options(usize::MAX, &options);
-    assert_eq!(sender.shared.max_messages, MAX_COUNT);
-    assert_eq!(sender.max_bytes(), usize::try_from(BYTES_MASK).unwrap());
+    assert_eq!(sender.shared.max_messages, charges::MAX_MESSAGES);
+    assert_eq!(sender.max_bytes(), charges::max_bytes());
 
     let body = Message::single(vec![0; 1000]);
     let each = SendPreparation::Plain.bytes(&body);

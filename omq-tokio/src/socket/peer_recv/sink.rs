@@ -13,7 +13,8 @@ pub(crate) struct PeerRecvSink {
     state: Arc<QueueState>,
     shared: Arc<RecvShared>,
     pending: Option<Message>,
-    dirty: bool,
+    /// Messages sent since the last flush, at most one driver batch.
+    unflushed: u32,
     /// The receiver has this lane's source state.
     announced: bool,
     slab: CopySlab,
@@ -31,7 +32,7 @@ impl PeerRecvSink {
             state,
             shared,
             pending: None,
-            dirty: false,
+            unflushed: 0,
             announced: false,
             slab: CopySlab::default(),
         }
@@ -105,21 +106,25 @@ impl PeerRecvSink {
 
         // The lane's first item tells the receiver its source.
         let announce = (!self.announced).then(|| self.state.clone());
-        match producer.try_send(RecvItem {
+        match producer.try_send_deferred(RecvItem {
             message,
             bytes,
             announce,
         }) {
             Ok(()) => {
                 self.announced = true;
-                self.dirty = true;
+                self.unflushed += 1;
             }
             Err(mpsc::TrySendError::Full(item)) => {
+                // fanring published the batch so far. Its receiver may release
+                // those messages before the flush counts them: the socket
+                // count then wraps for a moment and reads nonempty, the safe
+                // side for its only use.
                 self.pending = Some(item.message);
-                self.state.budget.release(1, bytes);
+                self.state.budget.cancel(bytes);
             }
             Err(mpsc::TrySendError::Disconnected(_)) => {
-                self.state.budget.release(1, bytes);
+                self.state.budget.cancel(bytes);
                 return false;
             }
         }
@@ -144,10 +149,18 @@ impl PeerRecvSink {
     }
 
     pub(crate) fn flush(&mut self) {
-        if self.dirty {
-            self.dirty = false;
-            // Coordinated fanring publishes each entry. External notification
-            // remains one coalesced mark per driver batch, never per push.
+        if self.unflushed != 0 {
+            // One socket count update, one fanring publication and one
+            // external mark per driver batch, never per push. Relaxed: the
+            // publication orders the add before any release of these
+            // messages.
+            self.shared.messages.fetch_add(
+                std::mem::take(&mut self.unflushed) as usize,
+                Ordering::Relaxed,
+            );
+            if let Some(producer) = &mut self.producer {
+                producer.flush();
+            }
             self.shared.mark();
             self.state.data.notify_changed();
         }

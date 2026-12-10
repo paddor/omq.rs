@@ -4,11 +4,10 @@
 //! Crypto: X25519 DH via `x25519-dalek`, XSalsa20-Poly1305 via
 //! `salsabox`. This module is just protocol layout + state machine.
 //!
-//!
-//! Internally split into `CurveClient` and `CurveServer` so each
-//! role carries only the fields it needs. Ephemeral key availability is
-//! encoded in the state-enum variants: `CurveServerState::AwaitingInitiate`
-//! has no ephemeral key fields.
+//! `CurveClient` and `CurveServer` keep their secrets in the state-enum
+//! variants, so each secret is wiped once the handshake no longer needs
+//! it. Each key pair runs X25519 once; the resulting [`CurveBox`] is
+//! reused for every box under that pair.
 //!
 //! Server ephemeral keys are sealed in the cookie the client echoes
 //! back, then dropped. Each server connection has a fresh cookie key,
@@ -21,13 +20,14 @@ use crate::error::{Error, Result};
 use crate::proto::command::PeerProperties;
 
 mod client;
+mod cookie;
 mod server;
 mod transform;
 
 pub(crate) use client::CurveClient;
+pub(crate) use cookie::DEFAULT_COOKIE_LIFETIME;
 pub(crate) use server::CurveServer;
 pub use transform::CurveTransform;
-use transform::build_transform;
 
 /// Overflow error of the handshake nonce counter.
 const HANDSHAKE_COUNTER_EXHAUSTED: &str = "CURVE handshake nonce counter exhausted";
@@ -39,6 +39,12 @@ const NONCE_MESSAGE_C: &[u8; 16] = b"CurveZMQMESSAGEC";
 const NONCE_MESSAGE_S: &[u8; 16] = b"CurveZMQMESSAGES";
 const NONCE_WELCOME_PREFIX: &[u8; 8] = b"WELCOME-";
 const NONCE_VOUCH_PREFIX: &[u8; 8] = b"VOUCH---";
+
+/// HELLO body: version(2), padding(72), C'(32), nonce(8), signature box(80).
+const HELLO_LEN: usize = 194;
+
+/// WELCOME body: nonce suffix(16), box(16 + S'(32) + cookie(96)).
+const WELCOME_LEN: usize = 160;
 
 /// Poly1305 tag length of every box.
 const BOX_TAG_LEN: usize = 16;
@@ -52,25 +58,32 @@ const MESSAGE_TAG_OFFSET: usize = MESSAGE_PREFIX.len() + 8;
 /// MESSAGE payload offset of the box, after the tag.
 const MESSAGE_BOX_OFFSET: usize = MESSAGE_TAG_OFFSET + BOX_TAG_LEN;
 
-/// `NaCl` `crypto_box` construction for the handshake boxes: X25519 DH,
-/// then `HSalsa20` key derivation and XSalsa20-Poly1305. A box is
+/// `NaCl` `crypto_box` precomputed for one key pair: X25519 DH, then
+/// `HSalsa20` key derivation and XSalsa20-Poly1305. A box is
 /// `tag(16) || ciphertext`.
 struct CurveBox {
-    inner: salsabox::BoxKey,
+    key: salsabox::BoxKey,
 }
 
 impl CurveBox {
+    /// Run X25519 for the key pair. Rejects low-order peer keys, which
+    /// force an all-zero shared secret and a predictable box key.
     fn new(peer_public: &PublicKey, our_secret: &StaticSecret) -> Result<Self> {
-        Ok(Self {
-            inner: box_key(peer_public, our_secret)?,
-        })
+        let shared = our_secret.diffie_hellman(peer_public);
+        let key = salsabox::BoxKey::from_shared_secret(shared.as_bytes()).ok_or_else(|| {
+            Error::HandshakeFailed(
+                "X25519 produced all-zero shared secret (low-order public key)".into(),
+            )
+        })?;
+
+        Ok(Self { key })
     }
 
     fn encrypt(&self, nonce: &[u8; 24], plaintext: &[u8]) -> Vec<u8> {
         let mut out = vec![0u8; BOX_TAG_LEN + plaintext.len()];
         let (tag, body) = out.split_at_mut(BOX_TAG_LEN);
         body.copy_from_slice(plaintext);
-        tag.copy_from_slice(&self.inner.encrypt_detached(nonce, body));
+        tag.copy_from_slice(&self.key.encrypt_detached(nonce, body));
 
         out
     }
@@ -84,7 +97,7 @@ impl CurveBox {
             .split_first_chunk::<BOX_TAG_LEN>()
             .ok_or(salsabox::Error)?;
         let mut plaintext = body.to_vec();
-        self.inner.decrypt_detached(nonce, &mut plaintext, tag)?;
+        self.key.decrypt_detached(nonce, &mut plaintext, tag)?;
 
         Ok(plaintext)
     }
@@ -96,26 +109,31 @@ impl std::fmt::Debug for CurveBox {
     }
 }
 
-/// Our transient secret and the peer's transient public key. They key the
-/// READY and INITIATE boxes and every MESSAGE.
-struct SessionKeys {
-    our_eph_secret: StaticSecret,
-    peer_eph_public: PublicKey,
+/// Which side of the handshake a connection plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    Client,
+    Server,
 }
 
-impl SessionKeys {
-    fn curve_box(&self) -> Result<CurveBox> {
-        CurveBox::new(&self.peer_eph_public, &self.our_eph_secret)
-    }
+/// What survives the handshake: the box of both transient keys, which
+/// keys INITIATE, READY, and every MESSAGE, and the nonce counter of the
+/// peer's last handshake command.
+struct Session {
+    key: CurveBox,
+    peer_counter: u64,
+}
 
-    fn transform(&self, out_counter: u64, is_server: bool) -> Result<CurveTransform> {
-        build_transform(
-            &self.our_eph_secret,
-            &self.peer_eph_public,
-            out_counter,
-            is_server,
-        )
+impl Session {
+    /// The MESSAGE transform. `out_counter` is our last handshake nonce.
+    fn into_transform(self, out_counter: u64, role: Role) -> CurveTransform {
+        CurveTransform::new(self.key.key, role, out_counter, self.peer_counter)
     }
+}
+
+/// Error for a transform requested before the handshake completed, or twice.
+fn transform_unavailable() -> Error {
+    Error::HandshakeFailed("CURVE transform requested before handshake complete".into())
 }
 
 /// Advance a nonce counter and return the new value. `exhausted` is the
@@ -153,17 +171,6 @@ fn nonce_long(prefix: &[u8; 8], suffix: &[u8; 16]) -> [u8; 24] {
     n[8..].copy_from_slice(suffix);
 
     n
-}
-
-/// X25519 DH plus `HSalsa20` key derivation. Rejects low-order peer keys,
-/// which force an all-zero shared secret and a predictable box key.
-fn box_key(peer_public: &PublicKey, our_secret: &StaticSecret) -> Result<salsabox::BoxKey> {
-    let shared = our_secret.diffie_hellman(peer_public);
-    salsabox::BoxKey::from_shared_secret(shared.as_bytes()).ok_or_else(|| {
-        Error::HandshakeFailed(
-            "X25519 produced all-zero shared secret (low-order public key)".into(),
-        )
-    })
 }
 
 #[cfg(test)]

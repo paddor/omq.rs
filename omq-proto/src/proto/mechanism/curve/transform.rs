@@ -2,11 +2,10 @@
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use std::ops::Range;
-use x25519_dalek::{PublicKey, StaticSecret};
 
 use super::{
-    MESSAGE_BOX_OFFSET, MESSAGE_PREFIX, MESSAGE_TAG_OFFSET, NONCE_MESSAGE_C, NONCE_MESSAGE_S,
-    box_key, next_counter, nonce_short,
+    MESSAGE_BOX_OFFSET, MESSAGE_PREFIX, MESSAGE_TAG_OFFSET, NONCE_MESSAGE_C, NONCE_MESSAGE_S, Role,
+    next_counter, nonce_short,
 };
 use crate::error::{Error, Result};
 use crate::message::{FrameFlags, MAX_INLINE_PAYLOAD, Payload};
@@ -21,7 +20,8 @@ pub struct CurveTransform {
     salsa: salsabox::BoxKey,
     /// Outgoing MESSAGE nonce counter.
     out_counter: u64,
-    /// Incoming MESSAGE nonce counter. Must increase monotonically (RFC 26).
+    /// Nonce counter of the last command the peer sent. Its handshake
+    /// nonce at first: nonces increase over the whole connection (RFC 26).
     in_counter: u64,
     /// 16-byte prefix for outgoing MESSAGE nonces.
     out_prefix: [u8; 16],
@@ -39,6 +39,29 @@ impl std::fmt::Debug for CurveTransform {
 }
 
 impl CurveTransform {
+    /// Transform for `role` under the box key of both transient keys.
+    /// `out_counter` and `in_counter` are the last handshake nonces we and
+    /// the peer used.
+    pub(super) const fn new(
+        salsa: salsabox::BoxKey,
+        role: Role,
+        out_counter: u64,
+        in_counter: u64,
+    ) -> Self {
+        let (out_prefix, in_prefix) = match role {
+            Role::Server => (*NONCE_MESSAGE_S, *NONCE_MESSAGE_C),
+            Role::Client => (*NONCE_MESSAGE_C, *NONCE_MESSAGE_S),
+        };
+
+        Self {
+            salsa,
+            out_counter,
+            in_counter,
+            out_prefix,
+            in_prefix,
+        }
+    }
+
     /// MESSAGE frame payload length for `plaintext_len` bytes of frame data.
     pub(crate) const fn message_frame_len(plaintext_len: usize) -> usize {
         MESSAGE_BOX_OFFSET + 1 + plaintext_len
@@ -178,26 +201,4 @@ const fn inner_flags(flags: u8) -> (bool, bool) {
 
 fn decrypt_failed<E>(_: E) -> Error {
     Error::Protocol("CURVE decrypt failed".into())
-}
-
-pub(super) fn build_transform(
-    our_eph_secret: &StaticSecret,
-    peer_eph_public: &PublicKey,
-    out_counter: u64,
-    is_server: bool,
-) -> Result<CurveTransform> {
-    let salsa = box_key(peer_eph_public, our_eph_secret)?;
-    let (out_prefix, in_prefix) = if is_server {
-        (*NONCE_MESSAGE_S, *NONCE_MESSAGE_C)
-    } else {
-        (*NONCE_MESSAGE_C, *NONCE_MESSAGE_S)
-    };
-
-    Ok(CurveTransform {
-        salsa,
-        out_counter,
-        in_counter: 0,
-        out_prefix,
-        in_prefix,
-    })
 }

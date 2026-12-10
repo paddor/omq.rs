@@ -6,21 +6,19 @@ use x25519_dalek::{PublicKey, StaticSecret};
 
 use super::super::{CurveKeypair, CurvePublicKey, MechanismName, MechanismStep, try_error_command};
 use super::{
-    CurveBox, CurveTransform, HANDSHAKE_COUNTER_EXHAUSTED, NONCE_HELLO, NONCE_INITIATE,
-    NONCE_READY, NONCE_VOUCH_PREFIX, NONCE_WELCOME_PREFIX, SessionKeys, next_counter, nonce_long,
-    nonce_short, stamp_peer_key,
+    CurveBox, CurveTransform, HANDSHAKE_COUNTER_EXHAUSTED, HELLO_LEN, NONCE_HELLO, NONCE_INITIATE,
+    NONCE_READY, NONCE_VOUCH_PREFIX, NONCE_WELCOME_PREFIX, Role, Session, WELCOME_LEN,
+    next_counter, nonce_long, nonce_short, stamp_peer_key, transform_unavailable,
 };
 use crate::error::{Error, Result};
 use crate::proto::command::{self, Command, PeerProperties};
 
+/// WELCOME box plaintext offset of the cookie, after S'.
+const WELCOME_COOKIE_OFFSET: usize = 32;
+
 pub(crate) struct CurveClient {
-    our_lt_secret: StaticSecret,
-    our_lt_public: PublicKey,
-    peer_lt_public: PublicKey,
-    our_props: PeerProperties,
     out_counter: u64,
-    received_cookie: Vec<u8>,
-    state: Option<CurveClientState>,
+    state: CurveClientState,
 }
 
 impl std::fmt::Debug for CurveClient {
@@ -31,44 +29,71 @@ impl std::fmt::Debug for CurveClient {
     }
 }
 
-/// Client handshake phase. Before WELCOME only our transient secret exists.
+/// Client handshake phase. Each variant holds only the secrets the rest of
+/// the handshake needs; INITIATE drops the long-term and transient secrets.
 enum CurveClientState {
     /// HELLO not yet sent.
-    Init(StaticSecret),
+    Init(ClientKeys),
     /// HELLO sent.
-    AwaitingWelcome(StaticSecret),
+    AwaitingWelcome(PendingHello),
     /// INITIATE sent.
-    AwaitingReady(SessionKeys),
-    Done(SessionKeys),
+    AwaitingReady(PendingInitiate),
+    /// READY verified; the transform takes the session.
+    Done(Session),
+    /// The transform took the session, or a step failed.
+    Finished,
 }
 
 impl std::fmt::Debug for CurveClientState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Init(_) => f.write_str("Init"),
-            Self::AwaitingWelcome(_) => f.write_str("AwaitingWelcome"),
-            Self::AwaitingReady(_) => f.write_str("AwaitingReady"),
-            Self::Done(_) => f.write_str("Done"),
-        }
+        f.write_str(match self {
+            Self::Init(_) => "Init",
+            Self::AwaitingWelcome(_) => "AwaitingWelcome",
+            Self::AwaitingReady(_) => "AwaitingReady",
+            Self::Done(_) => "Done",
+            Self::Finished => "Finished",
+        })
     }
+}
+
+/// Long-term keys and the transient secret of one connection attempt.
+struct ClientKeys {
+    our_lt_secret: StaticSecret,
+    our_lt_public: PublicKey,
+    peer_lt_public: PublicKey,
+    our_eph_secret: StaticSecret,
+}
+
+/// What INITIATE needs once WELCOME arrives.
+struct PendingHello {
+    keys: ClientKeys,
+    our_eph_public: PublicKey,
+    /// Box of our transient key and the server's long-term key. It sealed
+    /// HELLO and opens WELCOME.
+    hello_box: CurveBox,
+    our_props: PeerProperties,
+}
+
+/// What READY verification needs.
+struct PendingInitiate {
+    /// Box of both transient keys.
+    session_box: CurveBox,
+    peer_lt_public: [u8; 32],
 }
 
 impl CurveClient {
     #[expect(clippy::needless_pass_by_value)]
     pub(crate) fn new(our_keypair: CurveKeypair, server_public: CurvePublicKey) -> Self {
-        let our_lt_secret = StaticSecret::from(*our_keypair.secret.as_bytes());
-        let our_lt_public = PublicKey::from(*our_keypair.public.as_bytes());
-        let peer_lt_public = PublicKey::from(*server_public.as_bytes());
-        let our_eph_secret = StaticSecret::random();
+        let keys = ClientKeys {
+            our_lt_secret: StaticSecret::from(*our_keypair.secret.as_bytes()),
+            our_lt_public: PublicKey::from(*our_keypair.public.as_bytes()),
+            peer_lt_public: PublicKey::from(*server_public.as_bytes()),
+            our_eph_secret: StaticSecret::random(),
+        };
 
         Self {
-            our_lt_secret,
-            our_lt_public,
-            peer_lt_public,
-            our_props: PeerProperties::default(),
             out_counter: 0,
-            received_cookie: Vec::new(),
-            state: Some(CurveClientState::Init(our_eph_secret)),
+            state: CurveClientState::Init(keys),
         }
     }
 
@@ -77,18 +102,25 @@ impl CurveClient {
         out: &mut Vec<Command>,
         our_props: PeerProperties,
     ) -> Result<()> {
-        self.our_props = our_props;
-        let hello_body = self.build_hello()?;
-        out.push(Command::Unknown {
-            name: Bytes::from_static(command::NAME_HELLO),
-            body: hello_body,
-        });
-
-        let Some(CurveClientState::Init(our_eph_secret)) = self.state.take() else {
-            unreachable!();
+        let CurveClientState::Init(keys) = self.take_state() else {
+            return Err(Error::HandshakeFailed("CURVE client started twice".into()));
         };
 
-        self.state = Some(CurveClientState::AwaitingWelcome(our_eph_secret));
+        let hello_box = CurveBox::new(&keys.peer_lt_public, &keys.our_eph_secret)?;
+        let our_eph_public = PublicKey::from(&keys.our_eph_secret);
+        let counter = next_counter(&mut self.out_counter, HANDSHAKE_COUNTER_EXHAUSTED)?;
+
+        out.push(Command::Unknown {
+            name: Bytes::from_static(command::NAME_HELLO),
+            body: build_hello(&hello_box, &our_eph_public, counter),
+        });
+        self.state = CurveClientState::AwaitingWelcome(PendingHello {
+            keys,
+            our_eph_public,
+            hello_box,
+            our_props,
+        });
+
         Ok(())
     }
 
@@ -108,186 +140,158 @@ impl CurveClient {
             )));
         };
 
-        match name.as_ref() {
-            command::NAME_WELCOME
-                if matches!(self.state, Some(CurveClientState::AwaitingWelcome(_))) =>
-            {
-                self.process_welcome(&body)?;
-                let initiate = self.build_initiate()?;
+        // A failed step leaves `Finished`, so its secrets are wiped.
+        match (name.as_ref(), self.take_state()) {
+            (command::NAME_WELCOME, CurveClientState::AwaitingWelcome(hello)) => {
+                let counter = next_counter(&mut self.out_counter, HANDSHAKE_COUNTER_EXHAUSTED)?;
+                let (initiate, pending) = answer_welcome(&hello, &body, counter)?;
                 out.push(Command::Unknown {
                     name: Bytes::from_static(command::NAME_INITIATE),
                     body: initiate,
                 });
+                self.state = CurveClientState::AwaitingReady(pending);
 
                 Ok(MechanismStep::Continue)
             }
-            command::NAME_READY
-                if matches!(self.state, Some(CurveClientState::AwaitingReady(_))) =>
-            {
-                let peer_props = self.parse_ready(&body)?;
-                Ok(MechanismStep::Complete {
-                    peer_properties: peer_props,
-                })
+            (command::NAME_READY, CurveClientState::AwaitingReady(pending)) => {
+                let (peer_properties, session) = parse_ready(pending, &body)?;
+                self.state = CurveClientState::Done(session);
+
+                Ok(MechanismStep::Complete { peer_properties })
             }
-            n => Err(Error::HandshakeFailed(format!(
-                "CURVE client state {:?} cannot consume command {:?}",
-                self.state,
+            (n, state) => Err(Error::HandshakeFailed(format!(
+                "CURVE client state {state:?} cannot consume command {:?}",
                 std::str::from_utf8(n).unwrap_or("<binary>")
             ))),
         }
     }
 
-    /// Our transient secret before WELCOME.
-    fn eph_secret(&self) -> &StaticSecret {
-        match self.state.as_ref() {
-            Some(CurveClientState::Init(secret) | CurveClientState::AwaitingWelcome(secret)) => {
-                secret
+    /// The MESSAGE transform, handed out once after READY.
+    pub(crate) fn build_transform(&mut self) -> Result<CurveTransform> {
+        match self.take_state() {
+            CurveClientState::Done(session) => {
+                Ok(session.into_transform(self.out_counter, Role::Client))
             }
-            _ => unreachable!("transient secret is consumed by WELCOME"),
+            state => {
+                self.state = state;
+                Err(transform_unavailable())
+            }
         }
     }
 
-    /// Session keys after WELCOME.
-    fn session_keys(&self) -> &SessionKeys {
-        match self.state.as_ref() {
-            Some(CurveClientState::AwaitingReady(keys) | CurveClientState::Done(keys)) => keys,
-            _ => unreachable!("session keys exist only after WELCOME"),
-        }
+    fn take_state(&mut self) -> CurveClientState {
+        std::mem::replace(&mut self.state, CurveClientState::Finished)
     }
+}
 
-    fn build_hello(&mut self) -> Result<Bytes> {
-        let counter = next_counter(&mut self.out_counter, HANDSHAKE_COUNTER_EXHAUSTED)?;
-        let nonce = nonce_short(NONCE_HELLO, counter);
-        let signature_box =
-            CurveBox::new(&self.peer_lt_public, self.eph_secret())?.encrypt(&nonce, &[0u8; 64][..]);
+fn build_hello(hello_box: &CurveBox, our_eph_public: &PublicKey, counter: u64) -> Bytes {
+    let nonce = nonce_short(NONCE_HELLO, counter);
+    let signature_box = hello_box.encrypt(&nonce, &[0u8; 64]);
 
-        let mut body = BytesMut::with_capacity(194);
-        body.put_u8(0x01);
-        body.put_u8(0x00);
-        body.put_bytes(0, 72);
-        body.put_slice(PublicKey::from(self.eph_secret()).as_bytes());
-        body.put_slice(&counter.to_be_bytes());
-        body.put_slice(&signature_box);
+    let mut body = BytesMut::with_capacity(HELLO_LEN);
+    body.put_u8(0x01);
+    body.put_u8(0x00);
+    body.put_bytes(0, 72);
+    body.put_slice(our_eph_public.as_bytes());
+    body.put_slice(&counter.to_be_bytes());
+    body.put_slice(&signature_box);
 
-        Ok(body.freeze())
-    }
+    body.freeze()
+}
 
-    fn process_welcome(&mut self, body: &[u8]) -> Result<()> {
-        if body.len() != 160 {
-            return Err(Error::HandshakeFailed(format!(
-                "CURVE WELCOME has wrong length {}",
-                body.len()
-            )));
-        }
+/// Open WELCOME and build INITIATE with nonce `counter`.
+fn answer_welcome(
+    hello: &PendingHello,
+    body: &[u8],
+    counter: u64,
+) -> Result<(Bytes, PendingInitiate)> {
+    let Some((welcome_suffix, welcome_box)) = body
+        .split_first_chunk::<16>()
+        .filter(|_| body.len() == WELCOME_LEN)
+    else {
+        return Err(Error::HandshakeFailed(format!(
+            "CURVE WELCOME has wrong length {}",
+            body.len()
+        )));
+    };
 
-        let welcome_suffix: [u8; 16] = body[..16].try_into().unwrap();
-        let welcome_box = &body[16..];
-        let nonce = nonce_long(NONCE_WELCOME_PREFIX, &welcome_suffix);
-        let pt = CurveBox::new(&self.peer_lt_public, self.eph_secret())?
-            .decrypt(&nonce, welcome_box)
-            .map_err(|_| Error::HandshakeFailed("CURVE WELCOME decrypt failed".into()))?;
+    let nonce = nonce_long(NONCE_WELCOME_PREFIX, welcome_suffix);
+    let pt = hello
+        .hello_box
+        .decrypt(&nonce, welcome_box)
+        .map_err(|_| Error::HandshakeFailed("CURVE WELCOME decrypt failed".into()))?;
+    let (peer_eph_public, cookie) = pt
+        .split_first_chunk::<WELCOME_COOKIE_OFFSET>()
+        .ok_or_else(|| Error::HandshakeFailed("CURVE WELCOME plaintext too short".into()))?;
+    let peer_eph_public = PublicKey::from(*peer_eph_public);
 
-        if pt.len() != 128 {
-            return Err(Error::HandshakeFailed(format!(
-                "CURVE WELCOME plaintext len {}",
-                pt.len()
-            )));
-        }
+    let keys = &hello.keys;
+    let session_box = CurveBox::new(&peer_eph_public, &keys.our_eph_secret)?;
+    let vouch = build_vouch(hello, &peer_eph_public)?;
 
-        let sp_bytes: [u8; 32] = pt[..32].try_into().unwrap();
-        let cookie = pt[32..].to_vec();
-        debug_assert_eq!(cookie.len(), 96);
+    // INITIATE plaintext: client long-term key, vouch, then metadata.
+    let metadata = command::encode_properties(&hello.our_props)?;
+    let mut init_pt = Vec::with_capacity(32 + vouch.len() + metadata.len());
+    init_pt.extend_from_slice(keys.our_lt_public.as_bytes());
+    init_pt.extend_from_slice(&vouch);
+    init_pt.extend_from_slice(&metadata);
 
-        let peer_eph_public = PublicKey::from(sp_bytes);
+    let nonce = nonce_short(NONCE_INITIATE, counter);
+    let init_box = session_box.encrypt(&nonce, &init_pt);
 
-        // Transition: AwaitingWelcome -> AwaitingReady, moving ephemeral secret
-        let Some(CurveClientState::AwaitingWelcome(our_eph_secret)) = self.state.take() else {
-            unreachable!();
-        };
+    let mut initiate = BytesMut::with_capacity(cookie.len() + 8 + init_box.len());
+    initiate.put_slice(cookie);
+    initiate.put_slice(&counter.to_be_bytes());
+    initiate.put_slice(&init_box);
 
-        self.state = Some(CurveClientState::AwaitingReady(SessionKeys {
-            our_eph_secret,
-            peer_eph_public,
-        }));
-        // Stash cookie for build_initiate.
-        self.received_cookie = cookie;
+    let pending = PendingInitiate {
+        session_box,
+        peer_lt_public: *keys.peer_lt_public.as_bytes(),
+    };
 
-        Ok(())
-    }
+    Ok((initiate.freeze(), pending))
+}
 
-    fn build_initiate(&mut self) -> Result<Bytes> {
-        let counter = next_counter(&mut self.out_counter, HANDSHAKE_COUNTER_EXHAUSTED)?;
-        let keys = self.session_keys();
+/// The vouch: nonce suffix(16), then the box of our transient key and the
+/// server's long-term key. RFC 26 seals it from our long-term secret to
+/// the server's transient key, not its long-term one.
+fn build_vouch(hello: &PendingHello, peer_eph_public: &PublicKey) -> Result<Vec<u8>> {
+    let keys = &hello.keys;
+    let mut vouch_suffix = [0u8; 16];
+    rand::rng().fill_bytes(&mut vouch_suffix);
+    let vouch_nonce = nonce_long(NONCE_VOUCH_PREFIX, &vouch_suffix);
 
-        let our_props = self.our_props.clone();
-        let our_lt_public_bytes = *self.our_lt_public.as_bytes();
+    let mut vouch_pt = [0u8; 64];
+    vouch_pt[..32].copy_from_slice(hello.our_eph_public.as_bytes());
+    vouch_pt[32..].copy_from_slice(keys.peer_lt_public.as_bytes());
 
-        // Vouch box: Box[Cp(32) + S_long(32)](C_long_secret -> Sp,
-        // "VOUCH---" + 16-byte vouch-nonce suffix).
-        let mut vouch_suffix = [0u8; 16];
-        rand::rng().fill_bytes(&mut vouch_suffix);
-        let vouch_nonce = nonce_long(NONCE_VOUCH_PREFIX, &vouch_suffix);
+    let vouch_box =
+        CurveBox::new(peer_eph_public, &keys.our_lt_secret)?.encrypt(&vouch_nonce, &vouch_pt);
+    let mut vouch = Vec::with_capacity(vouch_suffix.len() + vouch_box.len());
+    vouch.extend_from_slice(&vouch_suffix);
+    vouch.extend_from_slice(&vouch_box);
 
-        let mut vouch_pt = [0u8; 64];
-        vouch_pt[..32].copy_from_slice(PublicKey::from(&keys.our_eph_secret).as_bytes());
-        vouch_pt[32..].copy_from_slice(self.peer_lt_public.as_bytes());
+    Ok(vouch)
+}
 
-        // RFC 26: vouch box is sealed by the client's long-term secret to
-        // the SERVER'S TRANSIENT public key (S_eph), NOT the long-term one.
-        let vouch_box = CurveBox::new(&keys.peer_eph_public, &self.our_lt_secret)?
-            .encrypt(&vouch_nonce, &vouch_pt[..]);
+fn parse_ready(pending: PendingInitiate, body: &[u8]) -> Result<(PeerProperties, Session)> {
+    let Some((counter, ready_box)) = body.split_first_chunk::<8>() else {
+        return Err(Error::HandshakeFailed("CURVE READY too short".into()));
+    };
 
-        // Initiate plaintext = C_long_pub(32) + vouch_suffix(16) + vouch_box(80) + metadata.
-        let metadata = command::encode_properties(&our_props)?;
-        let mut init_pt = Vec::with_capacity(32 + 16 + 80 + metadata.len());
-        init_pt.extend_from_slice(&our_lt_public_bytes);
-        init_pt.extend_from_slice(&vouch_suffix);
-        init_pt.extend_from_slice(&vouch_box);
-        init_pt.extend_from_slice(&metadata);
+    let peer_counter = u64::from_be_bytes(*counter);
+    let nonce = nonce_short(NONCE_READY, peer_counter);
+    let pt = pending
+        .session_box
+        .decrypt(&nonce, ready_box)
+        .map_err(|_| Error::HandshakeFailed("CURVE READY decrypt failed".into()))?;
+    let mut props = command::decode_properties(&pt)?;
+    stamp_peer_key(&mut props, pending.peer_lt_public);
 
-        let nonce = nonce_short(NONCE_INITIATE, counter);
-        let init_box = keys.curve_box()?.encrypt(&nonce, init_pt.as_slice());
+    let session = Session {
+        key: pending.session_box,
+        peer_counter,
+    };
 
-        let mut body = BytesMut::with_capacity(96 + 8 + init_box.len());
-        body.put_slice(&self.received_cookie);
-        body.put_slice(&counter.to_be_bytes());
-        body.put_slice(&init_box);
-
-        Ok(body.freeze())
-    }
-
-    fn parse_ready(&mut self, body: &[u8]) -> Result<PeerProperties> {
-        if body.len() < 8 + 16 {
-            return Err(Error::HandshakeFailed("CURVE READY too short".into()));
-        }
-
-        let counter = u64::from_be_bytes(body[..8].try_into().unwrap());
-        let ready_box = &body[8..];
-        let nonce = nonce_short(NONCE_READY, counter);
-        let pt = self
-            .session_keys()
-            .curve_box()?
-            .decrypt(&nonce, ready_box)
-            .map_err(|_| Error::HandshakeFailed("CURVE READY decrypt failed".into()))?;
-        let mut props = command::decode_properties(&pt)?;
-        stamp_peer_key(&mut props, *self.peer_lt_public.as_bytes());
-
-        // Transition to Done, moving keys.
-        let Some(CurveClientState::AwaitingReady(keys)) = self.state.take() else {
-            unreachable!();
-        };
-
-        self.state = Some(CurveClientState::Done(keys));
-        Ok(props)
-    }
-
-    pub(crate) fn build_transform(&self) -> Result<CurveTransform> {
-        let Some(CurveClientState::Done(keys)) = &self.state else {
-            return Err(Error::HandshakeFailed(
-                "CURVE transform requested before handshake complete".into(),
-            ));
-        };
-
-        keys.transform(self.out_counter, false)
-    }
+    Ok((props, session))
 }

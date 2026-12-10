@@ -51,7 +51,7 @@ fn full_handshake_and_transform_roundtrip() {
     let (step_s, step_c) = pump_handshake(&mut server, &mut client, s_out, c_out);
     assert_server_saw_client(step_s, &client_kp);
     assert_client_saw_server(step_c, &server_kp);
-    assert_transforms_roundtrip(&server, &client);
+    assert_transforms_roundtrip(&mut server, &mut client);
 }
 
 /// Pump commands both ways until both sides complete.
@@ -140,7 +140,7 @@ fn assert_client_saw_server(step: MechanismStep, server_kp: &CurveKeypair) {
 }
 
 /// Build transforms and verify roundtrip in both directions.
-fn assert_transforms_roundtrip(server: &CurveServer, client: &CurveClient) {
+fn assert_transforms_roundtrip(server: &mut CurveServer, client: &mut CurveClient) {
     let mut s_tx = server.build_transform().unwrap();
     let mut c_tx = client.build_transform().unwrap();
 
@@ -298,8 +298,12 @@ fn server_drops_ephemeral_secret_after_welcome() {
         server.on_command(cmd, &mut s_out).unwrap();
     }
 
-    // The state is AwaitingInitiate, which has no ephemeral key fields.
-    assert!(matches!(server.state, CurveServerState::AwaitingInitiate));
+    // AwaitingInitiate holds the cookie key alone: no long-term or
+    // transient secret.
+    assert!(matches!(
+        server.state,
+        CurveServerState::AwaitingInitiate(_)
+    ));
 }
 
 #[test]
@@ -394,7 +398,10 @@ fn server_rejects_expired_cookie() {
         server.on_command(cmd, &mut s_out).unwrap();
     }
 
-    server.cookie_key.as_mut().unwrap().expire_now();
+    let CurveServerState::AwaitingInitiate(cookie_key) = &mut server.state else {
+        panic!("expected AwaitingInitiate");
+    };
+    cookie_key.expire_now();
 
     // WELCOME -> INITIATE
     for cmd in s_out.drain(..) {
@@ -464,4 +471,161 @@ fn rejects_low_order_server_ephemeral() {
     };
     let r = client.on_command(cmd, &mut c_out);
     assert!(matches!(r, Err(Error::HandshakeFailed(msg)) if msg.contains("low-order")));
+}
+
+/// A MESSAGE sealed by `tx` with an explicit nonce `counter`, without the
+/// `MESSAGE` command name.
+fn message_body_with_counter(tx: &CurveTransform, counter: u64) -> Vec<u8> {
+    let mut frame = BytesMut::new();
+    tx.seal_message_into(counter, FrameFlags::LAST, b"payload", &mut frame);
+
+    frame[MESSAGE_PREFIX.len()..].to_vec()
+}
+
+/// RFC 26: nonces increase over the whole connection, so the first MESSAGE
+/// must exceed the peer's last handshake nonce (INITIATE 2, READY 1).
+#[test]
+fn first_message_nonce_must_exceed_handshake_nonce() {
+    let (mut s_tx, mut c_tx) = handshaken_transforms();
+
+    for counter in [1, 2] {
+        let body = message_body_with_counter(&c_tx, counter);
+        assert!(
+            s_tx.decrypt_message(&body).is_err(),
+            "client nonce {counter}"
+        );
+    }
+
+    let body = message_body_with_counter(&s_tx, 1);
+    assert!(c_tx.decrypt_message(&body).is_err(), "server nonce 1");
+
+    let body = message_body_with_counter(&c_tx, 3);
+    s_tx.decrypt_message(&body).unwrap();
+    let body = message_body_with_counter(&s_tx, 2);
+    c_tx.decrypt_message(&body).unwrap();
+}
+
+/// Client and server after HELLO, WELCOME, and INITIATE crossed. `server`
+/// has not yet seen the INITIATE in the returned commands.
+fn handshake_up_to_initiate(
+    options: CurveServerOptions,
+) -> (CurveServer, CurveClient, Vec<Command>) {
+    let server_kp = CurveKeypair::generate();
+    let mut server = CurveServer::new(server_kp.clone(), options, None);
+    let mut client = CurveClient::new(CurveKeypair::generate(), server_kp.public);
+
+    let mut s_out = Vec::new();
+    let mut c_out = Vec::new();
+    server.start(dummy_props(SocketType::Pull));
+    client
+        .start(&mut c_out, dummy_props(SocketType::Push))
+        .unwrap();
+
+    for cmd in c_out.drain(..) {
+        server.on_command(cmd, &mut s_out).unwrap();
+    }
+
+    for cmd in s_out.drain(..) {
+        client.on_command(cmd, &mut c_out).unwrap();
+    }
+
+    (server, client, c_out)
+}
+
+#[test]
+fn transform_is_handed_out_once() {
+    let (mut server, mut client, mut c_out) = handshake_up_to_initiate(test_server_options());
+    assert!(server.build_transform().is_err(), "before INITIATE");
+    assert!(client.build_transform().is_err(), "before READY");
+
+    let mut s_out = Vec::new();
+    server.on_command(c_out.remove(0), &mut s_out).unwrap();
+    client.on_command(s_out.remove(0), &mut c_out).unwrap();
+
+    server.build_transform().unwrap();
+    client.build_transform().unwrap();
+    assert!(server.build_transform().is_err());
+    assert!(client.build_transform().is_err());
+}
+
+/// INITIATE is the last command the client seals with its long-term and
+/// transient secrets, so the state after it holds the session box alone.
+#[test]
+fn client_drops_its_secrets_with_initiate() {
+    let (_server, client, _initiate) = handshake_up_to_initiate(test_server_options());
+    assert_eq!(
+        format!("{client:?}"),
+        "CurveClient { state: AwaitingReady, .. }"
+    );
+}
+
+#[test]
+fn failed_step_ends_the_handshake() {
+    let server_kp = CurveKeypair::generate();
+    let mut server = CurveServer::new(server_kp.clone(), test_server_options(), None);
+    let mut client = CurveClient::new(CurveKeypair::generate(), server_kp.public);
+
+    let mut s_out = Vec::new();
+    let mut c_out = Vec::new();
+    server.start(dummy_props(SocketType::Pull));
+    client
+        .start(&mut c_out, dummy_props(SocketType::Push))
+        .unwrap();
+    server.on_command(c_out.remove(0), &mut s_out).unwrap();
+    let welcome = s_out.remove(0);
+
+    let Command::Unknown { name, body } = &welcome else {
+        panic!("expected WELCOME");
+    };
+
+    let mut tampered = body.to_vec();
+    tampered[100] ^= 1;
+    let tampered = Command::Unknown {
+        name: name.clone(),
+        body: Bytes::from(tampered),
+    };
+    assert!(client.on_command(tampered, &mut c_out).is_err());
+
+    // The genuine WELCOME no longer finds the secrets it needs.
+    assert!(client.on_command(welcome, &mut c_out).is_err());
+    assert!(c_out.is_empty());
+}
+
+#[test]
+fn deferred_authentication_holds_ready_until_the_decision() {
+    let options = test_server_options().authenticator(|_| true);
+    let (mut server, mut client, mut c_out) = handshake_up_to_initiate(options);
+    server.auth.as_mut().unwrap().defer = true;
+
+    let mut s_out = Vec::new();
+    let step = server.on_command(c_out.remove(0), &mut s_out).unwrap();
+    assert!(matches!(step, MechanismStep::Continue));
+    assert!(s_out.is_empty(), "READY before the decision");
+    assert!(server.build_transform().is_err());
+
+    let request = server.auth.as_mut().unwrap().request.take().unwrap();
+    let step = server
+        .complete_authentication(request.run(), &mut s_out)
+        .unwrap();
+    assert!(matches!(step, MechanismStep::Complete { .. }));
+    assert!(
+        server
+            .complete_authentication(request.run(), &mut s_out)
+            .is_err()
+    );
+
+    let step = client.on_command(s_out.remove(0), &mut c_out).unwrap();
+    assert!(matches!(step, MechanismStep::Complete { .. }));
+    assert_transforms_roundtrip(&mut server, &mut client);
+}
+
+#[test]
+fn denied_client_gets_error_and_no_transform() {
+    let options = test_server_options().authenticator(|_| false);
+    let (mut server, _client, mut c_out) = handshake_up_to_initiate(options);
+
+    let mut s_out = Vec::new();
+    assert!(server.on_command(c_out.remove(0), &mut s_out).is_err());
+    assert!(matches!(s_out.as_slice(), [Command::Error { reason }] if reason == "400"));
+    assert!(server.build_transform().is_err());
 }

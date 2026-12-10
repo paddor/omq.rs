@@ -487,26 +487,115 @@ async fn output_framed_during_a_short_codec_write_stays_behind_its_tail() {
     drop(writer);
     assert_eq!(reader.await.unwrap(), expected);
 }
+/// One busy period: a write, then whether more output must pause, then
+/// giving the thread back.
+fn busy_period_pauses(pause: &mut OutputPause) -> bool {
+    pause.note_written(Instant::now(), 1);
+    let due = pause.due(true);
+    pause.restart();
+    due
+}
+
+#[test]
+fn output_pause_takes_turns_with_another_writer_on_the_thread() {
+    // The writer record is per thread: a fresh thread keeps other tests out.
+    std::thread::spawn(|| {
+        let mut first = OutputPause::default();
+        let mut second = OutputPause::default();
+
+        // Alone, a driver keeps writing.
+        assert!(!busy_period_pauses(&mut first));
+        assert!(!busy_period_pauses(&mut first));
+
+        // Two drivers with output take turns.
+        assert!(busy_period_pauses(&mut second));
+        assert!(busy_period_pauses(&mut first));
+        assert!(busy_period_pauses(&mut second));
+
+        // The driver that ran last may run first after a reactor poll. It
+        // still takes its turn.
+        assert!(busy_period_pauses(&mut second));
+        assert!(busy_period_pauses(&mut first));
+
+        // The second driver went idle: the first keeps the thread again.
+        assert!(busy_period_pauses(&mut first));
+        assert!(!busy_period_pauses(&mut first));
+        assert!(!busy_period_pauses(&mut first));
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn output_pause_for_another_writer_needs_more_output() {
+    std::thread::spawn(|| {
+        let mut first = OutputPause::default();
+        let mut second = OutputPause::default();
+        assert!(!busy_period_pauses(&mut first));
+
+        second.note_written(Instant::now(), 1);
+        assert!(!second.due(false), "nothing left to write: it parks anyway");
+        assert!(second.due(true));
+        second.restart();
+        assert!(!second.due(true), "nothing written since the pause");
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn output_pause_yields_to_a_task_woken_from_another_thread() {
+    std::thread::spawn(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+
+        runtime.block_on(async {
+            let mut pause = OutputPause::default();
+            pause.note_written(Instant::now(), 1);
+            assert!(!pause.due(true), "nothing else wants the thread");
+
+            // A task scheduled from another thread waits in the shared queue.
+            let handle = tokio::runtime::Handle::current();
+            let task = std::thread::spawn(move || handle.spawn(async {}))
+                .join()
+                .unwrap();
+            assert!(!pause.due(false), "nothing left to write: it parks anyway");
+            assert!(pause.due(true));
+
+            task.await.unwrap();
+            assert!(!pause.due(true), "the task ran");
+        });
+    })
+    .join()
+    .unwrap();
+}
+
 #[test]
 fn output_pause_waits_for_busy_time_read_per_check_bytes() {
-    let long_ago = Instant::now().checked_sub(2 * WRITE_PAUSE_TIME).unwrap();
-    let later = Instant::now() + Duration::from_secs(3600);
-    let mut pause = OutputPause::default();
+    // The writer record is per thread: a fresh thread keeps other tests out.
+    std::thread::spawn(|| {
+        let long_ago = Instant::now().checked_sub(2 * WRITE_PAUSE_TIME).unwrap();
+        let later = Instant::now() + Duration::from_secs(3600);
+        let mut pause = OutputPause::default();
 
-    // Busy long enough, but the clock is read only per PAUSE_CHECK_BYTES.
-    pause.note_written(long_ago, PAUSE_CHECK_BYTES - 1);
-    assert!(!pause.due());
-    pause.note_written(later, 1);
-    assert!(pause.due());
-    assert!(
-        !pause.due(),
-        "a clock read takes the bytes counted before it"
-    );
+        // Busy long enough, but the clock is read only per PAUSE_CHECK_BYTES.
+        pause.note_written(long_ago, PAUSE_CHECK_BYTES - 1);
+        assert!(!pause.due(true));
+        pause.note_written(later, 1);
+        assert!(pause.due(false), "the time limit holds without output");
+        assert!(
+            !pause.due(true),
+            "a clock read takes the bytes counted before it"
+        );
 
-    // Busy time starts over once the driver gave its thread back.
-    pause.restart();
-    pause.note_written(later, PAUSE_CHECK_BYTES);
-    assert!(!pause.due());
+        // Busy time starts over once the driver gave its thread back.
+        pause.restart();
+        pause.note_written(later, PAUSE_CHECK_BYTES);
+        assert!(!pause.due(true));
+    })
+    .join()
+    .unwrap();
 }
 
 #[tokio::test]

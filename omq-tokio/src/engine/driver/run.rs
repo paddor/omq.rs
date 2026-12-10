@@ -615,8 +615,10 @@ impl<'c> Session<'c> {
             // Queued output never runs out under load, and a write the
             // transport accepts at once need not spend the Tokio budget.
             // Without a pause, the write arm would starve later arms and
-            // other tasks until the transport blocks.
-            if self.output.pending.pause.due() {
+            // other tasks until the transport blocks. Drivers sharing a
+            // thread pause after every write, so each writes what its queue
+            // gathered meanwhile.
+            if self.output.pending.pause.due(turn.want_write) {
                 turn.pause_output();
             }
 

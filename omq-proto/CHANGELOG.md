@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- CURVE handshakes run X25519 once per key pair: three exchanges per side
+  instead of six, and one instead of two before a server answers HELLO.
+- CURVE wipes a connection's copies of the long-term and transient secrets
+  once the handshake step that needs them is done, not when it closes.
+
+### Fixed
+
+- CURVE rejects a MESSAGE whose nonce does not exceed the nonce of the
+  peer's INITIATE or READY, as libzmq does.
+
 ## [0.44.1] - 2026-12-08
 
 ### Added

@@ -8,8 +8,6 @@
 #[cfg(feature = "curve")]
 pub mod curve;
 #[cfg(feature = "curve")]
-mod curve_cookie;
-#[cfg(feature = "curve")]
 pub mod curve_keys;
 
 #[cfg(feature = "curve")]
@@ -18,7 +16,7 @@ pub(crate) use curve::{CurveClient, CurveServer, CurveTransform};
 pub use curve_keys::{CurveKeypair, CurvePublicKey, CurveSecretKey};
 
 #[cfg(feature = "curve")]
-use curve_cookie::DEFAULT_COOKIE_LIFETIME;
+use curve::DEFAULT_COOKIE_LIFETIME;
 
 #[cfg(feature = "plain")]
 pub mod plain;
@@ -454,7 +452,7 @@ impl SecurityMechanism {
     /// Build the post-handshake frame transform. Only present when
     /// CURVE produces a per-part MESSAGE-command transform.
     #[cfg(feature = "curve")]
-    pub(crate) fn build_transform(&self) -> Result<Option<FrameTransform>> {
+    pub(crate) fn build_transform(&mut self) -> Result<Option<FrameTransform>> {
         let transform = match self {
             Self::CurveClient(c) => c.build_transform()?,
             Self::CurveServer(s) => s.build_transform()?,

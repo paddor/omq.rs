@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pauses for one turn after a write when another driver wrote before it or
   a task woken from another thread waits. One driver no longer keeps the
   thread for up to 1 ms while the send queues of the others fill.
+- The blocking bench peer blocks on an empty receive queue instead of
+  polling it, as the libzmq bench peer does.
 
 ## [0.42.1] - 2026-12-08
 

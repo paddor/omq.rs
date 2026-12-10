@@ -16,7 +16,9 @@ Benchmark and chart commands for omq.rs. Build, test, and CI notes live in
   duration, and CPU placement. Use `--measure-only` to diagnose; never lower
   a threshold to pass.
 - Run throughput with `OMQ_BENCH_TASKSET=1`, which pins the measured peer to
-  CPUs 1-2 and the other to CPUs 3-4. Run latency unpinned.
+  CPUs 1-2 and the other to CPUs 3-4. Run latency and 2 IO impls
+  (`omq-tokio-2t`, `omq-curve-2t`, `libzmq-2t`, `libzmq-curve-2t`) unpinned:
+  on two CPUs, two IO threads compete with the application thread.
 - Chart subtitles come from `.chart_hw` in the repo root:
 
 ```text
@@ -123,15 +125,21 @@ cargo run --release -p omq-bench -- chart fanio
 ```
 
 IPC PUB/SUB with 4 and 32 subscribers (repeat with
-`--sizes 4096,16384 --pubsub-receiver-workers 1` for large messages):
+`--sizes 4096,16384 --pubsub-receiver-workers 1` for large messages). The
+unpinned 2 IO run takes no `--pubsub-receiver-cpus`:
 
 ```sh
 OMQ_BENCH_TASKSET=1 cargo run --release -p omq-bench -- run comparisons \
-  --impl libzmq --impl libzmq-2t --impl omq-tokio-1t --impl omq-tokio-2t \
+  --impl libzmq --impl omq-tokio-1t \
   --transport ipc --no-throughput --no-latency --pubsub-peers 4,32 --rounds 3 \
   --sizes 16,64,256,1024 \
   --pubsub-receiver-io-threads 3 --pubsub-receiver-workers 4 \
   --pubsub-receiver-cpus 0,3-5
+cargo run --release -p omq-bench -- run comparisons \
+  --impl libzmq-2t --impl omq-tokio-2t \
+  --transport ipc --no-throughput --no-latency --pubsub-peers 4,32 --rounds 3 \
+  --sizes 16,64,256,1024 \
+  --pubsub-receiver-io-threads 3 --pubsub-receiver-workers 4
 cargo run --release -p omq-bench -- chart pubsub
 ```
 
@@ -175,21 +183,27 @@ cmake -S /tmp/zeromq-4.3.5 -B /tmp/libzmq-draft -DENABLE_DRAFTS=ON -DBUILD_TESTS
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE=-O2 -DCMAKE_CXX_FLAGS_RELEASE=-O2 \
   -DCMAKE_INSTALL_PREFIX="$HOME/.local/opt/libzmq-4.3.5-draft" -DCMAKE_INSTALL_LIBDIR=lib
 cmake --build /tmp/libzmq-draft -j && cmake --install /tmp/libzmq-draft
-OMQ_LIBZMQ_DRAFT_DIR="$HOME/.local/opt/libzmq-4.3.5-draft" OMQ_BENCH_TASKSET=1 \
-  cargo run --release -p omq-bench -- run comparisons \
-  --impl libzmq --impl libzmq-2t --omq --transport tcp \
+export OMQ_LIBZMQ_DRAFT_DIR="$HOME/.local/opt/libzmq-4.3.5-draft"
+OMQ_BENCH_TASKSET=1 cargo run --release -p omq-bench -- run comparisons \
+  --impl libzmq --impl omq-tokio-1t --transport tcp \
+  --no-throughput --no-latency --no-pubsub --peer-fanout
+cargo run --release -p omq-bench -- run comparisons \
+  --impl libzmq-2t --impl omq-tokio-2t --transport tcp \
   --no-throughput --no-latency --no-pubsub --peer-fanout
 cargo run --release -p omq-bench -- chart peer
 ```
 
 ### CURVE PUB/SUB chart
 
-`doc/charts/pubsub/curve_tcp.svg`. `--curve` adds the CURVE impls of the
-selected families:
+`doc/charts/pubsub/curve_tcp.svg`, with 16 subscribers:
 
 ```sh
+OMQ_BENCH_TASKSET=1 cargo run --release -p omq-bench -- run comparisons \
+  --impl libzmq-curve-1t --impl omq-curve-1t --transport tcp \
+  --no-throughput --no-latency --pubsub-peers 16
 cargo run --release -p omq-bench -- run comparisons \
-  --omq --curve --transport tcp --no-throughput --no-latency
+  --impl libzmq-curve-2t --impl omq-curve-2t --transport tcp \
+  --no-throughput --no-latency --pubsub-peers 16
 cargo run --release -p omq-bench -- chart pubsub
 ```
 
@@ -224,8 +238,7 @@ cargo run --release -p omq-bench -- chart rate-limit
 `doc/charts/quic/{pushpull,reqrep,pubsub,fanout,fanin}.svg`: QUIC against
 CURVE over TCP. Linux needs `net.core.rmem_max` and `net.core.wmem_max` of at
 least 4 MiB, or multi-peer QUIC runs drop packets on loopback. Run them
-unpinned: `OMQ_BENCH_TASKSET=1` gives each process two CPUs, so two IO
-threads compete with the receiving thread and fan-in shows no 2 IO gain.
+unpinned, 1 IO included.
 
 ```sh
 cargo run --release -p omq-bench -- run comparisons \

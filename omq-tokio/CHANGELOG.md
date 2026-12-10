@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Connection drivers with queued output on one IO thread take turns: each
+  pauses for one turn after a write when another driver wrote before it or
+  a task woken from another thread waits. One driver no longer keeps the
+  thread for up to 1 ms while the send queues of the others fill.
+
 ## [0.42.1] - 2026-12-08
 
 ### Changed

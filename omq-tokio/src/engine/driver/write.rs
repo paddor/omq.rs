@@ -12,8 +12,19 @@ use omq_proto::{
     proto::Connection,
 };
 use smallvec::SmallVec;
-use std::{io, sync::Arc, time::Instant};
-use tokio::io::{AsyncWrite, AsyncWriteExt};
+use std::{
+    cell::Cell,
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Instant,
+};
+use tokio::{
+    io::{AsyncWrite, AsyncWriteExt},
+    runtime::{Handle, RuntimeMetrics},
+};
 
 /// Owned chunks at least this long reach the writer uncopied.
 pub(super) const OWNED_COALESCE_BELOW: usize = 16 * 1024;
@@ -43,8 +54,27 @@ pub(super) struct PendingWrite {
     pub(super) pause: OutputPause,
 }
 
-/// Pauses steady output once it has kept the IO thread for
-/// `WRITE_PAUSE_TIME`. The clock is read once per `PAUSE_CHECK_BYTES` of
+/// Source of [`OutputPause::id`]. Zero means no driver.
+static NEXT_DRIVER: AtomicU64 = AtomicU64::new(1);
+
+/// Busy periods a driver may start in a row before it stops taking turns.
+/// The first driver to run after a reactor poll is often the one that ran
+/// last before it, so one period in a row does not mean it is alone.
+const TURN_PERIODS: u32 = 1;
+
+thread_local! {
+    /// The driver that started the last busy period on this thread, and how
+    /// many periods it has started in a row since following another driver.
+    static THREAD_WRITER: Cell<(u64, u32)> = const { Cell::new((0, u32::MAX)) };
+}
+
+/// Pauses steady output for one turn, so the driver gives its thread back.
+///
+/// Drivers with output on one thread take turns: one write, then a pause.
+/// A driver sees the others when its busy period follows another driver's,
+/// or when a task woken from another thread waits for the runtime. A driver
+/// alone on its thread pauses once it has kept the thread for
+/// `WRITE_PAUSE_TIME`; that clock is read once per `PAUSE_CHECK_BYTES` of
 /// output.
 #[derive(Debug, Default)]
 pub(super) struct OutputPause {
@@ -52,17 +82,56 @@ pub(super) struct OutputPause {
     unchecked: usize,
     /// Start of the first write since the driver last gave its thread back.
     busy_since: Option<Instant>,
+    /// Names this driver in `THREAD_WRITER`. Zero until its first write.
+    id: u64,
+    /// Another driver writes on this thread, as of the start of this busy
+    /// period.
+    shared: bool,
+    /// The runtime this driver writes on, known from its first write.
+    runtime: Option<RuntimeMetrics>,
 }
 
 impl OutputPause {
     /// Count `written` bytes of a write call that started at `started`.
     pub(super) fn note_written(&mut self, started: Instant, written: usize) {
-        self.busy_since.get_or_insert(started);
+        if self.busy_since.is_none() {
+            self.busy_since = Some(started);
+            self.start_busy_period();
+        }
+
         self.unchecked += written;
     }
 
-    /// Whether output has kept the thread for `WRITE_PAUSE_TIME`.
-    pub(super) fn due(&mut self) -> bool {
+    /// Record this driver as the thread's writer and learn whether another
+    /// driver writes here too. A task that moved to another thread looks
+    /// like a new writer there and takes a turn or two: harmless.
+    fn start_busy_period(&mut self) {
+        if self.id == 0 {
+            // Relaxed: the ids only need to differ.
+            self.id = NEXT_DRIVER.fetch_add(1, Ordering::Relaxed);
+            self.runtime = Handle::try_current().ok().map(|handle| handle.metrics());
+        }
+
+        let (last, in_a_row) = THREAD_WRITER.get();
+        let in_a_row = match last {
+            0 => u32::MAX,
+            last if last == self.id => in_a_row.saturating_add(1),
+            _ => 0,
+        };
+
+        THREAD_WRITER.set((self.id, in_a_row));
+        self.shared = in_a_row <= TURN_PERIODS;
+    }
+
+    /// Whether output should pause. With more output to write
+    /// (`want_write`), a driver pauses for another task that wants the
+    /// thread. Any driver pauses once it has kept the thread for
+    /// `WRITE_PAUSE_TIME`.
+    pub(super) fn due(&mut self, want_write: bool) -> bool {
+        if want_write && self.busy_since.is_some() && (self.shared || self.task_waiting()) {
+            return true;
+        }
+
         if self.unchecked < PAUSE_CHECK_BYTES {
             return false;
         }
@@ -72,9 +141,19 @@ impl OutputPause {
             .is_some_and(|since| since.elapsed() >= WRITE_PAUSE_TIME)
     }
 
+    /// Whether a task woken from another thread waits to run. A driver that
+    /// keeps its thread never sees such a task write.
+    fn task_waiting(&self) -> bool {
+        self.runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.global_queue_depth() != 0)
+    }
+
     /// The driver gave its thread back.
     pub(super) fn restart(&mut self) {
-        *self = Self::default();
+        self.unchecked = 0;
+        self.busy_since = None;
+        self.shared = false;
     }
 }
 

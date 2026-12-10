@@ -70,6 +70,9 @@ pub(super) fn measure_multi_recv(
     .print_multi_recv(size, mode);
 }
 
+/// How long an idle drain thread blocks before it checks `stop` again.
+const IDLE_RECV_TIMEOUT: Duration = Duration::from_millis(10);
+
 /// One drain thread per socket. Each counts messages received in whole
 /// `drain_batch` turns that start after `started` and end before `stop`.
 fn spawn_pull_drainers(
@@ -102,13 +105,16 @@ fn spawn_pull_drainers(
                         received += 1;
                     }
 
+                    // Nothing queued: block for the next message, as the
+                    // libzmq peer does in `zmq_msg_recv`. Polling would take
+                    // CPU time from the IO thread.
+                    if received == 0 && sock.recv_timeout(IDLE_RECV_TIMEOUT).is_ok() {
+                        received = 1;
+                    }
+
                     // Count only whole turns inside the measured interval.
                     if measuring && !stop.load(Ordering::Acquire) {
                         count += received;
-                    }
-
-                    if received == 0 {
-                        std::thread::yield_now();
                     }
                 }
 

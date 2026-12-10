@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PEER receive publishes each connection's driver batch at once: one fanring
   cleanup handshake, ready mark and socket count update per batch instead of
   per message. Each source's message and byte budget is one atomic word, as
-  on the PEER send side.
+  on the PEER send side. Requires fanring 0.3.13.
 
 ## [0.42.1] - 2026-12-08
 

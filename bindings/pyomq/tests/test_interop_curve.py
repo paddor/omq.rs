@@ -18,6 +18,7 @@ pytestmark = pytest.mark.event_loop("selector")
 
 
 import pyomq
+from zmq.auth import CURVE_ALLOW_ANY
 from zmq.auth.thread import ThreadAuthenticator
 
 _skip_no_curve = pytest.mark.skipif(
@@ -105,14 +106,14 @@ def test_pyzmq_curve_server_pyomq_curve_client_push_pull(tcp_endpoint):
     py_ctx = zmq_pyzmq.Context()
     auth = ThreadAuthenticator(py_ctx)
     auth.start()
-    auth.configure_curve(domain="*", location=zmq_pyzmq.auth.CURVE_ALLOW_ANY)
+    auth.configure_curve(domain="*", location=CURVE_ALLOW_ANY)
 
     pull = py_ctx.socket(zmq_pyzmq.PULL)
     pull.curve_server = True
     pull.curve_publickey = server_pub
     pull.curve_secretkey = server_sec
     pull.bind(tcp_endpoint)
-    ep = pull.last_endpoint.decode()
+    ep = pull.getsockopt_string(zmq_pyzmq.LAST_ENDPOINT)
 
     ctx = pyomq.Context()
     push = ctx.socket(pyomq.PUSH)
@@ -145,14 +146,14 @@ def test_pyzmq_curve_server_pyomq_curve_client_req_rep(tcp_endpoint):
     py_ctx = zmq_pyzmq.Context()
     auth = ThreadAuthenticator(py_ctx)
     auth.start()
-    auth.configure_curve(domain="*", location=zmq_pyzmq.auth.CURVE_ALLOW_ANY)
+    auth.configure_curve(domain="*", location=CURVE_ALLOW_ANY)
 
     rep = py_ctx.socket(zmq_pyzmq.REP)
     rep.curve_server = True
     rep.curve_publickey = server_pub
     rep.curve_secretkey = server_sec
     rep.bind(tcp_endpoint)
-    ep = rep.last_endpoint.decode()
+    ep = rep.getsockopt_string(zmq_pyzmq.LAST_ENDPOINT)
 
     ctx = pyomq.Context()
     req = ctx.socket(pyomq.REQ)

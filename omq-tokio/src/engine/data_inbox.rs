@@ -388,6 +388,16 @@ pub(crate) fn channel(capacity: usize) -> (Sender, Receiver) {
     )
 }
 
+/// An inbox that queues a peer's whole send HWM. Its lanes grow on demand,
+/// so an idle peer stays small.
+pub(crate) fn hwm_channel(capacity: usize) -> (Sender, Receiver) {
+    channel_inner(
+        capacity,
+        #[cfg(feature = "dart")]
+        None,
+    )
+}
+
 #[cfg(feature = "dart")]
 pub(crate) fn dart_channel(
     capacity: usize,

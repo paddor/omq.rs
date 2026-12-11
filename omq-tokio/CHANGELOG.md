@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- PUB, XPUB and RADIO with CURVE drop for a subscriber only once it is
+  `send_hwm` messages behind, as with NULL. They dropped at 64 queued
+  messages, so bursts lost most messages.
+
 ## [0.42.3] - 2026-12-11
 
 ### Fixed

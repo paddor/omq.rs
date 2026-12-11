@@ -572,6 +572,44 @@ fn output_pause_yields_to_a_task_woken_from_another_thread() {
 }
 
 #[test]
+fn output_pause_stops_taking_turns_while_many_woken_tasks_wait() {
+    std::thread::spawn(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+
+        runtime.block_on(async {
+            let mut first = OutputPause::default();
+            let mut second = OutputPause::default();
+            assert!(!busy_period_pauses(&mut first));
+            assert!(busy_period_pauses(&mut second), "two writers take turns");
+
+            // Tasks scheduled from another thread wait in the shared queue,
+            // which tokio serves after its local one.
+            let handle = tokio::runtime::Handle::current();
+            let tasks = std::thread::spawn(move || {
+                (0..=TURN_QUEUE_LIMIT)
+                    .map(|_| handle.spawn(async {}))
+                    .collect::<Vec<_>>()
+            })
+            .join()
+            .unwrap();
+            assert!(
+                !busy_period_pauses(&mut first),
+                "turns would delay the woken tasks"
+            );
+
+            for task in tasks {
+                task.await.unwrap();
+            }
+            assert!(busy_period_pauses(&mut second), "the woken tasks ran");
+        });
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
 fn output_pause_waits_for_busy_time_read_per_check_bytes() {
     // The writer record is per thread: a fresh thread keeps other tests out.
     std::thread::spawn(|| {

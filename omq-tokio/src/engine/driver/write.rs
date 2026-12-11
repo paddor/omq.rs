@@ -62,6 +62,12 @@ static NEXT_DRIVER: AtomicU64 = AtomicU64::new(1);
 /// last before it, so one period in a row does not mean it is alone.
 const TURN_PERIODS: u32 = 1;
 
+/// Tasks woken from other threads that may wait while drivers take turns.
+/// Tokio serves its local queue first and the shared one about every 31st
+/// task. Drivers that keep yielding keep the local queue busy, so past this
+/// many waiting tasks, more turns would only delay those tasks.
+pub(super) const TURN_QUEUE_LIMIT: usize = 32;
+
 thread_local! {
     /// The driver that started the last busy period on this thread, and how
     /// many periods it has started in a row since following another driver.
@@ -72,10 +78,10 @@ thread_local! {
 ///
 /// Drivers with output on one thread take turns: one write, then a pause.
 /// A driver sees the others when its busy period follows another driver's,
-/// or when a task woken from another thread waits for the runtime. A driver
-/// alone on its thread pauses once it has kept the thread for
-/// `WRITE_PAUSE_TIME`; that clock is read once per `PAUSE_CHECK_BYTES` of
-/// output.
+/// or when a task woken from another thread waits for the runtime. Turns
+/// stop while more than `TURN_QUEUE_LIMIT` such tasks wait. A driver that
+/// takes no turns pauses once it has kept the thread for `WRITE_PAUSE_TIME`;
+/// that clock is read once per `PAUSE_CHECK_BYTES` of output.
 #[derive(Debug, Default)]
 pub(super) struct OutputPause {
     /// Bytes written since the last clock read.
@@ -125,11 +131,15 @@ impl OutputPause {
 
     /// Whether output should pause. With more output to write
     /// (`want_write`), a driver pauses for another task that wants the
-    /// thread. Any driver pauses once it has kept the thread for
+    /// thread, unless more than `TURN_QUEUE_LIMIT` tasks woken from other
+    /// threads wait. Any driver pauses once it has kept the thread for
     /// `WRITE_PAUSE_TIME`.
     pub(super) fn due(&mut self, want_write: bool) -> bool {
-        if want_write && self.busy_since.is_some() && (self.shared || self.task_waiting()) {
-            return true;
+        if want_write && self.busy_since.is_some() {
+            let woken = self.woken_tasks();
+            if (self.shared || woken != 0) && woken <= TURN_QUEUE_LIMIT {
+                return true;
+            }
         }
 
         if self.unchecked < PAUSE_CHECK_BYTES {
@@ -141,12 +151,12 @@ impl OutputPause {
             .is_some_and(|since| since.elapsed() >= WRITE_PAUSE_TIME)
     }
 
-    /// Whether a task woken from another thread waits to run. A driver that
-    /// keeps its thread never sees such a task write.
-    fn task_waiting(&self) -> bool {
+    /// Tasks woken from other threads that wait to run. A driver that keeps
+    /// its thread never sees such a task write.
+    fn woken_tasks(&self) -> usize {
         self.runtime
             .as_ref()
-            .is_some_and(|runtime| runtime.global_queue_depth() != 0)
+            .map_or(0, RuntimeMetrics::global_queue_depth)
     }
 
     /// The driver gave its thread back.

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Connection drivers stop taking turns while more than 32 tasks woken from
+  other threads wait on their IO thread. Tokio runs those tasks after its
+  local queue, which the turns kept busy. PEER round trips with 128
+  connections on one IO thread at 200k msg/s: p99 24 ms -> 7 ms.
+
 ## [0.42.2] - 2026-12-11
 
 ### Changed

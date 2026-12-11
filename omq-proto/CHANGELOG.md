@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.2] - 2026-12-11
+
 ### Changed
 
 - CURVE handshakes run X25519 once per key pair: three exchanges per side

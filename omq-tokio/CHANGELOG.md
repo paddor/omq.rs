@@ -7,8 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.42.2] - 2026-12-11
+
 ### Changed
 
+- Require `omq-proto` 0.44.2 and `omq-shm` 0.12.2.
 - Connection drivers with queued output on one IO thread take turns: each
   pauses for one turn after a write when another driver wrote before it or
   a task woken from another thread waits. One driver no longer keeps the

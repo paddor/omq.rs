@@ -390,12 +390,20 @@ fn allocate_peer_id(socket: &mut SocketDriver) -> Option<u64> {
 impl SocketDriver {
     /// Channels for a wire, inproc, or UDP peer, cancelled with the socket.
     pub(super) fn peer_channels(&self) -> PeerChannels {
-        PeerChannels::new(
-            crate::engine::data_inbox::channel(
-                PEER_INBOX_CAP.min(self.options.send_queue_capacity()),
-            ),
-            self.link.cancel.child_token(),
-        )
+        let hwm = self.options.send_queue_capacity();
+
+        // Lossy fan-out queues for a peer without a transmit slot (see
+        // `build_transmit_slot`) on its inbox, and drops once that is full.
+        // It must hold the send HWM to drop where libzmq does.
+        let data = if self.routing.send_strategy.drops_when_full()
+            && self.options.mechanism.has_frame_transform()
+        {
+            crate::engine::data_inbox::hwm_channel(hwm)
+        } else {
+            crate::engine::data_inbox::channel(PEER_INBOX_CAP.min(hwm))
+        };
+
+        PeerChannels::new(data, self.link.cancel.child_token())
     }
 
     /// Reserve the completion slot a new peer task reports into.

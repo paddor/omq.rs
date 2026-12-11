@@ -786,6 +786,78 @@ async fn curve_pub_sub() {
 }
 
 #[tokio::test]
+async fn curve_pub_keeps_a_burst_below_the_send_hwm() {
+    // Lossy fan-out drops only for a subscriber that is send_hwm messages
+    // behind, as libzmq does, so a burst below both HWMs arrives whole.
+    const BURST: u64 = 5_000;
+    const HWM: u32 = 10_000;
+
+    let server_kp = CurveKeypair::generate();
+    let server_pub = server_kp.public;
+    let p = Socket::new(
+        SocketType::Pub,
+        Options::default().curve_server(server_kp).send_hwm(HWM),
+    );
+    let ep = p.bind(tcp_ep(0)).await.unwrap();
+    let s = Socket::new(
+        SocketType::Sub,
+        Options::default()
+            .curve_client(CurveKeypair::generate(), server_pub)
+            .recv_hwm(HWM),
+    );
+    s.subscribe("").await.unwrap();
+    s.connect(ep).await.unwrap();
+    p.wait_subscribed(1, Duration::from_secs(5)).await.unwrap();
+
+    let body = vec![7_u8; 800];
+    for seq in 0..BURST {
+        let message = Message::multipart([seq.to_be_bytes().to_vec(), body.clone()]);
+        p.send(message).await.unwrap();
+    }
+
+    for seq in 0..BURST {
+        let message = tokio::time::timeout(Duration::from_secs(5), s.recv())
+            .await
+            .unwrap_or_else(|_| panic!("message {seq} of the burst never arrived"))
+            .unwrap();
+        assert_eq!(message.part_bytes(0).unwrap(), &seq.to_be_bytes()[..]);
+    }
+}
+
+#[tokio::test]
+async fn curve_pub_drops_for_a_subscriber_that_stopped_reading() {
+    // Far more than the HWMs and socket buffers hold: the publisher must
+    // drop for the stalled subscriber instead of waiting for it.
+    const SENT: usize = 200_000;
+
+    let server_kp = CurveKeypair::generate();
+    let server_pub = server_kp.public;
+    let p = Socket::new(
+        SocketType::Pub,
+        Options::default().curve_server(server_kp).send_hwm(100),
+    );
+    let ep = p.bind(tcp_ep(0)).await.unwrap();
+    let s = Socket::new(
+        SocketType::Sub,
+        Options::default()
+            .curve_client(CurveKeypair::generate(), server_pub)
+            .recv_hwm(100),
+    );
+    s.subscribe("").await.unwrap();
+    s.connect(ep).await.unwrap();
+    p.wait_subscribed(1, Duration::from_secs(5)).await.unwrap();
+
+    let body = vec![7_u8; 1024];
+    tokio::time::timeout(Duration::from_secs(30), async {
+        for _ in 0..SENT {
+            p.send(Message::single(body.clone())).await.unwrap();
+        }
+    })
+    .await
+    .expect("PUB waited for a subscriber that stopped reading");
+}
+
+#[tokio::test]
 async fn curve_reconnects_after_server_restart() {
     // Client holds the server's public key. After the server restarts with
     // the same keypair, the client must re-handshake successfully and

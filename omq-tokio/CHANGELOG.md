@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.42.3] - 2026-12-11
+
 ### Fixed
 
 - Connection drivers stop taking turns while more than 32 tasks woken from

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.2] - 2026-12-11
+
+### Changed
+
+- Require `omq-tokio` 0.42.2: CURVE checks MESSAGE nonces against the
+  handshake, connection drivers on one IO thread take turns, and PEER
+  receives publish once per driver batch.
+
 ## [0.16.1] - 2026-12-08
 
 ### Changed

@@ -163,7 +163,7 @@ async fn connect_tls(
 
 fn build_tls_connector(wss_tls: &omq_proto::options::WssTls) -> Result<tokio_rustls::TlsConnector> {
     let config = if wss_tls.accept_invalid_certs {
-        insecure::client_config()
+        insecure::client_config()?
     } else {
         crate::transport::tls::verified_client_config(
             wss_tls.trust_system,

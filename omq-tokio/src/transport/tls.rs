@@ -3,8 +3,11 @@
 //! No insecure verification mode here. WSS keeps its explicit test override
 //! in its own module; later carriers must choose their policy independently.
 
+use std::sync::Arc;
+
 use omq_proto::endpoint::Host;
 use omq_proto::{Error, Result};
+use rustls::crypto::CryptoProvider;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 
@@ -12,16 +15,36 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName};
     deprecated,
     reason = "ring has no post-quantum key exchange; omq.rs keeps ring for now"
 )]
-pub(crate) fn install_provider() {
-    // Respect a provider installed by the embedding application.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+fn ring_provider() -> CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
+/// The process-default provider: ring, unless the embedding application
+/// installed another one first.
+fn provider() -> Arc<CryptoProvider> {
+    let _ = ring_provider().install_default();
+    CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(ring_provider()))
+}
+
+fn config_error(error: &rustls::Error) -> Error {
+    Error::Protocol(format!("TLS config: {error}"))
+}
+
+/// A client config builder on the process-default provider with safe
+/// protocol versions.
+pub(crate) fn client_builder()
+-> Result<rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier>> {
+    rustls::ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| config_error(&e))
 }
 
 pub(crate) fn verified_client_config(
     trust_system: bool,
     trust_pem: Option<&[u8]>,
 ) -> Result<rustls::ClientConfig> {
-    install_provider();
     let mut roots = rustls::RootCertStore::empty();
 
     if trust_system {
@@ -53,23 +76,24 @@ pub(crate) fn verified_client_config(
         }
     }
 
-    Ok(rustls::ClientConfig::builder()
+    Ok(client_builder()?
         .with_root_certificates(roots)
         .with_no_client_auth())
 }
 
 pub(crate) fn server_config(cert_pem: &[u8], key_pem: &[u8]) -> Result<rustls::ServerConfig> {
-    install_provider();
     let certs: Vec<_> = CertificateDer::pem_slice_iter(cert_pem)
         .collect::<std::result::Result<_, _>>()
         .map_err(|e| Error::Protocol(format!("invalid cert PEM: {e}")))?;
     let key = PrivateKeyDer::from_pem_slice(key_pem)
         .map_err(|e| Error::Protocol(format!("invalid key PEM: {e}")))?;
 
-    rustls::ServerConfig::builder()
+    rustls::ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| config_error(&e))?
         .with_no_client_auth()
         .with_single_cert(certs, key)
-        .map_err(|e| Error::Protocol(format!("TLS config: {e}")))
+        .map_err(|e| config_error(&e))
 }
 
 pub(crate) fn server_name(host: &Host, override_name: Option<&str>) -> Result<ServerName<'static>> {

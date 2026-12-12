@@ -62,7 +62,14 @@ impl WebTransportPeer {
         roots
             .add(CertificateDer::from_pem_slice(cert).unwrap())
             .unwrap();
-        let mut tls = rustls::ClientConfig::builder()
+        #[expect(
+            deprecated,
+            reason = "ring has no post-quantum key exchange; omq.rs keeps ring for now"
+        )]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_root_certificates(roots)
             .with_no_client_auth();
         tls.alpn_protocols = vec![b"h3".to_vec()];

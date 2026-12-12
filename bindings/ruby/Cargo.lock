@@ -258,9 +258,9 @@ dependencies = [
 
 [[package]]
 name = "fanring"
-version = "0.3.13"
+version = "0.3.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d455c45490fe49beef846de4576fe12262f8faf069748258118df31e9d0029b7"
+checksum = "edce1b56af69af37333d5f389f79d2527e0ccf757d8a828232a025901125a64a"
 dependencies = [
  "arc-swap",
  "atomic-waker",
@@ -1383,9 +1383,9 @@ dependencies = [
 
 [[package]]
 name = "yring"
-version = "0.3.22"
+version = "0.3.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9711debb4e69f22b935b1de5a5c8d0329ec79bb9de7a585b513e39aee19eed3"
+checksum = "03b751887d3e625f58f725890d906896c0d93992734a02571abecd4b843e375f"
 dependencies = [
  "atomic-waker",
  "futures-core",

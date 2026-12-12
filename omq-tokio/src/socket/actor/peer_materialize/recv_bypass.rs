@@ -72,7 +72,7 @@ fn attach_yring_recv_bypass(
                     return fanin_recv_sink(fanin, &socket.link.recv_tx, FaninProducer::Wire);
                 }
 
-                let cap = socket.options.recv_queue_capacity().max(16);
+                let cap = socket.options.recv_queue_capacity();
                 PeerLifecycle::new(socket).yring_sink(peer_id, cap, true)
             })
     };

@@ -275,6 +275,59 @@ async fn many_large_messages_preserve_pattern_under_hwm_backpressure() {
     pull.close().await.unwrap();
 }
 
+/// Sends 1 MiB messages to a receiver that does not read until a send waits
+/// past a stall window, then drains and checks them. Returns how many sends
+/// completed: what the path buffers between the two applications.
+async fn sends_before_stall(receiver: SocketType, sender: SocketType) -> u64 {
+    const SIZE: usize = 1024 * 1024;
+    const LIMIT: u64 = 64;
+    const STALL: Duration = Duration::from_millis(500);
+
+    let opts = Options::default()
+        .send_hwm(1)
+        .recv_hwm(1)
+        .send_buffer_size(64 * 1024)
+        .recv_buffer_size(64 * 1024);
+    let rx = Socket::new(receiver, opts.clone());
+    let ep = rx.bind(tcp_ep(0)).await.unwrap();
+    let tx = Socket::new(sender, opts);
+    tx.connect(ep).await.unwrap();
+    test_support::wait_for_handshake(&tx).await;
+    test_support::wait_for_handshake(&rx).await;
+
+    let mut sent = 0;
+
+    while sent < LIMIT {
+        let pending = tx.send(Message::single(patterned_payload(SIZE, sent)));
+        if tokio::time::timeout(STALL, pending).await.is_err() {
+            break;
+        }
+        sent += 1;
+    }
+
+    for seq in 0..sent {
+        assert_patterned_payload(&recv_body(&rx).await, seq);
+    }
+
+    sent
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn small_recv_hwm_bounds_wire_read_ahead() {
+    // Send HWM 1, receive HWM 1, 64 KiB socket buffers: a few messages in
+    // flight at most, not a fixed minimum receive queue.
+    for (receiver, sender) in [
+        (SocketType::Pull, SocketType::Push),
+        (SocketType::Dealer, SocketType::Dealer),
+    ] {
+        let sent = sends_before_stall(receiver, sender).await;
+        assert!(
+            sent <= 8,
+            "{receiver:?} with recv_hwm 1 buffered {sent} messages"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn held_large_messages_survive_recv_bypass_ring_pressure() {
     const COUNT: u64 = 16;

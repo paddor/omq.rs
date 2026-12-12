@@ -1,9 +1,9 @@
 //! Shared admission and returned storage accounting. Publication wakes belong
 //! to the runtime; the counters themselves perform no I/O.
 
-#[cfg(all(loom, target_pointer_width = "64"))]
+#[cfg(all(feature = "loom", loom, target_pointer_width = "64"))]
 use loom::sync::atomic::{AtomicUsize, Ordering};
-#[cfg(not(all(loom, target_pointer_width = "64")))]
+#[cfg(not(all(feature = "loom", loom, target_pointer_width = "64")))]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const CLOSED: usize = 1 << (usize::BITS - 1);

@@ -357,7 +357,7 @@ fi
 if [[ "${OMQ_LOOM:-}" == "1" ]]; then
     run cargo test -p omq-tokio --test omq_loom_signal
     run cargo test -p omq-tokio --features dart --test omq_loom_dart_pool
-    RUSTFLAGS="${RUSTFLAGS:-} --cfg loom" run cargo test -p omq-proto --features dart --test omq_proto_loom_dart
+    RUSTFLAGS="${RUSTFLAGS:-} --cfg loom" run cargo test -p omq-proto --features dart,loom --test omq_proto_loom_dart
     if [[ "$(uname -s)" == "Linux" ]]; then
         RUSTFLAGS="${RUSTFLAGS:-} --cfg loom" run cargo test -p omq-shm --test omq_shm_loom
     fi

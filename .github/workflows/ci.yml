@@ -870,7 +870,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           RUSTFLAGS: --cfg loom -D warnings
-        run: cargo test -p omq-proto --features dart --test omq_proto_loom_dart
+        run: cargo test -p omq-proto --features dart,loom --test omq_proto_loom_dart
 
   quic:
     name: QUIC (${{ matrix.toolchain }}, ${{ matrix.os }})

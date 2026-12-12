@@ -39,7 +39,7 @@ Loom and Miri:
 ```sh
 cargo test -p omq-tokio --test omq_loom_signal
 cargo test -p omq-tokio --features dart --test omq_loom_dart_pool
-RUSTFLAGS="--cfg loom" cargo test -p omq-proto --features dart --test omq_proto_loom_dart
+RUSTFLAGS="--cfg loom" cargo test -p omq-proto --features dart,loom --test omq_proto_loom_dart
 RUSTFLAGS="--cfg loom" cargo test -p omq-shm --test omq_shm_loom
 cargo +nightly miri test -p omq-shm --lib
 ```

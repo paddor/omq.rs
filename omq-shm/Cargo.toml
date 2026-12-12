@@ -25,6 +25,10 @@ rustix = { version = "1.1.6", features = ["event", "fs", "mm", "net", "pipe", "p
 [target.'cfg(target_pointer_width = "64")'.dev-dependencies]
 loom = "0.7"
 
+# Loom builds compile concurrent-queue with `--cfg loom`, which needs its feature.
+[target.'cfg(loom)'.dev-dependencies]
+concurrent-queue = { version = "2.5.0", features = ["loom"] }
+
 [[test]]
 name = "omq_shm_loom"
 path = "tests/loom.rs"

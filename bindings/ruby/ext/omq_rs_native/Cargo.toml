@@ -2,7 +2,7 @@
 name = "omq_rs_native"
 version = "0.3.9"
 edition = "2024"
-rust-version = "1.93"
+rust-version = "1.92"
 license = "ISC"
 authors = ["Patrik Wenger <paddor@gmail.com>"]
 publish = false

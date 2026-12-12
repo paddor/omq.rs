@@ -40,7 +40,7 @@ impl Charges {
 
     /// Charge one message of `bytes` if `admit` accepts the charged message
     /// count, the charged bytes, and the byte total with this message.
-    // Atomic::try_update is unstable on MSRV 1.93.
+    // Atomic::try_update is unstable on MSRV 1.92.
     #[allow(deprecated)]
     pub(crate) fn try_charge(
         &self,

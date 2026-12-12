@@ -109,7 +109,7 @@ impl<T> Sender<T> {
             Ok(true) => {}
         }
 
-        #[allow(deprecated)] // fetch_update is supported by MSRV 1.93.
+        #[allow(deprecated)] // fetch_update is supported by MSRV 1.92.
         let accepted =
             producer
                 .shared

@@ -2,7 +2,7 @@
 name = "omq_beam_native"
 version = "0.4.4"
 edition = "2024"
-rust-version = "1.93"
+rust-version = "1.92"
 license = "ISC"
 authors = ["Patrik Wenger <paddor@gmail.com>"]
 repository = "https://github.com/paddor/omq.rs"

@@ -78,7 +78,7 @@ jobs:
           cache-dependency-path: bindings/node/package-lock.json
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.93"
+          toolchain: "1.92"
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:

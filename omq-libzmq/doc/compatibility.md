@@ -55,6 +55,9 @@ Socket options fall into three groups:
 bounds every queue, so 0 sets the largest bound, 1,048,576 messages. Queues grow
 with the backlog, not up front. The option reads back as 0.
 
+`ZMQ_BACKLOG` sets the listen backlog of TCP, WebSocket and IPC listeners. It
+defaults to 1024, not libzmq's 100.
+
 `OMQ_ARENA_THRESHOLD` is an OMQ extension. It sets the outbound frame arena
 threshold before first bind/connect; `-1` restores the 4 KiB native default.
 

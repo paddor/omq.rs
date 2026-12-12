@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Options::backlog`: the listen backlog of TCP, WebSocket and IPC
+  listeners, 1024 by default (`DEFAULT_BACKLOG`).
+
+### Changed
+
+- HWM 0 selects `MAX_QUEUE_CAPACITY` messages, libzmq's "no limit". It
+  selected a queue of one message.
+- Loom is an optional dependency behind a `loom` feature, so it no longer
+  appears in dependent lockfiles.
+- Require `smallvec` 1.13.2 instead of 1.16.3.
+
 ## [0.44.3] - 2026-12-12
 
 ### Changed

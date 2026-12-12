@@ -415,7 +415,7 @@ to the tokio thread (the socket must process it). Most other options
 are read-only after materialization.
 
 Some options are accepted as no-ops for pyzmq compatibility: IMMEDIATE,
-IPV6, RATE, PROBE_ROUTER. Some raise ENOSYS: AFFINITY, BACKLOG.
+IPV6, RATE, PROBE_ROUTER. AFFINITY raises ENOSYS.
 
 ## Authentication
 

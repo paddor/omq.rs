@@ -111,6 +111,6 @@ fn ensure_mutable(state: &State) -> Result<()> {
 }
 
 fn default_pool(hwm: u32) -> Result<PayloadPool> {
-    let slots = hwm.max(1) as usize;
-    PayloadPool::new([(if hwm >= 8192 { 2048 } else { 4096 }, slots)])
+    let slots = omq_proto::options::queue_capacity(hwm);
+    PayloadPool::new([(if slots >= 8192 { 2048 } else { 4096 }, slots)])
 }

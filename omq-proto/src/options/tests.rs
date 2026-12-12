@@ -646,3 +646,14 @@ fn ip_allowlist_rejects_anything_but_ip_literals() {
         );
     }
 }
+
+#[test]
+fn hwm_zero_selects_the_largest_queue_bound() {
+    assert_eq!(queue_capacity(0), MAX_QUEUE_CAPACITY);
+    assert_eq!(queue_capacity(1), 1);
+    assert_eq!(queue_capacity(u32::MAX), MAX_QUEUE_CAPACITY);
+
+    let options = Options::default().send_hwm(0).recv_hwm(0);
+    assert_eq!(options.send_queue_capacity(), MAX_QUEUE_CAPACITY);
+    assert_eq!(options.recv_queue_capacity(), MAX_QUEUE_CAPACITY);
+}

@@ -31,7 +31,8 @@ A few settings are plain fields, set with struct update syntax:
 
 | Option | Default | Notes |
 | --- | --- | --- |
-| `send_hwm`, `recv_hwm` | 1000 | Messages per peer, not bytes. Queues grow toward the HWM only as a backlog builds |
+| `send_hwm`, `recv_hwm` | 1000 | Messages per peer, not bytes. Queues grow toward the HWM only as a backlog builds. 0 selects the largest bound, `MAX_QUEUE_CAPACITY` |
+| `backlog(n)` | 1024 | Listen backlog of TCP, WebSocket and IPC listeners |
 | `linger(d)`, `linger_forever()` | zero | Time `close()` spends draining queued sends. Zero drops them |
 | `on_mute(OnMute::..)` | `Block` | Round-robin and exclusive sockets at HWM: `Block`, `DropNewest`, or `DropOldest`. Fan-out ignores it |
 | `xpub_nodrop` (field) | false | PUB/XPUB/RADIO `try_send` returns `Full` instead of dropping for a full subscriber |

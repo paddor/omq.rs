@@ -29,6 +29,11 @@ mod quic;
 
 const ZSTD_LEVEL_MIN: i32 = -7;
 const ZSTD_LEVEL_MAX: i32 = 4;
+/// HWM of a socket that never set one, as in pyzmq.
+const DEFAULT_HWM: u32 = 1000;
+/// Default `OMQ_MAX_MESSAGE_PARTS`. pyzmq has no part limit, so this is far
+/// above the omq-tokio default, as in omq-libzmq.
+const DEFAULT_MAX_MESSAGE_PARTS: usize = 65_536;
 
 #[cfg(feature = "curve")]
 fn bad_key(name: &str) -> PyErr {
@@ -58,6 +63,7 @@ pub struct Overlay {
     pub max_message_parts: Option<usize>,
     pub max_peer_subscriptions: Option<usize>,
     pub router_mandatory: bool,
+    pub backlog: u32,
     pub heartbeat_ivl: Option<Duration>,
     pub heartbeat_ttl: Option<Duration>,
     pub heartbeat_timeout: Option<Duration>,
@@ -108,9 +114,10 @@ impl Default for Overlay {
             keepalive_cnt: None,
             tcp_user_timeout: None,
             max_message_size: None,
-            max_message_parts: Some(omq_proto::options::DEFAULT_MAX_MESSAGE_PARTS),
+            max_message_parts: Some(DEFAULT_MAX_MESSAGE_PARTS),
             max_peer_subscriptions: Some(omq_proto::options::DEFAULT_MAX_PEER_SUBSCRIPTIONS),
             router_mandatory: false,
+            backlog: omq_proto::options::DEFAULT_BACKLOG,
             heartbeat_ivl: None,
             heartbeat_ttl: None,
             heartbeat_timeout: None,
@@ -147,20 +154,27 @@ impl Default for Overlay {
     }
 }
 
+/// The options a new socket starts from: omq-tokio defaults with pyzmq's
+/// limits.
+pub fn socket_defaults() -> backend::Options {
+    backend::Options::default().max_message_parts(Some(DEFAULT_MAX_MESSAGE_PARTS))
+}
+
 impl Overlay {
     /// Materialize an `backend::Options` from the overlay. Used
     /// when the underlying Socket is first built.
     pub fn to_options(&self) -> PyResult<backend::Options> {
         #[allow(unused_mut)]
         let mut opts = backend::Options {
-            send_hwm: self.send_hwm.unwrap_or(1000),
-            recv_hwm: self.recv_hwm.unwrap_or(1000),
+            send_hwm: self.send_hwm.unwrap_or(DEFAULT_HWM),
+            recv_hwm: self.recv_hwm.unwrap_or(DEFAULT_HWM),
             linger: self.linger,
             identity: self.identity.clone(),
             max_message_size: self.max_message_size,
             max_message_parts: self.max_message_parts,
             max_peer_subscriptions: self.max_peer_subscriptions,
             router_mandatory: self.router_mandatory,
+            backlog: self.backlog,
             heartbeat_interval: self.heartbeat_ivl,
             heartbeat_ttl: self.heartbeat_ttl,
             heartbeat_timeout: self.heartbeat_timeout,
@@ -316,6 +330,7 @@ impl Overlay {
             max_message_parts: o.max_message_parts,
             max_peer_subscriptions: o.max_peer_subscriptions,
             router_mandatory: o.router_mandatory,
+            backlog: o.backlog,
             heartbeat_ivl: o.heartbeat_interval,
             heartbeat_ttl: o.heartbeat_ttl,
             heartbeat_timeout: o.heartbeat_timeout,
@@ -421,7 +436,6 @@ fn parse_hwm(value: &Bound<'_, PyAny>) -> PyResult<Option<u32>> {
         n if n < 0 => Err(pyo3::exceptions::PyValueError::new_err(
             "HWM must be non-negative",
         )),
-        0 => Ok(None),
         n if n > u32::MAX as i64 => Err(pyo3::exceptions::PyValueError::new_err(
             "HWM exceeds u32::MAX",
         )),
@@ -495,6 +509,11 @@ pub fn setsockopt(
         }
         constants::ROUTER_MANDATORY => {
             ov.router_mandatory = value.extract::<i64>()? != 0;
+        }
+        constants::BACKLOG => {
+            ov.backlog = u32::try_from(value.extract::<i64>()?).map_err(|_| {
+                pyo3::exceptions::PyValueError::new_err("BACKLOG must be in 0..=u32::MAX")
+            })?;
         }
         constants::MAXMSGSIZE => {
             ov.max_message_size = parse_limit(value)?;
@@ -689,7 +708,6 @@ pub fn setsockopt(
             ov.reconnect_stop = value.extract()?;
         }
         constants::AFFINITY => return Err(not_implemented("AFFINITY")),
-        constants::BACKLOG => return Err(not_implemented("BACKLOG")),
         constants::TYPE | constants::RCVMORE => return Err(not_implemented("read-only option")),
         other => {
             return Err(not_implemented(&format!("option id {other}")));
@@ -771,11 +789,11 @@ pub fn getsockopt<'py>(
             Ok(int_to_bound(py, v))
         }
         constants::SNDHWM => {
-            let v = sock.overlay.lock().unwrap().send_hwm.unwrap_or(0) as i64;
+            let v = sock.overlay.lock().unwrap().send_hwm.unwrap_or(DEFAULT_HWM) as i64;
             Ok(int_to_bound(py, v))
         }
         constants::RCVHWM => {
-            let v = sock.overlay.lock().unwrap().recv_hwm.unwrap_or(0) as i64;
+            let v = sock.overlay.lock().unwrap().recv_hwm.unwrap_or(DEFAULT_HWM) as i64;
             Ok(int_to_bound(py, v))
         }
         constants::RCVTIMEO => {
@@ -788,6 +806,10 @@ pub fn getsockopt<'py>(
         }
         constants::ROUTER_MANDATORY => {
             let v = sock.overlay.lock().unwrap().router_mandatory as i64;
+            Ok(int_to_bound(py, v))
+        }
+        constants::BACKLOG => {
+            let v = i64::from(sock.overlay.lock().unwrap().backlog);
             Ok(int_to_bound(py, v))
         }
         constants::MAXMSGSIZE => {

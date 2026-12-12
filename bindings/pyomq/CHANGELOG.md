@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `BACKLOG` sets the listen backlog of TCP and IPC listeners, 1024 by
+  default.
+
+### Changed
+
+- `OMQ_MAX_MESSAGE_PARTS` defaults to 65,536, as in omq-libzmq, instead of
+  1024. pyzmq has no part limit.
+
+### Fixed
+
+- `SNDHWM` and `RCVHWM` 0 select the largest queue, as pyzmq's "no limit".
+  They selected the default of 1000. Large send and receive queues grow
+  with their backlog instead of allocating their full HWM up front.
+- `RCVHWM` below 16 bounds the receive queue.
+
 ## [0.30.5] - 2026-12-04
 
 ### Changed

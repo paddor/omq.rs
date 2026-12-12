@@ -133,6 +133,18 @@ fn arena_threshold_maps_to_backend_options() {
 }
 
 #[test]
+fn backlog_maps_to_backend_options() {
+    let defaults = SocketOverlay::default().to_options();
+    assert_eq!(defaults.backlog, omq_tokio::options::DEFAULT_BACKLOG);
+
+    let overlay = SocketOverlay {
+        backlog: 4096,
+        ..Default::default()
+    };
+    assert_eq!(overlay.to_options().backlog, 4096);
+}
+
+#[test]
 fn peer_limits_map_to_backend_options() {
     let defaults = SocketOverlay::default().to_options();
     assert_eq!(defaults.max_message_parts, Some(65_536));

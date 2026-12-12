@@ -12,6 +12,7 @@ use tokio::net::{TcpListener as TokioTcpListener, TcpStream};
 
 use omq_proto::endpoint::{Endpoint, Host};
 use omq_proto::error::{Error, Result};
+use omq_proto::options::DEFAULT_BACKLOG;
 
 use super::{Listener, PeerIdent, Transport};
 
@@ -28,24 +29,7 @@ impl Transport for TcpTransport {
     }
 
     async fn bind(endpoint: &Endpoint) -> Result<Self::Listener> {
-        let Endpoint::Tcp { host, port } = endpoint else {
-            return Err(Error::InvalidEndpoint(format!(
-                "TCP transport got non-TCP endpoint: {endpoint}"
-            )));
-        };
-
-        let addr = super::dns::bind_addr(host, *port).await?;
-        let listener = reuse_addr_bind(addr)?;
-        let local = listener.local_addr()?;
-        let bound = Endpoint::Tcp {
-            host: Host::Ip(local.ip()),
-            port: local.port(),
-        };
-
-        Ok(TcpListener {
-            inner: listener,
-            endpoint: bound,
-        })
+        Self::bind_with_backlog(endpoint, DEFAULT_BACKLOG).await
     }
 
     async fn connect(endpoint: &Endpoint) -> Result<Self::Stream> {
@@ -58,6 +42,33 @@ impl Transport for TcpTransport {
         let stream = connect_any(super::dns::connect_addrs(host, *port).await?).await?;
         stream.set_nodelay(true)?;
         Ok(stream)
+    }
+}
+
+impl TcpTransport {
+    /// Bind with a listen backlog of `backlog` connections.
+    pub(crate) async fn bind_with_backlog(
+        endpoint: &Endpoint,
+        backlog: u32,
+    ) -> Result<TcpListener> {
+        let Endpoint::Tcp { host, port } = endpoint else {
+            return Err(Error::InvalidEndpoint(format!(
+                "TCP transport got non-TCP endpoint: {endpoint}"
+            )));
+        };
+
+        let addr = super::dns::bind_addr(host, *port).await?;
+        let listener = reuse_addr_bind(addr, backlog)?;
+        let local = listener.local_addr()?;
+        let bound = Endpoint::Tcp {
+            host: Host::Ip(local.ip()),
+            port: local.port(),
+        };
+
+        Ok(TcpListener {
+            inner: listener,
+            endpoint: bound,
+        })
     }
 }
 
@@ -84,7 +95,7 @@ impl Listener for TcpListener {
     }
 }
 
-pub(crate) fn reuse_addr_bind(addr: SocketAddr) -> Result<TokioTcpListener> {
+pub(crate) fn reuse_addr_bind(addr: SocketAddr, backlog: u32) -> Result<TokioTcpListener> {
     let domain = if addr.is_ipv4() {
         socket2::Domain::IPV4
     } else {
@@ -98,7 +109,7 @@ pub(crate) fn reuse_addr_bind(addr: SocketAddr) -> Result<TokioTcpListener> {
     sock.set_reuse_address(true)?;
     sock.set_nonblocking(true)?;
     sock.bind(&addr.into())?;
-    sock.listen(1024)?;
+    sock.listen(super::listen_backlog(backlog))?;
 
     Ok(TokioTcpListener::from_std(std::net::TcpListener::from(
         sock,

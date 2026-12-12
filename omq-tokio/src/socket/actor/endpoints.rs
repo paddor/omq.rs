@@ -352,6 +352,7 @@ impl SocketDriver {
         let cancel = self.link.cancel.child_token();
         let bound = bind_any(
             &endpoint,
+            options.backlog,
             &self.inproc_setup(&options),
             #[cfg(any(feature = "ws", feature = "quic"))]
             self.carrier_accept(&endpoint, &options, &cancel),

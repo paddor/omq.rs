@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- TCP, WebSocket and IPC listeners take their listen backlog from
+  `Options::backlog`. It was 1024.
+
+### Changed
+
+- HWM 0 selects `MAX_QUEUE_CAPACITY` messages, libzmq's "no limit".
+- Require `smallvec` 1.13.2 instead of 1.16.3. Loom no longer appears in
+  dependent lockfiles.
+
+### Fixed
+
+- A receive HWM below 16 bounds the receive queue. It held at least 16
+  messages, so a socket with `recv_hwm(1)` read 16 large messages ahead.
+
 ## [0.42.4] - 2026-12-12
 
 ### Changed

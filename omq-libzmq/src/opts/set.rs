@@ -409,6 +409,10 @@ fn set_network_option(
         }
         ZMQ_BACKLOG => {
             let v = optval.i32()?;
+            if v < 0 {
+                return Err(libc::EINVAL);
+            }
+
             overlay(sock_arc)?.backlog = v;
         }
         ZMQ_IMMEDIATE => {

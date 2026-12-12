@@ -6,6 +6,9 @@ use std::task::{Context, Wake, Waker};
 
 use omq_tokio::{Message, Socket, SocketType, TrySendError};
 
+/// Slots a send queue starts with. It grows to its HWM under backlog.
+const INITIAL_SLOTS: usize = 1024;
+
 pub(crate) struct SendQueue {
     producer: Mutex<Option<yring::AsyncProducer<Message>>>,
     // Includes the message currently awaiting native admission. Empty ring
@@ -22,7 +25,7 @@ impl SendQueue {
         capacity: usize,
         signal: Arc<dyn Fn() + Send + Sync>,
     ) -> (Arc<Self>, yring::AsyncConsumer<Message>) {
-        let (producer, consumer) = yring::async_spsc(capacity);
+        let (producer, consumer) = yring::async_spsc_growing(INITIAL_SLOTS, capacity);
         (
             Arc::new(Self {
                 producer: Mutex::new(Some(producer)),

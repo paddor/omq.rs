@@ -983,12 +983,24 @@ fn ipv6_roundtrip() {
 }
 
 #[test]
+fn backlog_defaults_to_1024_and_rejects_negative() {
+    let ctx = zmq_ctx_new();
+    let s = zmq_socket(ctx, ZMQ_PULL);
+
+    assert_eq!(get_i32(s, ZMQ_BACKLOG), 1024);
+    assert_eq!(set_i32(s, ZMQ_BACKLOG, 4096), 0);
+    assert_eq!(get_i32(s, ZMQ_BACKLOG), 4096);
+    assert_eq!(set_i32(s, ZMQ_BACKLOG, -1), -1);
+    assert_eq!(get_i32(s, ZMQ_BACKLOG), 4096);
+
+    zmq_close(s);
+    zmq_ctx_term(ctx);
+}
+
+#[test]
 fn compat_noop_options_roundtrip() {
     let ctx = zmq_ctx_new();
     let s = zmq_socket(ctx, ZMQ_PUSH);
-
-    assert_eq!(set_i32(s, ZMQ_BACKLOG, 128), 0);
-    assert_eq!(get_i32(s, ZMQ_BACKLOG), 128);
 
     assert_eq!(set_i32(s, ZMQ_IMMEDIATE, 1), 0);
     assert_eq!(get_i32(s, ZMQ_IMMEDIATE), 1);

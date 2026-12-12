@@ -119,8 +119,7 @@ pub(crate) struct SocketInner {
 
 impl SocketInner {
     pub fn new(ctx: Arc<ContextInner>, socket_type: omq_tokio::SocketType) -> Arc<Self> {
-        let opts = omq_tokio::Options::default();
-        let overlay = options::Overlay::from_options(&opts);
+        let overlay = options::Overlay::from_options(&options::socket_defaults());
         Arc::new(Self {
             ctx,
             socket_type,
@@ -167,9 +166,9 @@ impl SocketInner {
             std::mem::forget(inherited);
         }
         let opts = self.overlay.lock().unwrap().to_options()?;
-        let recv_cap = opts.recv_hwm.max(1) as usize;
-        let (recv_prod, pump_cons) = yring::spsc(recv_cap);
-        let (fast_prod, fast_cons) = yring::spsc(recv_cap);
+        let recv_cap = opts.recv_queue_capacity();
+        let (recv_prod, pump_cons) = omq_tokio::engine::queue_ring(recv_cap);
+        let (fast_prod, fast_cons) = omq_tokio::engine::queue_ring(recv_cap);
         let recv_ready = Arc::new(ReadinessSignal::new());
         let send_ready = Arc::new(ReadinessSignal::new());
         let send_signal = send_ready.clone();
@@ -178,7 +177,7 @@ impl SocketInner {
             &self.ctx.runtime_handle()?,
         );
         let (send_queue, send_cons) =
-            crate::send::SendQueue::new(opts.send_hwm.max(1) as usize, send_callback);
+            crate::send::SendQueue::new(opts.send_queue_capacity(), send_callback);
         let recv_space = Arc::new(omq_tokio::engine::StateSignal::new());
         let (callback, recv_wakeup) = crate::notify::receive_callback(
             recv_ready.clone(),

@@ -170,11 +170,14 @@ pub(super) struct InprocSetup {
 /// transform is installed by the actor based on the endpoint scheme.
 pub(super) async fn bind_any(
     endpoint: &Endpoint,
+    backlog: u32,
     inproc: &InprocSetup,
     #[cfg(any(feature = "ws", feature = "quic"))] carrier: CarrierAccept<'_>,
 ) -> Result<BoundListener> {
     if endpoint.is_tcp_family() {
-        let listener = AnyListener::Tcp(TcpTransport::bind(&endpoint.without_compression()).await?);
+        let listener = AnyListener::Tcp(
+            TcpTransport::bind_with_backlog(&endpoint.without_compression(), backlog).await?,
+        );
         let resolved = endpoint.rewrap(listener.local_endpoint().clone());
         return Ok(BoundListener {
             listener,
@@ -202,7 +205,7 @@ pub(super) async fn bind_any(
 
     #[cfg(target_os = "linux")]
     if let Endpoint::Shm(path) = endpoint {
-        let listener = crate::transport::ipc::bind_shm(&Endpoint::Ipc(path.clone()))?;
+        let listener = crate::transport::ipc::bind_shm(&Endpoint::Ipc(path.clone()), backlog)?;
         return Ok(BoundListener {
             listener: AnyListener::Shm(listener, endpoint.clone()),
             endpoint: endpoint.clone(),
@@ -216,7 +219,9 @@ pub(super) async fn bind_any(
             inproc.snapshot.clone(),
             inproc.recv,
         )?),
-        Endpoint::Ipc(_) => AnyListener::Ipc(IpcTransport::bind(endpoint).await?),
+        Endpoint::Ipc(_) => {
+            AnyListener::Ipc(IpcTransport::bind_with_backlog(endpoint, backlog).await?)
+        }
         other => return Err(Error::UnsupportedScheme(other.scheme().to_string())),
     };
 

@@ -57,6 +57,13 @@ impl Options {
         self
     }
 
+    #[must_use]
+    /// Set the listen backlog of TCP, WebSocket and IPC listeners.
+    pub fn backlog(mut self, connections: u32) -> Self {
+        self.backlog = connections;
+        self
+    }
+
     /// Apply `SO_RCVBUF` and `SO_SNDBUF` to a connected socket.
     pub fn apply_socket_buffers<S: SocketRef>(&self, sock: &S) -> std::io::Result<()> {
         let sref = sock.as_socket_ref();

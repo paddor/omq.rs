@@ -2,12 +2,14 @@
 
 use super::{MAX_QUEUE_CAPACITY, Options};
 
-/// Queue capacity in messages for `hwm`, clamped to `1..=MAX_QUEUE_CAPACITY`.
+/// Queue capacity in messages for `hwm`, at most `MAX_QUEUE_CAPACITY`. HWM 0,
+/// libzmq's "no limit", selects `MAX_QUEUE_CAPACITY`.
 #[must_use]
 pub fn queue_capacity(hwm: u32) -> usize {
-    usize::try_from(hwm)
-        .unwrap_or(MAX_QUEUE_CAPACITY)
-        .clamp(1, MAX_QUEUE_CAPACITY)
+    match usize::try_from(hwm) {
+        Ok(0) | Err(_) => MAX_QUEUE_CAPACITY,
+        Ok(hwm) => hwm.min(MAX_QUEUE_CAPACITY),
+    }
 }
 
 /// What to do when native send HWM is reached and a new message arrives.
@@ -55,7 +57,7 @@ impl Options {
     /// This is not a byte limit. Large messages count the same as small
     /// messages. Native OMQ may hold more than this value across multiple
     /// connect-side pre-ready pipes, per-peer pipes, fan-out lane rings, and
-    /// transmit slots.
+    /// transmit slots. 0 selects [`MAX_QUEUE_CAPACITY`].
     #[must_use]
     pub fn send_hwm(mut self, hwm: u32) -> Self {
         self.send_hwm = hwm;
@@ -66,7 +68,7 @@ impl Options {
     /// Set receive-side HWM as a message count.
     ///
     /// This bounds complete messages queued for application receive. It is
-    /// not a byte limit.
+    /// not a byte limit. 0 selects [`MAX_QUEUE_CAPACITY`].
     pub fn recv_hwm(mut self, hwm: u32) -> Self {
         self.recv_hwm = hwm;
         self

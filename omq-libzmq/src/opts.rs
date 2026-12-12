@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use omq_tokio::MechanismSetup;
-use omq_tokio::options::{KeepAlive, MAX_QUEUE_CAPACITY, OnMute, ReconnectPolicy, WorkloadProfile};
+use omq_tokio::options::{
+    DEFAULT_BACKLOG, KeepAlive, MAX_QUEUE_CAPACITY, OnMute, ReconnectPolicy, WorkloadProfile,
+};
 
 use crate::socket::DEFAULT_HWM;
 
@@ -380,7 +382,7 @@ impl Default for SocketOverlay {
             compression: CompressionOverlay::default(),
             workload_profile: None,
             ipv6: false,
-            backlog: 0,
+            backlog: i32::try_from(DEFAULT_BACKLOG).unwrap_or(i32::MAX),
             immediate: false,
             probe_router: false,
             req_correlate: false,
@@ -492,6 +494,7 @@ impl SocketOverlay {
             tcp_user_timeout: self.tcp.user_timeout(),
             reconnect: self.reconnect.policy(),
             send_buffer_size: self.sndbuf,
+            backlog: u32::try_from(self.backlog).unwrap_or(DEFAULT_BACKLOG),
             recv_buffer_size: self.rcvbuf,
             mechanism: self.mechanism_setup(),
             on_mute: self.on_mute,

@@ -218,3 +218,35 @@ async fn windows_pipe_name_in_error() {
     let result: Result<Endpoint> = "ipc://CON".parse();
     assert!(result.is_err());
 }
+/// Nonblocking connects to `path` that a listener which never accepts takes
+/// before its queue is full, up to 64.
+#[cfg(target_os = "linux")]
+fn connects_until_the_queue_is_full(path: &Path) -> usize {
+    let addr = socket2::SockAddr::unix(path).unwrap();
+    let mut held = Vec::new();
+
+    while held.len() < 64 {
+        let socket =
+            socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        if socket.connect(&addr).is_err() {
+            break;
+        }
+        held.push(socket);
+    }
+
+    held.len()
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn filesystem_listener_queues_its_backlog() {
+    let ep = temp_ipc("backlog");
+    let Endpoint::Ipc(IpcPath::Filesystem(path)) = &ep else {
+        unreachable!("temp_ipc is a filesystem endpoint");
+    };
+    let _listener = IpcTransport::bind_with_backlog(&ep, 2).await.unwrap();
+
+    // Linux queues one connection past the backlog.
+    assert_eq!(connects_until_the_queue_is_full(path), 3);
+}

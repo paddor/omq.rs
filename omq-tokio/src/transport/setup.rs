@@ -118,7 +118,7 @@ impl Admission {
         Some(permit)
     }
 
-    // Atomic::try_update is unstable on MSRV 1.93.
+    // Atomic::try_update is unstable on MSRV 1.92.
     #[allow(deprecated)]
     pub(crate) fn try_acquire(&self) -> Option<Permit> {
         self.used

@@ -5,7 +5,7 @@ Run commands from the repository root unless a section changes directory.
 ## Prerequisites
 
 - Ruby 3.3 or newer with Bundler.
-- Rust 1.93 or newer with Cargo, rustfmt, and Clippy.
+- Rust 1.92 or newer with Cargo, rustfmt, and Clippy.
 - Python with pyzmq for the Python interoperability tests.
 - CZMQ and libzmq development files for cztop interoperability and both
   benchmark baselines.

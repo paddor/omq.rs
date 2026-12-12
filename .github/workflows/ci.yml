@@ -169,7 +169,7 @@ jobs:
       - id: matrix
         run: |
           if [[ "${{ github.event_name }}" == "schedule" || "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            echo 'test_matrix={"include":[{"toolchain":"1.93","os":"ubuntu-latest"},{"toolchain":"stable","os":"macos-15"},{"toolchain":"stable","os":"windows-latest","target":"x86_64-pc-windows-msvc"}]}' >> "$GITHUB_OUTPUT"
+            echo 'test_matrix={"include":[{"toolchain":"1.92","os":"ubuntu-latest"},{"toolchain":"stable","os":"macos-15"},{"toolchain":"stable","os":"windows-latest","target":"x86_64-pc-windows-msvc"}]}' >> "$GITHUB_OUTPUT"
             echo 'lint_matrix={"include":[{"name":"Linux","kind":"rust","os":"ubuntu-latest"},{"name":"macOS Intel","kind":"rust","os":"macos-15-intel"},{"name":"macOS ARM64","kind":"rust","os":"macos-15"},{"name":"Windows","kind":"rust","os":"windows-latest"},{"name":"pyomq","kind":"pyomq","os":"ubuntu-latest"}]}' >> "$GITHUB_OUTPUT"
             echo 'pyomq_matrix={"include":[{"python-version":"3.12","os":"ubuntu-latest"},{"python-version":"3.14","os":"ubuntu-latest"},{"python-version":"3.14","os":"windows-latest"},{"python-version":"3.14","os":"macos-15"}]}' >> "$GITHUB_OUTPUT"
             echo 'java_matrix={"include":[{"os":"ubuntu-latest","java":"21"},{"os":"ubuntu-latest","java":"25"},{"os":"macos-15","java":"21"},{"os":"macos-15","java":"25"},{"os":"windows-latest","java":"21"},{"os":"windows-latest","java":"25"},{"os":"ubuntu-24.04-arm","java":"25"}]}' >> "$GITHUB_OUTPUT"
@@ -178,7 +178,7 @@ jobs:
             echo 'dart_matrix={"include":[{"os":"ubuntu-latest","sdk":"3.10.0"},{"os":"ubuntu-latest","sdk":"stable","lint":true},{"os":"macos-15","sdk":"stable"},{"os":"windows-latest","sdk":"stable"}]}' >> "$GITHUB_OUTPUT"
             echo 'dart_prebuilt_os=["ubuntu-latest","ubuntu-24.04-arm","macos-15","windows-latest"]' >> "$GITHUB_OUTPUT"
           else
-            echo 'test_matrix={"include":[{"toolchain":"1.93","os":"ubuntu-latest"}]}' >> "$GITHUB_OUTPUT"
+            echo 'test_matrix={"include":[{"toolchain":"1.92","os":"ubuntu-latest"}]}' >> "$GITHUB_OUTPUT"
             echo 'pyomq_matrix={"include":[{"python-version":"3.14","os":"ubuntu-latest"}]}' >> "$GITHUB_OUTPUT"
             echo 'java_matrix={"include":[{"os":"ubuntu-latest","java":"25"}]}' >> "$GITHUB_OUTPUT"
             echo 'ruby_matrix={"include":[{"ruby":"4.0","os":"ubuntu-latest","cztop":true}]}' >> "$GITHUB_OUTPUT"
@@ -203,7 +203,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.93"
+          toolchain: "1.92"
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: bindings/go/native
@@ -343,7 +343,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.93"
+          toolchain: "1.92"
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: bindings/go/native
@@ -1101,7 +1101,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.93"
+          toolchain: "1.92"
       - uses: taiki-e/install-action@v2
         with:
           tool: cross
@@ -1309,7 +1309,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.93"
+          toolchain: "1.92"
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: bindings/java/native

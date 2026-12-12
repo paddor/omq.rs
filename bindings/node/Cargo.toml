@@ -2,7 +2,7 @@
 name = "omq-node"
 version = "0.3.6"
 edition = "2024"
-rust-version = "1.93"
+rust-version = "1.92"
 publish = false
 
 [lib]

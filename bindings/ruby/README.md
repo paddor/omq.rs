@@ -23,7 +23,7 @@ for methodology and regeneration commands.
 gem install omq-rs
 ```
 
-Source installs require Rust 1.93 or newer.
+Source installs require Rust 1.92 or newer.
 
 ## Usage
 

@@ -52,7 +52,7 @@ Use `zmq_poll()` or the poller API instead of `ZMQ_FD`.
 
 ## Building
 
-Install Rust 1.93 or newer and the Visual Studio C++ build tools, then build
+Install Rust 1.92 or newer and the Visual Studio C++ build tools, then build
 from a Developer PowerShell:
 
 ```powershell

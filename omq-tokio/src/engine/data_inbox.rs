@@ -590,7 +590,7 @@ impl Sender {
 
                 // Linearize admission against graceful close. Reservations
                 // count as accepted work until committed or dropped.
-                #[allow(deprecated)] // fetch_update is supported by MSRV 1.93.
+                #[allow(deprecated)] // fetch_update is supported by MSRV 1.92.
                 let accepted = lane.template.shared.admitted.fetch_update(
                     Ordering::AcqRel,
                     Ordering::Acquire,

@@ -44,7 +44,7 @@ windows = { version = "0.101", features = [
 omq-tokio = { path = "../omq-tokio" }
 libc = "0.2.190"
 rcgen = "0.14.10"
-serial_test = "4"
+serial_test = "3"
 
 [[example]]
 name = "omq_libzmq_bench_latency"

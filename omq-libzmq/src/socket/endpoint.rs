@@ -269,7 +269,7 @@ pub extern "C" fn zmq_disconnect(sock_ptr: *mut c_void, addr: *const libc::c_cha
     c_try!(run_on_socket(sock, inner, move |s| async move {
         s.disconnect(endpoint).await
     }));
-    // Atomic::try_update is unstable on MSRV 1.93.
+    // Atomic::try_update is unstable on MSRV 1.92.
     #[allow(deprecated)]
     let _ = sock
         .endpoints

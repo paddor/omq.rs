@@ -286,7 +286,8 @@ fn io_before_bind_or_connect_sees_a_socket_without_peers() {
         -1
     );
     assert_eq!(omq_zmq::zmq_errno(), libc::EAGAIN);
-    let mut msg = [0u8; 64];
+    // `zmq_msg_t` is 64 bytes, aligned to a pointer.
+    let mut msg = [0usize; 64 / size_of::<usize>()];
     assert_eq!(omq_zmq::zmq_msg_init(msg.as_mut_ptr().cast()), 0);
     assert_eq!(
         omq_zmq::zmq_msg_recv(msg.as_mut_ptr().cast(), pull, ZMQ_DONTWAIT),

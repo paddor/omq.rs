@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-12
+
 ### Added
 
 - `BACKLOG` sets the listen backlog of TCP and IPC listeners, 1024 by
@@ -14,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Bundle `omq-tokio` 0.43.0.
 - `OMQ_MAX_MESSAGE_PARTS` defaults to 65,536, as in omq-libzmq, instead of
   1024. pyzmq has no part limit.
 

@@ -2,16 +2,17 @@
 
 use std::sync::Arc;
 
-pub(super) fn client_config() -> rustls::ClientConfig {
-    crate::transport::tls::install_provider();
-    let mut config = rustls::ClientConfig::builder()
+use omq_proto::Result;
+
+pub(super) fn client_config() -> Result<rustls::ClientConfig> {
+    let mut config = crate::transport::tls::client_builder()?
         .with_root_certificates(rustls::RootCertStore::empty())
         .with_no_client_auth();
     config
         .dangerous()
         .set_certificate_verifier(Arc::new(NoVerify));
 
-    config
+    Ok(config)
 }
 
 #[derive(Debug)]

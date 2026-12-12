@@ -7,6 +7,14 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+// The `loom` feature takes effect only together with `--cfg loom` and `dart`.
+#[cfg(all(
+    feature = "loom",
+    not(all(loom, feature = "dart")),
+    target_pointer_width = "64"
+))]
+use loom as _;
+
 pub mod backoff;
 pub mod copy_stats;
 #[cfg(feature = "dart")]

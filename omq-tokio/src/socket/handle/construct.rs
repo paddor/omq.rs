@@ -200,7 +200,7 @@ struct ReceiveParts {
 
 impl ReceiveParts {
     fn new(socket_type: SocketType, options: &Options, native: bool) -> Self {
-        let recv_hwm = options.recv_queue_capacity().max(16);
+        let recv_hwm = options.recv_queue_capacity();
         let blocking_recv_waker = BlockingRecvWaker::new();
         let (recv_tx, consumer, notify, space) =
             crate::socket::recv::recv_pipe(recv_hwm, blocking_recv_waker.clone());
@@ -281,7 +281,7 @@ fn recv_handles(
         };
 
         spsc.fanin = Some(constructor(
-            options.recv_queue_capacity().max(16),
+            options.recv_queue_capacity(),
             spsc.recv_signal.clone(),
             spsc.blocking_recv_waker.clone(),
         ));

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `ZMQ_BACKLOG` sets the listen backlog. It was stored but not applied.
+  It defaults to 1024 and rejects negative values.
+- `ZMQ_RCVHWM` below 16 bounds the receive queue.
+
 ## [0.16.4] - 2026-12-12
 
 ### Changed

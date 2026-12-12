@@ -551,7 +551,8 @@ async fn bind_tcp_listener(endpoint: &Endpoint) -> Result<(TcpListener, Endpoint
     };
 
     let addr = crate::transport::dns::bind_addr(host, *port).await?;
-    let listener = crate::transport::tcp::reuse_addr_bind(addr)?;
+    let listener =
+        crate::transport::tcp::reuse_addr_bind(addr, omq_proto::options::DEFAULT_BACKLOG)?;
     let local = listener.local_addr()?;
     let bound = Endpoint::Tcp {
         host: Host::Ip(local.ip()),

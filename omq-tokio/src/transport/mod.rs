@@ -149,3 +149,8 @@ pub trait Listener: Send + 'static {
     /// Accept the next incoming connection.
     fn accept(&mut self) -> impl Future<Output = Result<(Self::Stream, PeerIdent)>> + Send;
 }
+
+/// The `listen(2)` argument for a backlog of `backlog` connections.
+pub(crate) fn listen_backlog(backlog: u32) -> i32 {
+    i32::try_from(backlog).unwrap_or(i32::MAX)
+}

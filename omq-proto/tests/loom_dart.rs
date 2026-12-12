@@ -1,4 +1,4 @@
-#![cfg(all(loom, target_pointer_width = "64"))]
+#![cfg(all(feature = "loom", loom, target_pointer_width = "64"))]
 
 //! Interleave carrier and application events against the production core.
 //! Session ownership remains exclusive, as in the endpoint task. The shared

@@ -329,7 +329,7 @@ impl PeerRecvRoutes {
         handles: &super::recv::SpscHandles,
         limits: RecvLimits,
     ) -> (Self, PeerReceiver) {
-        let (registrar, receiver) = mpsc::channel_with_policy(hwm.max(16));
+        let (registrar, receiver) = mpsc::channel_with_policy(hwm);
         let shared = Arc::new(RecvShared {
             registration: Mutex::new(Registration {
                 registrar,

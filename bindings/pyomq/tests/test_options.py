@@ -43,6 +43,34 @@ def test_sndhwm_rcvhwm():
         ctx.term()
 
 
+def test_hwm_defaults_to_1000_and_reads_back_zero():
+    ctx, s = _push()
+    try:
+        assert s.getsockopt(zmq.SNDHWM) == 1000
+        assert s.getsockopt(zmq.RCVHWM) == 1000
+        s.setsockopt(zmq.SNDHWM, 0)
+        s.setsockopt(zmq.RCVHWM, 0)
+        assert s.getsockopt(zmq.SNDHWM) == 0
+        assert s.getsockopt(zmq.RCVHWM) == 0
+    finally:
+        s.close()
+        ctx.term()
+
+
+def test_sndhwm_zero_queues_past_the_default_hwm():
+    ctx, s = _push()
+    try:
+        s.setsockopt(zmq.SNDHWM, 0)
+        s.connect("tcp://127.0.0.1:1")
+        # No peer ever reads: a default HWM would refuse past 1000.
+        for _ in range(5000):
+            s.send(b"x", zmq.NOBLOCK)
+    finally:
+        s.setsockopt(zmq.LINGER, 0)
+        s.close()
+        ctx.term()
+
+
 def test_hwm_rejects_negative():
     ctx, s = _push()
     try:
@@ -206,15 +234,31 @@ def test_tcp_maxrt_round_trip():
         ctx.term()
 
 
+def test_backlog_round_trip():
+    ctx = zmq.Context()
+    s = ctx.socket(zmq.PULL)
+    try:
+        assert s.getsockopt(zmq.BACKLOG) == 1024
+        s.setsockopt(zmq.BACKLOG, 4096)
+        assert s.getsockopt(zmq.BACKLOG) == 4096
+        assert s.backlog == 4096
+        with pytest.raises(ValueError):
+            s.setsockopt(zmq.BACKLOG, -1)
+        port = s.bind_to_random_port("tcp://127.0.0.1")
+        assert port > 0
+    finally:
+        s.close()
+        ctx.term()
+
+
 # Group C "not implemented" raises ZMQError.
 
 
 def test_unsupported_options_raise():
     ctx, s = _push()
     try:
-        for opt in (zmq.AFFINITY, zmq.BACKLOG):
-            with pytest.raises(zmq.ZMQError):
-                s.setsockopt(opt, 1)
+        with pytest.raises(zmq.ZMQError):
+            s.setsockopt(zmq.AFFINITY, 1)
     finally:
         s.close()
         ctx.term()
@@ -479,7 +523,7 @@ def test_compression_auto_train_round_trip():
 def test_max_message_parts_round_trip():
     ctx, s = _push()
     try:
-        assert s.getsockopt(zmq.OMQ_MAX_MESSAGE_PARTS) == 1024
+        assert s.getsockopt(zmq.OMQ_MAX_MESSAGE_PARTS) == 65536
         s.setsockopt(zmq.OMQ_MAX_MESSAGE_PARTS, 8)
         assert s.getsockopt(zmq.OMQ_MAX_MESSAGE_PARTS) == 8
         s.max_message_parts = -1  # no limit
@@ -489,12 +533,29 @@ def test_max_message_parts_round_trip():
         ctx.term()
 
 
+def test_default_part_limit_admits_a_1025_part_message():
+    ctx = zmq.Context()
+    pull = ctx.socket(zmq.PULL)
+    push = ctx.socket(zmq.PUSH)
+    try:
+        pull.setsockopt(zmq.RCVTIMEO, 5000)
+        port = pull.bind_to_random_port("tcp://127.0.0.1")
+        push.connect(f"tcp://127.0.0.1:{port}")
+        parts = [str(i).encode() for i in range(1025)]
+        push.send_multipart(parts)
+        assert pull.recv_multipart() == parts
+    finally:
+        push.close()
+        pull.close()
+        ctx.term()
+
+
 def test_max_message_parts_rejects_zero():
     ctx, s = _push()
     try:
         with pytest.raises(ValueError):
             s.setsockopt(zmq.OMQ_MAX_MESSAGE_PARTS, 0)
-        assert s.getsockopt(zmq.OMQ_MAX_MESSAGE_PARTS) == 1024
+        assert s.getsockopt(zmq.OMQ_MAX_MESSAGE_PARTS) == 65536
     finally:
         s.close()
         ctx.term()

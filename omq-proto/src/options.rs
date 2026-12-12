@@ -63,6 +63,9 @@ pub const DEFAULT_MAX_MESSAGE_PARTS: usize = 1024;
 /// Default limit on the prefixes or groups one peer may hold.
 pub const DEFAULT_MAX_PEER_SUBSCRIPTIONS: usize = 65_536;
 
+/// Default listen backlog of stream listeners.
+pub const DEFAULT_BACKLOG: u32 = 1024;
+
 /// Default per-socket monitor event queue capacity.
 pub const DEFAULT_MONITOR_CAPACITY: usize = 256;
 
@@ -369,6 +372,11 @@ pub struct Options {
     /// `net.core.wmem_max`.
     pub send_buffer_size: Option<usize>,
 
+    /// Listen backlog of TCP, WebSocket and IPC listeners: connections
+    /// the OS queues before OMQ accepts them. The OS caps it, at
+    /// `net.core.somaxconn` on Linux.
+    pub backlog: u32,
+
     /// Active security mechanism. Defaults to `Null` (no encryption).
     pub mechanism: MechanismSetup,
 
@@ -556,6 +564,7 @@ impl Default for Options {
             tcp_user_timeout: None,
             recv_buffer_size: None,
             send_buffer_size: None,
+            backlog: DEFAULT_BACKLOG,
             mechanism: MechanismSetup::Null,
             compression_dict: None,
             compression_auto_train: false,

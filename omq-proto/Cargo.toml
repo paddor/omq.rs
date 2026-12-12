@@ -33,6 +33,8 @@ dart = []
 soak = []
 # Counts data-path copies of message bytes (`copy_stats`). Test-only.
 copy-stats = []
+# Loom models only: takes effect together with RUSTFLAGS="--cfg loom".
+loom = ["dep:loom", "concurrent-queue/loom"]
 
 [dependencies]
 concurrent-queue = "2.5.0"
@@ -42,7 +44,7 @@ subtle = { version = "2.6", optional = true }
 x25519-dalek = { version = "3", features = ["static_secrets", "getrandom"], optional = true }
 rand = "0.10.3"
 patricia_tree = "0.10.2"
-smallvec = { version = "1.16.3", features = ["const_generics", "union"] }
+smallvec = { version = "1.13.2", features = ["const_generics", "union"] }
 socket2 = { version = "0.6", features = ["all"] }
 thiserror = "2.0.21"
 zeroize = { version = "1.9.1", features = ["zeroize_derive"], optional = true }
@@ -88,14 +90,8 @@ path = "tests/codec_composition.rs"
 [package.metadata.docs.rs]
 all-features = true
 
-[target.'cfg(target_pointer_width = "64")'.dev-dependencies]
-loom = "0.7"
-
-[target.'cfg(loom)'.dependencies]
-concurrent-queue = { version = "2.5.0", features = ["loom"] }
-
-[target.'cfg(all(loom, target_pointer_width = "64"))'.dependencies]
-loom = "0.7"
+[target.'cfg(target_pointer_width = "64")'.dependencies]
+loom = { version = "0.7", optional = true }
 
 [[test]]
 name = "omq_proto_dart"
@@ -105,4 +101,4 @@ required-features = ["dart"]
 [[test]]
 name = "omq_proto_loom_dart"
 path = "tests/loom_dart.rs"
-required-features = ["dart"]
+required-features = ["dart", "loom"]

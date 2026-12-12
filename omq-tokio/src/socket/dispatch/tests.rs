@@ -28,6 +28,7 @@ async fn bind_result_for_test(endpoint: &Endpoint) -> Result<BoundListener> {
 
     bind_any(
         endpoint,
+        omq_proto::options::DEFAULT_BACKLOG,
         &inproc,
         #[cfg(any(feature = "ws", feature = "quic"))]
         CarrierAccept {

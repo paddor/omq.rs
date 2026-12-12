@@ -72,13 +72,7 @@ impl Transport for IpcTransport {
     }
 
     async fn bind(endpoint: &Endpoint) -> Result<Self::Listener> {
-        match endpoint {
-            Endpoint::Ipc(IpcPath::Filesystem(p)) => bind_filesystem_unix(endpoint, p).await,
-            Endpoint::Ipc(IpcPath::Abstract(name)) => bind_abstract_unix(endpoint, name),
-            other => Err(Error::InvalidEndpoint(format!(
-                "ipc transport got non-ipc endpoint: {other}"
-            ))),
-        }
+        Self::bind_with_backlog(endpoint, omq_proto::options::DEFAULT_BACKLOG).await
     }
 
     async fn connect(endpoint: &Endpoint) -> Result<Self::Stream> {
@@ -94,6 +88,36 @@ impl Transport for IpcTransport {
 
         tune_unix_buffers(&stream);
         Ok(stream)
+    }
+}
+
+#[cfg(unix)]
+impl IpcTransport {
+    /// Bind with a listen backlog of `backlog` connections.
+    pub(crate) async fn bind_with_backlog(
+        endpoint: &Endpoint,
+        backlog: u32,
+    ) -> Result<IpcListener> {
+        match endpoint {
+            Endpoint::Ipc(IpcPath::Filesystem(p)) => {
+                bind_filesystem_unix(endpoint, p, backlog).await
+            }
+            Endpoint::Ipc(IpcPath::Abstract(name)) => bind_abstract_unix(endpoint, name, backlog),
+            other => Err(Error::InvalidEndpoint(format!(
+                "ipc transport got non-ipc endpoint: {other}"
+            ))),
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl IpcTransport {
+    /// Bind a named pipe. Named pipes have no listen backlog.
+    pub(crate) async fn bind_with_backlog(
+        endpoint: &Endpoint,
+        _backlog: u32,
+    ) -> Result<IpcListener> {
+        Self::bind(endpoint).await
     }
 }
 
@@ -254,17 +278,25 @@ impl Drop for IpcListener {
 
 #[cfg(unix)]
 #[expect(clippy::unused_async)]
-async fn bind_filesystem_unix(endpoint: &Endpoint, path: &Path) -> Result<IpcListener> {
+async fn bind_filesystem_unix(
+    endpoint: &Endpoint,
+    path: &Path,
+    backlog: u32,
+) -> Result<IpcListener> {
     // libzmq unlinks whatever is at the path. That deletes regular files
     // and leaves a live listener running but unreachable.
     remove_stale_socket(path)?;
 
-    listen_filesystem_unix(endpoint, path)
+    listen_filesystem_unix(endpoint, path, backlog)
 }
 
 #[cfg(unix)]
-fn listen_filesystem_unix(endpoint: &Endpoint, path: &Path) -> Result<IpcListener> {
-    let listener = TokioUnixListener::bind(path)?;
+fn listen_filesystem_unix(endpoint: &Endpoint, path: &Path, backlog: u32) -> Result<IpcListener> {
+    let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
+    socket.set_nonblocking(true)?;
+    socket.bind(&socket2::SockAddr::unix(path)?)?;
+    socket.listen(super::listen_backlog(backlog))?;
+    let listener = TokioUnixListener::from_std(socket.into())?;
     Ok(IpcListener {
         inner: listener,
         endpoint: endpoint.clone(),
@@ -276,13 +308,13 @@ fn listen_filesystem_unix(endpoint: &Endpoint, path: &Path) -> Result<IpcListene
 /// Bind an `shm://` rendezvous socket. As for IPC, a filesystem path is
 /// replaced only when it holds a stale socket.
 #[cfg(target_os = "linux")]
-pub(crate) fn bind_shm(endpoint: &Endpoint) -> Result<IpcListener> {
+pub(crate) fn bind_shm(endpoint: &Endpoint, backlog: u32) -> Result<IpcListener> {
     match endpoint {
         Endpoint::Ipc(IpcPath::Filesystem(path)) => {
             remove_stale_socket(path)?;
-            listen_filesystem_unix(endpoint, path)
+            listen_filesystem_unix(endpoint, path, backlog)
         }
-        Endpoint::Ipc(IpcPath::Abstract(name)) => bind_abstract_unix(endpoint, name),
+        Endpoint::Ipc(IpcPath::Abstract(name)) => bind_abstract_unix(endpoint, name, backlog),
         other => Err(Error::InvalidEndpoint(format!(
             "shm transport got non-ipc endpoint: {other}"
         ))),
@@ -321,13 +353,15 @@ fn remove_stale_socket(path: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn bind_abstract_unix(endpoint: &Endpoint, name: &str) -> Result<IpcListener> {
+fn bind_abstract_unix(endpoint: &Endpoint, name: &str, backlog: u32) -> Result<IpcListener> {
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::net::{SocketAddr as StdSockAddr, UnixListener as StdListener};
 
     let addr = StdSockAddr::from_abstract_name(name.as_bytes())
         .map_err(|e| Error::InvalidEndpoint(format!("abstract ipc name {name:?}: {e}")))?;
     let std_listener = StdListener::bind_addr(&addr)?;
+    // Linux applies a second listen() to a listening socket as a new backlog.
+    socket2::SockRef::from(&std_listener).listen(super::listen_backlog(backlog))?;
     std_listener.set_nonblocking(true)?;
     let inner = TokioUnixListener::from_std(std_listener)?;
 
@@ -341,7 +375,7 @@ fn bind_abstract_unix(endpoint: &Endpoint, name: &str) -> Result<IpcListener> {
 
 #[cfg(not(target_os = "linux"))]
 #[cfg(unix)]
-fn bind_abstract_unix(_endpoint: &Endpoint, _name: &str) -> Result<IpcListener> {
+fn bind_abstract_unix(_endpoint: &Endpoint, _name: &str, _backlog: u32) -> Result<IpcListener> {
     Err(Error::UnsupportedScheme(
         "ipc abstract namespace is Linux-only".into(),
     ))

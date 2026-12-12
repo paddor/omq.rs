@@ -52,6 +52,7 @@ is covered by `tests/coverage_matrix.rs`.
 | `fuzz` | fuzz test suites | - |
 | `soak` | soak test suites | - |
 | `copy-stats` | per-site message copy counters for `omq_copy_budget` | - |
+| `loom` | omq-proto Loom models, with `RUSTFLAGS="--cfg loom"` | `loom` |
 
 ## Architecture
 

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-12
+
+### Changed
+
+- Require `omq-tokio` 0.43.0.
+
 ### Fixed
 
 - `ZMQ_BACKLOG` sets the listen backlog. It was stored but not applied.

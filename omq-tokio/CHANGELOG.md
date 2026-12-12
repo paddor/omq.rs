@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-12
+
 ### Added
 
 - TCP, WebSocket and IPC listeners take their listen backlog from

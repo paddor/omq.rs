@@ -7,9 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.4] - 2026-12-12
+
 ### Changed
 
 - MSRV is Rust 1.92.
+- Require `omq-tokio` 0.42.4: PUB, XPUB and RADIO with CURVE drop for a
+  subscriber only once it is `ZMQ_SNDHWM` messages behind.
 
 ## [0.16.3] - 2026-12-11
 

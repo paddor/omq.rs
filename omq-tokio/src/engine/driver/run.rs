@@ -369,8 +369,10 @@ where
     }
 
     async fn run_inner_body(self, completion: &mut CompletionProgress) -> Result<()> {
+        // The transport is up; what ran out is the handshake's budget, as
+        // when the deadline passes during the handshake.
         if self.setup_expired() {
-            return Err(Error::HandshakeFailed("transport setup timeout".into()));
+            return Err(Error::HandshakeFailed("handshake timeout".into()));
         }
 
         let (wiring, mut session) = self.into_session(completion);

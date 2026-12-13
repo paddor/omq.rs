@@ -650,7 +650,8 @@ impl Socket {
             .block_on(async move { s.wait_subscribed(min_subscriptions, timeout).await })
     }
 
-    /// Return a snapshot of current connection statuses.
+    /// Return a snapshot of current connection statuses. See
+    /// [`crate::Socket::connections`].
     pub fn connections(&self) -> Result<Vec<ConnectionStatus>> {
         let s = self.inner.clone_shared();
         self.ctx.block_on(async move { s.connections().await })

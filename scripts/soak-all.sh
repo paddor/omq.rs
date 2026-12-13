@@ -32,8 +32,12 @@ if [[ -z "${RUBY:-}" ]]; then
     export RUBY="$OMQ_RUBY"
   elif command -v ruby >/dev/null 2>&1; then
     export RUBY="$(command -v ruby)"
-  elif [[ -x /home/roadster/.rubies/ruby-4.0.6/bin/ruby ]]; then
-    export RUBY=/home/roadster/.rubies/ruby-4.0.6/bin/ruby
+  else
+    # chruby's default place: the newest MRI there.
+    ruby_bin="$(printf '%s\n' "$HOME"/.rubies/ruby-*/bin/ruby | sort -V | tail -n 1)"
+    if [[ -x "$ruby_bin" ]]; then
+      export RUBY="$ruby_bin"
+    fi
   fi
 fi
 if [[ -z "${RUBY:-}" ]]; then

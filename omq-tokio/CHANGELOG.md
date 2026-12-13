@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A connection whose handshake deadline passed before its task started
+  failed with `transport setup timeout`; it now fails with `handshake
+  timeout`, as when the deadline passes during the handshake.
+
 ## [0.43.1] - 2026-12-13
 
 ### Added

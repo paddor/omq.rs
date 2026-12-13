@@ -166,6 +166,34 @@ async fn full_handshake_event_mailbox_preserves_writes_and_original_deadline() {
     join_ok(client_task).await;
 }
 
+/// A setup deadline that passed before the driver ran is the handshake's
+/// budget running out, as when it passes during the handshake: the reason
+/// does not depend on when the driver task started.
+#[tokio::test]
+async fn a_setup_deadline_passed_before_the_run_is_a_handshake_timeout() {
+    let (stream, _remote) = tokio::io::duplex(1024);
+    let (_commands, inbox) = mpsc::channel(1);
+    let (events, mut event_inbox) = mpsc::channel(1);
+    let driver = ConnectionDriver::new(
+        stream,
+        Connection::new(ConnectionConfig::new(Role::Server, SocketType::Pair)),
+        inbox,
+        events,
+        1,
+        CancellationToken::new(),
+    )
+    .with_setup_deadline(Some(Instant::now()), None);
+
+    let result = Box::pin(driver.run()).await;
+    assert!(
+        matches!(&result, Err(Error::HandshakeFailed(reason)) if reason == "handshake timeout"),
+        "{result:?}"
+    );
+    let (_, closed) = event_inbox.recv().await.unwrap();
+    assert!(matches!(closed, PeerEvent::Closed { error: Some(error) }
+        if error.contains("handshake timeout")));
+}
+
 /// The occupying event drains first, then the setup deadline closes the
 /// server with a handshake timeout.
 async fn assert_occupied_then_handshake_timeout(

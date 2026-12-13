@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- `ConnectionStatus` has a new public field, `ended`. Exhaustive struct
+  literals and patterns need it.
+
+### Added
+
+- `ConnectionStatus::ended`: the transport ended, and the socket lists the
+  connection only until it has queued the connection's last messages.
+
 ## [0.45.1] - 2026-12-13
 
 ### Added

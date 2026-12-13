@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Socket::connections` and `connection_info` mark an ended connection that
+  is still listed with `ConnectionStatus::ended`. A later connection under
+  the same routing identity can be listed beside it.
+
+### Changed
+
+- The connection generation also advances when a listed connection ends, so
+  `connections_changed` returns at the end, not only at the removal.
+
 ### Fixed
 
 - A connection whose handshake deadline passed before its task started

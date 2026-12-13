@@ -158,10 +158,12 @@ impl Socket {
     /// vec when no peers are ready. Useful for introspection / health
     /// checks.
     ///
-    /// A connection that ended stays listed until the socket has queued
-    /// every message it delivered for the application, which waits while
-    /// the receive queue is full. A later connection under the same
-    /// routing identity can be listed beside it meanwhile. A live
+    /// A connection that ended stays listed, with
+    /// [`ConnectionStatus::ended`] set, until the socket has queued every
+    /// message it delivered for the application, which waits while the
+    /// receive queue is full. A later connection under the same routing
+    /// identity can be listed beside it meanwhile. Its end and its removal
+    /// each advance the connection generation. A live
     /// connection is removed at once when another one takes its identity
     /// over ([`DisconnectReason::Handover`](crate::DisconnectReason::Handover)).
     pub async fn connections(&self) -> Result<Vec<ConnectionStatus>> {
@@ -217,6 +219,12 @@ impl ReadyPeers {
 
     pub(crate) fn remove(&self) {
         self.count.fetch_sub(1, Ordering::AcqRel);
+        self.changed.notify_changed();
+    }
+
+    /// A ready peer's connection ended. It stays counted until the socket
+    /// removes it, but `connections()` now lists it as ended.
+    pub(crate) fn ended(&self) {
         self.changed.notify_changed();
     }
 

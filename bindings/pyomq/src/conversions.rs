@@ -1,7 +1,7 @@
 //! Bytes <-> Message conversion. Hot path; avoid copies.
 
 use bytes::Bytes;
-use omq_proto::message::Message;
+use omq_proto::message::{Message, Payload};
 use pyo3::buffer::PyUntypedBuffer;
 use pyo3::exceptions::{PyBufferError, PyTypeError};
 use pyo3::prelude::*;
@@ -78,7 +78,7 @@ impl AsRef<[u8]> for PyBufferOwner {
 /// the caller requested `copy=False`.
 pub fn bytes_from_pyany(b: &Bound<'_, PyAny>, copy: bool) -> PyResult<Bytes> {
     if let Ok(frame) = b.cast::<Frame>() {
-        return Ok(frame.borrow().bytes_clone());
+        return Ok(frame.try_borrow_mut()?.share_bytes());
     }
     if let Ok(pb) = b.cast::<PyBytes>() {
         return Ok(Bytes::from_owner(PyBytesOwner::from_pybytes(pb)));
@@ -132,14 +132,14 @@ fn payload_with_completion(
     track: bool,
 ) -> PyResult<(Bytes, Option<Py<PyAny>>)> {
     if let Ok(frame) = b.cast::<Frame>() {
-        let frame = frame.borrow();
+        let mut frame = frame.try_borrow_mut()?;
         let tracker = frame.tracker_clone(b.py());
         if track && tracker.is_none() {
             return Err(pyo3::exceptions::PyValueError::new_err(
                 "Not a tracked message",
             ));
         }
-        return Ok((frame.bytes_clone(), tracker));
+        return Ok((frame.share_bytes(), tracker));
     }
     let data = bytes_from_pyany(b, copy)?;
     if track && !copy {
@@ -280,26 +280,28 @@ pub fn radio_message_from_pyiterable(
 
 /// Return a Python list of bytes - one per message frame.
 pub fn parts_to_pylist<'py>(py: Python<'py>, msg: Message) -> PyResult<Bound<'py, PyList>> {
-    PyList::new(py, msg.iter().map(|b| PyBytes::new(py, &b)))
+    PyList::new(
+        py,
+        (0..msg.len()).map(|index| PyBytes::new(py, msg.part_slice(index).unwrap_or_default())),
+    )
 }
 
-pub fn frames_to_pylist<'py>(py: Python<'py>, parts: Vec<Bytes>) -> PyResult<Bound<'py, PyList>> {
-    frames_to_pylist_routed(py, parts, 0)
+pub fn frames_to_pylist<'py>(py: Python<'py>, parts: Vec<Payload>) -> PyResult<Bound<'py, PyList>> {
+    frames_to_pylist_routed(py, parts.into_iter(), 0)
 }
 
 fn frames_to_pylist_routed<'py>(
     py: Python<'py>,
-    parts: Vec<Bytes>,
+    parts: impl ExactSizeIterator<Item = Payload>,
     routing_id: u32,
 ) -> PyResult<Bound<'py, PyList>> {
     let len = parts.len();
     let frames = parts
-        .into_iter()
         .enumerate()
         .map(|(idx, part)| {
             Bound::new(
                 py,
-                Frame::from_bytes_more_routing(
+                Frame::from_payload_more_routing(
                     part,
                     idx + 1 < len,
                     if idx == 0 { routing_id } else { 0 },
@@ -312,5 +314,5 @@ fn frames_to_pylist_routed<'py>(
 
 pub fn message_to_frame_list<'py>(py: Python<'py>, msg: Message) -> PyResult<Bound<'py, PyList>> {
     let routing_id = msg.routing_id().unwrap_or(0);
-    frames_to_pylist_routed(py, msg.iter().collect(), routing_id)
+    frames_to_pylist_routed(py, msg.into_payloads(), routing_id)
 }

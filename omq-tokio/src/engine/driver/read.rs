@@ -3,13 +3,16 @@
 use super::{PeerDriverConfig, ReceiveProfile};
 use bytes::{BufMut, Bytes, BytesMut};
 use omq_proto::{
+    Payload,
     copy_stats::{self, Site},
     error::Result,
+    message::PayloadOwner,
     proto::Connection,
 };
 use parking_lot::Mutex;
 use std::{
     io,
+    ops::Range,
     sync::{Arc, Weak},
     time::Instant,
 };
@@ -65,11 +68,14 @@ impl RecvBufPool {
         let _released = self.inner.lock().give(buf);
     }
 
-    pub(super) fn wrap(self: &Arc<Self>, buf: BytesMut) -> Bytes {
-        Bytes::from_owner(PooledRecvBuf {
+    /// A payload of `range` within `buf`. The buffer returns to this pool
+    /// once the payload's last view drops.
+    pub(super) fn payload(self: &Arc<Self>, buf: BytesMut, range: Range<usize>) -> Payload {
+        Payload::from_shared_owner(Arc::new(PooledRecvBuf {
             buf,
+            range,
             pool: Arc::downgrade(self),
-        })
+        }))
     }
 }
 
@@ -138,12 +144,24 @@ impl RecvBufPoolInner {
 
 pub(super) struct PooledRecvBuf {
     pub(super) buf: BytesMut,
+    /// The payload's bytes within `buf`.
+    pub(super) range: Range<usize>,
     pub(super) pool: Weak<RecvBufPool>,
 }
 
 impl AsRef<[u8]> for PooledRecvBuf {
     fn as_ref(&self) -> &[u8] {
-        &self.buf
+        &self.buf[self.range.clone()]
+    }
+}
+
+impl PayloadOwner for PooledRecvBuf {
+    fn retained_size(&self) -> Option<usize> {
+        Some(self.buf.capacity() + std::mem::size_of::<Self>() + 2 * std::mem::size_of::<usize>())
+    }
+
+    fn bytes_mut(&mut self) -> Option<&mut [u8]> {
+        Some(&mut self.buf[self.range.clone()])
     }
 }
 
@@ -329,12 +347,11 @@ impl PendingLargeRead {
             ReceiveBody::Payload(buf) => connection.supply_payload_frame(buf.into_payload()),
             ReceiveBody::Stream { buf, pool } => {
                 let capacity = buf.capacity();
-                connection.supply_payload_frame_mut(buf, |buf, range| {
-                    let bytes = match pool {
-                        Some(pool) => pool.wrap(buf),
-                        None => buf.freeze(),
-                    };
-                    omq_proto::Payload::from_bytes_with_retained_size(bytes.slice(range), capacity)
+                connection.supply_payload_frame_mut(buf, |buf, range| match pool {
+                    Some(pool) => pool.payload(buf, range),
+                    None => {
+                        Payload::from_bytes_with_retained_size(buf.freeze().slice(range), capacity)
+                    }
                 })
             }
             ReceiveBody::Growing(buf) => {
@@ -342,10 +359,7 @@ impl PendingLargeRead {
                 // A unique `Bytes` converts back without copying.
                 let frame = BytesMut::from(Bytes::from(buf));
                 connection.supply_payload_frame_mut(frame, |buf, range| {
-                    omq_proto::Payload::from_bytes_with_retained_size(
-                        buf.freeze().slice(range),
-                        capacity,
-                    )
+                    Payload::from_bytes_with_retained_size(buf.freeze().slice(range), capacity)
                 })
             }
         }

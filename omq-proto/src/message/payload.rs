@@ -1,4 +1,4 @@
-use super::{MAX_INLINE_PAYLOAD, Payload, PayloadInner, PayloadOwner, SharedOwner};
+use super::{MAX_INLINE_PAYLOAD, Payload, PayloadInner, PayloadMut, PayloadOwner, SharedOwner};
 use bytes::Bytes;
 
 impl Payload {
@@ -183,6 +183,43 @@ impl Payload {
             PayloadInner::Inline { data, len } => Bytes::copy_from_slice(&data[..usize::from(len)]),
             PayloadInner::Single(bytes) | PayloadInner::Accounted { bytes, .. } => bytes,
             PayloadInner::Shared(owner) => Bytes::from_owner(owner),
+        }
+    }
+
+    /// This payload open for writing, without a copy, when it alone owns its
+    /// bytes: inline bytes, a heap chunk that no other `Bytes` shares, or the
+    /// last reference to an owner whose [`PayloadOwner::bytes_mut`] allows
+    /// writes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the payload unchanged when its bytes may be shared: a slice
+    /// of a larger receive buffer, a clone, static bytes, an identity, or an
+    /// owner that refuses writes.
+    pub fn try_into_mut(self) -> Result<PayloadMut, Self> {
+        match self.inner {
+            PayloadInner::Empty => Ok(PayloadMut::inline(0, [0; MAX_INLINE_PAYLOAD])),
+            PayloadInner::Inline { len, data } => Ok(PayloadMut::inline(len, data)),
+            PayloadInner::Single(bytes) => bytes
+                .try_into_mut()
+                .map(|bytes| PayloadMut::bytes(bytes, None))
+                .map_err(Self::from_bytes),
+            PayloadInner::Accounted { bytes, retained } => bytes
+                .try_into_mut()
+                .map(|bytes| PayloadMut::bytes(bytes, Some(retained)))
+                .map_err(|bytes| Self {
+                    inner: PayloadInner::Accounted { bytes, retained },
+                }),
+            PayloadInner::Shared(mut owner) => {
+                if owner.get_mut().is_some() {
+                    Ok(PayloadMut::shared(owner))
+                } else {
+                    Err(Self {
+                        inner: PayloadInner::Shared(owner),
+                    })
+                }
+            }
+            inner @ PayloadInner::Identity(_) => Err(Self { inner }),
         }
     }
 

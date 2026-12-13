@@ -12,7 +12,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use omq_proto::TrySendError;
 use omq_proto::error::Error as PError;
-use omq_tokio::MonitorEvent;
+use omq_tokio::{MonitorEvent, Payload};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyType};
@@ -38,8 +38,8 @@ static FORK_GEN: AtomicU32 = AtomicU32::new(0);
 #[cfg(unix)]
 static ATFORK_REGISTERED: std::sync::Once = std::sync::Once::new();
 
-pub(crate) fn split_dish_message(msg: omq_tokio::Message) -> PyResult<(String, Bytes)> {
-    let mut parts = msg.iter();
+pub(crate) fn split_dish_message(msg: omq_tokio::Message) -> PyResult<(String, Payload)> {
+    let mut parts = msg.into_payloads();
     let group = parts
         .next()
         .ok_or_else(|| PyValueError::new_err("DISH received a message without a group"))?;
@@ -51,7 +51,7 @@ pub(crate) fn split_dish_message(msg: omq_tokio::Message) -> PyResult<(String, B
             "DISH received a multipart group message",
         ));
     }
-    let group = String::from_utf8(group.to_vec())
+    let group = String::from_utf8(group.as_slice().to_vec())
         .map_err(|_| PyValueError::new_err("DISH received a non-UTF-8 group"))?;
     Ok((group, body))
 }
@@ -107,7 +107,7 @@ pub(crate) struct SocketInner {
     pub subscriptions: Mutex<Vec<Bytes>>,
     pub endpoints: Mutex<Vec<(omq_tokio::Endpoint, bool)>>,
     pub sndbuf: Mutex<SendBuffer>,
-    pub rxbuf: Mutex<Vec<Bytes>>,
+    pub rxbuf: Mutex<Vec<Payload>>,
     pub rxmsgs: Mutex<Vec<omq_tokio::Message>>,
     pub pending_sends: Mutex<Vec<std::sync::Weak<crate::socket_async::PendingMessage>>>,
     pub materialized: std::sync::RwLock<Option<Materialized>>,
@@ -442,7 +442,7 @@ impl SocketInner {
     /// Pop the head of any leftover RCVMORE frames; `Some` when one
     /// exists and the caller should return it instead of pulling from
     /// the recv channel.
-    pub fn pop_rxbuf_head(&self) -> Option<Bytes> {
+    pub fn pop_rxbuf_head(&self) -> Option<Payload> {
         let mut rx = self.rxbuf.lock().unwrap();
         if rx.is_empty() {
             None
@@ -451,7 +451,7 @@ impl SocketInner {
         }
     }
 
-    pub fn pop_rxbuf_head_with_more(&self) -> Option<(Bytes, bool)> {
+    pub fn pop_rxbuf_head_with_more(&self) -> Option<(Payload, bool)> {
         let mut rx = self.rxbuf.lock().unwrap();
         if rx.is_empty() {
             None
@@ -479,13 +479,21 @@ impl SocketInner {
         Ok(())
     }
 
-    pub fn take_rxbuf(&self) -> Vec<Bytes> {
+    pub fn take_rxbuf(&self) -> Vec<Payload> {
         let mut rx = self.rxbuf.lock().unwrap();
         std::mem::take(&mut *rx)
     }
 
-    pub fn store_rxbuf(&self, parts: Vec<Bytes>) {
-        *self.rxbuf.lock().unwrap() = parts;
+    /// The message's first part. Later parts wait for RCVMORE receives.
+    pub fn split_head(&self, msg: omq_tokio::Message) -> (Payload, bool) {
+        let mut parts = msg.into_payloads();
+        let head = parts.next().unwrap_or_default();
+        let rest: Vec<Payload> = parts.collect();
+        let more = !rest.is_empty();
+        if more {
+            *self.rxbuf.lock().unwrap() = rest;
+        }
+        (head, more)
     }
 
     /// Drop the materialized state on close. Pumps see Disconnected on
@@ -1008,26 +1016,18 @@ impl Socket {
                 self.recv_message(py)?
             };
             let (_, body) = split_dish_message(msg)?;
-            return Ok(PyBytes::new(py, &body));
+            return Ok(PyBytes::new(py, body.as_slice()));
         }
         if let Some(head) = self.inner.pop_rxbuf_head() {
-            return Ok(PyBytes::new(py, &head));
+            return Ok(PyBytes::new(py, head.as_slice()));
         }
         let msg = if flags & crate::constants::NOBLOCK != 0 {
             self.try_recv_message()?
         } else {
             self.recv_message(py)?
         };
-        let mut parts: Vec<Bytes> = msg.iter().collect();
-        let head = if parts.is_empty() {
-            Bytes::new()
-        } else {
-            parts.remove(0)
-        };
-        if !parts.is_empty() {
-            self.inner.store_rxbuf(parts);
-        }
-        Ok(PyBytes::new(py, &head))
+        let (head, _) = self.inner.split_head(msg);
+        Ok(PyBytes::new(py, head.as_slice()))
     }
 
     #[pyo3(signature = (buffer, nbytes = 0, flags = 0))]
@@ -1053,15 +1053,9 @@ impl Socket {
             } else {
                 self.recv_message(py)?
             };
-            let mut parts = msg.iter();
-            let head = parts.next().unwrap_or_default();
-            let remainder: Vec<_> = parts.collect();
-            if !remainder.is_empty() {
-                self.inner.store_rxbuf(remainder);
-            }
-            head
+            self.inner.split_head(msg).0
         };
-        conversions::copy_into_pybuffer(buffer, &data, nbytes)
+        conversions::copy_into_pybuffer(buffer, data.as_slice(), nbytes)
     }
 
     #[pyo3(signature = (flags = 0))]
@@ -1075,11 +1069,11 @@ impl Socket {
             let (group, body) = split_dish_message(msg)?;
             return Bound::new(
                 py,
-                Frame::from_bytes_more_routing_group(body, false, 0, group),
+                Frame::from_payload_more_routing_group(body, false, 0, group),
             );
         }
         if let Some((head, more)) = self.inner.pop_rxbuf_head_with_more() {
-            return Bound::new(py, Frame::from_bytes_more(head, more));
+            return Bound::new(py, Frame::from_payload_more(head, more));
         }
         let msg = if flags & crate::constants::NOBLOCK != 0 {
             self.try_recv_message()?
@@ -1087,17 +1081,8 @@ impl Socket {
             self.recv_message(py)?
         };
         let routing_id = msg.routing_id().unwrap_or(0);
-        let mut parts: Vec<Bytes> = msg.iter().collect();
-        let head = if parts.is_empty() {
-            Bytes::new()
-        } else {
-            parts.remove(0)
-        };
-        let more = !parts.is_empty();
-        if more {
-            self.inner.store_rxbuf(parts);
-        }
-        Bound::new(py, Frame::from_bytes_more_routing(head, more, routing_id))
+        let (head, more) = self.inner.split_head(msg);
+        Bound::new(py, Frame::from_payload_more_routing(head, more, routing_id))
     }
 
     /// Receive an owning sender identity and every body frame atomically.
@@ -1126,11 +1111,11 @@ impl Socket {
                 self.recv_message(py)?
             };
             let (_, body) = split_dish_message(msg)?;
-            return PyList::new(py, [PyBytes::new(py, &body)]);
+            return PyList::new(py, [PyBytes::new(py, body.as_slice())]);
         }
         let leftover = self.inner.take_rxbuf();
         if !leftover.is_empty() {
-            return PyList::new(py, leftover.into_iter().map(|b| PyBytes::new(py, &b)));
+            return PyList::new(py, leftover.iter().map(|b| PyBytes::new(py, b.as_slice())));
         }
         let msg = if flags & crate::constants::NOBLOCK != 0 {
             self.try_recv_message()?
@@ -1155,7 +1140,7 @@ impl Socket {
             let (group, body) = split_dish_message(msg)?;
             let frame = Bound::new(
                 py,
-                Frame::from_bytes_more_routing_group(body, false, 0, group),
+                Frame::from_payload_more_routing_group(body, false, 0, group),
             )?;
             return PyList::new(py, [frame]);
         }

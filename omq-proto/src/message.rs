@@ -11,6 +11,8 @@
 //! - **Shared**: an existing `Arc` byte owner, with caller-controlled release
 //!   for bounded storage reuse. Borrowing and cloning need no allocation.
 //!
+//! `PayloadMut` is a payload that alone owns its bytes, open for writing.
+//!
 //! A `Frame` is one ZMTP wire unit: flags plus a `Payload`. A `Message` is a
 //! logical sequence of parts where each part maps to one data Frame on the wire.
 
@@ -23,6 +25,7 @@ mod frame;
 mod identified;
 mod multipart;
 mod payload;
+mod payload_mut;
 mod routing;
 mod storage;
 
@@ -31,6 +34,8 @@ mod tests;
 
 pub use access::MessageIter;
 pub use frame::{Frame, FrameFlags};
+pub use payload_mut::PayloadMut;
+pub use storage::IntoPayloads;
 
 mod parts;
 

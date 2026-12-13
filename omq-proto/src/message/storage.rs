@@ -140,6 +140,17 @@ impl Message {
         }
     }
 
+    /// The message's parts as owned payloads, in the order of
+    /// [`Message::iter`]. Heap parts move out instead of being cloned, so a
+    /// part only this message held still converts with
+    /// [`Payload::try_into_mut`].
+    pub fn into_payloads(self) -> IntoPayloads {
+        IntoPayloads {
+            parts: self.into_parts_payload(),
+            next: 0,
+        }
+    }
+
     pub(crate) fn into_parts_payload(self) -> Parts {
         match self.inner {
             MessageInner::Identified(message) => message.into_parts(),
@@ -175,5 +186,36 @@ impl Message {
             MessageInner::RoutedBytes { data, .. } => vec![Payload::from_bytes(data)].into(),
             MessageInner::RoutedMulti { parts, .. } => parts,
         }
+    }
+}
+
+/// Owned parts of a message, from [`Message::into_payloads`].
+pub struct IntoPayloads {
+    parts: Parts,
+    next: usize,
+}
+
+impl Iterator for IntoPayloads {
+    type Item = Payload;
+
+    fn next(&mut self) -> Option<Payload> {
+        let part = self.parts.get_mut(self.next)?;
+        self.next += 1;
+
+        // Leave an empty payload so the part table keeps its capacity.
+        Some(std::mem::take(part))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.parts.len() - self.next;
+        (remaining, Some(remaining))
+    }
+}
+
+impl ExactSizeIterator for IntoPayloads {}
+
+impl std::fmt::Debug for IntoPayloads {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(&self.parts[self.next..]).finish()
     }
 }

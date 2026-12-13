@@ -125,10 +125,14 @@ IPC, inproc, and SHM are excluded.
 let ctx = omq::Context::new();
 ctx.set_network_rate_limits(omq::NetworkRateLimits {
     ingress: None,
-    egress: Some(omq::ByteRateLimit::new(10_000_000, 100_000)),
+    // 800 Mbit/s sustained, 1 MB burst
+    egress: Some(omq::ByteRateLimit::new(100_000_000, 1_000_000)),
 })?;
 ```
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/paddor/omq.rs/main/doc/charts/pushpull/tcp_rate_limit.svg" alt="TCP PUSH/PULL on a 1000 Mbit/s link: uncapped OMQ versus 800 Mbit/s egress" width="950">
+</p>
 </details>
 
 ## Cargo features

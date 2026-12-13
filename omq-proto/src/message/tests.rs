@@ -2,6 +2,7 @@ use super::*;
 
 mod ownership;
 mod payload;
+mod writable;
 
 #[test]
 fn try_as_parts_exact_match() {

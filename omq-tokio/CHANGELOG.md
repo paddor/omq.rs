@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Re-export `PayloadMut` and `IntoPayloads`.
+
+### Changed
+
+- Large TCP, IPC and DART bodies open with `Payload::try_into_mut` without
+  a copy once the receiver holds the message alone. Pooled TCP and IPC
+  bodies still return to their receive pool.
+
 ## [0.43.0] - 2026-12-12
 
 ### Added

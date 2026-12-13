@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `Frame` buffers are writable, as in pyzmq, so `np.frombuffer` returns a
+  writable array. Bytes the frame alone owns are written in place: copied
+  frames, frames up to 62 bytes and large TCP and IPC frames. Shared bytes
+  are copied for the first writable view; read-only views such as
+  `frame.buffer` keep sharing them.
+  A frame sent while it has a writable view sends a copy.
+
 ## [0.31.0] - 2026-12-12
 
 ### Added

@@ -140,11 +140,11 @@ fn recv_buf_pool_caps_total_retained_bytes() {
 }
 
 #[test]
-fn recv_buf_pool_waits_for_last_bytes_clone() {
+fn recv_buf_pool_waits_for_last_payload_clone() {
     let pool = RecvBufPool::new();
     let mut buf = pool.take(4 * 1024 * 1024);
     buf.extend_from_slice(b"payload");
-    let payload = pool.wrap(buf);
+    let payload = pool.payload(buf, 0..7);
     let clone = payload.clone();
 
     drop(payload);
@@ -156,11 +156,25 @@ fn recv_buf_pool_waits_for_last_bytes_clone() {
     assert!(guard.retained_bytes >= 4 * 1024 * 1024);
 }
 
+/// A CURVE body's plaintext starts past its MESSAGE header.
+#[test]
+fn pooled_payload_covers_only_its_range() {
+    let pool = RecvBufPool::new();
+    let mut buf = pool.take(1024);
+    buf.extend_from_slice(b"headerplaintext!");
+    let payload = pool.payload(buf, 6..15);
+    assert_eq!(payload.as_slice(), b"plaintext");
+
+    let mut body = payload.try_into_mut().unwrap();
+    body.copy_from_slice(b"PLAINTEXT");
+    assert_eq!(omq_proto::Payload::from(body).as_slice(), b"PLAINTEXT");
+}
+
 #[test]
 fn recv_buf_pool_does_not_outlive_its_owners() {
     let pool = RecvBufPool::new();
     let weak = Arc::downgrade(&pool);
-    let payload = pool.wrap(pool.take(4 * 1024 * 1024));
+    let payload = pool.payload(pool.take(4 * 1024 * 1024), 0..0);
 
     drop(pool);
     assert!(weak.upgrade().is_none());
@@ -175,7 +189,7 @@ fn recv_buf_pool_accepts_concurrent_last_owner_drops() {
 
     let pool = RecvBufPool::new();
     let payloads = (0..BUFFER_COUNT)
-        .map(|_| pool.wrap(pool.take(BUFFER_BYTES)))
+        .map(|_| pool.payload(pool.take(BUFFER_BYTES), 0..0))
         .collect::<Vec<_>>();
 
     std::thread::scope(|scope| {
@@ -274,6 +288,51 @@ async fn pooled_reader_takes_bodies_up_to_the_limit_from_its_pool() {
         panic!("expected a stream receive buffer");
     };
     assert!(body_pool.is_some());
+}
+
+/// A pooled body is the receiver's alone: it opens for writing in place and
+/// still returns to the pool.
+#[tokio::test]
+async fn pooled_body_opens_for_writing_and_returns_to_its_pool() {
+    let declared = 1024 * 1024;
+    let prefix = b"buffered prefix";
+    let mut pull = declared_body(declared, prefix);
+    let config = PeerDriverConfig {
+        large_message_threshold: 128 * 1024,
+        ..PeerDriverConfig::default()
+    };
+    let pool = RecvBufPool::new();
+    let mut pending = PendingLargeRead::begin(&mut pull, &config, Some(&pool))
+        .unwrap()
+        .unwrap();
+    let ReceiveBody::Stream { buf, .. } = &pending.buf else {
+        panic!("expected a stream receive buffer");
+    };
+    let allocation = buf.as_ptr();
+    let mut reader = tokio::io::repeat(b'!').take((declared - prefix.len()) as u64);
+
+    while !pending.complete() {
+        pending.read(&mut reader).await.unwrap();
+    }
+
+    pending.finish(&mut pull).unwrap();
+    let message = pull.poll_message().unwrap();
+    let mut body = message
+        .into_payloads()
+        .next()
+        .unwrap()
+        .try_into_mut()
+        .unwrap();
+    assert_eq!(body.as_ptr(), allocation);
+    assert_eq!(&body[..prefix.len()], prefix);
+
+    body[0] = b'?';
+    let body = omq_proto::Payload::from(body);
+    assert_eq!(body.as_slice()[0], b'?');
+    assert_eq!(pool.inner.lock().buffers.len(), 0);
+
+    drop(body);
+    assert_eq!(pool.inner.lock().buffers.len(), 1);
 }
 
 /// Receive budgets charge a body's whole buffer, so a much larger pooled

@@ -151,6 +151,14 @@ impl PayloadOwner for Storage {
     fn release(self: Arc<Self>) {
         self.release_owner(Credit::Publish);
     }
+
+    /// Backend storage may have readers outside this process.
+    fn bytes_mut(&mut self) -> Option<&mut [u8]> {
+        match &mut self.bytes {
+            StorageBytes::Heap(bytes) => Some(bytes),
+            StorageBytes::Backend(_) => None,
+        }
+    }
 }
 
 impl Storage {

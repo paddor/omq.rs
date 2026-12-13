@@ -127,8 +127,8 @@ See [COMPARISONS.md](https://github.com/paddor/omq.rs/blob/main/COMPARISONS.md) 
 <!-- PROXY_PERF:START -->
 |                    | pyomq     | pyzmq     | ratio     |
 |--------------------|----------:|----------:|----------:|
-| PUSH/PULL msg/s    |  3.04 M/s |  1.57 M/s | **1.94x** |
-| REQ/REP rt/s       |   7,484/s |   4,348/s | **1.72x** |
+| PUSH/PULL msg/s    |  2.78 M/s |  1.56 M/s | **1.79x** |
+| REQ/REP rt/s       |   7,844/s |   4,357/s | **1.80x** |
 <!-- PROXY_PERF:END -->
 
 pyomq's `proxy()` forwards directly between sockets on the tokio runtime,

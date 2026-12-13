@@ -1821,3 +1821,50 @@ async fn unconfirmed_hellos_get_one_welcome_each_and_never_take_ready_slots() {
     ready(&gather, 1).await;
     gather.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn received_bodies_open_for_writing_and_release_their_slot() {
+    let options = Options {
+        dart: DartOptions {
+            window_messages: 1,
+            ..DartOptions::default()
+        },
+        ..Options::default()
+    };
+    let gather = Socket::new(SocketType::Gather, options.clone());
+    let scatter = Socket::new(SocketType::Scatter, options);
+    scatter
+        .connect(gather.bind(endpoint(0)).await.unwrap())
+        .await
+        .unwrap();
+    ready(&scatter, 1).await;
+
+    for size in [16384, 70_001] {
+        scatter
+            .send(Message::single(vec![1u8; size]))
+            .await
+            .unwrap();
+        let message = receive(&gather).await;
+        let mut body = message
+            .into_payloads()
+            .next()
+            .unwrap()
+            .try_into_mut()
+            .unwrap();
+        body[size - 1] = 2;
+        assert_eq!(body[size - 2..], [1, 2]);
+
+        scatter.send(Message::single("after")).await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), gather.recv())
+                .await
+                .is_err()
+        );
+
+        drop(body);
+        assert_eq!(receive(&gather).await.part_slice(0).unwrap(), b"after");
+    }
+
+    scatter.close().await.unwrap();
+    gather.close().await.unwrap();
+}

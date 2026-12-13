@@ -22,7 +22,7 @@ fn shared_frame(length: usize) -> (Message, std::sync::Weak<SharedFrame>) {
 }
 
 /// One message per internal body representation.
-fn body_representations() -> [Message; 11] {
+pub(super) fn body_representations() -> [Message; 11] {
     let (shared, _) = shared_frame(128);
 
     [

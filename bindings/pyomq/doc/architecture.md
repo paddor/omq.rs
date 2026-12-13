@@ -34,7 +34,7 @@ src/
   dispatch.rs       shared bind/connect/subscribe dispatch helpers
   constants.rs      libzmq-compatible socket type + option constants
   conversions.rs    zero-copy PyBytes via PyBytesOwner + Bytes::from_owner
-  frame.rs          native Frame/Message object backed by bytes::Bytes
+  frame.rs          native Frame/Message object backed by an OMQ payload
   error.rs          ZMQError with errno (EAGAIN, ETERM, etc.)
   auth.rs           NULL/PLAIN/CURVE authenticators from Python policies
 ```
@@ -353,13 +353,14 @@ raw `*const u8` + `len` under the GIL at construction. Because Python
 bytes are immutable, the pointer is stable for the object's lifetime.
 `Bytes::from_owner(PyBytesOwner)` borrows the buffer without copying.
 
-`Frame`/`Message` is a native Python class backed by `Bytes`.
+`Frame`/`Message` is a native Python class backed by an OMQ payload.
 `recv(copy=False)` and `recv_multipart(copy=False)` return these frames.
-Passing such frames to `send` or `send_multipart` clones the `Bytes`
-handle, so broker reroute paths avoid converting frame payloads through
-Python `bytes`. `bytes(frame)` and `frame.bytes` still allocate a Python
-`bytes` object on demand. `frame.buffer` returns a memoryview directly
-over the immutable Rust `Bytes` storage via the Python buffer protocol.
+Passing such frames to `send` or `send_multipart` shares the payload, so
+broker reroute paths avoid converting frame payloads through Python
+`bytes`. `bytes(frame)` and `frame.bytes` still allocate a Python `bytes`
+object on demand. Buffer views of bytes the frame alone owns are writable,
+as in pyzmq. Shared bytes are copied for the first writable view, and a
+frame with a writable view sends a copy.
 
 Other contiguous buffer types (`bytearray`, `memoryview`, multibyte arrays)
 go through `copy_from_slice` by default. With `copy=False`, a `PyUntypedBuffer`

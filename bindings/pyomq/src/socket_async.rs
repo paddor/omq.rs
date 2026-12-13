@@ -340,23 +340,15 @@ impl AsyncSocket {
     fn try_recv<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let dish = matches!(self.inner.socket_type, omq_tokio::SocketType::Dish);
         if let Some(head) = self.inner.pop_rxbuf_head() {
-            return Ok(PyBytes::new(py, &head).into_any());
+            return Ok(PyBytes::new(py, head.as_slice()).into_any());
         }
         if let Some(msg) = self.inner.try_external_recv()? {
             if dish {
                 let (_, body) = split_dish_message(msg)?;
-                return Ok(PyBytes::new(py, &body).into_any());
+                return Ok(PyBytes::new(py, body.as_slice()).into_any());
             }
-            let mut parts: Vec<Bytes> = msg.iter().collect();
-            let head = if parts.is_empty() {
-                Bytes::new()
-            } else {
-                parts.remove(0)
-            };
-            if !parts.is_empty() {
-                self.inner.store_rxbuf(parts);
-            }
-            Ok(PyBytes::new(py, &head).into_any())
+            let (head, _) = self.inner.split_head(msg);
+            Ok(PyBytes::new(py, head.as_slice()).into_any())
         } else {
             Ok(py.None().bind(py).clone())
         }
@@ -366,29 +358,23 @@ impl AsyncSocket {
     fn try_recv_frame<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let dish = matches!(self.inner.socket_type, omq_tokio::SocketType::Dish);
         if let Some((head, more)) = self.inner.pop_rxbuf_head_with_more() {
-            return Ok(Bound::new(py, Frame::from_bytes_more(head, more))?.into_any());
+            return Ok(Bound::new(py, Frame::from_payload_more(head, more))?.into_any());
         }
         if let Some(msg) = self.inner.try_external_recv()? {
             if dish {
                 let (group, body) = split_dish_message(msg)?;
                 return Ok(Bound::new(
                     py,
-                    Frame::from_bytes_more_routing_group(body, false, 0, group),
+                    Frame::from_payload_more_routing_group(body, false, 0, group),
                 )?
                 .into_any());
             }
             let routing_id = msg.routing_id().unwrap_or(0);
-            let mut parts: Vec<Bytes> = msg.iter().collect();
-            let head = if parts.is_empty() {
-                Bytes::new()
-            } else {
-                parts.remove(0)
-            };
-            let more = !parts.is_empty();
-            if more {
-                self.inner.store_rxbuf(parts);
-            }
-            Ok(Bound::new(py, Frame::from_bytes_more_routing(head, more, routing_id))?.into_any())
+            let (head, more) = self.inner.split_head(msg);
+            Ok(
+                Bound::new(py, Frame::from_payload_more_routing(head, more, routing_id))?
+                    .into_any(),
+            )
         } else {
             Ok(py.None().bind(py).clone())
         }
@@ -413,13 +399,14 @@ impl AsyncSocket {
         let leftover = self.inner.take_rxbuf();
         if !leftover.is_empty() {
             return Ok(
-                PyList::new(py, leftover.into_iter().map(|b| PyBytes::new(py, &b)))?.into_any(),
+                PyList::new(py, leftover.iter().map(|b| PyBytes::new(py, b.as_slice())))?
+                    .into_any(),
             );
         }
         if let Some(msg) = self.inner.try_external_recv()? {
             if dish {
                 let (_, body) = split_dish_message(msg)?;
-                return Ok(PyList::new(py, [PyBytes::new(py, &body)])?.into_any());
+                return Ok(PyList::new(py, [PyBytes::new(py, body.as_slice())])?.into_any());
             }
             Ok(conversions::parts_to_pylist(py, msg)?.into_any())
         } else {
@@ -439,7 +426,7 @@ impl AsyncSocket {
                 let (group, body) = split_dish_message(msg)?;
                 let frame = Bound::new(
                     py,
-                    Frame::from_bytes_more_routing_group(body, false, 0, group),
+                    Frame::from_payload_more_routing_group(body, false, 0, group),
                 )?;
                 return Ok(PyList::new(py, [frame])?.into_any());
             }

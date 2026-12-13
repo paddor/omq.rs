@@ -111,6 +111,10 @@ impl PayloadOwner for LargeBody {
     fn retained_size(&self) -> Option<usize> {
         Some(self.bytes.capacity() + std::mem::size_of::<Self>() + 2 * std::mem::size_of::<usize>())
     }
+
+    fn bytes_mut(&mut self) -> Option<&mut [u8]> {
+        Some(&mut self.bytes)
+    }
 }
 
 impl Drop for LargeBody {

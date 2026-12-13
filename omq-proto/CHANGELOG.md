@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `PayloadMut`: a payload that alone owns its bytes, open for writing.
+  `Payload::try_into_mut` returns one without a copy for inline bytes,
+  unshared heap chunks and owners that allow writes, and `Payload::from`
+  turns it back.
+- `PayloadOwner::bytes_mut` lets an owner allow writes through its last
+  reference. `PayloadPool` heap slots allow them.
+- `Message::into_payloads` moves a message's parts out as payloads.
+
 ## [0.45.0] - 2026-12-12
 
 ### Added

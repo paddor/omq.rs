@@ -663,3 +663,76 @@ async fn req_sees_disconnect_after_roundtrip() {
         .expect("REQ must see Disconnected after roundtrip");
     assert_eq!(reason, DisconnectReason::PeerClosed);
 }
+
+const ENDED_WAIT: Duration = Duration::from_secs(5);
+
+/// The socket's connections by id: id, identity, ended.
+async fn listed(socket: &Socket) -> Vec<(u64, bytes::Bytes, bool)> {
+    let mut listed = socket.connections().await.unwrap();
+    listed.sort_by_key(|status| status.connection_id);
+    listed
+        .into_iter()
+        .map(|status| (status.connection_id, status.identity, status.ended))
+        .collect()
+}
+
+/// The connection generation after `seen`.
+async fn generation_after(socket: &Socket, seen: u64, what: &str) -> u64 {
+    tokio::time::timeout(ENDED_WAIT, socket.connections_changed(seen))
+        .await
+        .unwrap_or_else(|_| panic!("{what} advances the generation"))
+        .unwrap()
+}
+
+/// A ROUTER connection that ends while the receive queue is full stays
+/// listed, marked ended, until the socket has queued its last message,
+/// beside a later connection under the same identity. Its end and its
+/// removal each advance the connection generation.
+#[tokio::test]
+async fn an_ended_connection_stays_listed_as_ended_while_its_messages_wait() {
+    let router = Socket::new(SocketType::Router, Options::default().recv_hwm(1));
+    let endpoint = router.bind(test_support::tcp_loopback(0)).await.unwrap();
+    let dealer = || {
+        Socket::new(
+            SocketType::Dealer,
+            Options::default().identity("peer").linger(ENDED_WAIT),
+        )
+    };
+
+    let first = dealer();
+    let initial = router.connections_generation();
+    first.connect(endpoint.clone()).await.unwrap();
+    let joined = generation_after(&router, initial, "the handshake").await;
+    let [(first_id, _, false)] = listed(&router).await[..] else {
+        panic!("one live connection: {:?}", listed(&router).await);
+    };
+
+    for part in ["one", "two", "three"] {
+        first.send(Message::single(part)).await.unwrap();
+    }
+    first.close().await.unwrap();
+    let ended_at = generation_after(&router, joined, "the end").await;
+    assert_eq!(listed(&router).await, [(first_id, "peer".into(), true)]);
+    let status = router.connection_info(first_id).await.unwrap();
+    assert!(status.expect("still listed").ended);
+
+    // A later connection takes the identity over beside the ended one.
+    let next = dealer();
+    next.connect(endpoint).await.unwrap();
+    let replaced_at = generation_after(&router, ended_at, "the takeover").await;
+    let listed_now = listed(&router).await;
+    let [(_, _, true), (next_id, ref identity, false)] = listed_now[..] else {
+        panic!("the ended and the live connection: {listed_now:?}");
+    };
+    assert_eq!(identity, "peer");
+
+    for part in ["one", "two", "three"] {
+        let message = tokio::time::timeout(ENDED_WAIT, router.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(message.get(1), Some(part.as_bytes()));
+    }
+    generation_after(&router, replaced_at, "the removal").await;
+    assert_eq!(listed(&router).await, [(next_id, "peer".into(), false)]);
+}

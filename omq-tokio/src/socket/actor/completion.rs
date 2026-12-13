@@ -235,6 +235,13 @@ impl SocketDriver {
             self.retire_completed_peer(peer_id).await;
             // Still here: its events wait for the application. That delays
             // the removal only; the route is redialed now.
+            if self
+                .peers
+                .get(&peer_id)
+                .is_some_and(|peer| peer.handshake.ready)
+            {
+                self.link.shared.ready_peers.ended();
+            }
             self.redial_ended_peer(peer_id);
         }
     }

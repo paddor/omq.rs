@@ -311,6 +311,7 @@ impl SocketDriver {
             endpoint: peer.origin.endpoint.clone(),
             identity: peer.handshake.identity.clone(),
             peer_info: peer.handshake.info.clone(),
+            ended: peer.progress.ended(),
         })
     }
 

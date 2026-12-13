@@ -201,6 +201,10 @@ pub struct ConnectionStatus {
     pub identity: Bytes,
     /// `Some` once protocol admission completes; `None` during setup.
     pub peer_info: Option<PeerInfo>,
+    /// The transport ended. The socket lists the connection until it has
+    /// queued the connection's last messages for the application; it routes
+    /// nothing, and a later connection can hold its identity.
+    pub ended: bool,
 }
 
 /// One ready PUB or XPUB peer and its registered subscriptions, returned by

@@ -190,7 +190,9 @@ pub enum PeerCommandKind {
 /// Live status of a connected peer, returned by `Socket::connection_info`.
 #[derive(Debug, Clone)]
 pub struct ConnectionStatus {
-    /// Stable per-socket id for this connection.
+    /// Stable per-socket id for this connection. A socket numbers its
+    /// connections upward in the order their transports come up (accepted
+    /// or dialed, before the handshake) and never reuses an id.
     pub connection_id: u64,
     /// Endpoint this connection arrived at (bind side) or dialed to.
     pub endpoint: Endpoint,

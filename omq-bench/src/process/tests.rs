@@ -14,12 +14,12 @@ fn uses_reported_executable_without_assuming_target_directory() {
     let message = serde_json::json!({
         "reason": "compiler-artifact",
         "target": { "name": "peer" },
-        "executable": "/mnt/bench/tmp/custom/x86_64-unknown-linux-gnu/release/peer"
+        "executable": "/srv/build/custom/x86_64-unknown-linux-gnu/release/peer"
     });
     assert_eq!(
         executable_artifact(&message, "peer"),
         Some(PathBuf::from(
-            "/mnt/bench/tmp/custom/x86_64-unknown-linux-gnu/release/peer"
+            "/srv/build/custom/x86_64-unknown-linux-gnu/release/peer"
         ))
     );
     assert_eq!(executable_artifact(&message, "other"), None);

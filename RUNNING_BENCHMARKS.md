@@ -214,7 +214,6 @@ use HWM 1000. For SHM-only refreshes, run with `--impls shm,shm-pool` and
 chart with `--cached-baselines`.
 
 ```sh
-export CARGO_TARGET_DIR=/mnt/bench/tmp/cargo-target
 cargo build --release --manifest-path scripts/shm_bench_peer/Cargo.toml
 ruby scripts/run_shm_pubsub.rb
 ruby scripts/run_shm_pubsub.rb --pattern scatter-gather
@@ -317,9 +316,9 @@ Profile one side at a time; profiled rows are excluded from charts:
 ```sh
 cargo run --release -p omq-bench -- run dart --binary path/to/omq_dart_bench_peer \
   --transport dart --kind throughput --sizes 16 \
-  --profile /mnt/bench/tmp/dart-profile --profile-side receive
+  --profile target/dart-profile --profile-side receive
 perf report --stdio --no-inline -g none \
-  -i /mnt/bench/tmp/dart-profile/gather-16.data
+  -i target/dart-profile/gather-16.data
 ```
 
 ### Quinn DATAGRAM baseline
@@ -333,7 +332,7 @@ cargo build --release -p omq-tokio --features quic --example omq_quinn_datagram_
 cargo run --release -p omq-bench -- run quinn-datagram --binary path/to/omq_quinn_datagram_peer
 cargo run --release -p omq-bench -- run quinn-datagram --binary path/to/omq_quinn_datagram_peer \
   --repeats 1 --kind throughput --sizes 1024 \
-  --profile /mnt/bench/tmp/quinn-datagram-profile --profile-side send
+  --profile target/quinn-datagram-profile --profile-side send
 ```
 
 ### Compression charts

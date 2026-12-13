@@ -157,6 +157,12 @@ impl Socket {
     /// Snapshot every peer that is ready for data-plane routing. Empty
     /// vec when no peers are ready. Useful for introspection / health
     /// checks.
+    ///
+    /// A connection that ended stays listed until the application has
+    /// received every message it delivered, and a later connection under
+    /// the same routing identity can be listed beside it. A live
+    /// connection is removed at once when another one takes its identity
+    /// over ([`DisconnectReason::Handover`](crate::DisconnectReason::Handover)).
     pub async fn connections(&self) -> Result<Vec<ConnectionStatus>> {
         let (ack, rx) = oneshot::channel();
         self.inner

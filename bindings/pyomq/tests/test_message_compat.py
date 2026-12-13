@@ -3,9 +3,8 @@
 import struct
 from threading import Event
 
-import pytest
-
 import pyomq as zmq
+import pytest
 
 
 def test_message_bytes_property():
@@ -128,7 +127,9 @@ def _pair(ctx, endpoint):
 @pytest.mark.parametrize("scheme", ["tcp", "inproc"])
 def test_received_frames_give_numpy_writable_arrays(scheme, size, request):
     np = pytest.importorskip("numpy")
-    endpoint = "tcp://127.0.0.1:0" if scheme == "tcp" else f"inproc://{request.node.name}"
+    endpoint = (
+        "tcp://127.0.0.1:0" if scheme == "tcp" else f"inproc://{request.node.name}"
+    )
     with zmq.Context() as ctx:
         push, pull = _pair(ctx, endpoint)
         with push, pull:
@@ -156,7 +157,9 @@ def test_a_large_frame_owns_its_receive_buffer(scheme, tcp_endpoint, ipc_endpoin
 @pytest.mark.parametrize("scheme", ["tcp", "inproc"])
 def test_sending_a_frame_keeps_the_bytes_of_its_send(scheme, request):
     np = pytest.importorskip("numpy")
-    endpoint = "tcp://127.0.0.1:0" if scheme == "tcp" else f"inproc://{request.node.name}"
+    endpoint = (
+        "tcp://127.0.0.1:0" if scheme == "tcp" else f"inproc://{request.node.name}"
+    )
     with zmq.Context() as ctx:
         push, pull = _pair(ctx, endpoint)
         with push, pull:

@@ -992,7 +992,7 @@ checksum = "521739c6d2bac4aa25192232afe6841231376b2b26d4d9fae5ecf8ca5772e441"
 
 [[package]]
 name = "omq-libzmq"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "bytes",
  "libc",
@@ -1015,7 +1015,7 @@ dependencies = [
 
 [[package]]
 name = "omq-proto"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "bytes",
  "concurrent-queue",
@@ -1034,7 +1034,7 @@ dependencies = [
 
 [[package]]
 name = "omq-shm"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -1046,7 +1046,7 @@ dependencies = [
 
 [[package]]
 name = "omq-tokio"
-version = "0.43.0"
+version = "0.43.1"
 dependencies = [
  "arc-swap",
  "bytes",

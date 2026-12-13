@@ -49,8 +49,8 @@ pub use message::{
     PayloadMut, generated_identity, is_generated_identity,
 };
 pub use monitor::{
-    ConnectionStatus, DisconnectReason, MonitorEvent, MonitorRecvError, MonitorTryRecvError,
-    PeerCommandKind, PeerIdent, PeerInfo, PeerSubscriptions,
+    ConnectionStatus, DisconnectReason, MonitorEvent, MonitorFailure, MonitorRecvError,
+    MonitorTryRecvError, PeerCommandKind, PeerIdent, PeerInfo, PeerSubscriptions,
 };
 #[cfg(feature = "quic")]
 pub use options::QuicOptions;

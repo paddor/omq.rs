@@ -217,6 +217,7 @@ impl SocketDriver {
             self.endpoints
                 .bind_aliases
                 .retain(|(_, resolved)| resolved != endpoint);
+            self.publish_endpoint_closed(endpoint);
         }
         removed
     }
@@ -247,6 +248,7 @@ impl SocketDriver {
             || removed_udp_peers > 0
             || removed_live_peers > 0
         {
+            self.publish_endpoint_closed(endpoint);
             Ok(())
         } else {
             Err(Error::Unroutable)
@@ -321,6 +323,27 @@ impl SocketDriver {
     }
 
     pub(super) async fn bind(
+        &mut self,
+        endpoint: Endpoint,
+        options: Arc<Options>,
+    ) -> Result<Endpoint> {
+        let result = self.bind_transport(endpoint.clone(), options).await;
+        if let Err(error) = &result {
+            self.link.monitor.publish(MonitorEvent::BindFailed {
+                endpoint,
+                failure: error.into(),
+            });
+        }
+        result
+    }
+
+    pub(super) fn publish_endpoint_closed(&self, endpoint: &Endpoint) {
+        self.link.monitor.publish(MonitorEvent::EndpointClosed {
+            endpoint: endpoint.clone(),
+        });
+    }
+
+    async fn bind_transport(
         &mut self,
         endpoint: Endpoint,
         options: Arc<Options>,

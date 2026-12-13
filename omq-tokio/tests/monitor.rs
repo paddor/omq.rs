@@ -736,3 +736,75 @@ async fn an_ended_connection_stays_listed_as_ended_while_its_messages_wait() {
     generation_after(&router, replaced_at, "the removal").await;
     assert_eq!(listed(&router).await, [(next_id, "peer".into(), false)]);
 }
+
+#[tokio::test]
+async fn endpoint_lifecycle_reports_bind_failure_unbind_and_close() {
+    let context = omq_tokio::Context::new();
+    let first = context.socket(SocketType::Pull, Options::default());
+    let second = context.socket(SocketType::Pull, Options::default());
+    let occupied = inproc_ep("monitor-occupied");
+    let endpoint = inproc_ep("monitor-retired");
+    first.bind(occupied.clone()).await.unwrap();
+    let mut monitor = second.monitor();
+    let error = second.bind(occupied.clone()).await.unwrap_err();
+    let event = tokio::time::timeout(Duration::from_secs(2), monitor.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let MonitorEvent::BindFailed {
+        endpoint: reported,
+        failure,
+    } = event
+    else {
+        panic!("expected bind failure, got {event:?}");
+    };
+    assert_eq!(reported, occupied);
+    assert_eq!(failure.message, error.to_string());
+    second.bind(endpoint.clone()).await.unwrap();
+    second.unbind(endpoint.clone()).await.unwrap();
+    second.bind(endpoint.clone()).await.unwrap();
+    second.close().await.unwrap();
+    let mut closed = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match monitor.recv().await.unwrap() {
+                MonitorEvent::EndpointClosed { endpoint } => closed.push(endpoint),
+                MonitorEvent::Closed => break,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(closed, vec![endpoint.clone(), endpoint]);
+    first.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn endpoint_lifecycle_disconnect_retires_only_once() {
+    let context = omq_tokio::Context::new();
+    let pull = context.socket(SocketType::Pull, Options::default());
+    let push = context.socket(SocketType::Push, Options::default());
+    let endpoint = pull.bind(inproc_ep("monitor-disconnect")).await.unwrap();
+    let mut monitor = push.monitor();
+    push.connect(endpoint.clone()).await.unwrap();
+    push.wait_connected(1, Duration::from_secs(2))
+        .await
+        .unwrap();
+    push.disconnect(endpoint.clone()).await.unwrap();
+    push.close().await.unwrap();
+    let mut closed = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match monitor.recv().await.unwrap() {
+                MonitorEvent::EndpointClosed { endpoint } => closed.push(endpoint),
+                MonitorEvent::Closed => break,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(closed, vec![endpoint]);
+    pull.close().await.unwrap();
+}

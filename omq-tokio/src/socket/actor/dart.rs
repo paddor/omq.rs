@@ -442,6 +442,7 @@ impl SocketDriver {
 
         for entry in removed {
             super::stop_peer_task(entry.task).await;
+            self.publish_endpoint_closed(&entry.endpoint);
         }
 
         true

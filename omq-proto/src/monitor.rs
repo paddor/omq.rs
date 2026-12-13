@@ -42,6 +42,27 @@ impl fmt::Display for PeerIdent {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum MonitorEvent {
+    /// A transport listener could not bind its requested endpoint.
+    BindFailed {
+        /// Requested endpoint.
+        endpoint: Endpoint,
+        /// Owned error snapshot, independent of the bind call's returned error.
+        failure: MonitorFailure,
+    },
+    /// An incoming transport could not be accepted or admitted for setup.
+    AcceptFailed {
+        /// Listening endpoint.
+        endpoint: Endpoint,
+        /// Remote identity if transport authentication already completed.
+        peer_ident: Option<PeerIdent>,
+        /// Error details from the accept or setup operation.
+        failure: MonitorFailure,
+    },
+    /// A transport endpoint was retired by unbind, disconnect, or socket close.
+    EndpointClosed {
+        /// Canonical endpoint that closed.
+        endpoint: Endpoint,
+    },
     /// Bind succeeded and the listener is active.
     Listening {
         /// Bound endpoint.
@@ -167,6 +188,36 @@ pub enum MonitorEvent {
     },
     /// The socket driver finished teardown.
     Closed,
+}
+
+/// Cloneable transport error details for monitor subscribers.
+#[derive(Debug, Clone)]
+pub struct MonitorFailure {
+    /// Portable error category, including errors synthesized by a transport.
+    pub kind: std::io::ErrorKind,
+    /// Original operating-system error number when one exists.
+    pub os_error: Option<i32>,
+    /// Human-readable error description.
+    pub message: String,
+}
+
+impl From<&crate::Error> for MonitorFailure {
+    fn from(error: &crate::Error) -> Self {
+        let (kind, os_error) = match error {
+            crate::Error::Io(error) => (error.kind(), error.raw_os_error()),
+            crate::Error::Config(_) | crate::Error::InvalidEndpoint(_) => {
+                (std::io::ErrorKind::InvalidInput, None)
+            }
+            crate::Error::Timeout => (std::io::ErrorKind::TimedOut, None),
+            crate::Error::WouldBlock => (std::io::ErrorKind::WouldBlock, None),
+            _ => (std::io::ErrorKind::Other, None),
+        };
+        Self {
+            kind,
+            os_error,
+            message: error.to_string(),
+        }
+    }
 }
 
 /// The peer-sent commands surfaced via [`MonitorEvent::PeerCommand`].

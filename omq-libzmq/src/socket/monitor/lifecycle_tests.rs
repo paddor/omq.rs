@@ -40,3 +40,26 @@ fn lifecycle_errors_keep_their_errno_and_endpoint_in_monitor_frames() {
         Some((0x0080, 0, endpoint.to_string()))
     );
 }
+
+#[test]
+fn connect_retry_monitor_values_preserve_delay_and_saturate() {
+    for (duration, expected) in [
+        (std::time::Duration::from_millis(17), 17),
+        (std::time::Duration::MAX, i32::MAX),
+    ] {
+        let endpoint: omq_tokio::Endpoint = "inproc://retry-monitor".parse().unwrap();
+        let events: Vec<_> = monitor_events_to_zmq(&omq_tokio::MonitorEvent::ConnectDelayed {
+            endpoint: endpoint.clone(),
+            retry_in: duration,
+            attempt: 1,
+        })
+        .collect();
+        assert_eq!(
+            events,
+            vec![
+                (0x0002, 0, endpoint.to_string()),
+                (0x0004, expected, endpoint.to_string())
+            ]
+        );
+    }
+}

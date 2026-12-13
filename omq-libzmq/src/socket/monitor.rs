@@ -53,16 +53,22 @@ pub extern "C" fn zmq_socket_monitor(
         pair.bind(ep).await?;
 
         tokio::spawn(async move {
-            while let Ok(ev) = stream.recv().await {
-                let Some((event_id, value, endpoint)) = monitor_event_to_zmq(&ev) else {
-                    continue;
+            loop {
+                let ev = match stream.recv().await {
+                    Ok(event) => event,
+                    // The broadcast queue is intentionally lossy. A slow
+                    // monitor must still receive subsequent lifecycle events.
+                    Err(omq_tokio::MonitorRecvError::Lagged(_)) => continue,
+                    Err(_) => break,
                 };
-                if events_mask != 0xFFFF && (events_mask & event_id) == 0 {
-                    continue;
-                }
-                let msg = monitor_frame(event_id, value, &endpoint);
-                if pair.send(msg).await.is_err() {
-                    break;
+                for (event_id, value, endpoint) in monitor_events_to_zmq(&ev) {
+                    if events_mask != 0xFFFF && (events_mask & event_id) == 0 {
+                        continue;
+                    }
+                    let msg = monitor_frame(event_id, value, &endpoint);
+                    if pair.send(msg).await.is_err() {
+                        return;
+                    }
                 }
             }
         });
@@ -111,6 +117,22 @@ pub extern "C" fn zmq_socket_get_peer_state(
     }
 
     fail(crate::error::ENOTSUP)
+}
+
+/// A native delay records both a failed dial and its scheduled retry.
+fn monitor_events_to_zmq(
+    event: &omq_tokio::MonitorEvent,
+) -> impl Iterator<Item = (u16, i32, String)> {
+    let retry = if let omq_tokio::MonitorEvent::ConnectDelayed {
+        endpoint, retry_in, ..
+    } = event
+    {
+        let milliseconds = i32::try_from(retry_in.as_millis()).unwrap_or(i32::MAX);
+        Some((0x0004, milliseconds, endpoint.to_string()))
+    } else {
+        None
+    };
+    [monitor_event_to_zmq(event), retry].into_iter().flatten()
 }
 
 fn monitor_event_to_zmq(ev: &omq_tokio::MonitorEvent) -> Option<(u16, i32, String)> {

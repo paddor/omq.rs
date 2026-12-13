@@ -58,7 +58,11 @@ by copying it into a project's `.agents/skills/` or `.claude/skills/`.
 ## Performance
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/paddor/omq.rs/main/doc/charts/pushpull/tcp.svg" alt="PUSH/PULL throughput over TCP: OMQ and libzmq" width="950">
+  <img src="https://raw.githubusercontent.com/paddor/omq.rs/main/doc/charts/main_pushpull_tcp.svg" alt="PUSH/PULL throughput over TCP: OMQ and other ZMTP implementations" width="950">
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/paddor/omq.rs/main/doc/charts/main_pubsub_tcp.svg" alt="PUB/SUB throughput to 32 peers over TCP: OMQ and other ZMTP implementations" width="950">
 </p>
 
 <details>
@@ -66,14 +70,6 @@ by copying it into a project's `.agents/skills/` or `.claude/skills/`.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/paddor/omq.rs/main/doc/charts/reqrep/tcp.svg" alt="REQ/REP latency over TCP: OMQ and libzmq" width="950">
-</p>
-</details>
-
-<details>
-<summary>PUB/SUB throughput</summary>
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/paddor/omq.rs/main/doc/charts/pubsub/tcp.svg" alt="PUB/SUB throughput over TCP: OMQ and libzmq" width="950">
 </p>
 </details>
 
@@ -117,6 +113,9 @@ available:
 
 </details>
 
+<details>
+<summary>Network byte limits</summary>
+
 Owned contexts support independent aggregate ingress/egress byte limits,
 configured before the first socket; exhaustion applies backpressure.
 Limits count transport bytes after compression and each fan-out copy;
@@ -130,6 +129,8 @@ ctx.set_network_rate_limits(omq::NetworkRateLimits {
 })?;
 ```
 
+</details>
+
 ## Cargo features
 
 The default build includes the NULL mechanism and TCP / IPC / inproc / UDP,
@@ -141,7 +142,7 @@ It needs no libzmq, libsodium, or C compiler. Optional features:
 | `plain` | PLAIN username/password authentication (RFC 24) |
 | `curve` | CURVE authentication and encryption (RFC 26) |
 | `lz4` | `lz4+tcp://` compression ([RFC](doc/lz4-rfc.md)) |
-| `zstd` | Experimental `zstd+tcp://` compression, with a level that adapts to the sender bottleneck |
+| `zstd` | `zstd+tcp://` compression with a level that adapts to the sender bottleneck ([RFC](doc/zstd-rfc.md)) |
 | `ws` | WebSocket (`ws://`) and verified TLS (`wss://`) |
 | `quic` | TLS-encrypted QUIC (`quic://`): [overview](doc/udp_transports.md#quic), [example](examples/quic.rs) |
 | `webtransport` | Browser WebTransport over HTTP/3 on `quic://` listeners ([RFC](doc/quic-rfc.md#11-webtransport-profile)) |
@@ -205,6 +206,8 @@ Pure implementations speak ZMTP without the Rust engine:
   notes for no-peer sends, linger, and HWM.
 - [doc/lz4-rfc.md](doc/lz4-rfc.md): LZ4 compression transport wire
   format and dictionary shipping rules.
+- [doc/zstd-rfc.md](doc/zstd-rfc.md): Zstd compression transport wire
+  format, dictionary shipping rules, and adaptive levels.
 - [doc/quic-rfc.md](doc/quic-rfc.md): native QUIC transport, TLS verification,
   liveness, reconnect rules, and the WebTransport profile.
 - [doc/udp_transports.md](doc/udp_transports.md): UDP, QUIC, and DART purposes,

@@ -58,7 +58,7 @@ pub(crate) enum RunSub {
     Comparisons(ComparisonsArgs),
     /// PUSH/PULL with LZ4 compression.
     PushpullLz4(PushpullLz4Args),
-    /// PUSH/PULL with experimental Zstd compression.
+    /// PUSH/PULL with Zstd compression.
     PushpullZstd(PushpullZstdArgs),
     /// Two-process TCP PUSH/PULL with context byte pacing on a netem link.
     PushpullRateLimit(PushpullRateLimitArgs),

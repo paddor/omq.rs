@@ -120,7 +120,7 @@ def run_case(implementation, size, readers, port, pattern, recv_spin_us, profile
       raise "peer failed: #{waiter.value}" if !waiter.alive? && !waiter.value.success?
     end
   end
-  Dir.mktmpdir('omq-fanout-', '/mnt/bench/tmp') do |directory|
+  Dir.mktmpdir('omq-fanout-') do |directory|
     first_role = pattern != 'radio-dish' && implementation != 'inproc' ? 'sub' : 'pub'
     spawn.call(first_role, 0, directory)
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 120

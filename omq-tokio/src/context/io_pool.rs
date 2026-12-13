@@ -130,10 +130,14 @@ impl IoThreadPool {
     pub(super) fn shutdown(&self) {
         self.cancel.cancel();
         *self.primary_job_tx.lock().expect("job_tx poisoned") = None;
-        let mut joins = self.joins.lock().expect("joins poisoned");
-
-        for j in joins.iter_mut() {
-            if let Some(handle) = j.take() {
+        // Release the lock before joining: another shutting-down IO task may
+        // also enter here. Holding it while joining that task would deadlock.
+        let joins = std::mem::take(&mut *self.joins.lock().expect("joins poisoned"));
+        let current = thread::current().id();
+        for handle in joins.into_iter().flatten() {
+            // Cancellation makes our own runtime exit after this task returns.
+            // Joining this thread from itself cannot complete.
+            if handle.thread().id() != current {
                 let _ = handle.join();
             }
         }

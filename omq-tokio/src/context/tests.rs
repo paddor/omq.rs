@@ -262,3 +262,27 @@ async fn io_lease_releases_unpolled_aborted_and_panicked_tasks() {
     assert!(task.await.unwrap_err().is_panic());
     assert_eq!(load(), 0);
 }
+
+#[test]
+fn termination_from_an_owned_io_thread_without_transports_does_not_wait_on_itself() {
+    for (io_threads, index) in [(1, 0), (2, 0), (2, 2)] {
+        for explicit_term in [false, true] {
+            let (context, pool) = owned_context(io_threads);
+            let (done, completed) = mpsc::channel();
+            drop(pool.threads[index].handle.spawn(async move {
+                if explicit_term {
+                    context.term();
+                }
+                drop(context);
+                done.send(()).unwrap();
+            }));
+            completed.recv_timeout(Duration::from_secs(3)).unwrap();
+            super::build_current_thread_runtime().block_on(async {
+                tokio::time::timeout(Duration::from_secs(3), pool.cancel.cancelled())
+                    .await
+                    .unwrap();
+            });
+            pool.shutdown();
+        }
+    }
+}

@@ -797,8 +797,8 @@ dependencies = [
 
 [[patch.unused]]
 name = "omq-proto"
-version = "0.45.1"
+version = "0.46.0"
 
 [[patch.unused]]
 name = "omq-tokio"
-version = "0.43.1"
+version = "0.44.0"

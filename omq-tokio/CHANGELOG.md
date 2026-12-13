@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.0] - 2026-12-13
+
+### Breaking
+
+- Require `omq-proto` 0.46.0. The re-exported `ConnectionStatus` has a new
+  public field, `ended`.
+
 ### Added
 
 - `Socket::connections` and `connection_info` mark an ended connection that

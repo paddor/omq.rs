@@ -130,13 +130,31 @@ impl IoThreadPool {
     pub(super) fn shutdown(&self) {
         self.cancel.cancel();
         *self.primary_job_tx.lock().expect("job_tx poisoned") = None;
-        let mut joins = self.joins.lock().expect("joins poisoned");
-
-        for j in joins.iter_mut() {
-            if let Some(handle) = j.take() {
+        // Serialize external callers through completion. A worker must never
+        // wait for another caller that may itself be joining this worker.
+        let mut joins = if OWNED_IO_THREAD.get() {
+            let Ok(joins) = self.joins.try_lock() else {
+                return;
+            };
+            joins
+        } else {
+            self.joins.lock().expect("joins poisoned")
+        };
+        let current = thread::current().id();
+        for slot in &mut *joins {
+            if slot
+                .as_ref()
+                .is_some_and(|join| join.thread().id() != current)
+                && let Some(handle) = slot.take()
+            {
                 let _ = handle.join();
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn joinable_threads(&self) -> usize {
+        self.joins.lock().unwrap().iter().flatten().count()
     }
 }
 

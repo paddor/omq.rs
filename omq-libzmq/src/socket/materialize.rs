@@ -296,9 +296,8 @@ pub(crate) fn ensure_materialized(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
     Ok(())
 }
 
-/// Build the direct receive sink. ZAP-authenticated sockets use a shared
-/// MPSC queue so every peer's authentication properties stay attached to
-/// its messages; the normal hot path retains the SPSC yring.
+/// Build the direct receive sink. ZAP sockets use bounded per-peer rings
+/// that retain authentication properties; other sockets use the SPSC yring.
 fn build_recv_sink(
     sock: &Arc<OmqSocket>,
     cap: usize,

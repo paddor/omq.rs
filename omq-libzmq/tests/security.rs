@@ -1188,8 +1188,15 @@ fn null_zap_request_has_no_credentials() {
     assert_eq!(request[2], b"public");
     assert_eq!(request[3], b"127.0.0.1");
     assert_eq!(request[5], b"NULL");
-    let mut buf = [0u8; 16];
-    assert_eq!(zmq_recv(pull, buf.as_mut_ptr().cast(), buf.len(), 0), 4);
+    let mut message = ZmqMsg::new();
+    assert_eq!(zmq_msg_recv(message.0.as_mut_ptr().cast(), pull, 0), 4);
+    assert_eq!(msg_bytes(&mut message), b"null");
+    assert_eq!(msg_property(&message, c"User-Id"), Some(b"guest".to_vec()));
+    assert_eq!(
+        msg_property(&message, c"Socket-Type"),
+        Some(b"PUSH".to_vec())
+    );
+    zmq_msg_close(message.0.as_mut_ptr().cast());
 
     zmq_close(push);
     zmq_close(pull);

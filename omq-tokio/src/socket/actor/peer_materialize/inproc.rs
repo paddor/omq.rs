@@ -132,9 +132,13 @@ fn spawn_inproc_driver(
     ends: InprocDriverEnds,
     peer_output: crate::engine::actor_output::DataSender,
 ) {
+    let mut ends = ends;
     let peer_props = omq_proto::proto::command::PeerProperties::default()
         .with_socket_type(conn.peer.socket_type)
         .with_identity(conn.peer.identity.clone());
+    if let Some(sink) = &mut ends.recv_sink {
+        sink.set_peer_properties(Arc::new(peer_props.clone()));
+    }
     // Without a port or sink, messages go straight into the shared pipe.
     let recv_direct = (can_bypass_actor_recv(socket.socket_type)
         && ends.recv_sink.is_none()
@@ -256,7 +260,6 @@ fn inproc_receive_path(
     };
 
     let sink = inproc_port_sink(socket, peer_id, peer_send_hwm);
-    debug_assert!(sink.supports_direct());
     let open = crate::transport::inproc::OpenPort {
         sink,
         identity: None,

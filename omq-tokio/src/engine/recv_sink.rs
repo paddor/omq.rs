@@ -13,9 +13,15 @@ use tokio::sync::mpsc;
 
 use super::signal::StateSignal;
 
+mod authenticated_queue;
+pub use authenticated_queue::AuthenticatedRecvReceiver;
+pub(crate) use authenticated_queue::{
+    Permit as AuthenticatedPermit, Sender as AuthenticatedSender,
+};
+
 pub(crate) async fn reserve_authenticated(
-    sender: Option<&mpsc::Sender<AuthenticatedRecvItem>>,
-) -> core::result::Result<mpsc::Permit<'_, AuthenticatedRecvItem>, mpsc::error::SendError<()>> {
+    sender: Option<&AuthenticatedSender>,
+) -> core::result::Result<AuthenticatedPermit<'_>, mpsc::error::SendError<()>> {
     match sender {
         Some(sender) => sender.reserve().await,
         None => std::future::pending().await,
@@ -114,11 +120,12 @@ impl AuthenticatedRecvItem {
     }
 }
 
-/// Shared MPSC receive sink used only by authenticated libzmq sockets.
+/// Bounded receive lane for one peer, carrying its authenticated properties.
 #[derive(Clone)]
 pub struct AuthenticatedRecvSink {
-    sender: mpsc::Sender<AuthenticatedRecvItem>,
-    signal: Arc<dyn Fn() + Send + Sync>,
+    registration: authenticated_queue::Registration,
+    space: Option<Arc<StateSignal>>,
+    sender: AuthenticatedSender,
     peer_properties: Option<Arc<omq_proto::proto::command::PeerProperties>>,
 }
 
@@ -158,11 +165,14 @@ impl std::fmt::Debug for RecvSinkConfig {
 impl RecvSinkConfig {
     /// Configure the initial sink and capacity for replacement receive rings.
     pub fn new(
-        initial_sink: RecvSink,
+        mut initial_sink: RecvSink,
         signal: Arc<dyn Fn() + Send + Sync>,
         space: Arc<StateSignal>,
         cap: usize,
     ) -> Self {
+        if let RecvSink::Authenticated(sink) = &mut initial_sink {
+            sink.space = Some(space.clone());
+        }
         Self {
             slot: std::sync::Mutex::new(SinkSlot {
                 sink: Some(initial_sink),
@@ -205,7 +215,7 @@ impl RecvSinkConfig {
         *pending = Some(cons);
     }
 
-    /// Take the current sink, or clone an authenticated shared sink.
+    /// Take the current sink, or register a separate authenticated peer lane.
     pub fn take_sink(&self) -> Option<RecvSink> {
         self.take_for_owner(None)
     }
@@ -217,7 +227,9 @@ impl RecvSinkConfig {
     fn take_for_owner(&self, peer_id: Option<u64>) -> Option<RecvSink> {
         let mut slot = self.slot.lock().unwrap();
         if let Some(RecvSink::Authenticated(sink)) = slot.sink.as_ref() {
-            return Some(RecvSink::Authenticated(sink.clone()));
+            let mut peer = sink.clone();
+            peer.sender = sink.registration.register();
+            return Some(RecvSink::Authenticated(peer));
         }
 
         if slot.owner_peer.is_none() {
@@ -246,6 +258,15 @@ impl RecvSinkConfig {
         };
 
         Some(RecvSink::Authenticated(sink.clone()))
+    }
+
+    pub(crate) fn departed_authenticated_lanes(&self) -> usize {
+        // Registration and receive take only the lane lock, never this slot lock.
+        let slot = self.slot.lock().unwrap();
+        match slot.sink.as_ref() {
+            Some(RecvSink::Authenticated(sink)) => sink.registration.departed_lanes(),
+            _ => 0,
+        }
     }
 
     /// Take a replacement ring consumer without waiting for its configuration lock.
@@ -352,25 +373,16 @@ impl RecvSink {
         }
     }
 
-    /// Create a shared authenticated receive sink. Every connection gets a
-    /// clone of the sender, so messages from all peers retain their own
-    /// handshake properties in one application-facing queue.
+    /// Create authenticated receive queues with bounded capacity per peer.
+    /// Each connection gets its own queue, fairly drained by one receiver.
     pub fn authenticated(
         cap: usize,
         signal: Arc<dyn Fn() + Send + Sync>,
-    ) -> (Self, mpsc::Receiver<AuthenticatedRecvItem>) {
-        let (sender, receiver) = mpsc::channel(cap);
-        (
-            Self::Authenticated(AuthenticatedRecvSink {
-                sender,
-                signal,
-                peer_properties: None,
-            }),
-            receiver,
-        )
+    ) -> (Self, AuthenticatedRecvReceiver) {
+        authenticated_queue::channel(cap, signal)
     }
 
-    pub(super) fn set_peer_properties(
+    pub(crate) fn set_peer_properties(
         &mut self,
         peer_properties: Arc<omq_proto::proto::command::PeerProperties>,
     ) {
@@ -399,10 +411,7 @@ impl RecvSink {
             message,
             peer_properties,
         }) {
-            Ok(()) => {
-                (sink.signal)();
-                Ok(())
-            }
+            Ok(()) => Ok(()),
             Err(mpsc::error::TrySendError::Full(item)) => {
                 Err(omq_proto::error::TrySendError::Full(item.message))
             }
@@ -416,20 +425,16 @@ impl RecvSink {
         &self,
         message: Message,
         peer_properties: Arc<omq_proto::proto::command::PeerProperties>,
-        permit: mpsc::Permit<'_, AuthenticatedRecvItem>,
+        permit: AuthenticatedPermit<'_>,
     ) {
-        let Self::Authenticated(sink) = self else {
-            unreachable!("actor authentication sink is unwrapped");
-        };
-
+        debug_assert!(matches!(self, Self::Authenticated(_)));
         permit.send(AuthenticatedRecvItem {
             message,
             peer_properties,
         });
-        (sink.signal)();
     }
 
-    pub(crate) fn authenticated_sender(&self) -> Option<mpsc::Sender<AuthenticatedRecvItem>> {
+    pub(crate) fn authenticated_sender(&self) -> Option<AuthenticatedSender> {
         match self {
             Self::Authenticated(sink) => Some(sink.sender.clone()),
             Self::Rep(rep) => rep.sink.authenticated_sender(),
@@ -441,7 +446,7 @@ impl RecvSink {
     pub(super) fn send_reserved(
         &mut self,
         message: Message,
-        permit: mpsc::Permit<'_, AuthenticatedRecvItem>,
+        permit: AuthenticatedPermit<'_>,
     ) -> bool {
         match self {
             Self::Rep(rep) => rep
@@ -587,7 +592,8 @@ impl RecvSink {
             Self::Channel(_) | Self::Yring(_) | Self::Fanin(_) | Self::Conflate(_) => true,
             Self::Rep(rep) => rep.sink.supports_direct(),
             Self::Server(server) => server.sink.supports_direct(),
-            Self::Authenticated(_) | Self::Peer(_) => false,
+            Self::Authenticated(sink) => sink.peer_properties.is_some() && sink.space.is_some(),
+            Self::Peer(_) => false,
         }
     }
 
@@ -699,6 +705,7 @@ impl RecvSink {
         match self.direct_inner() {
             Self::Channel(pipe) => Some(pipe.space_signal()),
             Self::Yring(sink) => Some(sink.space.clone()),
+            Self::Authenticated(sink) => Some(sink.sender.space()),
             Self::Fanin(sink) => {
                 let _ = sink.is_full();
                 Some(sink.space())
@@ -712,6 +719,7 @@ impl RecvSink {
             Self::Channel(pipe) => pipe.has_space(),
             Self::Yring(sink) => sink.producer.is_consumer_dropped() || !sink.producer.is_full(),
             Self::Fanin(sink) => !sink.is_full(),
+            Self::Authenticated(sink) => sink.sender.is_closed() || sink.sender.capacity() > 0,
             _ => true,
         }
     }
@@ -724,7 +732,11 @@ impl RecvSink {
                     .wait_until(|| sink.producer.is_consumer_dropped() || !sink.producer.is_full())
                     .await;
             }
-            Self::Authenticated(_) => unreachable!("authenticated admission retains its permit"),
+            Self::Authenticated(sink) => {
+                // Only a readiness wait: cancellation loses queue priority but
+                // cannot lose a message. The caller retries admission afterward.
+                let _ = sink.sender.reserve().await;
+            }
             Self::Fanin(sink) => sink.ready().await,
             Self::Peer(sink) => sink.ready().await,
             Self::Conflate(_) => {}

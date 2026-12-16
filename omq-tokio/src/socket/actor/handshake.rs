@@ -331,10 +331,13 @@ impl SocketDriver {
             .get_mut(&peer_id)
             .and_then(|peer| peer.inproc_inbound.take())
         {
+            open.sink
+                .set_peer_properties(sender.peer_info().peer_properties.clone());
             if self.socket_type == SocketType::Router {
                 open.identity = Some(sender);
             }
 
+            debug_assert!(open.sink.supports_direct());
             port.open(open);
         }
 

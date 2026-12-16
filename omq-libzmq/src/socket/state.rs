@@ -59,8 +59,7 @@ pub(crate) struct RecvState {
     pub consumers: LocalCell<Option<RecvConsumers>>,
     /// Dedicated receive queue for ZAP-authenticated sockets. Each item keeps
     /// the authenticated peer properties attached to its message.
-    pub authenticated:
-        LocalCell<Option<tokio::sync::mpsc::Receiver<omq_tokio::engine::AuthenticatedRecvItem>>>,
+    pub authenticated: LocalCell<Option<omq_tokio::engine::AuthenticatedRecvReceiver>>,
     /// Remaining frames and properties from a partially received
     /// authenticated multipart message.
     pub authenticated_drain: LocalCell<VecDeque<(Bytes, Arc<omq_tokio::proto::PeerProperties>)>>,

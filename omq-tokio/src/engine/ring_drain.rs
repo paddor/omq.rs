@@ -1,7 +1,5 @@
 //! Receive-ring release policy shared by every consumer of a recv yring.
 
-use omq_proto::message::Message;
-
 /// Consumer-side progress through a recv yring's prefetched window.
 ///
 /// Consumed slots go back to the producer in batches: at the low-water mark
@@ -25,7 +23,7 @@ impl RingDrain {
     }
 
     /// Release only consumed slots; retain the remainder of the cached window.
-    pub(crate) fn release(&mut self, consumer: &mut yring::Consumer<Message>) -> bool {
+    pub(crate) fn release<T>(&mut self, consumer: &mut yring::Consumer<T>) -> bool {
         if self.popped == 0 {
             return false;
         }
@@ -38,7 +36,16 @@ impl RingDrain {
     /// window boundary. An empty ring releases everything consumed so far.
     ///
     /// The flag reports that a producer waiting for space must be woken.
-    pub fn pop(&mut self, consumer: &mut yring::Consumer<Message>) -> (Option<Message>, bool) {
+    pub fn pop<T>(&mut self, consumer: &mut yring::Consumer<T>) -> (Option<T>, bool) {
+        self.pop_with_watermark(consumer, Self::lwm(consumer.capacity()))
+    }
+
+    // A semaphore can bound the lane below the physical ring capacity.
+    pub(crate) fn pop_with_watermark<T>(
+        &mut self,
+        consumer: &mut yring::Consumer<T>,
+        watermark: usize,
+    ) -> (Option<T>, bool) {
         loop {
             if self.remaining == 0 {
                 self.remaining = consumer.prefetch();
@@ -50,8 +57,8 @@ impl RingDrain {
             if let Some(item) = consumer.pop() {
                 self.remaining -= 1;
                 self.popped += 1;
-                let wake = (self.remaining == 0 || self.popped >= Self::lwm(consumer.capacity()))
-                    && self.release(consumer);
+                let wake =
+                    (self.remaining == 0 || self.popped >= watermark) && self.release(consumer);
 
                 return (Some(item), wake);
             }

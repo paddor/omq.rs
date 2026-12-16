@@ -252,14 +252,18 @@ pub(super) fn try_recv_authenticated_message(
         }
     }
 
+    if !receiver.is_empty() {
+        sock.notify.recv_notifier().signal();
+    }
     Ok(None)
 }
 
-/// Keep `ZMQ_FD` level-triggered for the authenticated queue: once it is
-/// empty, reset the readiness counter. The sink signals every message, so
-/// the counter otherwise stays set and an event loop on the descriptor
-/// spins. A message that lands in between is signaled again.
-fn settle_authenticated_fd<T>(sock: &OmqSocket, receiver: &tokio::sync::mpsc::Receiver<T>) {
+/// Reset readiness only when all metadata lanes are empty. Recheck after
+/// draining the descriptor to preserve concurrent arrivals.
+fn settle_authenticated_fd(
+    sock: &OmqSocket,
+    receiver: &omq_tokio::engine::AuthenticatedRecvReceiver,
+) {
     if !receiver.is_empty() {
         return;
     }

@@ -239,17 +239,13 @@ fn prepare_wire_driver(
 
     let link = actor_link(socket, peer_id, channels.control, handle.cancel.clone())?;
     let subscriptions = socket.subscription_ledger();
-    let peer_driver = ConnectionDriver::with_actor_config(
-        stream,
-        codec,
-        link,
-        peer_driver_config(socket, &peer.endpoint),
-    )
-    .with_actor_data_inbox(channels.data)
-    .with_actor_control(
-        socket.mail.peer_control_tx.clone(),
-        socket.subscription_gate(peer_id, subscriptions.clone()),
-    );
+    let peer_driver =
+        ConnectionDriver::with_actor_config(stream, codec, link, peer_driver_config(&peer))
+            .with_actor_data_inbox(channels.data)
+            .with_actor_control(
+                socket.mail.peer_control_tx.clone(),
+                socket.subscription_gate(peer_id, subscriptions.clone()),
+            );
 
     let peer_driver = configure_actor_driver(socket, peer_driver, &peer, setup.as_ref(), profile);
     let peer_driver = attach_transforms(socket, peer_driver, transforms);
@@ -518,14 +514,16 @@ fn build_codec(
     }
 }
 
-fn peer_driver_config(socket: &SocketDriver, endpoint: &Endpoint) -> PeerDriverConfig {
+fn peer_driver_config(peer: &PeerSetup) -> PeerDriverConfig {
+    let options = &peer.options;
+    let endpoint = &peer.endpoint;
     let config = PeerDriverConfig {
-        handshake_timeout: socket.options.handshake_timeout,
-        heartbeat_interval: socket.options.heartbeat_interval,
-        heartbeat_timeout: socket.options.heartbeat_timeout,
-        heartbeat_ttl: socket.options.heartbeat_ttl,
-        large_message_threshold: socket.options.large_message_threshold.unwrap_or(0),
-        recv_rate_limit: socket.options.recv_rate_limit,
+        handshake_timeout: options.handshake_timeout,
+        heartbeat_interval: options.heartbeat_interval,
+        heartbeat_timeout: options.heartbeat_timeout,
+        heartbeat_ttl: options.heartbeat_ttl,
+        large_message_threshold: options.large_message_threshold.unwrap_or(0),
+        recv_rate_limit: options.recv_rate_limit,
     };
 
     // QUIC maps heartbeat options onto its liveness stream. A second ZMTP

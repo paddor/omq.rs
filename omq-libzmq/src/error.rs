@@ -160,6 +160,7 @@ pub(crate) fn map_omq_err(e: &omq_tokio::error::Error) -> c_int {
         | Error::HandshakeFailed(_)
         | Error::HandshakeRefused(_)
         | Error::Protocol(_) => EPROTONOSUPPORT,
+        Error::AuthenticationFailed { .. } => libc::EACCES,
         Error::Unroutable => libc::EHOSTUNREACH,
         Error::MessageTooLarge { .. } => EMSGSIZE,
         Error::Io(io_e) => map_io_err(io_e),

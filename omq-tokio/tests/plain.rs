@@ -557,3 +557,60 @@ async fn router_replace_allows_another_authenticated_user_but_not_bad_credential
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn local_authentication_monitor_preserves_each_failure_status() {
+    use omq_tokio::{AuthenticationResult, AuthenticationStatus, Authenticator, MechanismSetup};
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for status in [
+            AuthenticationStatus::TemporaryFailure,
+            AuthenticationStatus::Denied,
+            AuthenticationStatus::InternalError,
+        ] {
+            let server = Socket::new(
+                SocketType::Router,
+                Options {
+                    mechanism: MechanismSetup::PlainServer {
+                        authenticator: Authenticator::new_with_result(move |_| {
+                            AuthenticationResult {
+                                status,
+                                ..AuthenticationResult::deny()
+                            }
+                        }),
+                    },
+                    ..Options::default()
+                },
+            );
+            let mut monitor = server.monitor();
+            let endpoint = server
+                .bind(auth_ep("structured-auth-status"))
+                .await
+                .unwrap();
+            let client = Socket::new(
+                SocketType::Dealer,
+                Options::default()
+                    .plain_client("alice", "secret")
+                    .reconnect(omq_tokio::ReconnectPolicy::Disabled),
+            );
+            client.connect(endpoint.clone()).await.unwrap();
+            loop {
+                if let omq_tokio::MonitorEvent::HandshakeFailed {
+                    auth_status: Some(observed),
+                    endpoint: failed_endpoint,
+                    reason,
+                    ..
+                } = monitor.recv().await.unwrap()
+                {
+                    assert_eq!(observed, status);
+                    assert_eq!(failed_endpoint, endpoint);
+                    assert!(reason.starts_with("PLAIN authentication failed with status"));
+                    break;
+                }
+            }
+            client.close().await.unwrap();
+            server.close().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+}

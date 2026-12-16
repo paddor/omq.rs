@@ -72,6 +72,15 @@ pub enum Error {
     #[error("handshake failed: {0}")]
     HandshakeFailed(String),
 
+    /// Local authentication rejected the peer with a structured status.
+    #[error("handshake failed: {reason}")]
+    AuthenticationFailed {
+        /// Authentication service result.
+        status: crate::AuthenticationStatus,
+        /// Human-readable mechanism failure.
+        reason: String,
+    },
+
     /// The peer refused the handshake. Automatic reconnect must stop.
     #[error("handshake failed: {0}")]
     HandshakeRefused(Arc<HandshakeRefusal>),

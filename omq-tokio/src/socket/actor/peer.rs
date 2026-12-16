@@ -204,16 +204,23 @@ impl SocketDriver {
         };
 
         if peer.pending_handshake() {
-            let reason_text = match reason {
-                DisconnectReason::Error(text) => Some(text.clone()),
-                DisconnectReason::HandshakeRefused(refusal) => Some(refusal.to_string()),
-                _ => None,
-            };
-
-            if let Some(reason_text) = reason_text {
-                self.link
-                    .monitor
-                    .publish(peer.handshake_failed(reason_text));
+            let monitor = &self.link.monitor;
+            match reason {
+                DisconnectReason::Error(text) => {
+                    monitor.publish(peer.handshake_failed(text.clone()));
+                }
+                DisconnectReason::HandshakeRefused(refusal) => {
+                    monitor.publish(peer.handshake_failed(refusal.to_string()));
+                }
+                DisconnectReason::AuthenticationFailed { status, reason } => {
+                    monitor.publish(MonitorEvent::HandshakeFailed {
+                        endpoint: peer.origin.endpoint.clone(),
+                        peer_ident: peer.origin.ident.clone(),
+                        auth_status: Some(*status),
+                        reason: reason.clone(),
+                    });
+                }
+                _ => {}
             }
         }
 
@@ -572,6 +579,7 @@ impl PeerSetup {
     /// Monitor event for a handshake this connection failed.
     pub(super) fn handshake_failed(&self, reason: impl Into<String>) -> MonitorEvent {
         MonitorEvent::HandshakeFailed {
+            auth_status: None,
             endpoint: self.endpoint.clone(),
             peer_ident: self.ident.clone(),
             reason: reason.into(),

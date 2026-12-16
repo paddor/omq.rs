@@ -159,7 +159,16 @@ fn monitor_event_to_zmq(ev: &omq_tokio::MonitorEvent) -> Option<(u16, i32, Strin
         MonitorEvent::HandshakeSucceeded { endpoint, .. } => {
             Some((0x1000, 0, endpoint.to_string()))
         }
-        MonitorEvent::HandshakeFailed { endpoint, .. } => Some((0x2000, 0, endpoint.to_string())),
+        MonitorEvent::HandshakeFailed {
+            endpoint,
+            auth_status,
+            ..
+        } => {
+            let (event, value) = auth_status.map_or((0x2000, 0), |status| {
+                (0x4000, authentication_status_code(status))
+            });
+            Some((event, value, endpoint.to_string()))
+        }
         MonitorEvent::Disconnected { endpoint, .. } => Some((0x0200, 0, endpoint.to_string())),
         MonitorEvent::Closed => Some((0x0400, 0, String::new())),
         _ => None,
@@ -191,6 +200,19 @@ fn monitor_failure_errno(failure: &omq_tokio::MonitorFailure) -> i32 {
     );
     crate::error::map_io_err(&error)
 }
+
+fn authentication_status_code(status: omq_tokio::AuthenticationStatus) -> i32 {
+    use omq_tokio::AuthenticationStatus;
+    match status {
+        AuthenticationStatus::Success => 200,
+        AuthenticationStatus::TemporaryFailure => 300,
+        AuthenticationStatus::Denied => 400,
+        _ => 500,
+    }
+}
+
+#[cfg(test)]
+mod auth_tests;
 
 #[cfg(test)]
 mod lifecycle_tests;

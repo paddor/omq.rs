@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- Report local authentication rejections as `ZMQ_EVENT_HANDSHAKE_FAILED_AUTH` with the status code. Update monitors that previously handled only generic handshake failures.
+
 ### Changed
 
 - Honor `ZMQ_PROBE_ROUTER`, including on compressed and shared-memory transports.

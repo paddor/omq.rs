@@ -56,9 +56,11 @@ impl OmqGoStatus {
                 PROTOCOL,
                 format!("unsupported ZMTP version: {major}.{minor}"),
             ),
-            Error::Protocol(message) | Error::HandshakeFailed(message) => {
-                Self::err(PROTOCOL, message)
-            }
+            Error::Protocol(message)
+            | Error::HandshakeFailed(message)
+            | Error::AuthenticationFailed {
+                reason: message, ..
+            } => Self::err(PROTOCOL, message),
             Error::Closed => Self::err(CLOSED, "socket closed"),
             Error::Timeout => Self::err(TIMEOUT, "operation timed out"),
             Error::MessageTooLarge { size, max } => Self::err(
@@ -86,9 +88,10 @@ pub(crate) fn status_code_from_error(error: &Error) -> i32 {
     match error {
         Error::InvalidEndpoint(_) => INVALID_ENDPOINT,
         Error::UnsupportedScheme(_) => UNSUPPORTED_SCHEME,
-        Error::UnsupportedZmtpVersion { .. } | Error::Protocol(_) | Error::HandshakeFailed(_) => {
-            PROTOCOL
-        }
+        Error::UnsupportedZmtpVersion { .. }
+        | Error::Protocol(_)
+        | Error::HandshakeFailed(_)
+        | Error::AuthenticationFailed { .. } => PROTOCOL,
         Error::Closed => CLOSED,
         Error::Timeout => TIMEOUT,
         Error::MessageTooLarge { .. } => MESSAGE_TOO_LARGE,

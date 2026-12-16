@@ -128,12 +128,18 @@ impl DialTask {
     /// but remain visible to monitors. Plain connect errors keep only
     /// `ConnectDelayed`.
     fn report_setup_failure(&self, error: &Error) {
-        if let Error::HandshakeFailed(reason) = error {
-            self.monitor.publish(MonitorEvent::HandshakeFailed {
-                endpoint: self.endpoint.clone(),
-                peer_ident: crate::socket::dispatch::peer_ident_for_endpoint(&self.endpoint),
-                reason: reason.clone(),
-            });
+        if matches!(
+            error,
+            Error::HandshakeFailed(_)
+                | Error::AuthenticationFailed { .. }
+                | Error::HandshakeRefused(_)
+        ) {
+            self.monitor
+                .publish(crate::transport::setup::setup_failure_event(
+                    self.endpoint.clone(),
+                    crate::socket::dispatch::peer_ident_for_endpoint(&self.endpoint),
+                    error,
+                ));
         }
     }
 

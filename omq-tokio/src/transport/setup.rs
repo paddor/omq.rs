@@ -285,3 +285,28 @@ impl DialSetup {
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) fn setup_failure_event(
+    endpoint: omq_proto::Endpoint,
+    peer_ident: omq_proto::monitor::PeerIdent,
+    error: &Error,
+) -> omq_proto::MonitorEvent {
+    use omq_proto::MonitorEvent;
+    match error {
+        Error::AuthenticationFailed { status, reason } => MonitorEvent::HandshakeFailed {
+            endpoint,
+            peer_ident,
+            auth_status: Some(*status),
+            reason: reason.clone(),
+        },
+        _ => MonitorEvent::HandshakeFailed {
+            auth_status: None,
+            endpoint,
+            peer_ident,
+            reason: match error {
+                Error::HandshakeFailed(reason) => reason.clone(),
+                other => other.to_string(),
+            },
+        },
+    }
+}

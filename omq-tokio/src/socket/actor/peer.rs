@@ -278,7 +278,10 @@ impl SocketDriver {
     /// needs no receive check here: its only peer type is RADIO, which
     /// sends `[group, body]` and nothing else.
     pub(super) fn inproc_direct_inbound(&self) -> bool {
-        self.resources.authenticated_recv_sink.is_none()
+        let preserves_metadata = self.resources.authenticated_recv_sink.is_none()
+            || super::peer_materialize::can_bypass_actor_recv(self.socket_type)
+            || self.socket_type == SocketType::Rep;
+        preserves_metadata
             && !matches!(
                 self.socket_type,
                 SocketType::Pub
@@ -403,7 +406,12 @@ impl SocketDriver {
             .filter(|ring| !self.peers.contains_key(&ring.peer_id))
             .count();
 
-        lanes + rings
+        let authenticated = self
+            .resources
+            .recv_sink_config
+            .as_ref()
+            .map_or(0, |config| config.departed_authenticated_lanes());
+        lanes + rings + authenticated
     }
 
     /// Dispatch on transport type: byte-stream conns get the full
@@ -551,7 +559,7 @@ pub(crate) fn spawn_driver(
     driver: SocketDriver,
     io_pool: &crate::context::IoPoolHandle,
 ) -> tokio::task::JoinHandle<()> {
-    io_pool.spawn_primary(async move { driver.run().await })
+    io_pool.spawn_primary(async move { Box::pin(driver.run()).await })
 }
 
 /// A lost client peer's route, as its redial needs it.

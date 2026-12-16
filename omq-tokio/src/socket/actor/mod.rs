@@ -490,7 +490,7 @@ impl SocketDriver {
 
     /// Sender for receives that carry peer properties. `None` without an
     /// authenticated sink.
-    fn authenticated_sender(&self) -> Option<mpsc::Sender<crate::engine::AuthenticatedRecvItem>> {
+    fn authenticated_sender(&self) -> Option<crate::engine::AuthenticatedSender> {
         self.resources
             .authenticated_recv_sink
             .as_ref()
@@ -529,7 +529,7 @@ impl SocketDriver {
     async fn deliver_authenticated(
         &mut self,
         permit: core::result::Result<
-            mpsc::Permit<'_, crate::engine::AuthenticatedRecvItem>,
+            crate::engine::AuthenticatedPermit<'_>,
             mpsc::error::SendError<()>,
         >,
     ) {

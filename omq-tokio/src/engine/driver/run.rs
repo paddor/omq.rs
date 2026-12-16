@@ -15,7 +15,6 @@ use super::{
     write::{TransmitSlotLifetime, enable_transmit_slot_after_handshake, mark_peer_dead},
 };
 use crate::engine::{
-    AuthenticatedRecvItem,
     actor_output::PeerOutlet,
     compression_pool::EncoderLoan,
     control_inbox,
@@ -47,7 +46,7 @@ use activation::{Activation, ControlCredit, ControlPermit};
 
 /// Outcome of reserving one slot on the authenticated receive queue.
 type AuthenticatedPermit<'a> =
-    std::result::Result<mpsc::Permit<'a, AuthenticatedRecvItem>, mpsc::error::SendError<()>>;
+    std::result::Result<crate::engine::AuthenticatedPermit<'a>, mpsc::error::SendError<()>>;
 
 /// Result of one compression offload: the borrowed pool encoder and its frames.
 type OffloadResult = (Option<EncoderLoan>, Result<TransformedOut>);

@@ -54,3 +54,38 @@ async fn raw_yring_consumer_drop_signal_releases_a_parked_sender() {
             .unwrap()
     );
 }
+
+#[tokio::test]
+async fn authenticated_direct_sink_reports_full_and_recovers_when_drained() {
+    let (sink, mut receiver) = RecvSink::authenticated(1, Arc::new(|| {}));
+    let space = Arc::new(StateSignal::new());
+    let config = RecvSinkConfig::new(sink, Arc::new(|| {}), space.clone(), 1);
+    let mut sink = config.take_sink().unwrap();
+    sink.set_peer_properties(Arc::new(
+        omq_proto::proto::command::PeerProperties::default(),
+    ));
+    assert!(sink.supports_direct());
+    let lane_space = sink.direct_space().unwrap();
+    let seen = lane_space.generation();
+    sink.try_deliver(Message::single("first")).unwrap();
+    assert!(!sink.direct_has_space());
+    assert!(matches!(
+        sink.try_deliver(Message::single("full")),
+        Err(TrySendError::Full(_))
+    ));
+    let mut ready = Box::pin(sink.receive_space_ready());
+    assert!(futures::FutureExt::now_or_never(ready.as_mut()).is_none());
+    receiver.try_recv().unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(1), ready)
+        .await
+        .unwrap();
+    assert_ne!(lane_space.generation(), seen);
+    assert!(sink.direct_has_space());
+    sink.try_deliver(Message::single("second")).unwrap();
+    assert_eq!(
+        receiver.try_recv().unwrap().into_parts().0,
+        Message::single("second")
+    );
+    drop(receiver);
+    assert!(sink.direct_has_space());
+}

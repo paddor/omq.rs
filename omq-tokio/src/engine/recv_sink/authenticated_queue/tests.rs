@@ -1,0 +1,188 @@
+use super::*;
+use crate::engine::{RecvSinkConfig, StateSignal};
+use omq_proto::{Message, TrySendError};
+
+fn configured(capacity: usize) -> (RecvSinkConfig, AuthenticatedRecvReceiver) {
+    let (sink, receiver) = channel(capacity, Arc::new(|| {}));
+    (
+        RecvSinkConfig::new(
+            sink,
+            Arc::new(|| {}),
+            Arc::new(StateSignal::new()),
+            capacity,
+        ),
+        receiver,
+    )
+}
+
+fn peer(config: &RecvSinkConfig, id: u64, user: &'static [u8]) -> RecvSink {
+    let mut sink = config.take_sink_for_peer(id).unwrap();
+    let mut properties = omq_proto::proto::PeerProperties::default();
+    properties.add("User-Id", bytes::Bytes::from_static(user));
+    sink.set_peer_properties(Arc::new(properties));
+    sink
+}
+
+#[test]
+fn peers_have_independent_capacity_and_receive_fairly_with_their_metadata() {
+    let (config, mut receiver) = configured(2);
+    let mut busy = peer(&config, 1, b"busy");
+    let mut quiet = peer(&config, 2, b"quiet");
+    for body in ["first", "second"] {
+        busy.try_deliver(Message::single(body)).unwrap();
+    }
+    assert!(matches!(
+        busy.try_deliver(Message::single("full")),
+        Err(TrySendError::Full(_))
+    ));
+    quiet.try_deliver(Message::single("quiet")).unwrap();
+    for (body, user) in [
+        ("first", b"busy".as_slice()),
+        ("quiet", b"quiet".as_slice()),
+        ("second", b"busy".as_slice()),
+    ] {
+        let (message, properties) = receiver.try_recv().unwrap().into_parts();
+        assert_eq!(message, Message::single(body));
+        assert_eq!(
+            properties.other,
+            vec![("User-Id".into(), bytes::Bytes::copy_from_slice(user))]
+        );
+    }
+    assert!(receiver.is_empty());
+    drop(receiver);
+    assert!(matches!(
+        busy.try_deliver(Message::single("closed")),
+        Err(TrySendError::Closed)
+    ));
+    let mut late = peer(&config, 3, b"late");
+    assert!(matches!(
+        late.try_deliver(Message::single("closed")),
+        Err(TrySendError::Closed)
+    ));
+}
+
+#[test]
+fn churn_retires_empty_lanes_but_preserves_queued_messages_after_sender_drop() {
+    let (config, mut receiver) = configured(1);
+    let mut retained = peer(&config, 1, b"retained");
+    retained.try_deliver(Message::single("retained")).unwrap();
+    assert_eq!(config.departed_authenticated_lanes(), 0);
+    drop(retained);
+    assert_eq!(config.departed_authenticated_lanes(), 1);
+    for id in 2..1002 {
+        drop(peer(&config, id, b"empty"));
+    }
+    // Root registration, retained message, and the most recent departed lane.
+    assert_eq!(receiver.lanes.lock().len(), 3);
+    assert_eq!(
+        receiver.try_recv().unwrap().into_parts().0,
+        Message::single("retained")
+    );
+    assert_eq!(config.departed_authenticated_lanes(), 0);
+    drop(config);
+    assert!(matches!(
+        receiver.try_recv(),
+        Err(mpsc::error::TryRecvError::Disconnected)
+    ));
+    assert!(receiver.is_empty());
+}
+
+#[test]
+fn a_ready_peer_after_many_idle_peers_never_reports_false_empty() {
+    let (config, mut receiver) = configured(1);
+    let idle: Vec<_> = (0..300).map(|id| peer(&config, id, b"idle")).collect();
+    let mut active = peer(&config, 301, b"active");
+    active.try_deliver(Message::single("ready")).unwrap();
+    assert!(!receiver.is_empty());
+    assert_eq!(
+        receiver.try_recv().unwrap().into_parts().0,
+        Message::single("ready")
+    );
+    assert!(receiver.is_empty());
+    drop(idle);
+}
+
+#[tokio::test]
+async fn full_lane_returns_capacity_in_batches_instead_of_on_every_receive() {
+    use futures::FutureExt;
+    let (config, mut receiver) = configured(4);
+    let mut sink = peer(&config, 1, b"sender");
+    for _ in 0..4 {
+        sink.try_deliver(Message::single("queued")).unwrap();
+    }
+    let sender = sink.authenticated_sender().unwrap();
+    let reserve = sender.reserve();
+    tokio::pin!(reserve);
+    assert!(reserve.as_mut().now_or_never().is_none());
+    receiver.try_recv().unwrap();
+    assert!(reserve.as_mut().now_or_never().is_none());
+    receiver.try_recv().unwrap();
+    assert!(reserve.as_mut().now_or_never().unwrap().is_ok());
+}
+
+#[tokio::test]
+async fn cancelled_reservation_and_receiver_drop_do_not_strand_capacity() {
+    use futures::FutureExt;
+    let (config, mut receiver) = configured(1);
+    let mut sink = peer(&config, 1, b"sender");
+    let sender = sink.authenticated_sender().unwrap();
+    let reserved = sender.reserve().await.unwrap();
+    assert_eq!(sender.capacity(), 0);
+    let space = sender.space();
+    let seen = space.generation();
+    drop(reserved);
+    assert_ne!(seen, space.generation());
+    assert_eq!(sender.capacity(), 1);
+    sink.try_deliver(Message::single("queued")).unwrap();
+    {
+        let blocked = sender.reserve();
+        tokio::pin!(blocked);
+        assert!(blocked.as_mut().now_or_never().is_none());
+    }
+    receiver.try_recv().unwrap();
+    sink.try_deliver(Message::single("queued again")).unwrap();
+    let blocked = sender.reserve();
+    tokio::pin!(blocked);
+    assert!(blocked.as_mut().now_or_never().is_none());
+    drop(receiver);
+    assert!(blocked.as_mut().now_or_never().unwrap().is_err());
+}
+
+#[test]
+fn metadata_receives_do_not_signal_producers_that_are_not_waiting() {
+    let (config, mut receiver) = configured(4);
+    let mut sink = peer(&config, 1, b"sender");
+    let space = sink.direct_space().unwrap();
+    let seen = space.generation();
+    for _ in 0..8 {
+        sink.try_deliver(Message::single("ready")).unwrap();
+        receiver.try_recv().unwrap();
+    }
+    assert_eq!(space.generation(), seen);
+    for _ in 0..4 {
+        sink.try_deliver(Message::single("full")).unwrap();
+    }
+    assert!(!sink.direct_has_space());
+    receiver.try_recv().unwrap();
+    assert_eq!(space.generation(), seen);
+    receiver.try_recv().unwrap();
+    assert_ne!(space.generation(), seen);
+    assert!(sink.direct_has_space());
+}
+
+#[test]
+fn logical_capacity_releases_credit_before_a_rounded_ring_drains() {
+    let (config, mut receiver) = configured(5000);
+    let mut sink = peer(&config, 1, b"sender");
+    for _ in 0..5000 {
+        sink.try_deliver(Message::single("queued")).unwrap();
+    }
+    assert!(!sink.direct_has_space());
+    for _ in 0..3975 {
+        receiver.try_recv().unwrap();
+    }
+    assert!(!sink.direct_has_space());
+    receiver.try_recv().unwrap();
+    assert!(sink.direct_has_space());
+    assert!(!receiver.is_empty());
+}

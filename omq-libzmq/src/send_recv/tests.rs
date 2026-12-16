@@ -178,3 +178,18 @@ fn iovec_apis_are_link_compatible_stubs() {
     crate::zmq_close(push);
     crate::zmq_ctx_term(ctx);
 }
+
+#[test]
+fn ordinary_socket_keeps_direct_receive_without_metadata() {
+    let context = crate::zmq_ctx_new();
+    let socket = crate::zmq_socket(context, 7);
+    assert_eq!(
+        crate::zmq_bind(socket, c"inproc://ordinary-ring".as_ptr()),
+        0
+    );
+    // SAFETY: this test owns the live socket on this thread.
+    let sock = unsafe { crate::handle::socket(socket) }.unwrap();
+    assert!(crate::send_recv::direct_frame_recv(sock));
+    assert_eq!(crate::zmq_close(socket), 0);
+    assert_eq!(crate::zmq_ctx_term(context), 0);
+}

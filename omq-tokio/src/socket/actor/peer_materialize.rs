@@ -19,10 +19,10 @@ mod stream;
 mod wire;
 
 pub(super) use inproc::spawn_inproc_peer;
-pub(super) use recv_bypass::server_routing_id;
+use recv_bypass::attach_recv_bypass;
 #[cfg(feature = "dart")]
 pub(super) use recv_bypass::{FaninProducer, fanin_recv_sink, wrap_routed_sink};
-use recv_bypass::{attach_recv_bypass, can_bypass_actor_recv};
+pub(super) use recv_bypass::{can_bypass_actor_recv, server_routing_id};
 use wire::{
     TransmitProfile, WireCarrier, WireProfile, attach_direct_writer, attach_transmit_slot,
     build_transmit_slot, local_latency_polling, peer_network, prepare_wire_carrier,

@@ -55,7 +55,12 @@ fn attach_yring_recv_bypass(
         .resources
         .recv_sink_config
         .as_ref()
-        .and_then(|config| config.authenticated_sink());
+        .and_then(|config| {
+            config.authenticated_sink()?;
+            // A wire peer owns a distinct lane. Cloning the root sink would
+            // make unrelated peers share its capacity and FIFO ordering.
+            config.take_sink_for_peer(peer_id)
+        });
 
     let sink = if let Some(sink) = authenticated {
         sink
@@ -152,7 +157,7 @@ pub(in crate::socket::actor) fn fanin_recv_sink(
     RecvSink::Channel(recv_tx.clone())
 }
 
-pub(super) fn can_bypass_actor_recv(t: SocketType) -> bool {
+pub(in crate::socket::actor) fn can_bypass_actor_recv(t: SocketType) -> bool {
     matches!(
         t,
         SocketType::Pull

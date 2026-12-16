@@ -1617,3 +1617,23 @@ fn pending_write_excludes_direct_send_until_completion_or_close() {
         assert!(owner.lock().unwrap().is_closed());
     });
 }
+
+// Model the semaphore count with an atomic. A direct sender must either
+// observe returned credit on recheck or receive the corresponding wake.
+#[test]
+fn metadata_credit_return_cannot_pass_a_parking_producer() {
+    loom::model(|| {
+        let state = Arc::new((AtomicBool::new(false), AtomicUsize::new(0)));
+        let producer = state.clone();
+        let parked = thread::spawn(move || {
+            if producer.1.load(Ordering::Acquire) != 0 {
+                return false;
+            }
+            producer.0.swap(true, Ordering::AcqRel);
+            producer.1.load(Ordering::Acquire) == 0
+        });
+        state.1.fetch_add(1, Ordering::Release);
+        let notified = state.0.swap(false, Ordering::AcqRel);
+        assert!(!parked.join().unwrap() || notified);
+    });
+}

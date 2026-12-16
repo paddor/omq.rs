@@ -407,7 +407,7 @@ where
             return Ok(());
         }
 
-        session.start_data_plane();
+        session.start_data_plane()?;
         let mut io = PacedIo::new(reader, writer, &network);
 
         if session.output.encoding.adapts_level() {
@@ -554,11 +554,20 @@ impl<'c> Session<'c> {
         )
     }
 
-    fn start_data_plane(&mut self) {
-        // Setup writes only codec output; data framing starts here.
+    fn start_data_plane(&mut self) -> Result<()> {
         debug_assert!(self.output.frames.is_empty());
+        if self.config.probe_router {
+            // Probes are data messages and require the same transport framing.
+            self.output.encoding.batch_encode(
+                &Message::single(bytes::Bytes::new()),
+                || None,
+                &mut self.connection,
+                &mut self.output.frames,
+            )?;
+        }
         enable_transmit_slot_after_handshake(self.transmit_slot.as_deref(), &self.connection);
         self.heartbeat.activate(&self.connection);
+        Ok(())
     }
 
     /// Run turns until the connection closes. A turn services control,

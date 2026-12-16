@@ -1243,3 +1243,73 @@ async fn handshake_progresses_while_router_receive_is_full() {
         router.close().await.unwrap();
     }
 }
+
+async fn probe_precedes_data(endpoint: &str, kind: SocketType, enabled: bool) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let router = Socket::new(SocketType::Router, Options::default().identity("server"));
+        let endpoint = router.bind(endpoint).await.unwrap();
+        let options = Options {
+            probe_router: enabled,
+            ..Options::default().identity("client")
+        };
+        let client = Socket::new(kind, options);
+        client.connect(endpoint).await.unwrap();
+        client
+            .wait_connected(1, Duration::from_secs(3))
+            .await
+            .unwrap();
+        let body = if kind == SocketType::Router {
+            Message::multipart([b"server".as_slice(), b"body".as_slice()])
+        } else {
+            Message::single("body")
+        };
+        client.send(body).await.unwrap();
+        if enabled {
+            let probe = router.recv().await.unwrap();
+            assert_eq!(probe.len(), 2);
+            assert_eq!(probe.part_slice(0).unwrap(), b"client");
+            assert_eq!(probe.part_slice(1).unwrap(), b"");
+        }
+        let message = router.recv().await.unwrap();
+        assert_eq!(message.part_slice(0).unwrap(), b"client");
+        assert_eq!(message.part_slice(message.len() - 1).unwrap(), b"body");
+        client.close().await.unwrap();
+        router.close().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn routing_probes_precede_application_data_inproc() {
+    for kind in [SocketType::Req, SocketType::Dealer, SocketType::Router] {
+        for enabled in [false, true] {
+            probe_precedes_data("inproc://routing-probe-order", kind, enabled).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn routing_probes_precede_application_data_tcp() {
+    for kind in [SocketType::Req, SocketType::Dealer, SocketType::Router] {
+        for enabled in [false, true] {
+            probe_precedes_data("tcp://127.0.0.1:0", kind, enabled).await;
+        }
+    }
+}
+
+#[tokio::test]
+#[cfg(any(feature = "lz4", feature = "zstd", target_os = "linux"))]
+async fn routing_probes_use_the_transport_encoder() {
+    #[cfg(feature = "lz4")]
+    probe_precedes_data("lz4+tcp://127.0.0.1:0", SocketType::Dealer, true).await;
+    #[cfg(feature = "zstd")]
+    probe_precedes_data("zstd+tcp://127.0.0.1:0", SocketType::Dealer, true).await;
+    #[cfg(target_os = "linux")]
+    probe_precedes_data(
+        &format!("shm://@omq-probe-{}", std::process::id()),
+        SocketType::Dealer,
+        true,
+    )
+    .await;
+}

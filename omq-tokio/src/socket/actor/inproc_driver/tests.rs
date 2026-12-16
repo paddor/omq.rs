@@ -36,7 +36,7 @@ fn pair_ctx(
             recv_direct: None,
             socket_close_state: recv.clone(),
         },
-        send: SendRoutes::new(None, None),
+        send: SendRoutes::new(None, None, false),
         outside: RelayOutside {
             peer_control,
             peer_props: omq_proto::proto::command::PeerProperties::default()

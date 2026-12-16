@@ -485,6 +485,7 @@ impl SocketOverlay {
             max_peer_subscriptions: PeerLimitsOverlay::limit(self.limits.max_peer_subscriptions),
             arena_threshold: self.arena_threshold,
             router_mandatory: self.router_mandatory,
+            probe_router: self.probe_router,
             heartbeat_interval: self.heartbeat.ivl,
             heartbeat_ttl: self.heartbeat.ttl,
             heartbeat_timeout: self.heartbeat.timeout,

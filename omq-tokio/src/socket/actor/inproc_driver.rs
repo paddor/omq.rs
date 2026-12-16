@@ -93,6 +93,7 @@ impl ReceiveRoutes {
 
 /// Outbound queues this task drains toward the partner.
 pub(super) struct SendRoutes {
+    probe_router: bool,
     /// Direct send route. This task only delivers its connect-side backlog.
     outbound: Option<crate::transport::inproc::InprocSender>,
     /// Handle-side send pipe, when sends do not go straight to the partner.
@@ -104,9 +105,11 @@ impl SendRoutes {
     pub(super) fn new(
         outbound: Option<crate::transport::inproc::InprocSender>,
         send_pipe_rx: Option<crate::engine::SendPipeConsumer>,
+        probe_router: bool,
     ) -> Self {
         Self {
             outbound,
+            probe_router,
             send_pipe_rx,
             send_pipe_batch: Vec::new(),
         }
@@ -499,10 +502,10 @@ impl InprocRelay {
         use crate::engine::PeerDriverCommand;
 
         match cmd {
-            Some(PeerDriverCommand::ActivateDataPlane) => self.data_plane_active = true,
+            Some(PeerDriverCommand::ActivateDataPlane) => self.activate(),
             Some(PeerDriverCommand::ActivateWithRecvSink(sink)) => {
                 self.receive.recv_sink = Some(sink);
-                self.data_plane_active = true;
+                self.activate();
             }
             Some(PeerDriverCommand::SendCommand(command)) => {
                 let _ = self.budget.account(inproc_command_size(&command));
@@ -530,6 +533,15 @@ impl InprocRelay {
         }
 
         true
+    }
+
+    fn activate(&mut self) {
+        if !self.data_plane_active && self.send.probe_router {
+            self.pending
+                .outbound
+                .push_front(Message::single(bytes::Bytes::new()));
+        }
+        self.data_plane_active = true;
     }
 
     /// Send the held command to the partner. False if the partner is gone.

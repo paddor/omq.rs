@@ -854,3 +854,37 @@ async fn protocol_failure_retires_a_queued_transmit_slot() {
         "a dead peer's slot must stop admitting fan-out frames"
     );
 }
+
+#[tokio::test]
+async fn routing_probe_precedes_queued_data_on_wire_activation() {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        for enabled in [false, true] {
+            let mut spec = PairSpec::pair(8, 8);
+            spec.server = ConnectionConfig::new(Role::Server, SocketType::Router);
+            spec.client = ConnectionConfig::new(Role::Client, SocketType::Dealer);
+            spec.client_driver.probe_router = enabled;
+            let (server, client, mut ends) = pair_drivers(spec);
+            ends.client_data
+                .send(PeerDriverData::SendMessage(Message::single("body")))
+                .await
+                .unwrap();
+            let (server_task, client_task) = start_pair(server, client, &mut ends).await;
+            let expected: &[&[u8]] = if enabled { &[b"", b"body"] } else { &[b"body"] };
+            for body in expected {
+                let (_, PeerEvent::Event(Event::Message(message))) =
+                    ends.server_events.recv().await.unwrap()
+                else {
+                    panic!("expected data after activation");
+                };
+                assert_eq!(message.len(), 1);
+                assert_eq!(message.part_slice(0).unwrap(), *body);
+            }
+            ends.client_cancel.cancel();
+            ends.server_cancel.cancel();
+            join_ok(client_task).await;
+            join_ok(server_task).await;
+        }
+    })
+    .await
+    .unwrap();
+}

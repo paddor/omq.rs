@@ -71,6 +71,8 @@ const PAUSE_CHECK_BYTES: usize = 64 * 1024;
 /// cadence, idle-close timeout.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PeerDriverConfig {
+    /// Send one empty routing probe after handshake admission, before application data.
+    pub probe_router: bool,
     /// Close the connection if the ZMTP handshake doesn't finish within
     /// this window. `None` = no deadline.
     pub handshake_timeout: Option<Duration>,

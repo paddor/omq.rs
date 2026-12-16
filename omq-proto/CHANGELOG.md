@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Expose `Options::probe_router` to request an initial empty routing probe.
+
 ## [0.46.0] - 2026-12-13
 
 ### Breaking

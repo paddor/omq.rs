@@ -322,6 +322,9 @@ pub struct Options {
     /// full destination queues silently drop complete messages.
     pub router_mandatory: bool,
 
+    /// REQ, DEALER, ROUTER: send an empty message when a connection becomes ready.
+    pub probe_router: bool,
+
     /// Behavior when the socket's send HWM is reached.
     ///
     /// Fan-out sockets (`PUB`, `XPUB`, `RADIO`) are always lossy on mute:
@@ -559,6 +562,7 @@ impl Default for Options {
             shm_max_memory: Some(DEFAULT_SHM_MAX_MEMORY),
             conflate: false,
             router_mandatory: false,
+            probe_router: false,
             on_mute: OnMute::Block,
             tcp_keepalive: KeepAlive::default(),
             tcp_user_timeout: None,

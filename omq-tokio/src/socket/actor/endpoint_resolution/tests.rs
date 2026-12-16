@@ -74,7 +74,12 @@ async fn assert_initial_dns_outage_is_returned(lookup: &ScopedLookup, port: u16)
             "connect {endpoint}: {connected:?}"
         );
         let binding = Socket::new(bind_type, Options::default());
+        let mut monitor = binding.monitor();
         let bound = binding.bind(endpoint.clone()).await;
+        assert!(
+            matches!(monitor.try_recv(), Ok(crate::MonitorEvent::BindFailed { endpoint: failed, .. }) if failed == endpoint)
+        );
+        assert!(monitor.try_recv().is_err());
         assert!(
             matches!(bound, Err(Error::Io(_))),
             "bind {endpoint}: {bound:?}"
@@ -360,6 +365,13 @@ async fn pending_endpoint_jobs_have_a_finite_socket_cap() {
     }
 
     wait_stalled(before + MAX_PENDING_ENDPOINTS).await;
+    let mut monitor = socket.monitor();
+    let bind = socket.bind("ws://omq-test-stall.invalid:13001/").await;
+    assert!(bind.is_err());
+    assert!(matches!(
+        monitor.try_recv(),
+        Ok(crate::MonitorEvent::BindFailed { .. })
+    ));
     let excess = socket.connect("ws://omq-test-stall.invalid:13000/").await;
     assert!(
         matches!(excess, Err(Error::Io(ref error)) if error.kind() == std::io::ErrorKind::WouldBlock)

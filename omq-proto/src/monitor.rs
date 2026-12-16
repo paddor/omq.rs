@@ -208,6 +208,10 @@ impl From<&crate::Error> for MonitorFailure {
             crate::Error::Config(_) | crate::Error::InvalidEndpoint(_) => {
                 (std::io::ErrorKind::InvalidInput, None)
             }
+            crate::Error::UnsupportedScheme(_)
+            | crate::Error::Protocol(_)
+            | crate::Error::HandshakeFailed(_)
+            | crate::Error::HandshakeRefused(_) => (std::io::ErrorKind::Unsupported, None),
             crate::Error::Timeout => (std::io::ErrorKind::TimedOut, None),
             crate::Error::WouldBlock => (std::io::ErrorKind::WouldBlock, None),
             _ => (std::io::ErrorKind::Other, None),

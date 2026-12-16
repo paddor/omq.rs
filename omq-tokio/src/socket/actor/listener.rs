@@ -42,6 +42,7 @@ impl ListenerTask {
                             return;
                         }
                     }
+                    Err(omq_proto::Error::Closed) => return,
                     Err(error) => {
                         self.report_accept_error(&error);
                         // Raw accept errors (EMFILE etc.) must not spin.

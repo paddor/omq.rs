@@ -63,3 +63,40 @@ fn connect_retry_monitor_values_preserve_delay_and_saturate() {
         );
     }
 }
+
+#[test]
+fn non_io_bind_errors_keep_the_c_error_code() {
+    use omq_tokio::Error;
+    for error in [
+        Error::Config("bad".into()),
+        Error::UnsupportedScheme("bad".into()),
+        Error::Protocol("bad".into()),
+        Error::WouldBlock,
+    ] {
+        assert_eq!(
+            monitor_failure_errno(&(&error).into()),
+            crate::error::map_omq_err(&error)
+        );
+    }
+}
+
+#[tokio::test]
+async fn lagged_bridge_forwards_the_next_retained_event() {
+    let socket = omq_tokio::Socket::new(
+        omq_tokio::SocketType::Pull,
+        omq_tokio::Options::default().monitor_capacity(1),
+    );
+    let mut stream = socket.monitor();
+    socket.bind("inproc://lag-first").await.unwrap();
+    let last = socket.bind("inproc://lag-last").await.unwrap();
+    let event = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        next_monitor_event(&mut stream),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(event, Some(omq_tokio::MonitorEvent::Listening { endpoint }) if endpoint == last)
+    );
+    socket.close().await.unwrap();
+}

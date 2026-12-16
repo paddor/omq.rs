@@ -45,22 +45,16 @@ pub extern "C" fn zmq_socket_monitor(
         let mut stream = s.monitor();
 
         // Create a PAIR socket for publishing events, bind it to addr.
-        let pair = std::sync::Arc::new(
-            monitor_ctx.socket(omq_tokio::SocketType::Pair, omq_tokio::Options::default()),
+        let pair = monitor_ctx.socket(
+            omq_tokio::SocketType::Pair,
+            omq_tokio::Options::default().linger(std::time::Duration::from_millis(100)),
         );
         let ep = omq_tokio::Endpoint::from_str(&addr_str)
             .map_err(|e| omq_tokio::error::Error::InvalidEndpoint(e.to_string()))?;
         pair.bind(ep).await?;
 
         tokio::spawn(async move {
-            loop {
-                let ev = match stream.recv().await {
-                    Ok(event) => event,
-                    // The broadcast queue is intentionally lossy. A slow
-                    // monitor must still receive subsequent lifecycle events.
-                    Err(omq_tokio::MonitorRecvError::Lagged(_)) => continue,
-                    Err(_) => break,
-                };
+            while let Some(ev) = next_monitor_event(&mut stream).await {
                 for (event_id, value, endpoint) in monitor_events_to_zmq(&ev) {
                     if events_mask != 0xFFFF && (events_mask & event_id) == 0 {
                         continue;
@@ -71,12 +65,25 @@ pub extern "C" fn zmq_socket_monitor(
                     }
                 }
             }
+            let _ = pair.close().await;
         });
 
         Ok(())
     }));
 
     0
+}
+
+async fn next_monitor_event(
+    stream: &mut omq_tokio::MonitorStream,
+) -> Option<omq_tokio::MonitorEvent> {
+    loop {
+        match stream.recv().await {
+            Ok(event) => return Some(event),
+            Err(omq_tokio::MonitorRecvError::Lagged(_)) => {}
+            Err(_) => return None,
+        }
+    }
 }
 
 /// Configure a version-1 socket monitor; other versions return ENOTSUP.
@@ -171,6 +178,13 @@ fn monitor_frame(event_id: u16, value: i32, endpoint: &str) -> omq_tokio::Messag
 }
 
 fn monitor_failure_errno(failure: &omq_tokio::MonitorFailure) -> i32 {
+    if failure.os_error.is_none() {
+        match failure.kind {
+            std::io::ErrorKind::InvalidInput => return libc::EINVAL,
+            std::io::ErrorKind::Unsupported => return crate::error::EPROTONOSUPPORT,
+            _ => {}
+        }
+    }
     let error = failure.os_error.map_or_else(
         || std::io::Error::from(failure.kind),
         std::io::Error::from_raw_os_error,

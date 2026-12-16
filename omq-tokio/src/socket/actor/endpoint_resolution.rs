@@ -319,6 +319,18 @@ impl EndpointTask {
 }
 
 impl SocketDriver {
+    fn resolution_error(&self, endpoint: Endpoint, ack: Ack, error: Error) {
+        if matches!(ack, Ack::Bind(_)) {
+            self.link
+                .monitor
+                .publish(omq_proto::MonitorEvent::BindFailed {
+                    endpoint,
+                    failure: (&error).into(),
+                });
+        }
+        ack.error(error);
+    }
+
     pub(super) fn start_endpoint_resolution(
         &mut self,
         endpoint: Endpoint,
@@ -326,10 +338,14 @@ impl SocketDriver {
         ack: Ack,
     ) {
         if self.endpoints.pending_endpoints.len() == MAX_PENDING_ENDPOINTS {
-            ack.error(Error::Io(std::io::Error::new(
-                std::io::ErrorKind::WouldBlock,
-                "pending endpoint resolution limit reached",
-            )));
+            self.resolution_error(
+                endpoint,
+                ack,
+                Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    "pending endpoint resolution limit reached",
+                )),
+            );
 
             return;
         }
@@ -343,7 +359,7 @@ impl SocketDriver {
         let setup_timeout = super::endpoints::dial_setup_timeout(&endpoint, &options);
 
         let Some(id) = self.alloc_id() else {
-            ack.error(Error::Config("peer ID exhausted".into()));
+            self.resolution_error(endpoint, ack, Error::Config("peer ID exhausted".into()));
             return;
         };
 
@@ -384,6 +400,26 @@ impl SocketDriver {
         resolved: Endpoint,
         pending: &PendingEndpoint,
     ) -> Result<Endpoint> {
+        #[cfg(feature = "dart")]
+        if matches!(resolved, Endpoint::Dart { .. }) {
+            let result = self
+                .start_dart(
+                    resolved,
+                    pending.original.clone(),
+                    pending.options.clone(),
+                    Side::Bind,
+                )
+                .await;
+            if let Err(error) = &result {
+                self.link
+                    .monitor
+                    .publish(omq_proto::MonitorEvent::BindFailed {
+                        endpoint: pending.original.clone(),
+                        failure: error.into(),
+                    });
+            }
+            return result;
+        }
         let bound = self.bind(resolved, pending.options.clone()).await?;
         self.endpoints.note_bound(pending.original.clone(), &bound);
         Ok(bound)
@@ -405,21 +441,6 @@ impl SocketDriver {
 
         match (ack, result) {
             (Ack::Bind(ack), Ok(resolved)) => {
-                #[cfg(feature = "dart")]
-                if matches!(resolved.endpoint, Endpoint::Dart { .. }) {
-                    let _ = ack.send(
-                        self.start_dart(
-                            resolved.endpoint,
-                            pending.original.clone(),
-                            pending.options.clone(),
-                            Side::Bind,
-                        )
-                        .await,
-                    );
-
-                    return;
-                }
-
                 let _ = ack.send(self.bind_resolved(resolved.endpoint, &pending).await);
             }
             (Ack::Connect(ack), Ok(resolved)) => {
@@ -457,7 +478,7 @@ impl SocketDriver {
 
                 let _ = ack.send(Ok(()));
             }
-            (ack, Err(error)) => ack.error(error),
+            (ack, Err(error)) => self.resolution_error(pending.original.clone(), ack, error),
         }
     }
 

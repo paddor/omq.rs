@@ -243,12 +243,13 @@ impl SocketDriver {
         let removed_udp_peers = self.remove_udp_dialers_to(endpoint);
         let removed_live_peers = self.stop_client_peers_to(endpoint).await;
 
-        if pending
-            || self.endpoints.dialers.len() + self.endpoints.udp_dialers.len() < before
+        if self.endpoints.dialers.len() + self.endpoints.udp_dialers.len() < before
             || removed_udp_peers > 0
             || removed_live_peers > 0
         {
             self.publish_endpoint_closed(endpoint);
+            Ok(())
+        } else if pending {
             Ok(())
         } else {
             Err(Error::Unroutable)

@@ -83,3 +83,60 @@ fn direct_tcp_writer_supports_latency_round_robin_types() {
     assert!(supports_direct_tcp_writer(SocketType::Channel));
     assert!(supports_direct_tcp_writer(SocketType::Peer));
 }
+
+#[test]
+fn driver_settings_follow_each_endpoint_snapshot() {
+    use std::time::Duration;
+    for millis in [17, 83] {
+        let duration = Some(Duration::from_millis(millis));
+        let options = Options {
+            handshake_timeout: duration,
+            heartbeat_interval: duration,
+            heartbeat_timeout: duration,
+            heartbeat_ttl: duration,
+            large_message_threshold: Some(1234),
+            recv_rate_limit: Some(omq_proto::options::MessageRateLimit::new(20, 5)),
+            ..Options::default()
+        };
+        let peer = configured_peer("ipc:///tmp/omq-config-test", options);
+        let config = peer_driver_config(&peer);
+        assert_eq!(config.handshake_timeout, duration);
+        assert_eq!(config.heartbeat_interval, duration);
+        assert_eq!(config.heartbeat_timeout, duration);
+        assert_eq!(config.heartbeat_ttl, duration);
+        assert_eq!(config.large_message_threshold, 1234);
+        assert_eq!(config.recv_rate_limit, peer.options.recv_rate_limit);
+    }
+}
+
+#[cfg(feature = "quic")]
+#[test]
+fn quic_driver_preserves_endpoint_limits_without_a_second_heartbeat() {
+    let options = Options {
+        handshake_timeout: None,
+        heartbeat_interval: Some(std::time::Duration::from_secs(1)),
+        heartbeat_timeout: Some(std::time::Duration::from_secs(2)),
+        heartbeat_ttl: Some(std::time::Duration::from_secs(3)),
+        ..Options::default()
+    };
+    let peer = configured_peer("quic://127.0.0.1:1234", options);
+    let config = peer_driver_config(&peer);
+    assert_eq!(
+        config.handshake_timeout,
+        Some(omq_proto::options::DEFAULT_HANDSHAKE_TIMEOUT)
+    );
+    assert_eq!(config.heartbeat_interval, None);
+    assert_eq!(config.heartbeat_timeout, None);
+    assert_eq!(config.heartbeat_ttl, None);
+}
+
+fn configured_peer(endpoint: &str, options: Options) -> PeerSetup {
+    PeerSetup {
+        endpoint: endpoint.parse().unwrap(),
+        ident: PeerIdent::Path("config-test".into()),
+        side: Side::Connect,
+        route_id: 1,
+        send_pipe_rx: None,
+        options: Arc::new(options),
+    }
+}

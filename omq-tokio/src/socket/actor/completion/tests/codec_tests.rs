@@ -414,3 +414,57 @@ async fn old_listener_dictionary_survives_new_profile_and_late_subscriber() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn handshake_stop_retries_after_local_admission_pressure() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut driver, _consumer) = fixture_for(SocketType::Pub);
+        driver.options.reconnect = ReconnectPolicy::Fixed(Duration::from_millis(10));
+        driver.options.reconnect_stop_handshake_failed = true;
+        driver.endpoints.setup_admission = crate::transport::setup::Admission::new(1);
+        let held = driver.endpoints.setup_admission.try_acquire().unwrap();
+        let mut monitor = driver.link.monitor.subscribe();
+        let resolved = endpoint(None);
+        let (id, _ack) = connect_by_name(&mut driver, &resolved).await;
+        finish_connect(&mut driver, id, resolved.clone()).await;
+        let first = stop_dial_transport(&mut driver).await;
+        // A transport without a setup permit must acquire one in the actor.
+        let (native, _other) = tokio::io::duplex(1024);
+        driver
+            .handle_internal_event(InternalEvent::Connected {
+                conn: AnyConn::ByteStream {
+                    stream: AnyStream::Memory(native),
+                    peer_ident: PeerIdent::Socket("127.0.0.1:12345".parse().unwrap()),
+                    leftover: Bytes::new(),
+                    setup: None,
+                },
+                endpoint: resolved.clone(),
+                route_id: first,
+            })
+            .await;
+        assert!(driver.peers.is_empty());
+        let mut rejected = false;
+        while let Ok(event) = monitor.try_recv() {
+            match event {
+                MonitorEvent::HandshakeFailed { reason, .. } => {
+                    rejected |= reason.contains("pending-handshake");
+                }
+                MonitorEvent::ConnectStopped { .. } => panic!("local pressure stopped the dialer"),
+                _ => {}
+            }
+        }
+        assert!(rejected);
+        let retry = stop_dial_transport(&mut driver).await;
+        assert_ne!(retry, first);
+        let options = driver.endpoints.dialers[0].options.clone();
+        assert!(options.reconnect_stop_handshake_failed);
+        drop(held);
+        let mut remote = attach_on_route(&mut driver, resolved, options, Some(retry)).await;
+        let message = Message::single("recovered");
+        publish(&driver, &message).await;
+        remote.assert_publication(&message).await;
+        stop(&mut driver, vec![remote]).await;
+    })
+    .await
+    .unwrap();
+}

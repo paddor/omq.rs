@@ -144,3 +144,73 @@ async fn reconnect_stop_sub_can_rearm_same_endpoint() {
         .unwrap();
     assert_eq!(msg, Message::single("again"));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn handshake_failure_policy_stops_or_retries_and_can_rearm() {
+    for stop in [false, true] {
+        check_handshake_failure_policy(stop).await;
+    }
+}
+
+#[cfg(unix)]
+async fn check_handshake_failure_policy(stop: bool) {
+    let path = std::env::temp_dir().join(format!("omq-stop-{}-{stop}.sock", std::process::id()));
+    let endpoint = Endpoint::Ipc(omq_tokio::IpcPath::Filesystem(path.clone()));
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let opts = Options::default()
+        .handshake_timeout(Duration::from_millis(50))
+        .reconnect(ReconnectPolicy::Fixed(Duration::from_millis(10)))
+        .reconnect_stop_handshake_failed(stop);
+    let push = Socket::new(SocketType::Push, opts);
+    let mut monitor = push.monitor();
+    push.connect(endpoint.clone()).await.unwrap();
+    let (silent, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match monitor.recv().await.unwrap() {
+                MonitorEvent::ConnectStopped {
+                    endpoint: actual, ..
+                } if stop => {
+                    assert_eq!(actual, endpoint);
+                    break;
+                }
+                MonitorEvent::HandshakeFailed { .. } if !stop => break,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("handshake deadline must reach the requested policy");
+    if stop {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+    drop(silent);
+    drop(listener);
+    std::fs::remove_file(&path).unwrap();
+    let pull = Socket::new(SocketType::Pull, Options::default());
+    pull.bind(endpoint.clone()).await.unwrap();
+    if stop {
+        push.connect(endpoint).await.unwrap();
+    }
+    push.wait_connected(1, Duration::from_secs(2))
+        .await
+        .unwrap();
+    push.send(Message::single("recovered")).await.unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), pull.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        Message::single("recovered")
+    );
+    push.close().await.unwrap();
+    pull.close().await.unwrap();
+}

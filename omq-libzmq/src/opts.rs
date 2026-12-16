@@ -514,6 +514,7 @@ impl SocketOverlay {
             xpub_verbose: self.xpub_verbose,
             xpub_verboser: self.xpub_verboser,
             reconnect_stop_conn_refused: (self.reconnect.stop & 1) != 0,
+            reconnect_stop_handshake_failed: (self.reconnect.stop & 2) != 0,
             ws: self.ws.options(),
             wss_tls: self.wss.tls(),
             #[cfg(feature = "quic")]

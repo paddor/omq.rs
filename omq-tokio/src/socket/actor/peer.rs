@@ -74,7 +74,11 @@ impl SocketDriver {
     }
 
     async fn handle_peer_closed(&mut self, peer_id: u64, reason: DisconnectReason) {
-        let refused = matches!(reason, DisconnectReason::HandshakeRefused(_));
+        let refused = matches!(reason, DisconnectReason::HandshakeRefused(_))
+            || self
+                .peers
+                .get(&peer_id)
+                .is_some_and(PeerEntry::stop_after_handshake_failure);
         self.publish_close_failure(peer_id, &reason, refused);
 
         let Some(peer) = PeerLifecycle::new(self).remove_peer(peer_id, reason) else {
@@ -146,6 +150,7 @@ impl SocketDriver {
         });
         // Removal handles a refused peer, a disabled reconnect and DART.
         if refused
+            || peer.stop_after_handshake_failure()
             || peer.progress.redialed
             || !peer.origin.side.is_connect()
             || matches!(peer.origin.options.reconnect, ReconnectPolicy::Disabled)
@@ -182,6 +187,7 @@ impl SocketDriver {
             .failed_attempts
             .load(Ordering::Relaxed)
             .saturating_add(1);
+        // Local admission limits can clear. No peer handshake has failed.
         let redial = !matches!(options.reconnect, ReconnectPolicy::Disabled);
         // Nothing took from the queue: the connection never became a peer.
         let queue = self.take_route_queue(route_id, redial);

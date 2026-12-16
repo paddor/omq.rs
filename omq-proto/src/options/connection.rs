@@ -76,6 +76,13 @@ impl Options {
         self
     }
 
+    /// Stop reconnecting if transport or ZMTP setup fails before READY.
+    #[must_use]
+    pub fn reconnect_stop_handshake_failed(mut self, stop: bool) -> Self {
+        self.reconnect_stop_handshake_failed = stop;
+        self
+    }
+
     #[must_use]
     /// Set interval between heartbeat PING commands.
     pub fn heartbeat_interval(mut self, d: Duration) -> Self {

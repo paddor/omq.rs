@@ -206,13 +206,20 @@ impl SocketDriver {
 
         for mut listener in self.endpoints.listeners.drain(..) {
             listener.stop().await;
+            self.link.monitor.publish(MonitorEvent::EndpointClosed {
+                endpoint: listener.endpoint.clone(),
+            });
         }
 
         for mut listener in self.endpoints.udp_listeners.drain(..) {
             listener.stop().await;
+            self.link.monitor.publish(MonitorEvent::EndpointClosed {
+                endpoint: listener.endpoint.clone(),
+            });
         }
 
         // Dropping an entry cancels and aborts its task.
+        let closed_dialers = self.closing_dialer_endpoints();
         self.endpoints.dialers.clear();
         self.endpoints.udp_dialers.clear();
 
@@ -224,6 +231,10 @@ impl SocketDriver {
             stop_peer_task(task).await;
         }
 
+        for endpoint in closed_dialers {
+            self.publish_endpoint_closed(&endpoint);
+        }
+
         #[cfg(feature = "dart")]
         self.stop_dart_endpoints(None).await;
 
@@ -231,6 +242,20 @@ impl SocketDriver {
         if let Some(ack) = self.close.ack.take() {
             let _ = ack.send(Ok(()));
         }
+    }
+
+    fn closing_dialer_endpoints(&self) -> Vec<omq_proto::Endpoint> {
+        self.endpoints
+            .dialers
+            .iter()
+            .map(|entry| entry.task.endpoint.clone())
+            .chain(
+                self.endpoints
+                    .udp_dialers
+                    .iter()
+                    .map(|entry| entry.task.endpoint.clone()),
+            )
+            .collect()
     }
 
     /// Remove a peer, cancel its driver, and wait for its task.

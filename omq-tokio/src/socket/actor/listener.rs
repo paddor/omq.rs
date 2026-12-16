@@ -42,7 +42,9 @@ impl ListenerTask {
                             return;
                         }
                     }
-                    Err(_) => {
+                    Err(omq_proto::Error::Closed) => return,
+                    Err(error) => {
+                        self.report_accept_error(&error);
                         // Raw accept errors (EMFILE etc.) must not spin.
                         tokio::select! {
                             biased;
@@ -53,6 +55,14 @@ impl ListenerTask {
                 }
             }
         }
+    }
+
+    fn report_accept_error(&self, error: &omq_proto::Error) {
+        self.monitor.publish(MonitorEvent::AcceptFailed {
+            endpoint: self.endpoint.clone(),
+            peer_ident: None,
+            failure: error.into(),
+        });
     }
 
     fn admit(&self, conn: &mut AnyConn) -> bool {

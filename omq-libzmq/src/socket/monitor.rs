@@ -45,32 +45,45 @@ pub extern "C" fn zmq_socket_monitor(
         let mut stream = s.monitor();
 
         // Create a PAIR socket for publishing events, bind it to addr.
-        let pair = std::sync::Arc::new(
-            monitor_ctx.socket(omq_tokio::SocketType::Pair, omq_tokio::Options::default()),
+        let pair = monitor_ctx.socket(
+            omq_tokio::SocketType::Pair,
+            omq_tokio::Options::default().linger(std::time::Duration::from_millis(100)),
         );
         let ep = omq_tokio::Endpoint::from_str(&addr_str)
             .map_err(|e| omq_tokio::error::Error::InvalidEndpoint(e.to_string()))?;
         pair.bind(ep).await?;
 
         tokio::spawn(async move {
-            while let Ok(ev) = stream.recv().await {
-                let Some((event_id, endpoint)) = monitor_event_to_zmq(&ev) else {
-                    continue;
-                };
-                if events_mask != 0xFFFF && (events_mask & event_id) == 0 {
-                    continue;
-                }
-                let msg = monitor_frame(event_id, 0, &endpoint);
-                if pair.send(msg).await.is_err() {
-                    break;
+            while let Some(ev) = next_monitor_event(&mut stream).await {
+                for (event_id, value, endpoint) in monitor_events_to_zmq(&ev) {
+                    if events_mask != 0xFFFF && (events_mask & event_id) == 0 {
+                        continue;
+                    }
+                    let msg = monitor_frame(event_id, value, &endpoint);
+                    if pair.send(msg).await.is_err() {
+                        return;
+                    }
                 }
             }
+            let _ = pair.close().await;
         });
 
         Ok(())
     }));
 
     0
+}
+
+async fn next_monitor_event(
+    stream: &mut omq_tokio::MonitorStream,
+) -> Option<omq_tokio::MonitorEvent> {
+    loop {
+        match stream.recv().await {
+            Ok(event) => return Some(event),
+            Err(omq_tokio::MonitorRecvError::Lagged(_)) => {}
+            Err(_) => return None,
+        }
+    }
 }
 
 /// Configure a version-1 socket monitor; other versions return ENOTSUP.
@@ -113,17 +126,42 @@ pub extern "C" fn zmq_socket_get_peer_state(
     fail(crate::error::ENOTSUP)
 }
 
-fn monitor_event_to_zmq(ev: &omq_tokio::MonitorEvent) -> Option<(u16, String)> {
+/// A native delay records both a failed dial and its scheduled retry.
+fn monitor_events_to_zmq(
+    event: &omq_tokio::MonitorEvent,
+) -> impl Iterator<Item = (u16, i32, String)> {
+    let retry = if let omq_tokio::MonitorEvent::ConnectDelayed {
+        endpoint, retry_in, ..
+    } = event
+    {
+        let milliseconds = i32::try_from(retry_in.as_millis()).unwrap_or(i32::MAX);
+        Some((0x0004, milliseconds, endpoint.to_string()))
+    } else {
+        None
+    };
+    [monitor_event_to_zmq(event), retry].into_iter().flatten()
+}
+
+fn monitor_event_to_zmq(ev: &omq_tokio::MonitorEvent) -> Option<(u16, i32, String)> {
     use omq_tokio::MonitorEvent;
     match ev {
-        MonitorEvent::Listening { endpoint } => Some((0x0008, endpoint.to_string())),
-        MonitorEvent::Accepted { endpoint, .. } => Some((0x0020, endpoint.to_string())),
-        MonitorEvent::Connected { endpoint, .. } => Some((0x0001, endpoint.to_string())),
-        MonitorEvent::ConnectDelayed { endpoint, .. } => Some((0x0002, endpoint.to_string())),
-        MonitorEvent::HandshakeSucceeded { endpoint, .. } => Some((0x1000, endpoint.to_string())),
-        MonitorEvent::HandshakeFailed { endpoint, .. } => Some((0x2000, endpoint.to_string())),
-        MonitorEvent::Disconnected { endpoint, .. } => Some((0x0200, endpoint.to_string())),
-        MonitorEvent::Closed => Some((0x0400, String::new())),
+        MonitorEvent::BindFailed { endpoint, failure } => {
+            Some((0x0010, monitor_failure_errno(failure), endpoint.to_string()))
+        }
+        MonitorEvent::AcceptFailed {
+            endpoint, failure, ..
+        } => Some((0x0040, monitor_failure_errno(failure), endpoint.to_string())),
+        MonitorEvent::EndpointClosed { endpoint } => Some((0x0080, 0, endpoint.to_string())),
+        MonitorEvent::Listening { endpoint } => Some((0x0008, 0, endpoint.to_string())),
+        MonitorEvent::Accepted { endpoint, .. } => Some((0x0020, 0, endpoint.to_string())),
+        MonitorEvent::Connected { endpoint, .. } => Some((0x0001, 0, endpoint.to_string())),
+        MonitorEvent::ConnectDelayed { endpoint, .. } => Some((0x0002, 0, endpoint.to_string())),
+        MonitorEvent::HandshakeSucceeded { endpoint, .. } => {
+            Some((0x1000, 0, endpoint.to_string()))
+        }
+        MonitorEvent::HandshakeFailed { endpoint, .. } => Some((0x2000, 0, endpoint.to_string())),
+        MonitorEvent::Disconnected { endpoint, .. } => Some((0x0200, 0, endpoint.to_string())),
+        MonitorEvent::Closed => Some((0x0400, 0, String::new())),
         _ => None,
     }
 }
@@ -138,3 +176,21 @@ fn monitor_frame(event_id: u16, value: i32, endpoint: &str) -> omq_tokio::Messag
         bytes::Bytes::copy_from_slice(endpoint.as_bytes()),
     ])
 }
+
+fn monitor_failure_errno(failure: &omq_tokio::MonitorFailure) -> i32 {
+    if failure.os_error.is_none() {
+        match failure.kind {
+            std::io::ErrorKind::InvalidInput => return libc::EINVAL,
+            std::io::ErrorKind::Unsupported => return crate::error::EPROTONOSUPPORT,
+            _ => {}
+        }
+    }
+    let error = failure.os_error.map_or_else(
+        || std::io::Error::from(failure.kind),
+        std::io::Error::from_raw_os_error,
+    );
+    crate::error::map_io_err(&error)
+}
+
+#[cfg(test)]
+mod lifecycle_tests;

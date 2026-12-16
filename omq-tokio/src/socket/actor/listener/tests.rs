@@ -100,3 +100,33 @@ async fn unlisted_peer_closes_without_reserving_a_handshake_slot() {
         "{event:?}"
     );
 }
+
+#[test]
+fn raw_accept_failure_retains_error_details_without_a_peer_identity() {
+    let (tx, _rx) = mpsc::channel(1);
+    let monitor = MonitorPublisher::new(8);
+    let mut events = monitor.subscribe();
+    let endpoint = "inproc://accept-error".parse().unwrap();
+    let task = ListenerTask {
+        options: Arc::new(Options::default()),
+        endpoint,
+        cancel: CancellationToken::new(),
+        tx,
+        admission: None,
+        monitor,
+    };
+    let error = omq_proto::Error::Io(std::io::ErrorKind::PermissionDenied.into());
+    task.report_accept_error(&error);
+    let MonitorEvent::AcceptFailed {
+        endpoint,
+        peer_ident,
+        failure,
+    } = events.try_recv().unwrap()
+    else {
+        panic!("expected raw accept failure");
+    };
+    assert_eq!(endpoint, task.endpoint);
+    assert_eq!(peer_ident, None);
+    assert_eq!(failure.kind, std::io::ErrorKind::PermissionDenied);
+    assert_eq!(failure.message, error.to_string());
+}

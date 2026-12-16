@@ -123,7 +123,7 @@ pub(super) const ZMQ_NORM_PUSH: c_int = 124;
 // `zmq_getsockopt` reports. `zmq_setsockopt` ignores all of them.
 
 /// Always on in omq; read as 1.
-pub(super) const ONE_I32: &[c_int] = &[ZMQ_ROUTER_HANDOVER, ZMQ_BLOCKY, ZMQ_STREAM_NOTIFY];
+pub(super) const ONE_I32: &[c_int] = &[ZMQ_BLOCKY, ZMQ_STREAM_NOTIFY];
 
 /// Unsupported integer options; read as 0.
 pub(super) const ZERO_I32: &[c_int] = &[

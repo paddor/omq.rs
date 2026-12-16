@@ -191,15 +191,36 @@ impl SocketDriver {
     ) -> Option<&'static str> {
         if !self.can_accept_ready_peer() || !self.can_accept_carrier_peer(peer_id, identity) {
             Some("socket peer limit reached")
-        } else if self.identity_held_by_other_principal(
-            peer_id,
-            identity,
-            &peer_properties.authentication,
-        ) {
-            Some("routing identity in use by another principal")
         } else {
-            None
+            self.identity_handover_rejection(peer_id, identity, &peer_properties.authentication)
         }
+    }
+
+    fn identity_handover_rejection(
+        &self,
+        peer_id: u64,
+        identity: &bytes::Bytes,
+        authentication: &omq_proto::PeerAuthentication,
+    ) -> Option<&'static str> {
+        if self.socket_type == SocketType::Router {
+            let policy = self
+                .peers
+                .get(&peer_id)
+                .map_or(self.options.router_handover, |peer| {
+                    peer.origin.options.router_handover
+                });
+            match policy {
+                omq_proto::RouterHandover::Reject => {
+                    return self
+                        .identity_holder(peer_id, identity)
+                        .map(|_| "routing identity already in use");
+                }
+                omq_proto::RouterHandover::Replace => return None,
+                omq_proto::RouterHandover::SamePrincipal => {}
+            }
+        }
+        self.identity_held_by_other_principal(peer_id, identity, authentication)
+            .then_some("routing identity in use by another principal")
     }
 
     fn reject_handshake(&self, peer_id: u64, reason: &str) {

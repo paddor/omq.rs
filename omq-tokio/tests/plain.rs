@@ -501,3 +501,59 @@ async fn plain_reconnect_after_server_restart() {
         .unwrap();
     assert_eq!(m.part_bytes(0).unwrap(), &b"after"[..]);
 }
+
+#[tokio::test]
+async fn router_replace_allows_another_authenticated_user_but_not_bad_credentials() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let options = Options {
+            router_handover: omq_tokio::RouterHandover::Replace,
+            ..Options::default().plain_server(|peer| peer.password.as_deref() == Some("secret"))
+        };
+        let router = Socket::new(SocketType::Router, options);
+        let endpoint = router.bind(auth_ep("replace-principal")).await.unwrap();
+        let dealer = |user, password| {
+            Socket::new(
+                SocketType::Dealer,
+                Options::default()
+                    .identity("shared")
+                    .plain_client(user, password)
+                    .reconnect(omq_tokio::ReconnectPolicy::Disabled),
+            )
+        };
+        let alice = dealer("alice", "secret");
+        alice.connect(endpoint.clone()).await.unwrap();
+        alice.send(Message::single("alice")).await.unwrap();
+        assert_eq!(
+            router.recv().await.unwrap(),
+            Message::multipart(["shared", "alice"])
+        );
+        let bob = dealer("bob", "secret");
+        bob.connect(endpoint.clone()).await.unwrap();
+        bob.send(Message::single("bob")).await.unwrap();
+        assert_eq!(
+            router.recv().await.unwrap(),
+            Message::multipart(["shared", "bob"])
+        );
+        let rejected = dealer("mallory", "wrong");
+        let mut monitor = rejected.monitor();
+        rejected.connect(endpoint).await.unwrap();
+        loop {
+            if matches!(
+                monitor.recv().await.unwrap(),
+                omq_tokio::MonitorEvent::ConnectStopped { .. }
+            ) {
+                break;
+            }
+        }
+        router
+            .send(Message::multipart(["shared", "still-bob"]))
+            .await
+            .unwrap();
+        assert_eq!(bob.recv().await.unwrap(), Message::single("still-bob"));
+        for socket in [rejected, bob, alice, router] {
+            socket.close().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+}

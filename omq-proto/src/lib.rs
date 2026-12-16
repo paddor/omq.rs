@@ -56,7 +56,7 @@ pub use monitor::{
 pub use options::QuicOptions;
 pub use options::{
     CompressionOptions, IpAllowlist, KeepAlive, MechanismConfig, MessageRateLimit, OnMute, Options,
-    ReconnectPolicy, WorkloadProfile,
+    ReconnectPolicy, RouterHandover, WorkloadProfile,
 };
 #[cfg(feature = "dart")]
 pub use options::{DartCongestion, DartEcn, DartOptions};

@@ -714,8 +714,8 @@ const SOCKET_OPTION_MATRIX: &[SocketOptionEntry] = &[
     ),
     opt(
         "ZMQ_ROUTER_HANDOVER",
-        SetStatus::AcceptedNoop,
-        GetStatus::State,
+        SetStatus::RoundTrip,
+        GetStatus::RoundTrip,
     ),
     opt(
         "ZMQ_ROUTER_MANDATORY",
@@ -1123,8 +1123,8 @@ fn option_status_counts_are_stable() {
             .or_insert(0) += 1;
     }
 
-    assert_eq!(counts.get("RoundTrip/RoundTrip"), Some(&47));
+    assert_eq!(counts.get("RoundTrip/RoundTrip"), Some(&48));
     assert_eq!(counts.get("AcceptedNoop/CompatDefault"), Some(&52));
-    assert_eq!(counts.get("AcceptedNoop/State"), Some(&8));
+    assert_eq!(counts.get("AcceptedNoop/State"), Some(&7));
     assert_eq!(counts.get("Command/WriteOnly"), Some(&2));
 }

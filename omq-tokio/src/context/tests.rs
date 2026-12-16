@@ -282,7 +282,9 @@ fn termination_from_an_owned_io_thread_without_transports_does_not_wait_on_itsel
                     .await
                     .unwrap();
             });
+            assert_eq!(pool.joinable_threads(), 1);
             pool.shutdown();
+            assert_eq!(pool.joinable_threads(), 0);
         }
     }
 }

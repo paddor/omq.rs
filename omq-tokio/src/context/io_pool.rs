@@ -130,17 +130,31 @@ impl IoThreadPool {
     pub(super) fn shutdown(&self) {
         self.cancel.cancel();
         *self.primary_job_tx.lock().expect("job_tx poisoned") = None;
-        // Release the lock before joining: another shutting-down IO task may
-        // also enter here. Holding it while joining that task would deadlock.
-        let joins = std::mem::take(&mut *self.joins.lock().expect("joins poisoned"));
+        // Serialize external callers through completion. A worker must never
+        // wait for another caller that may itself be joining this worker.
+        let mut joins = if OWNED_IO_THREAD.get() {
+            let Ok(joins) = self.joins.try_lock() else {
+                return;
+            };
+            joins
+        } else {
+            self.joins.lock().expect("joins poisoned")
+        };
         let current = thread::current().id();
-        for handle in joins.into_iter().flatten() {
-            // Cancellation makes our own runtime exit after this task returns.
-            // Joining this thread from itself cannot complete.
-            if handle.thread().id() != current {
+        for slot in &mut *joins {
+            if slot
+                .as_ref()
+                .is_some_and(|join| join.thread().id() != current)
+                && let Some(handle) = slot.take()
+            {
                 let _ = handle.join();
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn joinable_threads(&self) -> usize {
+        self.joins.lock().unwrap().iter().flatten().count()
     }
 }
 

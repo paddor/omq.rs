@@ -260,11 +260,7 @@ impl DialSetup {
             None => self
                 .admission
                 .as_ref()
-                .map(|limit| {
-                    PendingHandshake::acquire(limit, None, None).ok_or_else(|| {
-                        Error::HandshakeFailed("socket pending-handshake limit reached".into())
-                    })
-                })
+                .map(|limit| PendingHandshake::acquire(limit, None, None).ok_or(Error::WouldBlock))
                 .transpose()?,
         };
 

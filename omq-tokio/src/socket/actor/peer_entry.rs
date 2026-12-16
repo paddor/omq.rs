@@ -156,6 +156,13 @@ impl PeerEntry {
         self.handshake.admission.is_some()
     }
 
+    pub(super) fn stop_after_handshake_failure(&self) -> bool {
+        self.origin.options.reconnect_stop_handshake_failed
+            && !self.handshake.ready
+            && (self.pending_handshake()
+                || matches!(self.origin.endpoint, omq_proto::Endpoint::Inproc { .. }))
+    }
+
     /// Cancel the peer's driver and take its task to join.
     pub(super) fn cancel_task(&mut self) -> Option<JoinHandle<()>> {
         self.handle.cancel.cancel();

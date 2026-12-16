@@ -28,6 +28,8 @@ pub enum Canceled {
     /// The dial failed with `ECONNREFUSED` and
     /// `reconnect_stop_conn_refused` was set.
     StoppedConnRefused,
+    /// Transport setup failed and handshake-failure retries were disabled.
+    StoppedHandshakeFailed(String),
 }
 
 /// Retry rules and starting point for one dial loop.
@@ -35,6 +37,7 @@ pub(crate) struct DialRetry {
     pub(crate) policy: ReconnectPolicy,
     /// Give up on `ECONNREFUSED` instead of retrying.
     pub(crate) stop_conn_refused: bool,
+    pub(crate) stop_handshake_failed: bool,
     /// Failed attempts already made, so a resumed loop keeps its delay.
     pub(crate) attempt: u32,
 }
@@ -64,6 +67,7 @@ where
     let retry = DialRetry {
         policy,
         stop_conn_refused,
+        stop_handshake_failed: false,
         attempt: 0,
     };
 
@@ -84,6 +88,7 @@ where
     let DialRetry {
         policy,
         stop_conn_refused,
+        stop_handshake_failed,
         mut attempt,
     } = retry;
 
@@ -116,6 +121,15 @@ where
             Err(err) => {
                 if stop_conn_refused && err.is_connection_refused() {
                     return Err(Canceled::StoppedConnRefused);
+                }
+                if stop_handshake_failed
+                    && matches!(
+                        err,
+                        omq_proto::Error::HandshakeFailed(_)
+                            | omq_proto::Error::HandshakeRefused(_)
+                    )
+                {
+                    return Err(Canceled::StoppedHandshakeFailed(err.to_string()));
                 }
 
                 attempt = attempt.saturating_add(1);

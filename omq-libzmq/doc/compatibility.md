@@ -66,8 +66,8 @@ threshold before first bind/connect; `-1` restores the 4 KiB native default.
 message and the prefixes or groups one peer may hold; `-1` removes the limit.
 Set them before first bind/connect; later changes fail with `EBUSY`.
 
-`ZMQ_RECONNECT_STOP` is stored and returned. Only the connection-refused bit is
-currently wired into backend behavior.
+`ZMQ_RECONNECT_STOP` is stored and returned. Both the connection-refused and
+handshake-failed bits stop automatic retries until an explicit reconnect.
 
 `ZMQ_THREAD_SAFE` returns 0. Match libzmq discipline: one application thread per
 socket.

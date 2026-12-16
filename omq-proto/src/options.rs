@@ -500,6 +500,8 @@ pub struct Options {
 
     /// Stop reconnecting on `ECONNREFUSED` (`ZMQ_RECONNECT_STOP`).
     pub reconnect_stop_conn_refused: bool,
+    /// Stop reconnecting if transport or ZMTP setup fails before READY.
+    pub reconnect_stop_handshake_failed: bool,
 
     /// Monitor event queue capacity, shared by all monitors of this socket.
     /// Default 256. A monitor that falls further behind observes `Lagged`
@@ -600,6 +602,7 @@ impl Default for Options {
             xpub_verbose: false,
             xpub_verboser: false,
             reconnect_stop_conn_refused: false,
+            reconnect_stop_handshake_failed: false,
             monitor_capacity: DEFAULT_MONITOR_CAPACITY,
             subscription_admission: None,
             max_peer_subscriptions: Some(DEFAULT_MAX_PEER_SUBSCRIPTIONS),

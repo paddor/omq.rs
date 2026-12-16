@@ -5,6 +5,48 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
 
+#[tokio::test(start_paused = true)]
+async fn handshake_stop_does_not_disable_retries_for_other_dial_errors() {
+    for stop in [false, true] {
+        for handshake in [false, true] {
+            let attempts = Cell::new(0);
+            let result = dial_with_backoff_from(
+                || {
+                    attempts.set(attempts.get() + 1);
+                    let attempt = attempts.get();
+                    async move {
+                        if attempt > 1 {
+                            Ok(7)
+                        } else if handshake {
+                            Err(omq_proto::Error::HandshakeFailed("silent transport".into()))
+                        } else {
+                            Err(std::io::Error::from(std::io::ErrorKind::ConnectionRefused).into())
+                        }
+                    }
+                },
+                DialRetry {
+                    policy: ReconnectPolicy::Fixed(Duration::from_millis(20)),
+                    stop_conn_refused: false,
+                    stop_handshake_failed: stop,
+                    attempt: 0,
+                },
+                &CancellationToken::new(),
+                |_, _| {},
+            )
+            .await;
+            if stop && handshake {
+                assert!(
+                    matches!(result, Err(Canceled::StoppedHandshakeFailed(reason)) if reason.contains("silent transport"))
+                );
+                assert_eq!(attempts.get(), 1);
+            } else {
+                assert_eq!(result.unwrap(), 7);
+                assert_eq!(attempts.get(), 2);
+            }
+        }
+    }
+}
+
 struct Dropped(Arc<AtomicBool>);
 
 impl Drop for Dropped {

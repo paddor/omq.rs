@@ -47,6 +47,7 @@ impl DialTask {
         let retry = DialRetry {
             policy: self.options.reconnect,
             stop_conn_refused: self.options.reconnect_stop_conn_refused,
+            stop_handshake_failed: self.options.reconnect_stop_handshake_failed,
             attempt: self.failed_attempts.load(Ordering::Relaxed),
         };
 
@@ -67,7 +68,13 @@ impl DialTask {
 
         match result {
             Ok(()) | Err(Canceled::Token) => {}
-            Err(Canceled::PolicyDisabled | Canceled::StoppedConnRefused) => {
+            Err(cause) => {
+                if let Canceled::StoppedHandshakeFailed(reason) = cause {
+                    self.monitor.publish(MonitorEvent::ConnectStopped {
+                        endpoint: self.endpoint.clone(),
+                        reason: omq_proto::monitor::DisconnectReason::Error(reason),
+                    });
+                }
                 tokio::select! {
                     biased;
                     () = self.cancel.cancelled() => {}

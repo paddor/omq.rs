@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Honor `ZMQ_PROBE_ROUTER`, including on compressed and shared-memory transports.
 - Honor `ZMQ_ROUTER_HANDOVER`. Zero rejects duplicate identities. Positive values and the default allow handover only for the same principal.
+- Honor the handshake failure flag in `ZMQ_RECONNECT_STOP` and report terminal stops.
 
 ## [0.18.0] - 2026-12-13
 

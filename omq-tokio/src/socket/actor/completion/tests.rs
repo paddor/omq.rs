@@ -638,3 +638,17 @@ async fn unassigned_stream_peer_cannot_release_another_peers_io_load() {
         "STREAM released an unreserved IO load"
     );
 }
+
+#[tokio::test]
+async fn handshake_stop_tracks_inproc_readiness_without_admission_credit() {
+    let (mut driver, _rx) = fixture();
+    insert_peer(&mut driver, 1, PeerHandshake::default());
+    let peer = driver.peers.get_mut(&1).unwrap();
+    peer.origin.side = Side::Connect;
+    peer.origin.endpoint = "inproc://stop".parse().unwrap();
+    assert!(!peer.stop_after_handshake_failure());
+    Arc::make_mut(&mut peer.origin.options).reconnect_stop_handshake_failed = true;
+    assert!(peer.stop_after_handshake_failure());
+    peer.handshake.ready = true;
+    assert!(!peer.stop_after_handshake_failure());
+}

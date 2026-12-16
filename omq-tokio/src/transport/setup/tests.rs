@@ -60,6 +60,10 @@ async fn waiting_for_admission_wakes_and_carries_one_reservation() {
         .unwrap();
 
     assert!(admission.try_acquire().is_none());
+    assert!(matches!(
+        setup.run_until(None, None, async { Ok(()) }).await,
+        Err(Error::WouldBlock)
+    ));
     drop(state);
     assert!(admission.try_acquire().is_some());
 }

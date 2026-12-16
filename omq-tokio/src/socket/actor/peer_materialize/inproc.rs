@@ -59,6 +59,7 @@ struct InprocDriverEnds {
     cancel: tokio_util::sync::CancellationToken,
     recv_sink: Option<RecvSink>,
     send_pipe_rx: Option<SendPipeConsumer>,
+    probe_router: bool,
     outbound: Option<crate::transport::inproc::InprocSender>,
     io_assignment: crate::context::IoThreadLease,
 }
@@ -78,8 +79,10 @@ fn register_inproc_peer(
     } = socket.peer_channels();
     let cancel = handle.cancel.clone();
 
+    let probe_router = super::probes_router(socket.socket_type, &peer.options);
     let (send_pipe, send_pipe_rx, outbound) = inproc_send_path(
         socket,
+        probe_router,
         conn.outbound.take(),
         // The bound socket drains this queue; nothing comes back.
         peer.send_pipe_rx.take().and_then(SendPipeLease::detach),
@@ -115,6 +118,7 @@ fn register_inproc_peer(
         cancel,
         recv_sink,
         send_pipe_rx,
+        probe_router,
         outbound,
         io_assignment,
     }
@@ -157,7 +161,7 @@ fn spawn_inproc_driver(
             recv_direct,
             socket_close_state: socket.link.recv_tx.clone(),
         },
-        send: SendRoutes::new(ends.outbound, ends.send_pipe_rx),
+        send: SendRoutes::new(ends.outbound, ends.send_pipe_rx, ends.probe_router),
         outside: RelayOutside {
             peer_control: socket.mail.peer_control_tx.clone(),
             peer_props,
@@ -203,6 +207,7 @@ fn admit_inproc_peer(
 /// straight to the peer, the direct sender.
 fn inproc_send_path(
     socket: &SocketDriver,
+    probe_router: bool,
     outbound: Option<Arc<crate::transport::inproc::InprocPort>>,
     pre_ready_send_pipe_rx: Option<SendPipeConsumer>,
 ) -> (
@@ -214,7 +219,9 @@ fn inproc_send_path(
     // and this socket's send strategy support it. The connect-side pipe,
     // if any, becomes that route's backlog.
     let outbound = outbound.filter(|_| {
-        !socket.options.conflate && socket.routing.send_strategy.supports_inproc_direct()
+        !socket.options.conflate
+            && !probe_router
+            && socket.routing.send_strategy.supports_inproc_direct()
     });
 
     if let Some(port) = outbound {

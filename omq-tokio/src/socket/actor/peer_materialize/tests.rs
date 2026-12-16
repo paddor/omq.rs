@@ -90,6 +90,7 @@ fn driver_settings_follow_each_endpoint_snapshot() {
     for millis in [17, 83] {
         let duration = Some(Duration::from_millis(millis));
         let options = Options {
+            probe_router: millis == 17,
             handshake_timeout: duration,
             heartbeat_interval: duration,
             heartbeat_timeout: duration,
@@ -99,7 +100,9 @@ fn driver_settings_follow_each_endpoint_snapshot() {
             ..Options::default()
         };
         let peer = configured_peer("ipc:///tmp/omq-config-test", options);
-        let config = peer_driver_config(&peer);
+        let config = peer_driver_config(SocketType::Dealer, &peer);
+        assert_eq!(config.probe_router, millis == 17);
+        assert!(!peer_driver_config(SocketType::Pull, &peer).probe_router);
         assert_eq!(config.handshake_timeout, duration);
         assert_eq!(config.heartbeat_interval, duration);
         assert_eq!(config.heartbeat_timeout, duration);
@@ -120,7 +123,7 @@ fn quic_driver_preserves_endpoint_limits_without_a_second_heartbeat() {
         ..Options::default()
     };
     let peer = configured_peer("quic://127.0.0.1:1234", options);
-    let config = peer_driver_config(&peer);
+    let config = peer_driver_config(SocketType::Dealer, &peer);
     assert_eq!(
         config.handshake_timeout,
         Some(omq_proto::options::DEFAULT_HANDSHAKE_TIMEOUT)

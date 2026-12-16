@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Honor `ZMQ_PROBE_ROUTER`, including on compressed and shared-memory transports.
+
 ## [0.18.0] - 2026-12-13
 
 ### Changed

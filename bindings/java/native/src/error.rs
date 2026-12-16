@@ -62,9 +62,10 @@ pub(crate) fn recv_ring_status(error: &Error) -> i32 {
         Error::InvalidEndpoint(_) | Error::UnsupportedScheme(_) => {
             RECV_RING_STATUS_INVALID_ENDPOINT
         }
-        Error::Protocol(_) | Error::HandshakeFailed(_) | Error::UnsupportedZmtpVersion { .. } => {
-            RECV_RING_STATUS_PROTOCOL
-        }
+        Error::Protocol(_)
+        | Error::HandshakeFailed(_)
+        | Error::AuthenticationFailed { .. }
+        | Error::UnsupportedZmtpVersion { .. } => RECV_RING_STATUS_PROTOCOL,
         _ => RECV_RING_STATUS_ERROR,
     }
 }
@@ -180,9 +181,10 @@ pub(crate) fn throw_omq(env: &mut JNIEnv<'_>, error: Error) {
         Error::InvalidEndpoint(_) | Error::UnsupportedScheme(_) => {
             "io/omq/InvalidEndpointException"
         }
-        Error::Protocol(_) | Error::HandshakeFailed(_) | Error::UnsupportedZmtpVersion { .. } => {
-            "io/omq/ProtocolException"
-        }
+        Error::Protocol(_)
+        | Error::HandshakeFailed(_)
+        | Error::AuthenticationFailed { .. }
+        | Error::UnsupportedZmtpVersion { .. } => "io/omq/ProtocolException",
         _ => "io/omq/OMQException",
     };
     throw_java(env, class, error.to_string());
@@ -195,9 +197,10 @@ fn exception_class(error: &Error) -> &'static str {
         Error::InvalidEndpoint(_) | Error::UnsupportedScheme(_) => {
             "io/omq/InvalidEndpointException"
         }
-        Error::Protocol(_) | Error::HandshakeFailed(_) | Error::UnsupportedZmtpVersion { .. } => {
-            "io/omq/ProtocolException"
-        }
+        Error::Protocol(_)
+        | Error::HandshakeFailed(_)
+        | Error::AuthenticationFailed { .. }
+        | Error::UnsupportedZmtpVersion { .. } => "io/omq/ProtocolException",
         _ => "io/omq/OMQException",
     }
 }

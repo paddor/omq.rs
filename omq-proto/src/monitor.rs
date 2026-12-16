@@ -102,6 +102,8 @@ pub enum MonitorEvent {
         endpoint: Endpoint,
         /// Transport-level peer identity.
         peer_ident: PeerIdent,
+        /// Status returned by local authentication, absent for other failures.
+        auth_status: Option<crate::AuthenticationStatus>,
         /// Human-readable failure reason.
         reason: String,
     },
@@ -212,6 +214,9 @@ impl From<&crate::Error> for MonitorFailure {
             | crate::Error::Protocol(_)
             | crate::Error::HandshakeFailed(_)
             | crate::Error::HandshakeRefused(_) => (std::io::ErrorKind::Unsupported, None),
+            crate::Error::AuthenticationFailed { .. } => {
+                (std::io::ErrorKind::PermissionDenied, None)
+            }
             crate::Error::Timeout => (std::io::ErrorKind::TimedOut, None),
             crate::Error::WouldBlock => (std::io::ErrorKind::WouldBlock, None),
             _ => (std::io::ErrorKind::Other, None),
@@ -285,6 +290,13 @@ pub enum DisconnectReason {
     Error(String),
     /// The peer sent a fatal ERROR during the security handshake.
     HandshakeRefused(Arc<HandshakeRefusal>),
+    /// Local authentication refused the connection.
+    AuthenticationFailed {
+        /// Authentication service result.
+        status: crate::AuthenticationStatus,
+        /// Human-readable failure reason.
+        reason: String,
+    },
     /// A new connection claimed the same routing identity.
     Handover,
 }

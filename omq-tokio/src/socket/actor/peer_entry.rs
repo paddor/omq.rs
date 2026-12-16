@@ -172,6 +172,7 @@ impl PeerEntry {
     /// Monitor event for a handshake this peer failed.
     pub(super) fn handshake_failed(&self, reason: impl Into<String>) -> MonitorEvent {
         MonitorEvent::HandshakeFailed {
+            auth_status: None,
             endpoint: self.origin.endpoint.clone(),
             peer_ident: self.origin.ident.clone(),
             reason: reason.into(),

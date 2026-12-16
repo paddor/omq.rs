@@ -111,6 +111,7 @@ fn monitor_event_parts(event: NativeMonitorEvent) -> EventParts<'static> {
             endpoint,
             peer_ident,
             reason,
+            ..
         } => EventParts {
             kind: "HANDSHAKE_FAILED",
             endpoint: Some(endpoint.to_string()),

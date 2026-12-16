@@ -543,8 +543,10 @@ async fn stalled_authentication_error_keeps_cancel_and_original_deadline_reachab
         if cancel {
             assert!(result.is_ok());
         } else {
-            assert!(matches!(result, Err(Error::HandshakeFailed(reason))
-                if reason == "PLAIN authentication failed with status 400"));
+            assert!(
+                matches!(result, Err(Error::AuthenticationFailed { status: omq_proto::AuthenticationStatus::Denied, reason })
+                if reason == "PLAIN authentication failed with status 400")
+            );
         }
 
         let (_, event) = server_events_rx.recv().await.unwrap();

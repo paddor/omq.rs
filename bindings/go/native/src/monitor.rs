@@ -184,6 +184,7 @@ fn event_to_c(event: NativeMonitorEvent) -> OmqGoEvent {
             endpoint,
             peer_ident,
             reason,
+            ..
         } => {
             out.kind = string_to_raw("HANDSHAKE_FAILED".to_string());
             out.endpoint = string_to_raw(endpoint.to_string());

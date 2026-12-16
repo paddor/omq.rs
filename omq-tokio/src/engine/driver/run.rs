@@ -346,16 +346,22 @@ where
         let mut completion = std::mem::take(&mut self.completion);
         let result = self.run_inner_body(&mut completion).await;
 
-        let reason = result
-            .as_ref()
-            .err()
-            .map_or(DisconnectReason::PeerClosed, |error| {
-                if let Error::HandshakeRefused(refusal) = error {
-                    DisconnectReason::HandshakeRefused(refusal.clone())
-                } else {
-                    DisconnectReason::Error(close_error_reason(error))
-                }
-            });
+        let reason =
+            result
+                .as_ref()
+                .err()
+                .map_or(DisconnectReason::PeerClosed, |error| match error {
+                    Error::HandshakeRefused(refusal) => {
+                        DisconnectReason::HandshakeRefused(refusal.clone())
+                    }
+                    Error::AuthenticationFailed { status, reason } => {
+                        DisconnectReason::AuthenticationFailed {
+                            status: *status,
+                            reason: reason.clone(),
+                        }
+                    }
+                    error => DisconnectReason::Error(close_error_reason(error)),
+                });
 
         if completion.complete(reason).is_err() {
             let error = result.as_ref().err().map(close_error_reason);

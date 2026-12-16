@@ -328,8 +328,11 @@ pub(super) fn check_authentication(
         });
     }
 
-    Err(Error::HandshakeFailed(format!(
-        "{mechanism} authentication failed with status {}",
-        result.status.code()
-    )))
+    Err(Error::AuthenticationFailed {
+        status: result.status,
+        reason: format!(
+            "{mechanism} authentication failed with status {}",
+            result.status.code()
+        ),
+    })
 }

@@ -134,6 +134,7 @@ impl ListenerTask {
 
     fn reject(&self, peer_ident: PeerIdent, reason: &str) {
         self.monitor.publish(MonitorEvent::HandshakeFailed {
+            auth_status: None,
             endpoint: self.endpoint.clone(),
             peer_ident,
             reason: reason.into(),

@@ -29,6 +29,7 @@ pub fn map_err(e: Error) -> PyErr {
         Error::Closed => (ETERM, "context terminated".to_string()),
         Error::WouldBlock => (libc::EAGAIN, "operation would block".into()),
         Error::Timeout => (libc::EAGAIN, "operation timed out".into()),
+        Error::AuthenticationFailed { reason, .. } => (libc::EACCES, reason),
         Error::HandshakeFailed(m) => (libc::EPROTO, m),
         Error::HandshakeRefused(refusal) => (libc::EPROTO, refusal.to_string()),
         Error::Unroutable => (libc::EHOSTUNREACH, "host unreachable".into()),

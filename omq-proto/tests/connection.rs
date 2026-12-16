@@ -1689,7 +1689,16 @@ mod deferred_authentication {
             MechanismSetup::Null,
         );
         let err = pump(&mut client, &mut server, &auth.calls).unwrap_err();
-        assert!(matches!(err, Error::HandshakeFailed(_)), "{err:?}");
+        assert!(
+            matches!(
+                err,
+                Error::AuthenticationFailed {
+                    status: omq_proto::AuthenticationStatus::Denied,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
         let error = server.poll_transmit();
         assert!(!error.is_empty(), "server must queue ERROR");
         assert!(matches!(

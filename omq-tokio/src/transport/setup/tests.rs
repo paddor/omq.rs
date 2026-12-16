@@ -155,3 +155,19 @@ fn one_remote_host_holds_at_most_its_share_of_inbound_slots() {
         .collect();
     assert_eq!(held.len(), 8);
 }
+
+#[test]
+fn authentication_setup_failure_keeps_status_and_reason() {
+    use omq_proto::{AuthenticationStatus, MonitorEvent, monitor::PeerIdent};
+    let event = super::setup_failure_event(
+        "tcp://127.0.0.1:1234".parse().unwrap(),
+        PeerIdent::Socket("127.0.0.1:1234".parse().unwrap()),
+        &Error::AuthenticationFailed {
+            status: AuthenticationStatus::Denied,
+            reason: "denied".into(),
+        },
+    );
+    assert!(
+        matches!(event, MonitorEvent::HandshakeFailed { auth_status: Some(AuthenticationStatus::Denied), reason, .. } if reason == "denied")
+    );
+}

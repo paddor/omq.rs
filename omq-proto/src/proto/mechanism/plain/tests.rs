@@ -154,7 +154,9 @@ fn authentication_failures_follow_zap_status_semantics() {
             body: encode_hello("bad", "creds").unwrap(),
         };
         let err = server.on_command(hello, &mut out).unwrap_err();
-        assert!(matches!(err, Error::HandshakeFailed(_)));
+        assert!(
+            matches!(err, Error::AuthenticationFailed { status: actual, .. } if actual == status)
+        );
 
         match expected_error {
             Some(expected) => {

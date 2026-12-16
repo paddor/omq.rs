@@ -282,7 +282,9 @@ fn map_error<'a>(env: Env<'a>, err: OmqError) -> Term<'a> {
         OmqError::InvalidEndpoint(reason) => err_term(env, atoms::invalid_endpoint(), reason),
         OmqError::UnsupportedScheme(reason) => err_term(env, atoms::unsupported_scheme(), reason),
         OmqError::Protocol(reason) => err_term(env, atoms::protocol(), reason),
-        OmqError::HandshakeFailed(reason) => err_term(env, atoms::handshake_failed(), reason),
+        OmqError::HandshakeFailed(reason) | OmqError::AuthenticationFailed { reason, .. } => {
+            err_term(env, atoms::handshake_failed(), reason)
+        }
         OmqError::Closed => err_term(env, atoms::closed(), "socket closed"),
         OmqError::Timeout => err_term(env, atoms::timeout(), "operation timed out"),
         OmqError::MessageTooLarge { size, max } => {
@@ -421,7 +423,9 @@ fn disconnect_reason_term<'a>(env: Env<'a>, reason: &DisconnectReason) -> Term<'
     match reason {
         DisconnectReason::PeerClosed => atoms::peer_closed().encode(env),
         DisconnectReason::LocalClose => atoms::local_close().encode(env),
-        DisconnectReason::Error(reason) => (atoms::error(), text_term(env, reason)).encode(env),
+        DisconnectReason::Error(reason) | DisconnectReason::AuthenticationFailed { reason, .. } => {
+            (atoms::error(), text_term(env, reason)).encode(env)
+        }
         DisconnectReason::Handover => atoms::handover().encode(env),
         _ => atoms::undefined().encode(env),
     }

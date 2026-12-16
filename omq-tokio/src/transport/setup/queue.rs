@@ -136,7 +136,11 @@ impl<T> SetupQueue<T> {
                 match result {
                     Ok((accepted, setup)) => Ok(Some((accepted, addr, setup))),
                     Err(error) => {
-                        self.reject(addr, error.to_string());
+                        self.setup.monitor.publish(super::setup_failure_event(
+                            self.monitor_endpoint.clone(),
+                            omq_proto::monitor::PeerIdent::Socket(addr),
+                            &error,
+                        ));
                         Ok(None)
                     }
                 }
@@ -148,6 +152,7 @@ impl<T> SetupQueue<T> {
         self.setup
             .monitor
             .publish(omq_proto::MonitorEvent::HandshakeFailed {
+                auth_status: None,
                 endpoint: self.monitor_endpoint.clone(),
                 peer_ident: omq_proto::monitor::PeerIdent::Socket(addr),
                 reason,

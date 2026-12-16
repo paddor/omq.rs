@@ -175,7 +175,8 @@ impl SocketDriver {
             let bytes = match result {
                 Ok(completion) => {
                     let reason_bytes = match &completion.reason {
-                        DisconnectReason::Error(reason) => reason.len(),
+                        DisconnectReason::Error(reason)
+                        | DisconnectReason::AuthenticationFailed { reason, .. } => reason.len(),
                         DisconnectReason::HandshakeRefused(refusal) => refusal.reason.len(),
                         _ => 0,
                     };

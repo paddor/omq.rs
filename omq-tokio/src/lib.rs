@@ -43,8 +43,8 @@ pub use omq_proto::{
     CompressionKind, CompressionOptions, Endpoint, EndpointRole, EndpointSpec, Error, Frame,
     FrameFlags, HandshakeRefusal, IntoPayloads, IpAllowlist, KeepAlive, MechanismConfig,
     MechanismSetup, Message, MessageIter, MessagePool, MonitorFailure, OnMute, Options,
-    PartCountError, Payload, PayloadMut, ReconnectPolicy, Result, SocketType, TrySendError,
-    is_compatible,
+    PartCountError, Payload, PayloadMut, ReconnectPolicy, Result, RouterHandover, SocketType,
+    TrySendError, is_compatible,
 };
 #[cfg(feature = "curve")]
 pub use omq_proto::{CurveKeypair, CurvePublicKey, CurveSecretKey, CurveServerOptions};

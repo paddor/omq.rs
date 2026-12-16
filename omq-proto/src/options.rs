@@ -73,6 +73,18 @@ pub const DEFAULT_MONITOR_CAPACITY: usize = 256;
 /// capacity, so larger HWM values behave as this limit.
 pub const MAX_QUEUE_CAPACITY: usize = 1 << 20;
 
+/// Policy for a new ROUTER connection claiming a live routing identity.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RouterHandover {
+    /// Keep the existing connection and reject the duplicate.
+    Reject,
+    /// Replace when principals match, including two unauthenticated peers.
+    #[default]
+    SamePrincipal,
+    /// Replace the existing connection after normal authentication succeeds.
+    Replace,
+}
+
 /// Per-socket configuration.
 ///
 /// # Compatibility warnings
@@ -324,6 +336,8 @@ pub struct Options {
 
     /// REQ, DEALER, ROUTER: send an empty message when a connection becomes ready.
     pub probe_router: bool,
+    /// Duplicate identity admission. Native OMQ defaults to `SamePrincipal`.
+    pub router_handover: RouterHandover,
 
     /// Behavior when the socket's send HWM is reached.
     ///
@@ -563,6 +577,7 @@ impl Default for Options {
             conflate: false,
             router_mandatory: false,
             probe_router: false,
+            router_handover: RouterHandover::default(),
             on_mute: OnMute::Block,
             tcp_keepalive: KeepAlive::default(),
             tcp_user_timeout: None,

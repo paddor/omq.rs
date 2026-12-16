@@ -435,6 +435,7 @@ fn get_routing_option(
             let v = overlay(sock_arc)?.router_mandatory;
             out.i32(i32::from(v))
         }
+        ZMQ_ROUTER_HANDOVER => out.i32(i32::from(overlay(sock_arc)?.router_handover)),
         ZMQ_PROBE_ROUTER => out.i32(i32::from(overlay(sock_arc)?.probe_router)),
         ZMQ_REQ_CORRELATE => out.i32(i32::from(overlay(sock_arc)?.req_correlate)),
         ZMQ_REQ_RELAXED => out.i32(i32::from(overlay(sock_arc)?.req_relaxed)),

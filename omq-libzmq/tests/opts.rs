@@ -1152,12 +1152,21 @@ fn events_after_send() {
 }
 
 #[test]
-fn router_handover_always_on() {
+fn router_handover_round_trips() {
     let ctx = zmq_ctx_new();
     let s = zmq_socket(ctx, ZMQ_ROUTER);
-    // omq always does identity handover; set succeeds, get returns 1.
+    assert_eq!(get_i32(s, ZMQ_ROUTER_HANDOVER), 1);
     assert_eq!(set_i32(s, ZMQ_ROUTER_HANDOVER, 1), 0);
     assert_eq!(get_i32(s, ZMQ_ROUTER_HANDOVER), 1);
+    for value in [2, i32::MAX] {
+        assert_eq!(set_i32(s, ZMQ_ROUTER_HANDOVER, value), 0);
+        assert_eq!(get_i32(s, ZMQ_ROUTER_HANDOVER), 1);
+    }
+    assert_eq!(set_i32(s, ZMQ_ROUTER_HANDOVER, -1), -1);
+    assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
+    assert_eq!(get_i32(s, ZMQ_ROUTER_HANDOVER), 1);
+    assert_eq!(set_i32(s, ZMQ_ROUTER_HANDOVER, 0), 0);
+    assert_eq!(get_i32(s, ZMQ_ROUTER_HANDOVER), 0);
     zmq_close(s);
     zmq_ctx_term(ctx);
 }
@@ -1570,4 +1579,45 @@ fn huge_hwm_values_bind_connect_and_deliver() {
     zmq_close(push);
     zmq_close(pull);
     zmq_ctx_term(ctx);
+}
+
+#[test]
+fn router_handover_routes_replies_to_the_selected_owner() {
+    for replace in [false, true] {
+        let ctx = zmq_ctx_new();
+        let router = zmq_socket(ctx, ZMQ_ROUTER);
+        let first = zmq_socket(ctx, ZMQ_DEALER);
+        let second = zmq_socket(ctx, ZMQ_DEALER);
+        let ep = c"inproc://handover-owner";
+        for socket in [router, first, second] {
+            helpers::set_timeouts(socket, 2000);
+            helpers::set_int_opt(socket, ZMQ_LINGER, 0);
+            helpers::set_int_opt(socket, ZMQ_RECONNECT_IVL, -1);
+        }
+        helpers::set_int_opt(router, ZMQ_ROUTER_HANDOVER, i32::from(replace));
+        assert_eq!(zmq_bind(router, ep.as_ptr()), 0);
+        let mut buf = [0_u8; 16];
+        for dealer in [first, second] {
+            assert_eq!(
+                zmq_setsockopt(dealer, ZMQ_IDENTITY, b"same".as_ptr().cast(), 4),
+                0
+            );
+            assert_eq!(zmq_connect(dealer, ep.as_ptr()), 0);
+            if dealer == first || replace {
+                assert_eq!(zmq_send(dealer, b"ready".as_ptr().cast(), 5, 0), 5);
+                assert_eq!(zmq_recv(router, buf.as_mut_ptr().cast(), 16, 0), 4);
+                assert_eq!(&buf[..4], b"same");
+                assert_eq!(zmq_recv(router, buf.as_mut_ptr().cast(), 16, 0), 5);
+            }
+        }
+        assert_eq!(zmq_send(router, b"same".as_ptr().cast(), 4, 2), 4);
+        assert_eq!(zmq_send(router, b"reply".as_ptr().cast(), 5, 0), 5);
+        let owner = if replace { second } else { first };
+        assert_eq!(zmq_recv(owner, buf.as_mut_ptr().cast(), 16, 0), 5);
+        assert_eq!(&buf[..5], b"reply");
+        for socket in [second, first, router] {
+            assert_eq!(zmq_close(socket), 0);
+        }
+        assert_eq!(zmq_ctx_term(ctx), 0);
+    }
 }

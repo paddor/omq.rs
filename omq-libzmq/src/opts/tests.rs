@@ -278,5 +278,21 @@ fn fixed_option_lists_are_disjoint() {
         assert!(is_ignored_on_set(*code));
     }
 
-    assert_eq!(seen.len(), 61);
+    assert_eq!(seen.len(), 60);
+}
+
+#[test]
+fn c_router_handover_never_bypasses_principal_checks() {
+    use omq_tokio::RouterHandover::{Reject, SamePrincipal};
+    assert_eq!(
+        SocketOverlay::default().to_options().router_handover,
+        SamePrincipal
+    );
+    for (router_handover, expected) in [(true, SamePrincipal), (false, Reject)] {
+        let overlay = SocketOverlay {
+            router_handover,
+            ..Default::default()
+        };
+        assert_eq!(overlay.to_options().router_handover, expected);
+    }
 }

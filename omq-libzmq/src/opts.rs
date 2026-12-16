@@ -56,6 +56,7 @@ pub(crate) struct SocketOverlay {
     pub linger: LingerSetting,
     pub identity: Bytes,
     pub router_mandatory: bool,
+    pub router_handover: bool,
     pub reconnect: ReconnectOverlay,
     pub heartbeat: HeartbeatOverlay,
     pub max_message_size: Option<usize>,
@@ -366,6 +367,7 @@ impl Default for SocketOverlay {
             linger: LingerSetting::Unset,
             identity: Bytes::new(),
             router_mandatory: false,
+            router_handover: true,
             reconnect: ReconnectOverlay::default(),
             heartbeat: HeartbeatOverlay::default(),
             max_message_size: None,
@@ -486,6 +488,11 @@ impl SocketOverlay {
             arena_threshold: self.arena_threshold,
             router_mandatory: self.router_mandatory,
             probe_router: self.probe_router,
+            router_handover: if self.router_handover {
+                omq_tokio::RouterHandover::SamePrincipal
+            } else {
+                omq_tokio::RouterHandover::Reject
+            },
             heartbeat_interval: self.heartbeat.ivl,
             heartbeat_ttl: self.heartbeat.ttl,
             heartbeat_timeout: self.heartbeat.timeout,

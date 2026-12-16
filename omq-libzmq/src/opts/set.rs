@@ -452,6 +452,13 @@ fn set_routing_option(
             let v = optval.i32()?;
             overlay(sock_arc)?.router_mandatory = v != 0;
         }
+        ZMQ_ROUTER_HANDOVER => {
+            let v = optval.i32()?;
+            if v < 0 {
+                return Err(libc::EINVAL);
+            }
+            overlay(sock_arc)?.router_handover = v != 0;
+        }
         ZMQ_PROBE_ROUTER => {
             let v = optval.i32()?;
             overlay(sock_arc)?.probe_router = v != 0;

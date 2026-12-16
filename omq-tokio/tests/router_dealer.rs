@@ -1313,3 +1313,74 @@ async fn routing_probes_use_the_transport_encoder() {
     )
     .await;
 }
+
+async fn check_handover_policy(policy: omq_tokio::RouterHandover) {
+    use omq_tokio::RouterHandover;
+    let router = Socket::new(
+        SocketType::Router,
+        Options {
+            router_handover: policy,
+            ..Options::default()
+        },
+    );
+    let mut monitor = router.monitor();
+    let endpoint = router.bind("inproc://handover-policy").await.unwrap();
+    let options = Options::default()
+        .identity("shared")
+        .reconnect(ReconnectPolicy::Disabled);
+    let first = Socket::new(SocketType::Dealer, options.clone());
+    first.connect(endpoint.clone()).await.unwrap();
+    first
+        .wait_connected(1, Duration::from_secs(1))
+        .await
+        .unwrap();
+    first.send(Message::single("first")).await.unwrap();
+    assert_eq!(
+        router.recv().await.unwrap(),
+        Message::multipart(["shared", "first"])
+    );
+    let second = Socket::new(SocketType::Dealer, options);
+    second.connect(endpoint).await.unwrap();
+    loop {
+        match monitor.recv().await.unwrap() {
+            MonitorEvent::HandshakeFailed { reason, .. } if policy == RouterHandover::Reject => {
+                assert_eq!(reason, "routing identity already in use");
+                break;
+            }
+            MonitorEvent::Disconnected {
+                reason: DisconnectReason::Handover,
+                ..
+            } if policy != RouterHandover::Reject => break,
+            _ => {}
+        }
+    }
+    router
+        .send(Message::multipart(["shared", "reply"]))
+        .await
+        .unwrap();
+    let owner = if policy == RouterHandover::Reject {
+        &first
+    } else {
+        &second
+    };
+    assert_eq!(owner.recv().await.unwrap(), Message::single("reply"));
+    second.close().await.unwrap();
+    first.close().await.unwrap();
+    router.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn router_handover_policy_controls_duplicate_inproc_identity() {
+    use omq_tokio::RouterHandover;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for policy in [
+            RouterHandover::Reject,
+            RouterHandover::Replace,
+            RouterHandover::SamePrincipal,
+        ] {
+            check_handover_policy(policy).await;
+        }
+    })
+    .await
+    .unwrap();
+}

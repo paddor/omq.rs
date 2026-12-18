@@ -72,6 +72,9 @@ pub enum Role {
 /// Configuration for a new [`Connection`].
 #[derive(Clone, Debug)]
 pub struct ConnectionConfig {
+    /// Trusted Iroh transport identity. Never populate from remote ZMTP metadata.
+    #[cfg(feature = "iroh")]
+    pub iroh_peer: Option<[u8; 32]>,
     /// Server (bind) or client (connect) side of the TCP pairing.
     pub role: Role,
     /// ZMTP socket type advertised to the peer.
@@ -115,6 +118,8 @@ impl ConnectionConfig {
     /// Create a config with NULL mechanism and default options.
     pub fn new(role: Role, socket_type: SocketType) -> Self {
         Self {
+            #[cfg(feature = "iroh")]
+            iroh_peer: None,
             role,
             socket_type,
             identity: bytes::Bytes::new(),
@@ -589,3 +594,6 @@ const fn ttl(deciseconds: u16) -> Option<std::time::Duration> {
 // encoders directly to construct a non-default 3.0 wire greeting.
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "iroh")]
+mod iroh;

@@ -6,6 +6,40 @@ use std::sync::Arc;
 use super::{Endpoint, Error, Result, SocketDriver, SocketType};
 
 impl SocketDriver {
+    #[cfg_attr(not(feature = "iroh"), expect(clippy::unnecessary_wraps))]
+    pub(super) fn capture_transport_options(
+        &self,
+        endpoint: &Endpoint,
+        compression: Option<omq_proto::CompressionOptions>,
+        #[cfg(feature = "iroh")] iroh: super::IrohSnapshot,
+    ) -> Result<Arc<Options>> {
+        let options = self.capture_endpoint_options(compression);
+        #[cfg(feature = "iroh")]
+        if matches!(endpoint, Endpoint::Iroh(_)) {
+            let mut options = options.as_ref().clone();
+            if let Some(snapshot) = iroh {
+                let receive_pool = options.recv_payload_pool.take();
+                options = *snapshot;
+                options.recv_payload_pool = receive_pool;
+            }
+            options.iroh.validate_endpoint()?;
+            options.mechanism = omq_proto::MechanismConfig::Null;
+            if options.identity.is_empty() {
+                options.identity = if options.iroh.random_routing_id {
+                    let mut id = [0_u8; 5];
+                    id[1..].copy_from_slice(&rand::random::<u32>().to_ne_bytes());
+                    bytes::Bytes::copy_from_slice(&id)
+                } else {
+                    bytes::Bytes::copy_from_slice(&options.iroh.public_key()?)
+                };
+            }
+            return Ok(Arc::new(options));
+        }
+        #[cfg(not(feature = "iroh"))]
+        let _ = endpoint;
+        Ok(options)
+    }
+
     /// Replace the IP allowlist that later binds capture. Bound IP endpoints
     /// keep the list they captured, so a change while one exists fails.
     pub(super) fn set_ip_allowlist(&mut self, allowlist: Option<IpAllowlist>) -> Result<()> {

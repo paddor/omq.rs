@@ -92,6 +92,8 @@ pub mod dart;
 pub(crate) mod dns;
 pub mod inproc;
 pub mod ipc;
+#[cfg(feature = "iroh")]
+pub(crate) mod iroh;
 #[cfg(feature = "quic")]
 pub(crate) mod quic;
 pub(crate) mod setup;

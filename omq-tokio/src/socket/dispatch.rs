@@ -22,9 +22,11 @@ pub(super) use omq_proto::message::generated_identity;
 pub(crate) use stream::{AnyReadHalf, AnyStream, AnyWriteHalf, Migratable};
 
 /// Per-attempt settings for carriers with TLS/HTTP setup.
-#[cfg(any(feature = "ws", feature = "quic"))]
+#[cfg(any(feature = "ws", feature = "quic", feature = "iroh"))]
 #[derive(Debug, Clone, Copy)]
 pub(super) struct CarrierConnect<'a> {
+    #[cfg(feature = "iroh")]
+    pub(super) iroh_node: Option<&'a Arc<crate::transport::iroh::Node>>,
     pub(super) options: &'a omq_proto::Options,
     /// Absolute setup deadline of this attempt.
     #[cfg_attr(not(feature = "quic"), expect(dead_code))]
@@ -80,6 +82,8 @@ pub(super) struct BoundListener {
 }
 
 pub(super) enum AnyListener {
+    #[cfg(feature = "iroh")]
+    Iroh(crate::transport::iroh::Registration),
     Tcp(crate::transport::tcp::TcpListener),
     Inproc(crate::transport::InprocListener),
     Ipc(crate::transport::ipc::IpcListener),
@@ -94,6 +98,8 @@ pub(super) enum AnyListener {
 impl AnyListener {
     pub(super) fn local_endpoint(&self) -> &Endpoint {
         match self {
+            #[cfg(feature = "iroh")]
+            Self::Iroh(l) => &l.endpoint,
             Self::Tcp(l) => l.local_endpoint(),
             Self::Inproc(l) => l.local_endpoint(),
             Self::Ipc(l) => l.local_endpoint(),
@@ -108,6 +114,17 @@ impl AnyListener {
 
     pub(super) async fn accept(&mut self) -> Result<AnyConn> {
         match self {
+            #[cfg(feature = "iroh")]
+            Self::Iroh(l) => {
+                let (stream, setup) = l.accept_with_setup().await?;
+                let peer_ident = PeerIdent::Iroh(stream.remote_key());
+                Ok(AnyConn::ByteStream {
+                    stream: AnyStream::Iroh(Box::new(stream)),
+                    peer_ident,
+                    leftover: bytes::Bytes::new(),
+                    setup: Some(setup),
+                })
+            }
             Self::Tcp(l) => l
                 .accept()
                 .await
@@ -151,8 +168,10 @@ impl AnyListener {
 }
 
 /// Listener settings for carriers with TLS/HTTP setup.
-#[cfg(any(feature = "ws", feature = "quic"))]
+#[cfg(any(feature = "ws", feature = "quic", feature = "iroh"))]
 pub(super) struct CarrierAccept<'a> {
+    #[cfg(feature = "iroh")]
+    pub(super) iroh_registry: Arc<crate::transport::iroh::Registry>,
     pub(super) options: &'a omq_proto::Options,
     pub(super) setup: crate::transport::setup::AcceptSetup,
 }
@@ -172,8 +191,12 @@ pub(super) async fn bind_any(
     endpoint: &Endpoint,
     backlog: u32,
     inproc: &InprocSetup,
-    #[cfg(any(feature = "ws", feature = "quic"))] carrier: CarrierAccept<'_>,
+    #[cfg(any(feature = "ws", feature = "quic", feature = "iroh"))] carrier: CarrierAccept<'_>,
 ) -> Result<BoundListener> {
+    #[cfg(feature = "iroh")]
+    if let Endpoint::Iroh(address) = endpoint {
+        return bind_iroh(address, carrier).await;
+    }
     if endpoint.is_tcp_family() {
         let listener = AnyListener::Tcp(
             TcpTransport::bind_with_backlog(&endpoint.without_compression(), backlog).await?,
@@ -294,6 +317,8 @@ pub(super) async fn preflight_connect_endpoint_resolution(endpoint: &Endpoint) -
     }
 
     match endpoint {
+        #[cfg(feature = "iroh")]
+        Endpoint::Iroh(_) => Ok(()),
         Endpoint::Inproc { .. } | Endpoint::Ipc(_) | Endpoint::Shm(_) => Ok(()),
         other => Err(Error::UnsupportedScheme(other.scheme().to_string())),
     }
@@ -310,8 +335,12 @@ pub(super) async fn connect_any(
     endpoint: &Endpoint,
     inproc: &InprocSetup,
     settle: inproc_transport::ConnectSettle,
-    #[cfg(any(feature = "ws", feature = "quic"))] carrier: CarrierConnect<'_>,
+    #[cfg(any(feature = "ws", feature = "quic", feature = "iroh"))] carrier: CarrierConnect<'_>,
 ) -> Result<AnyConn> {
+    #[cfg(feature = "iroh")]
+    if let Endpoint::Iroh(address) = endpoint {
+        return connect_iroh(address, carrier).await;
+    }
     if endpoint.is_tcp_family() {
         let s = TcpTransport::connect(&endpoint.without_compression()).await?;
         return Ok(byte_stream(
@@ -327,16 +356,7 @@ pub(super) async fn connect_any(
 
     #[cfg(feature = "quic")]
     if endpoint.is_quic_family() {
-        let stream = crate::transport::quic::connect(
-            endpoint,
-            carrier.options,
-            carrier.deadline,
-            carrier.io_pool,
-        )
-        .await?;
-        let peer_ident = PeerIdent::Socket(stream.remote_address());
-
-        return Ok(byte_stream(AnyStream::Quic(Box::new(stream)), peer_ident));
+        return connect_quic(endpoint, carrier).await;
     }
 
     // SHM sets up over a Unix stream; the actor wraps it after connect.
@@ -424,6 +444,10 @@ pub(super) fn peer_ident_for_endpoint(endpoint: &Endpoint) -> PeerIdent {
     match endpoint {
         Endpoint::Tcp { host, port } => PeerIdent::Path(format!("{host}:{port}")),
         Endpoint::Inproc { name } => PeerIdent::Inproc(name.clone()),
+        #[cfg(feature = "iroh")]
+        Endpoint::Iroh(address) => address
+            .public_key()
+            .map_or_else(|| PeerIdent::Path(endpoint.to_string()), PeerIdent::Iroh),
         other => PeerIdent::Path(other.to_string()),
     }
 }
@@ -437,3 +461,52 @@ pub(super) fn peer_ident_socket_addr(ident: &PeerIdent) -> Option<std::net::Sock
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "iroh")]
+async fn bind_iroh(
+    address: &omq_proto::IrohAddress,
+    carrier: CarrierAccept<'_>,
+) -> Result<BoundListener> {
+    let listener =
+        carrier
+            .iroh_registry
+            .reserve_configured(carrier.options, address, carrier.setup)?;
+    listener.initialize().await?;
+    let resolved = listener.endpoint.clone();
+    Ok(BoundListener {
+        listener: AnyListener::Iroh(listener),
+        endpoint: resolved,
+    })
+}
+
+#[cfg(feature = "iroh")]
+async fn connect_iroh(
+    address: &omq_proto::IrohAddress,
+    carrier: CarrierConnect<'_>,
+) -> Result<AnyConn> {
+    let node = carrier
+        .iroh_node
+        .ok_or_else(|| Error::Config("missing Iroh node reservation".into()))?;
+    let stream = Box::pin(node.connect_with_buffers(
+        address,
+        &carrier.options.iroh,
+        crate::transport::iroh::Buffers::from(carrier.options),
+    ))
+    .await?;
+    let peer = PeerIdent::Iroh(stream.remote_key());
+    Ok(byte_stream(AnyStream::Iroh(Box::new(stream)), peer))
+}
+
+#[cfg(feature = "quic")]
+async fn connect_quic(endpoint: &Endpoint, carrier: CarrierConnect<'_>) -> Result<AnyConn> {
+    let stream = crate::transport::quic::connect(
+        endpoint,
+        carrier.options,
+        carrier.deadline,
+        carrier.io_pool,
+    )
+    .await?;
+    let peer_ident = PeerIdent::Socket(stream.remote_address());
+
+    Ok(byte_stream(AnyStream::Quic(Box::new(stream)), peer_ident))
+}

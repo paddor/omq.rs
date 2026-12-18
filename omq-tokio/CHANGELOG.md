@@ -18,6 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stop retries on handshake failure when configured. Local admission pressure remains retryable.
 - ZAP receive queues now apply `recv_hwm` per peer, so total buffering grows with peer count. Receive rotates across peers instead of global arrival order. Metadata-capable inproc peers can deliver directly. Inproc still rejects authentication mechanisms.
 
+### Added
+
+- Optional Iroh transport with shared context nodes, service ALPNs, discovery,
+  relay configuration, verified peer admission, and per-endpoint option snapshots.
+
+### Fixed
+
+- Wait for Iroh node shutdown before terminating owned context runtimes.
+
 ## [0.44.0] - 2026-12-13
 
 ### Breaking

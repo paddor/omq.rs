@@ -20,6 +20,9 @@ use crate::proto::PeerProperties;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PeerIdent {
+    /// Cryptographically authenticated Iroh node public key.
+    #[cfg(feature = "iroh")]
+    Iroh([u8; 32]),
     /// IP peer socket address, including TCP, QUIC, and DART.
     Socket(SocketAddr),
     /// IPC peer path.
@@ -31,6 +34,10 @@ pub enum PeerIdent {
 impl fmt::Display for PeerIdent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            #[cfg(feature = "iroh")]
+            Self::Iroh(key) => {
+                f.write_str(&crate::proto::z85::encode(key).map_err(|_| fmt::Error)?)
+            }
             Self::Socket(a) => write!(f, "{a}"),
             Self::Path(p) => write!(f, "{p}"),
             Self::Inproc(n) => write!(f, "inproc://{n}"),

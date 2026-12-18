@@ -261,6 +261,8 @@ async fn connect_by_name(
     driver
         .handle_command(SocketCommand::Connect {
             endpoint: named,
+            #[cfg(feature = "iroh")]
+            iroh: None,
             compression: Some(CompressionOptions {
                 threshold: Some(64),
                 ..CompressionOptions::default()

@@ -244,6 +244,8 @@ impl Connection {
 
     fn finish_mechanism_step(&mut self, step: MechanismStep) -> Result<()> {
         if let MechanismStep::Complete { peer_properties } = step {
+            #[cfg(feature = "iroh")]
+            let peer_properties = self.attach_iroh_identity(peer_properties)?;
             let peer_type = peer_properties
                 .socket_type
                 .ok_or_else(|| Error::HandshakeFailed("peer did not declare socket type".into()))?;

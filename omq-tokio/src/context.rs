@@ -140,6 +140,8 @@ pub struct ContextCore {
     network_config: Mutex<(crate::NetworkRateLimits, bool)>,
     network: OnceLock<Arc<Vec<crate::network_limit::Lane>>>,
     inproc_registry: Arc<crate::transport::inproc::InprocRegistry>,
+    #[cfg(feature = "iroh")]
+    iroh_registry: Arc<crate::transport::iroh::Registry>,
 }
 
 impl std::fmt::Debug for ContextCore {
@@ -198,6 +200,8 @@ impl ContextCore {
             network_config: Mutex::new((crate::NetworkRateLimits::default(), false)),
             network: OnceLock::new(),
             inproc_registry: Arc::new(crate::transport::inproc::InprocRegistry::new()),
+            #[cfg(feature = "iroh")]
+            iroh_registry: Arc::new(crate::transport::iroh::Registry::default()),
         });
 
         register_context_core(&core);
@@ -546,6 +550,8 @@ impl Context {
         let placement = Placement {
             io_pool: &self.inner.io_pool_handle(),
             inproc_registry: self.inner.inproc_registry.clone(),
+            #[cfg(feature = "iroh")]
+            iroh_registry: self.inner.iroh_registry.clone(),
         };
 
         Socket::new_in(socket_type, options, build, placement)
@@ -632,6 +638,8 @@ impl Context {
     ///
     /// No-op for a borrowed context ([`Context::current()`]).
     /// No-op if already terminated.
+    /// When an owned IO thread must drive pending Iroh closes, it schedules
+    /// shutdown so the closes can finish before that thread exits.
     pub fn term(&self) {
         if self.inner.terminated.swap(true, Ordering::AcqRel) {
             return;
@@ -642,9 +650,7 @@ impl Context {
             return;
         }
 
-        if let RuntimeOwnership::Owned { ref pool } = self.inner.ownership {
-            pool.shutdown();
-        }
+        self.inner.shutdown_owned();
     }
 }
 
@@ -654,16 +660,43 @@ impl Default for Context {
     }
 }
 
+impl ContextCore {
+    fn shutdown_owned(&self) {
+        let RuntimeOwnership::Owned { ref pool } = self.ownership else {
+            return;
+        };
+
+        #[cfg(feature = "iroh")]
+        if let Some(close) = self.iroh_registry.shutdown() {
+            if Context::on_io_thread() {
+                let pool = pool.clone();
+                drop(self.primary_handle().spawn(async move {
+                    close.await;
+                    pool.shutdown();
+                }));
+                return;
+            }
+
+            // Owned runtimes must keep driving the endpoint closes.
+            let (done, completed) = std::sync::mpsc::sync_channel(1);
+            self.primary_handle().spawn(async move {
+                close.await;
+                let _ = done.send(());
+            });
+            let _ = completed.recv();
+        }
+        pool.shutdown();
+    }
+}
+
 impl Drop for ContextCore {
     fn drop(&mut self) {
         unregister_context_core(self.share_key);
-        if !self.is_owner_process() {
+        if !self.is_owner_process() || self.terminated.swap(true, Ordering::AcqRel) {
             return;
         }
 
-        if let RuntimeOwnership::Owned { ref pool } = self.ownership {
-            pool.shutdown();
-        }
+        self.shutdown_owned();
     }
 }
 

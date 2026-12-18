@@ -122,7 +122,7 @@ pub(super) fn peer_network(
 ) -> crate::network_limit::Lane {
     if matches!(
         endpoint.scheme(),
-        "tcp" | "lz4+tcp" | "zstd+tcp" | "ws" | "wss" | "lz4+ws" | "quic"
+        "tcp" | "lz4+tcp" | "zstd+tcp" | "ws" | "wss" | "lz4+ws" | "quic" | "iroh"
     ) {
         socket.resources.io_pool.network_on(io_thread)
     } else {
@@ -249,6 +249,8 @@ fn split_direct_tcp_writer(
 
             Ok((AnyStream::Tcp(driver_tcp), Some(direct)))
         }
+        #[cfg(feature = "iroh")]
+        AnyStream::Iroh(stream) => Ok((AnyStream::Iroh(stream), None)),
         AnyStream::Ipc(ipc) => Ok((AnyStream::Ipc(ipc), None)),
         #[cfg(target_os = "linux")]
         AnyStream::Shm(shm) => Ok((AnyStream::Shm(shm), None)),

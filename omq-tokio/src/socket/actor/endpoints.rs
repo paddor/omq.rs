@@ -12,6 +12,8 @@ use crate::socket::actor::lifecycle::PeerLifecycle;
 /// How a dial loop starts.
 #[derive(Default)]
 pub(super) struct DialStart {
+    #[cfg(feature = "iroh")]
+    pub(super) iroh_node: Option<Arc<crate::transport::iroh::Node>>,
     pub(super) first: FirstAttempt,
     pub(super) failed_attempts: u32,
     /// The queue of the route this dial loop replaces.
@@ -32,9 +34,21 @@ impl SocketDriver {
         &mut self,
         endpoint: Endpoint,
         compression: Option<omq_proto::CompressionOptions>,
+        #[cfg(feature = "iroh")] iroh: super::IrohSnapshot,
         ack: super::oneshot::Sender<Result<()>>,
     ) {
-        let options = self.capture_endpoint_options(compression);
+        let options = match self.capture_transport_options(
+            &endpoint,
+            compression,
+            #[cfg(feature = "iroh")]
+            iroh,
+        ) {
+            Ok(options) => options,
+            Err(error) => {
+                let _ = ack.send(Err(error));
+                return;
+            }
+        };
         if self.socket_type == SocketType::Stream && !endpoint.is_tcp_family() {
             let _ = ack.send(Err(Error::Protocol(
                 "STREAM sockets only support tcp:// endpoints".into(),
@@ -88,12 +102,30 @@ impl SocketDriver {
         options: Arc<Options>,
         ack: super::oneshot::Sender<Result<()>>,
     ) {
+        #[cfg(feature = "iroh")]
+        let iroh_node = if matches!(endpoint, Endpoint::Iroh(_)) {
+            match self.resources.iroh_registry.acquire(&options.iroh) {
+                Ok(node) => Some(node),
+                Err(error) => {
+                    let _ = ack.send(Err(error));
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let (settle, settled) = self.inproc_connect_settle(&endpoint);
         let first = FirstAttempt {
             settle,
             ..FirstAttempt::default()
         };
-        self.start_dial_task(endpoint, options, first.into());
+        let start = DialStart {
+            #[cfg(feature = "iroh")]
+            iroh_node,
+            first,
+            ..DialStart::default()
+        };
+        self.start_dial_task(endpoint, options, start);
 
         match settled {
             Some(settled) => drop(tokio::spawn(async move {
@@ -137,8 +169,20 @@ impl SocketDriver {
     }
 
     /// Settings that only a dial uses and that no dial can succeed without.
-    #[cfg_attr(not(feature = "quic"), expect(clippy::unnecessary_wraps))]
+    #[cfg_attr(
+        not(any(feature = "quic", feature = "iroh")),
+        expect(clippy::unnecessary_wraps)
+    )]
     fn validate_dial_settings(endpoint: &Endpoint, options: &Options) -> Result<()> {
+        #[cfg(feature = "iroh")]
+        if let Endpoint::Iroh(address) = endpoint {
+            options.iroh.validate_endpoint()?;
+            if address.public_key().is_none() {
+                return Err(Error::InvalidEndpoint(
+                    "cannot connect to an Iroh wildcard".into(),
+                ));
+            }
+        }
         #[cfg(feature = "quic")]
         crate::transport::quic::validate_connect(endpoint, options)?;
         #[cfg(not(feature = "quic"))]
@@ -201,6 +245,13 @@ impl SocketDriver {
             removed = self.stop_listeners(&resolved).await;
         }
 
+        #[cfg(feature = "iroh")]
+        if !pending && removed == 0 && matches!(endpoint, Endpoint::Iroh(_)) {
+            let resolved = canonical_bind_endpoint(endpoint, &self.options);
+            if &resolved != endpoint {
+                removed = self.stop_listeners(&resolved).await;
+            }
+        }
         if pending || removed > 0 {
             Ok(())
         } else {
@@ -328,10 +379,11 @@ impl SocketDriver {
         endpoint: Endpoint,
         options: Arc<Options>,
     ) -> Result<Endpoint> {
-        let result = self.bind_transport(endpoint.clone(), options).await;
+        let reported = canonical_bind_endpoint(&endpoint, &options);
+        let result = self.bind_transport(endpoint, options).await;
         if let Err(error) = &result {
             self.link.monitor.publish(MonitorEvent::BindFailed {
-                endpoint,
+                endpoint: reported,
                 failure: error.into(),
             });
         }
@@ -379,7 +431,7 @@ impl SocketDriver {
             &endpoint,
             options.backlog,
             &self.inproc_setup(&options),
-            #[cfg(any(feature = "ws", feature = "quic"))]
+            #[cfg(any(feature = "ws", feature = "quic", feature = "iroh"))]
             self.carrier_accept(&endpoint, &options, &cancel),
         )
         .await?;
@@ -390,7 +442,7 @@ impl SocketDriver {
     }
 
     /// Listener-side carrier settings, sharing the inbound setup admission.
-    #[cfg(any(feature = "ws", feature = "quic"))]
+    #[cfg(any(feature = "ws", feature = "quic", feature = "iroh"))]
     fn carrier_accept<'a>(
         &self,
         endpoint: &Endpoint,
@@ -398,6 +450,8 @@ impl SocketDriver {
         cancel: &tokio_util::sync::CancellationToken,
     ) -> crate::socket::dispatch::CarrierAccept<'a> {
         crate::socket::dispatch::CarrierAccept {
+            #[cfg(feature = "iroh")]
+            iroh_registry: self.resources.iroh_registry.clone(),
             options,
             setup: crate::transport::setup::AcceptSetup {
                 admission: self.endpoints.setup_admission.clone(),
@@ -450,14 +504,8 @@ impl SocketDriver {
         &mut self,
         endpoint: Endpoint,
         options: Arc<Options>,
-        failed_attempts: u32,
-        queue: Option<CarriedQueue>,
+        start: DialStart,
     ) {
-        let start = DialStart {
-            failed_attempts,
-            queue,
-            ..DialStart::default()
-        };
         self.start_dial_task(endpoint, options, start);
     }
 
@@ -468,6 +516,8 @@ impl SocketDriver {
         start: DialStart,
     ) {
         let DialStart {
+            #[cfg(feature = "iroh")]
+            iroh_node,
             first,
             failed_attempts,
             queue,
@@ -490,6 +540,10 @@ impl SocketDriver {
 
         let task = tokio::spawn(
             super::dialer::DialTask {
+                #[cfg(feature = "iroh")]
+                iroh_node: tokio::sync::OnceCell::new_with(iroh_node.clone()),
+                #[cfg(feature = "iroh")]
+                iroh_registry: self.resources.iroh_registry.clone(),
                 endpoint: endpoint.clone(),
                 options: options.clone(),
                 route_id,
@@ -506,6 +560,8 @@ impl SocketDriver {
         );
 
         self.endpoints.dialers.push(DialerEntry {
+            #[cfg(feature = "iroh")]
+            iroh_node,
             task: EndpointTask {
                 endpoint,
                 cancel,
@@ -550,8 +606,22 @@ impl SocketDriver {
     }
 }
 
+fn canonical_bind_endpoint(endpoint: &Endpoint, options: &Options) -> Endpoint {
+    #[cfg(feature = "iroh")]
+    if let Endpoint::Iroh(address) = endpoint
+        && address.public_key().is_none()
+        && let Ok(key) = options.iroh.public_key()
+        && let Ok(address) = omq_proto::IrohAddress::new(Some(key), address.service())
+    {
+        return Endpoint::Iroh(address);
+    }
+    #[cfg(not(feature = "iroh"))]
+    let _ = options;
+    endpoint.clone()
+}
+
 /// Listener setup deadline. QUIC always has a finite deadline.
-#[cfg(any(feature = "ws", feature = "quic"))]
+#[cfg(any(feature = "ws", feature = "quic", feature = "iroh"))]
 fn carrier_setup_timeout(endpoint: &Endpoint, options: &Options) -> std::time::Duration {
     #[cfg(feature = "quic")]
     if endpoint.is_quic_family() {
@@ -560,6 +630,12 @@ fn carrier_setup_timeout(endpoint: &Endpoint, options: &Options) -> std::time::D
             .unwrap_or(omq_proto::options::DEFAULT_HANDSHAKE_TIMEOUT);
     }
 
+    #[cfg(feature = "iroh")]
+    if matches!(endpoint, Endpoint::Iroh(_)) {
+        return options
+            .handshake_timeout
+            .unwrap_or(omq_proto::options::DEFAULT_HANDSHAKE_TIMEOUT);
+    }
     let _ = endpoint;
     options.handshake_timeout.unwrap_or_default()
 }
@@ -578,6 +654,10 @@ pub(super) fn dial_setup_timeout(
         );
     }
 
+    #[cfg(feature = "iroh")]
+    if matches!(endpoint, Endpoint::Iroh(_)) {
+        return Some(carrier_setup_timeout(endpoint, options));
+    }
     if matches!(endpoint, Endpoint::Inproc { .. }) {
         None
     } else {

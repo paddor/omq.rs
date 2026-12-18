@@ -5,6 +5,11 @@
 //! role prefix (`@` for bind, `>` for connect), useful for CLI-style
 //! single-string specifications.
 
+#[cfg(feature = "iroh")]
+mod iroh;
+#[cfg(feature = "iroh")]
+pub use iroh::IrohAddress;
+
 use std::fmt;
 use std::net::IpAddr;
 use std::str::FromStr;
@@ -25,6 +30,9 @@ use crate::proto::transform::CompressionKind;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Endpoint {
+    /// Authenticated Iroh node and literal service name.
+    #[cfg(feature = "iroh")]
+    Iroh(IrohAddress),
     /// `tcp://host:port` (IPv4, IPv6, or DNS name).
     Tcp {
         /// Host to resolve or bind.
@@ -232,6 +240,10 @@ impl From<&Endpoint> for Endpoint {
 }
 
 fn parse_carrier(scheme: &str, rest: &str, original: &str) -> Option<Result<Endpoint>> {
+    #[cfg(feature = "iroh")]
+    if scheme.eq_ignore_ascii_case("iroh") {
+        return Some(IrohAddress::parse(rest).map(Endpoint::Iroh));
+    }
     Some(match scheme {
         "tcp" => parse_host_port(rest).map(|(host, port)| Endpoint::Tcp { host, port }),
         "ipc" => parse_ipc(rest).map(Endpoint::Ipc),
@@ -261,6 +273,8 @@ fn parse_carrier(scheme: &str, rest: &str, original: &str) -> Option<Result<Endp
 impl fmt::Display for Endpoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            #[cfg(feature = "iroh")]
+            Self::Iroh(address) => write!(f, "iroh://{address}"),
             Self::Tcp { host, port } => write!(f, "tcp://{host}:{port}"),
             Self::Ipc(path) => write!(f, "ipc://{path}"),
             Self::Shm(path) => write!(f, "shm://{path}"),
@@ -422,6 +436,8 @@ impl Endpoint {
     /// monitor and log output.
     pub fn scheme(&self) -> &'static str {
         match self {
+            #[cfg(feature = "iroh")]
+            Endpoint::Iroh(_) => "iroh",
             Endpoint::Tcp { .. } => "tcp",
             Endpoint::Ipc(_) => "ipc",
             Endpoint::Shm(_) => "shm",

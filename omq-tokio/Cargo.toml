@@ -20,6 +20,7 @@ workspace = true
 # All crypto and compression features are opt-in. See `omq-proto`'s
 # Cargo.toml for the catalog.
 default = []
+iroh = ["omq-proto/iroh", "dep:iroh", "dep:iroh-mdns-address-lookup", "dep:iroh-mainline-address-lookup", "dep:zeroize"]
 curve = ["omq-proto/curve"]
 plain = ["omq-proto/plain"]
 lz4 = ["omq-proto/lz4"]
@@ -41,6 +42,10 @@ copy-stats = ["omq-proto/copy-stats"]
 bench-mt-runtime = ["tokio/rt-multi-thread"]
 
 [dependencies]
+zeroize = { version = "1.9.1", optional = true }
+iroh = { version = "1.6.0", optional = true, default-features = false, features = ["tls-aws-lc-rs", "portmapper"] }
+iroh-mdns-address-lookup = { version = "0.6.1", optional = true }
+iroh-mainline-address-lookup = { version = "0.6.1", optional = true }
 fanring = { version = "0.3.15", features = ["async"] }
 omq-proto = { path = "../omq-proto", version = "0.46.0", default-features = false }
 yring = "0.3.24"
@@ -74,6 +79,7 @@ nix = { version = "0.32", default-features = false, features = ["signal"] }
 omq-shm = { path = "../omq-shm", version = "0.14.0" }
 
 [dev-dependencies]
+iroh-relay = { version = "1.6.0", default-features = false, features = ["server"] }
 serde_json = "1.0.154"
 tokio = { version = "1.53.3", features = ["test-util", "rt-multi-thread"] }
 rcgen = "0.14.10"

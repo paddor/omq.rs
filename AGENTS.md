@@ -47,6 +47,7 @@ is covered by `tests/coverage_matrix.rs`.
 | `zstd` | `zstd+tcp://` transform | `zrip` |
 | `ws` | `ws://` / `wss://` WebSocket transport | `rustls`, `rustls-native-certs` (backend-level) |
 | `quic` | `quic://` raw OMQ over QUIC (TLS 1.3, ALPN `omq-zmtp/1`) | `quinn` (backend-level) |
+| `iroh` | `iroh://` authenticated peer-to-peer QUIC with discovery and relays | `iroh`, mDNS and Mainline DHT lookup (backend-level) |
 | `webtransport` | `quic://` listeners also accept WebTransport over HTTP/3; browsers use `https://` | `omq-webtrans-quinn`, `omq-webtrans-proto` (backend-level) |
 | `dart` | `dart://` reliable ordered messages with fragmentation | `quinn-udp`, Linux `nix` (backend-level) |
 | `fuzz` | fuzz test suites | - |

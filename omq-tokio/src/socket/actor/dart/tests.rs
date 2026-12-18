@@ -28,6 +28,8 @@ async fn late_peer_after_fanin_close_gets_closed_receive() {
     let env = DriverEnv {
         io_pool: pool.clone(),
         inproc_registry: Arc::new(crate::transport::inproc::InprocRegistry::new()),
+        #[cfg(feature = "iroh")]
+        iroh_registry: Arc::new(crate::transport::iroh::Registry::default()),
         recv_sink_config: None,
         compatibility: crate::routing::Compatibility::Native,
     };

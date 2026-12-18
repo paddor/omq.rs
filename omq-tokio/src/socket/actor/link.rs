@@ -14,17 +14,24 @@ use super::{
     Result,
 };
 
+#[cfg(feature = "iroh")]
+pub(crate) type IrohSnapshot = Option<Box<omq_proto::Options>>;
+
 /// Requests from the socket handle to its actor.
 #[derive(Debug)]
 pub(crate) enum SocketCommand {
     Bind {
         endpoint: Endpoint,
         compression: Option<omq_proto::CompressionOptions>,
+        #[cfg(feature = "iroh")]
+        iroh: IrohSnapshot,
         ack: oneshot::Sender<Result<Endpoint>>,
     },
     Connect {
         endpoint: Endpoint,
         compression: Option<omq_proto::CompressionOptions>,
+        #[cfg(feature = "iroh")]
+        iroh: IrohSnapshot,
         ack: oneshot::Sender<Result<()>>,
     },
     /// Replace the IP allowlist that later binds capture.
@@ -148,6 +155,8 @@ impl HandleShared {
 pub(crate) struct DriverEnv {
     pub(crate) io_pool: crate::context::IoPoolHandle,
     pub(crate) inproc_registry: Arc<crate::transport::inproc::InprocRegistry>,
+    #[cfg(feature = "iroh")]
+    pub(crate) iroh_registry: Arc<crate::transport::iroh::Registry>,
     pub(crate) recv_sink_config: Option<Arc<crate::engine::RecvSinkConfig>>,
     pub(crate) compatibility: crate::routing::Compatibility,
 }

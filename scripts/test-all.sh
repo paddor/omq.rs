@@ -319,6 +319,7 @@ par run cargo test -p omq-tokio  --features quic --test omq_quic_basic --test om
 par run cargo test -p omq-libzmq --features quic
 par run cargo test -p omq-tokio  --features webtransport --test omq_webtransport_basic --test omq_quic_basic --lib
 par run cargo test -p omq-libzmq --features webtransport --test omq_libzmq_quic
+par run cargo test -p omq-tokio --features iroh --lib
 par run cargo test -p omq-tokio  --features plain --test omq_interop_pyzmq_plain
 par run cargo test -p omq-tokio  --features curve --test omq_interop_pyzmq_curve
 par_wait
@@ -328,7 +329,7 @@ par_wait
 #    cross-feature interactions and internal #[cfg(feature)] items
 #    inside otherwise-ungated test files (connect_before_bind lz4).
 # ---------------------------------------------------------------- #
-all_features='plain curve lz4 zstd ws quic webtransport dart'
+all_features='plain curve lz4 zstd ws quic webtransport dart iroh'
 par run cargo test -p omq-proto  --features "$all_features"
 par run cargo test -p omq-tokio  --features "$all_features"
 par_wait
@@ -338,7 +339,7 @@ par_wait
 #    `OMQ_FUZZ=1`.
 # ---------------------------------------------------------------- #
 if [[ "${OMQ_FUZZ:-}" == "1" ]]; then
-    par run cargo test -p omq-tokio  --features "fuzz plain curve lz4 zstd ws quic webtransport" --release
+    par run cargo test -p omq-tokio  --features "fuzz plain curve lz4 zstd ws quic webtransport iroh" --release
     par_wait
 fi
 

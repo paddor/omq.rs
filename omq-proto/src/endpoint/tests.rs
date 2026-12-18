@@ -254,6 +254,19 @@ mod iroh {
     }
 
     #[test]
+    fn wildcard_services_that_look_like_z85_round_trip() {
+        for c in ['a', 'b'] {
+            let service = c.to_string().repeat(38);
+            let uri = format!("iroh://*/{service}");
+            let Endpoint::Iroh(address) = uri.parse().unwrap() else {
+                panic!()
+            };
+            assert_eq!(address.public_key(), None);
+            assert_eq!(address.service(), service);
+        }
+    }
+
+    #[test]
     fn key_delimiters_are_not_uri_separators() {
         let mut found = [false; 3];
         for n in 1_u32..20_000 {

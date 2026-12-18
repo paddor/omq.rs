@@ -42,7 +42,12 @@ async fn closing_client_while_authentication_returns_releases_all_owners() {
                 .unwrap();
             closing.await.unwrap().unwrap();
             server.close().await.unwrap();
+            // Zero linger returns before the driver releases its streams.
+            // Observe the last owner dropping before registry shutdown can
+            // cancel the node itself. The outer timeout still catches leaks.
+            let dropped = node.cancel.clone();
             drop(node);
+            dropped.cancelled().await;
             if let Some(closing) = registry.shutdown() {
                 closing.await;
             }

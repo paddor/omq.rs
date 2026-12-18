@@ -40,11 +40,14 @@ pub(super) async fn run(endpoint: iroh::Endpoint, node: Weak<Node>, cancel: Canc
             _ = pending.join_next(), if !pending.is_empty() => {}
             incoming = endpoint.accept() => {
                 let Some(incoming) = incoming else { break };
-                if pending.len() >= omq_proto::options::DEFAULT_MAX_PENDING_HANDSHAKES {
+                let Some((limit, timeout)) = node.upgrade().and_then(|node| budgets(&node)) else {
+                    incoming.refuse();
+                    continue;
+                };
+                if pending.len() >= limit {
                     incoming.refuse();
                     continue;
                 }
-                let timeout = node.upgrade().and_then(|node| node.services.lock().values().map(|service| service.timeout()).max()).unwrap_or(Duration::from_secs(10));
                 let started = Instant::now();
                 let node = node.clone();
                 pending.spawn(async move {
@@ -56,6 +59,16 @@ pub(super) async fn run(endpoint: iroh::Endpoint, node: Weak<Node>, cancel: Canc
     pending.abort_all();
 }
 
+// Before TLS identifies a service we can only enforce a node-wide bound.
+// After ALPN, each service also enforces its own socket's admission budget.
+pub(super) fn budgets(node: &Node) -> Option<(usize, Duration)> {
+    node.services
+        .lock()
+        .values()
+        .map(|service| (service.sender.max_capacity(), service.timeout()))
+        .reduce(|(a, x), (b, y)| (a.saturating_add(b), x.max(y)))
+}
+
 async fn route(incoming: iroh::endpoint::Incoming, node: Weak<Node>, started: Instant) {
     let Ok(connection) = incoming.await else {
         return;
@@ -65,12 +78,7 @@ async fn route(incoming: iroh::endpoint::Incoming, node: Weak<Node>, started: In
         .upgrade()
         .and_then(|node| node.services.lock().get(accepted.0.alpn()).cloned());
     let Some(service) = service else { return };
-    service
-        .buffers
-        .get()
-        .copied()
-        .unwrap_or_default()
-        .apply(&accepted.0);
+    service.buffers.apply(&accepted.0);
     let peer = *accepted.0.remote_id().as_bytes();
     let Ok(setup) = service.admit(started, peer) else {
         return;

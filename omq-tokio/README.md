@@ -104,6 +104,20 @@ see [`IrohOptions`](../omq-proto/src/options/iroh.rs) for configuration.
 Network receive windows are configurable per session; send windows retain
 the released Iroh endpoint default.
 
+Z85 keys can start with `*/`. A bare `*/` plus 38 valid service bytes selects
+a wildcard bind. For a key starting with those two characters, include the
+service explicitly (use `/default` for the default). A valid 40-byte key
+followed by a slash takes precedence. Use `IrohAddress::new(None, service)`
+for a wildcard service that would otherwise look like a key plus a suffix.
+
+An unset handshake timeout uses the finite QUIC default on both ends.
+A missing service on a reachable node counts as connection refusal, so the
+handshake-failure stop policy still allows connecting before bind. Mainline
+DHT bootstrap runs in the background. A pending OS resolver call may finish
+after shutdown, with at most four concurrent bootstrap workers per process.
+For same-key local messaging, use separate ROUTER and DEALER sockets.
+A ROUTER dialing itself can evict its own duplicate routing identity.
+
 ## License
 
 ISC

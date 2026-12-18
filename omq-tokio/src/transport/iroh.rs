@@ -5,6 +5,7 @@ mod admission;
 mod buffers;
 mod config;
 mod connect;
+mod dht;
 mod service;
 mod stream;
 pub(crate) use buffers::Buffers;
@@ -46,7 +47,11 @@ impl NodeKey {
             public_key: options.public_key()?,
             discovery: options.discovery,
             relay_mode: options.relay_mode,
-            relay_url: options.relay_url().to_owned(),
+            relay_url: if options.relay_mode == IrohRelayMode::Custom {
+                options.relay_url().to_owned()
+            } else {
+                String::new()
+            },
         })
     }
 }

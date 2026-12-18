@@ -261,7 +261,7 @@ pub struct Options {
     /// deadline covers DNS, dialing, TLS/HTTP when applicable, and ZMTP
     /// authentication through READY. Reconnect attempts each get a fresh budget.
     ///
-    /// Encrypted mechanisms and WS/WSS require a finite timeout. QUIC uses
+    /// Encrypted mechanisms and WS/WSS require a finite timeout. QUIC and Iroh use
     /// the default when unset. Longer values
     /// give slow peers more time to finish authentication, but also let malicious
     /// peers hold pending-handshake slots longer.

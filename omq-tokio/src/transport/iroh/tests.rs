@@ -52,6 +52,8 @@ async fn hints_and_routing_options_do_not_split_nodes() {
     opts.connect_addr = Some("127.0.0.1:54321".parse().unwrap());
     opts.set_connect_relay("https://example.com").unwrap();
     opts.random_routing_id = true;
+    opts.set_relay_url("https://inactive.example.com").unwrap();
+    assert_eq!(opts.relay_mode, IrohRelayMode::Disabled);
     assert!(Arc::ptr_eq(&node, &registry.acquire(&opts).unwrap()));
 }
 
@@ -78,6 +80,40 @@ async fn services_are_unique_across_handover_and_unbind_releases_registration() 
     assert!(
         matches!(registry.reserve(&opts, &wrong, 4), Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::AddrNotAvailable)
     );
+}
+
+#[tokio::test]
+async fn published_services_share_socket_admission_from_the_first_dial() {
+    let registry = Arc::new(Registry::default());
+    let options = omq_proto::Options {
+        iroh: options(44),
+        max_pending_handshakes: 256,
+        ..Default::default()
+    };
+    let setup = Registry::test_setup(1);
+    let mut sibling = Registry::test_setup(1);
+    sibling.admission = setup.admission.clone();
+    let address = |name| omq_proto::IrohAddress::new(None, name).unwrap();
+    let first = registry
+        .reserve_configured(&options, &address("first"), sibling)
+        .unwrap();
+    let node = first.node.clone();
+    let dial = |name| omq_proto::IrohAddress::new(Some(node.public_key), name).unwrap();
+    let held = node.connect(&dial("first"), &options.iroh).await.unwrap();
+    let second = registry
+        .reserve_configured(&options, &address("second"), setup)
+        .unwrap();
+    assert_eq!(accept::budgets(&node).unwrap().0, 512);
+    assert!(
+        matches!(node.connect(&dial("second"),&options.iroh).await,Err(Error::Io(e)) if e.kind()==std::io::ErrorKind::WouldBlock)
+    );
+    drop(held);
+
+    drop(first);
+    assert_eq!(accept::budgets(&node).unwrap().0, 256);
+    node.connect(&dial("second"), &options.iroh).await.unwrap();
+    drop(second);
+    assert!(accept::budgets(&node).is_none());
 }
 
 #[tokio::test]
@@ -138,6 +174,8 @@ async fn direct_stream_authenticates_and_survives_unbind() {
         client.read_exact(&mut bytes).await.unwrap();
         assert_eq!(&bytes, b"world");
         drop(server);
+        client.shutdown().await.unwrap();
+        client.shutdown().await.unwrap();
         assert!(weak.upgrade().is_none());
     })
     .await
@@ -171,6 +209,7 @@ async fn native_pair_uses_zmtp_with_public_key_routing_identity() {
         let registry = Arc::new(Registry::default());
         let server_opts = omq_proto::Options {
             iroh: options(9),
+            handshake_timeout: None,
             ..Default::default()
         };
         let server_key = server_opts.iroh.public_key().unwrap();
@@ -180,6 +219,7 @@ async fn native_pair_uses_zmtp_with_public_key_routing_identity() {
         let addr = node.endpoint().await.unwrap().addr();
         let mut client_opts = omq_proto::Options {
             iroh: options(10),
+            handshake_timeout: None,
             ..Default::default()
         };
         let client_key = client_opts.iroh.public_key().unwrap();
@@ -228,11 +268,17 @@ async fn native_self_connect_runs_zmtp_without_discovery() {
         let registry = Arc::new(Registry::default());
         let opts = omq_proto::Options {
             iroh: options(11),
+            handshake_timeout: None,
             ..Default::default()
         };
         let node_key = opts.iroh.public_key().unwrap();
         let server = socket(registry.clone(), opts.clone());
         let client = socket(registry, opts);
+        let explicit = omq_proto::Endpoint::Iroh(
+            omq_proto::IrohAddress::new(Some(node_key), "explicit").unwrap(),
+        );
+        server.bind(explicit).await.unwrap();
+        server.unbind("iroh://*/explicit").await.unwrap();
         let bound = server.bind("iroh://*/self").await.unwrap();
         client.connect(bound).await.unwrap();
         client

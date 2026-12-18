@@ -245,6 +245,13 @@ impl SocketDriver {
             removed = self.stop_listeners(&resolved).await;
         }
 
+        #[cfg(feature = "iroh")]
+        if !pending && removed == 0 && matches!(endpoint, Endpoint::Iroh(_)) {
+            let resolved = canonical_bind_endpoint(endpoint, &self.options);
+            if &resolved != endpoint {
+                removed = self.stop_listeners(&resolved).await;
+            }
+        }
         if pending || removed > 0 {
             Ok(())
         } else {
@@ -623,6 +630,12 @@ fn carrier_setup_timeout(endpoint: &Endpoint, options: &Options) -> std::time::D
             .unwrap_or(omq_proto::options::DEFAULT_HANDSHAKE_TIMEOUT);
     }
 
+    #[cfg(feature = "iroh")]
+    if matches!(endpoint, Endpoint::Iroh(_)) {
+        return options
+            .handshake_timeout
+            .unwrap_or(omq_proto::options::DEFAULT_HANDSHAKE_TIMEOUT);
+    }
     let _ = endpoint;
     options.handshake_timeout.unwrap_or_default()
 }
@@ -641,6 +654,10 @@ pub(super) fn dial_setup_timeout(
         );
     }
 
+    #[cfg(feature = "iroh")]
+    if matches!(endpoint, Endpoint::Iroh(_)) {
+        return Some(carrier_setup_timeout(endpoint, options));
+    }
     if matches!(endpoint, Endpoint::Inproc { .. }) {
         None
     } else {

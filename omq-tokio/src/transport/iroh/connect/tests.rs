@@ -24,3 +24,19 @@ fn incompatible_version_is_a_handshake_rejection() {
         Error::HandshakeFailed(_)
     ));
 }
+
+#[test]
+fn temporary_transport_closes_do_not_stop_handshake_retries() {
+    use iroh::endpoint::{TransportError, TransportErrorCode as Code};
+    for (code, kind) in [
+        (Code::NO_ERROR, std::io::ErrorKind::ConnectionAborted),
+        (
+            Code::CONNECTION_REFUSED,
+            std::io::ErrorKind::ConnectionRefused,
+        ),
+        (Code::crypto(120), std::io::ErrorKind::ConnectionRefused),
+    ] {
+        let error = ConnectionError::TransportError(TransportError::new(code, String::new()));
+        assert!(matches!(connect_error(ConnectError::from(error)), Error::Io(e) if e.kind()==kind));
+    }
+}

@@ -444,6 +444,10 @@ pub(super) fn peer_ident_for_endpoint(endpoint: &Endpoint) -> PeerIdent {
     match endpoint {
         Endpoint::Tcp { host, port } => PeerIdent::Path(format!("{host}:{port}")),
         Endpoint::Inproc { name } => PeerIdent::Inproc(name.clone()),
+        #[cfg(feature = "iroh")]
+        Endpoint::Iroh(address) => address
+            .public_key()
+            .map_or_else(|| PeerIdent::Path(endpoint.to_string()), PeerIdent::Iroh),
         other => PeerIdent::Path(other.to_string()),
     }
 }
@@ -463,15 +467,10 @@ async fn bind_iroh(
     address: &omq_proto::IrohAddress,
     carrier: CarrierAccept<'_>,
 ) -> Result<BoundListener> {
-    let listener = carrier.iroh_registry.reserve(
-        &carrier.options.iroh,
-        address,
-        carrier.options.max_pending_handshakes,
-    )?;
-    listener.configure(
-        carrier.setup,
-        crate::transport::iroh::Buffers::from(carrier.options),
-    )?;
+    let listener =
+        carrier
+            .iroh_registry
+            .reserve_configured(carrier.options, address, carrier.setup)?;
     listener.initialize().await?;
     let resolved = listener.endpoint.clone();
     Ok(BoundListener {

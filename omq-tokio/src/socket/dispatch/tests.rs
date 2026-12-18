@@ -400,3 +400,13 @@ async fn unset_tcp_keepalive_knobs_keep_the_os_defaults() {
         u32::try_from(sysctl("tcp_keepalive_probes")).unwrap()
     );
 }
+
+#[cfg(feature = "iroh")]
+#[test]
+fn outbound_iroh_monitor_uses_target_key() {
+    let mut opts = omq_proto::IrohOptions::default();
+    opts.set_secret_key(&[37; 32]).unwrap();
+    let key = opts.public_key().unwrap();
+    let endpoint = Endpoint::Iroh(omq_proto::IrohAddress::new(Some(key), "svc").unwrap());
+    assert_eq!(peer_ident_for_endpoint(&endpoint), PeerIdent::Iroh(key));
+}

@@ -1,6 +1,6 @@
 use std::sync::{Arc, Weak};
 
-use omq_proto::{Endpoint, Error, IrohAddress, IrohOptions, Result};
+use omq_proto::{Endpoint, Error, IrohAddress, Result};
 use tokio::sync::mpsc;
 
 use super::{
@@ -22,12 +22,45 @@ pub(crate) struct Registration {
 }
 
 impl Registry {
+    #[cfg(test)]
     pub(crate) fn reserve(
         self: &Arc<Self>,
-        options: &IrohOptions,
+        options: &omq_proto::IrohOptions,
         address: &IrohAddress,
         capacity: usize,
     ) -> Result<Registration> {
+        self.reserve_configured(
+            &omq_proto::Options {
+                iroh: options.clone(),
+                max_pending_handshakes: capacity,
+                ..Default::default()
+            },
+            address,
+            Self::test_setup(capacity),
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_setup(capacity: usize) -> crate::transport::setup::AcceptSetup {
+        crate::transport::setup::AcceptSetup {
+            admission: crate::transport::setup::Admission::new(capacity),
+            timeout: omq_proto::options::DEFAULT_HANDSHAKE_TIMEOUT,
+            cancel: tokio_util::sync::CancellationToken::new(),
+            monitor: crate::socket::monitor::MonitorPublisher::new(16),
+            allowlist: None,
+            io_pool: crate::context::IoPoolHandle::none(),
+        }
+    }
+
+    pub(crate) fn reserve_configured(
+        self: &Arc<Self>,
+        options: &omq_proto::Options,
+        address: &IrohAddress,
+        setup: crate::transport::setup::AcceptSetup,
+    ) -> Result<Registration> {
+        let capacity = options.max_pending_handshakes;
+        let buffers = super::Buffers::from(options);
+        let options = &options.iroh;
         let public_key = options.public_key()?;
         if address.public_key().is_some_and(|key| key != public_key) {
             return Err(std::io::Error::new(
@@ -55,7 +88,13 @@ impl Registry {
         let alpn = address.alpn();
         let (sender, incoming) = mpsc::channel(capacity);
         let endpoint = Endpoint::Iroh(resolved);
-        let service = Arc::new(Service::new(sender, capacity, endpoint.clone()));
+        let service = Arc::new(Service::new(
+            sender,
+            capacity,
+            endpoint.clone(),
+            setup,
+            buffers,
+        ));
         node.services.lock().insert(alpn.clone(), service.clone());
         bindings.insert(key.clone(), Arc::downgrade(&node));
         node.update_alpns();
@@ -87,20 +126,6 @@ impl Drop for Registration {
 }
 
 impl Registration {
-    pub(crate) fn configure(
-        &self,
-        setup: crate::transport::setup::AcceptSetup,
-        buffers: super::Buffers,
-    ) -> Result<()> {
-        self.service
-            .buffers
-            .set(buffers)
-            .map_err(|_| Error::Config("Iroh service buffers are already configured".into()))?;
-        self.service
-            .setup
-            .set(setup)
-            .map_err(|_| Error::Config("Iroh service setup is already configured".into()))
-    }
     pub(crate) async fn initialize(&self) -> Result<()> {
         self.node.endpoint().await.map(|_| ())
     }

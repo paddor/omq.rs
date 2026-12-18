@@ -1,7 +1,4 @@
-use std::{
-    sync::OnceLock,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use omq_proto::{Endpoint, Error, MonitorEvent, PeerIdent, Result};
 use tokio::sync::mpsc;
@@ -18,8 +15,8 @@ pub(super) struct Queued {
 
 pub(super) struct Service {
     pub(super) sender: mpsc::Sender<Queued>,
-    pub(super) setup: OnceLock<AcceptSetup>,
-    pub(super) buffers: OnceLock<super::Buffers>,
+    pub(super) setup: AcceptSetup,
+    pub(super) buffers: super::Buffers,
     pub(super) cancel: CancellationToken,
     admission: Admission,
     endpoint: Endpoint,
@@ -34,11 +31,17 @@ impl std::fmt::Debug for Service {
 }
 
 impl Service {
-    pub(super) fn new(sender: mpsc::Sender<Queued>, capacity: usize, endpoint: Endpoint) -> Self {
+    pub(super) fn new(
+        sender: mpsc::Sender<Queued>,
+        capacity: usize,
+        endpoint: Endpoint,
+        setup: AcceptSetup,
+        buffers: super::Buffers,
+    ) -> Self {
         Self {
             sender,
-            setup: OnceLock::new(),
-            buffers: OnceLock::new(),
+            setup,
+            buffers,
             cancel: CancellationToken::new(),
             admission: Admission::new(capacity),
             endpoint,
@@ -46,34 +49,25 @@ impl Service {
     }
 
     pub(super) fn timeout(&self) -> Duration {
-        self.setup
-            .get()
-            .map_or(Duration::from_secs(10), |setup| setup.timeout)
+        self.setup.timeout
     }
 
     pub(super) fn admit(&self, started: Instant, peer: [u8; 32]) -> Result<SetupState> {
         let result = self.reserve(started);
-        if let Err(error) = &result {
+        if let Err(error) = &result
+            && !matches!(error, Error::Closed)
+        {
             self.reject(peer, error);
         }
         result
     }
 
     fn reserve(&self, started: Instant) -> Result<SetupState> {
-        if self.cancel.is_cancelled()
-            || self
-                .setup
-                .get()
-                .is_some_and(|setup| setup.cancel.is_cancelled())
-        {
+        if self.cancel.is_cancelled() || self.setup.cancel.is_cancelled() {
             return Err(Error::Closed);
         }
-        let socket = self
-            .setup
-            .get()
-            .map_or(&self.admission, |setup| &setup.admission);
         let admission =
-            PendingHandshake::acquire(socket, self.setup.get().map(|_| &self.admission), None)
+            PendingHandshake::acquire(&self.setup.admission, Some(&self.admission), None)
                 .ok_or_else(|| {
                     Error::Io(std::io::Error::new(
                         std::io::ErrorKind::WouldBlock,
@@ -86,29 +80,25 @@ impl Service {
             .ok_or(Error::Timeout)?;
         Ok(SetupState {
             deadline: Some(deadline),
-            cancel: self
-                .setup
-                .get()
-                .map_or_else(|| self.cancel.clone(), |setup| setup.cancel.child_token()),
+            cancel: self.setup.cancel.child_token(),
             admission,
         })
     }
 
     pub(super) fn reject(&self, peer: [u8; 32], error: &Error) {
-        if let Some(setup) = self.setup.get() {
-            setup.monitor.publish(MonitorEvent::AcceptFailed {
-                endpoint: self.endpoint.clone(),
-                peer_ident: Some(PeerIdent::Iroh(peer)),
-                failure: error.into(),
-            });
-            setup
-                .monitor
-                .publish(crate::transport::setup::setup_failure_event(
-                    self.endpoint.clone(),
-                    PeerIdent::Iroh(peer),
-                    error,
-                ));
-        }
+        let setup = &self.setup;
+        setup.monitor.publish(MonitorEvent::AcceptFailed {
+            endpoint: self.endpoint.clone(),
+            peer_ident: Some(PeerIdent::Iroh(peer)),
+            failure: error.into(),
+        });
+        setup
+            .monitor
+            .publish(crate::transport::setup::setup_failure_event(
+                self.endpoint.clone(),
+                PeerIdent::Iroh(peer),
+                error,
+            ));
     }
 }
 

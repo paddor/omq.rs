@@ -14,7 +14,13 @@ use super::{Node, accept::Ready};
 pub(crate) struct NetworkStream {
     ready: Ready,
     node: Arc<Node>,
-    shutdown: Option<BoxFuture<'static, io::Result<()>>>,
+    shutdown: Shutdown,
+}
+
+enum Shutdown {
+    Open,
+    Waiting(BoxFuture<'static, io::Result<()>>),
+    Done,
 }
 
 impl std::fmt::Debug for NetworkStream {
@@ -30,7 +36,7 @@ impl NetworkStream {
         Self {
             ready,
             node,
-            shutdown: None,
+            shutdown: Shutdown::Open,
         }
     }
 
@@ -67,16 +73,24 @@ impl AsyncWrite for NetworkStream {
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.shutdown.is_none() {
+        if matches!(self.shutdown, Shutdown::Open) {
             self.ready.send.finish().map_err(io::Error::other)?;
             let stopped = self.ready.send.stopped();
             let connection = self.ready.connection.0.clone();
-            self.shutdown = Some(Box::pin(async move {
-                if stopped.await.map_err(io::Error::other)?.is_some() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::BrokenPipe,
-                        "Iroh peer stopped the stream",
-                    ));
+            self.shutdown = Shutdown::Waiting(Box::pin(async move {
+                use iroh::endpoint::{ConnectionError, StoppedError};
+                match stopped.await {
+                    Ok(None) => {}
+                    Err(StoppedError::ConnectionLost(ConnectionError::ApplicationClosed(
+                        close,
+                    ))) if close.error_code.into_inner() == 0 => return Ok(()),
+                    Err(error) => return Err(io::Error::other(error)),
+                    Ok(Some(_)) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::BrokenPipe,
+                            "Iroh peer stopped the stream",
+                        ));
+                    }
                 }
                 // ACK alone does not prove the peer consumed queued data.
                 // The connection driver bounds this wait with its linger deadline.
@@ -84,10 +98,12 @@ impl AsyncWrite for NetworkStream {
                 Ok(())
             }));
         }
-        match self.shutdown.as_mut() {
-            Some(shutdown) => shutdown.as_mut().poll(cx),
-            None => Poll::Ready(Ok(())),
-        }
+        let Shutdown::Waiting(shutdown) = &mut self.shutdown else {
+            return Poll::Ready(Ok(()));
+        };
+        let result = std::task::ready!(shutdown.as_mut().poll(cx));
+        self.shutdown = Shutdown::Done;
+        Poll::Ready(result)
     }
 }
 

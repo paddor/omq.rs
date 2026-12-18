@@ -20,7 +20,7 @@ pub struct IrohOptions {
     /// Inbound admission callback using the verified Iroh node identity.
     /// Runs on the backend blocking pool before ZMTP READY.
     pub authenticator: Option<crate::Authenticator>,
-    secret_key: Option<iroh_base::SecretKey>,
+    secret_key: Option<std::sync::Arc<iroh_base::SecretKey>>,
     /// Discovery bitmask: DNS/Pkarr = 1, mDNS = 2, Mainline DHT = 4.
     pub discovery: u8,
     /// Home relay selection.
@@ -57,7 +57,7 @@ impl fmt::Debug for IrohOptions {
             .field("authenticator", &self.authenticator)
             .field(
                 "secret_key",
-                &self.secret_key.as_ref().map(|_| "[REDACTED]"),
+                &self.secret_key.as_deref().map(|_| "[REDACTED]"),
             )
             .field("discovery", &self.discovery)
             .field("relay_mode", &self.relay_mode)
@@ -95,14 +95,17 @@ impl IrohOptions {
             }
             bytes.copy_from_slice(&decoded);
         }
-        self.secret_key = (*bytes != [0; 32]).then(|| iroh_base::SecretKey::from_bytes(&bytes));
+        self.secret_key = (*bytes != [0; 32])
+            .then(|| std::sync::Arc::new(iroh_base::SecretKey::from_bytes(&bytes)));
         Ok(())
     }
 
     /// Return the configured seed. Treat the returned bytes as secret material.
     #[must_use]
     pub fn secret_key(&self) -> Option<[u8; 32]> {
-        self.secret_key.as_ref().map(iroh_base::SecretKey::to_bytes)
+        self.secret_key
+            .as_deref()
+            .map(iroh_base::SecretKey::to_bytes)
     }
 
     /// Derive the socket's authenticated node identity.

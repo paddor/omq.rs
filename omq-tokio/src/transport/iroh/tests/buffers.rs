@@ -178,15 +178,15 @@ fn listener_with_buffers(
     options: &Options,
 ) -> Registration {
     let address = omq_proto::IrohAddress::new(None, service).unwrap();
-    let listener = registry.reserve(&super::options(102), &address, 4).unwrap();
-    listener
-        .node
-        .services
-        .lock()
-        .get(&address.alpn())
+    registry
+        .reserve_configured(
+            &Options {
+                iroh: super::options(102),
+                max_pending_handshakes: 4,
+                ..options.clone()
+            },
+            &address,
+            Registry::test_setup(4),
+        )
         .unwrap()
-        .buffers
-        .set(Buffers::from(options))
-        .unwrap();
-    listener
 }

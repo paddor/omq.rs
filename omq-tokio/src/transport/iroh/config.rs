@@ -38,13 +38,16 @@ pub(super) fn builder(options: &IrohOptions) -> Result<Builder> {
         builder = builder.address_lookup(iroh_mdns_address_lookup::MdnsAddressLookup::builder());
     }
     if options.discovery & 4 != 0 {
-        builder = builder.address_lookup(iroh_mainline_address_lookup::DhtAddressLookup::builder());
+        builder =
+            builder.address_lookup(super::dht::DeferredDht::new(SecretKey::from_bytes(&secret)));
     }
     Ok(builder)
 }
 
 pub(super) fn transport_config() -> QuicTransportConfigBuilder {
     QuicTransportConfig::builder()
+        .max_concurrent_uni_streams(0_u32.into())
+        .max_concurrent_bidi_streams(1_u32.into())
         .keep_alive_interval(Duration::from_secs(5))
         .max_idle_timeout(None)
         .receive_window(super::buffers::DEFAULT_RECEIVE_WINDOW.into())

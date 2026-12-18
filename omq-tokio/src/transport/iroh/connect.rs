@@ -72,13 +72,36 @@ fn connect_error(error: iroh::endpoint::ConnectError) -> Error {
             source: ConnectingError::ConnectionError { source, .. },
             ..
         }
-        | ConnectError::Connection { source, .. } => rejected_handshake(source),
+        | ConnectError::Connection { source, .. } => {
+            if let Some(kind) = retryable_close(source) {
+                return std::io::Error::new(kind, error.to_string()).into();
+            }
+            rejected_handshake(source)
+        }
         _ => false,
     };
     if handshake {
         Error::HandshakeFailed(error.to_string())
     } else {
         network_error(error)
+    }
+}
+
+fn retryable_close(error: &iroh::endpoint::ConnectionError) -> Option<std::io::ErrorKind> {
+    use iroh::endpoint::{ConnectionError, TransportErrorCode as Code};
+    let code = match error {
+        ConnectionError::ConnectionClosed(frame) => frame.error_code,
+        ConnectionError::TransportError(error) => error.code,
+        _ => return None,
+    };
+    // TLS no_application_protocol (120) means the node is reachable but
+    // this service is not bound yet. Match the local self-dial policy.
+    if code == Code::CONNECTION_REFUSED || code == Code::crypto(120) {
+        Some(std::io::ErrorKind::ConnectionRefused)
+    } else if code == Code::NO_ERROR {
+        Some(std::io::ErrorKind::ConnectionAborted)
+    } else {
+        None
     }
 }
 
@@ -120,8 +143,7 @@ impl Node {
                     "local Iroh service is not bound",
                 )
             })?;
-        let (client, server) =
-            buffers.local_pair(service.buffers.get().copied().unwrap_or_default());
+        let (client, server) = buffers.local_pair(service.buffers);
         let setup = service.admit(std::time::Instant::now(), self.public_key)?;
         service
             .sender

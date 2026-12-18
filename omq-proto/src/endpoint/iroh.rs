@@ -54,20 +54,26 @@ impl IrohAddress {
     }
 
     pub(super) fn parse(rest: &str) -> Result<Self> {
+        let wildcard = rest
+            .strip_prefix("*/")
+            .filter(|service| !service.contains('*'));
         // Z85 itself contains '/', ':' and '*'. Try the fixed-width key first,
-        // including keys that begin with the apparent wildcard prefix "*/".
+        // when a service separator follows it. A bare "*/" + 38 bytes
+        // denotes a wildcard service. Display always emits an explicit suffix
+        // for concrete keys, including keys beginning with "*/".
         if let Some(key) = rest.get(..40)
             && let Some(suffix) = rest.get(40..)
-            && (suffix.is_empty() || suffix.starts_with('/'))
+            && (suffix.starts_with('/') || (suffix.is_empty() && wildcard.is_none()))
             && let Ok(decoded) = z85::decode(key)
             && let Ok(bytes) = <[u8; 32]>::try_from(decoded.as_slice())
+            && (wildcard.is_none() || iroh_base::PublicKey::from_bytes(&bytes).is_ok())
         {
             return Self::new(Some(bytes), suffix.strip_prefix('/').unwrap_or(suffix));
         }
         if rest == "*" {
             return Self::new(None, "default");
         }
-        if let Some(service) = rest.strip_prefix("*/") {
+        if let Some(service) = wildcard {
             return Self::new(None, service);
         }
         Err(Error::InvalidEndpoint(format!(

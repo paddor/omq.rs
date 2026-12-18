@@ -28,6 +28,7 @@ lz4 = ["dep:lz4rip"]
 zstd = ["dep:zrip"]
 ws = []
 quic = []
+iroh = ["dep:iroh-base", "dep:zeroize"]
 webtransport = ["quic"]
 dart = []
 soak = []
@@ -37,6 +38,7 @@ copy-stats = []
 loom = ["dep:loom", "concurrent-queue/loom"]
 
 [dependencies]
+iroh-base = { version = "1.6.0", default-features = false, features = ["key"], optional = true }
 concurrent-queue = "2.5.0"
 bytes = "1.12.1"
 salsabox = { version = "0.1.1", optional = true }

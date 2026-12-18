@@ -14,7 +14,7 @@ fn snapshot() -> InprocPeerSnapshot {
 }
 
 async fn bind_result_for_test(endpoint: &Endpoint) -> Result<BoundListener> {
-    #[cfg(any(feature = "ws", feature = "quic"))]
+    #[cfg(any(feature = "ws", feature = "quic", feature = "iroh"))]
     let carrier_options = omq_proto::Options::default();
 
     let inproc = InprocSetup {
@@ -30,8 +30,10 @@ async fn bind_result_for_test(endpoint: &Endpoint) -> Result<BoundListener> {
         endpoint,
         omq_proto::options::DEFAULT_BACKLOG,
         &inproc,
-        #[cfg(any(feature = "ws", feature = "quic"))]
+        #[cfg(any(feature = "ws", feature = "quic", feature = "iroh"))]
         CarrierAccept {
+            #[cfg(feature = "iroh")]
+            iroh_registry: Arc::new(crate::transport::iroh::Registry::default()),
             options: &carrier_options,
             setup: crate::transport::setup::AcceptSetup {
                 admission: crate::transport::setup::Admission::new(128),

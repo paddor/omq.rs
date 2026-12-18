@@ -10,6 +10,9 @@ use crate::{PeerIdent, PeerInfo, proto::MechanismName};
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PeerPublicKey {
+    /// Iroh Ed25519 node identity, verified by the transport handshake.
+    #[cfg(feature = "iroh")]
+    Iroh([u8; 32]),
     /// CURVE long-term public key, verified during the handshake.
     Curve([u8; 32]),
 }

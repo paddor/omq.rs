@@ -22,6 +22,8 @@ mod udp_endpoints;
 mod xpub_reports;
 
 use close::{CloseState, PEER_TASK_JOIN_TIMEOUT, stop_peer_task};
+#[cfg(feature = "iroh")]
+pub(crate) use link::IrohSnapshot;
 pub(crate) use link::{CloseLinger, DriverEnv, HandleLink, HandleShared, SocketCommand};
 pub(crate) use peer::spawn_driver;
 use peer_entry::{PeerEntry, PeerHandshake, PeerOrigin, Side};
@@ -140,6 +142,8 @@ async fn stop_matching(tasks: &mut Vec<EndpointTask>, endpoint: &Endpoint) -> us
 }
 
 struct DialerEntry {
+    #[cfg(feature = "iroh")]
+    iroh_node: Option<Arc<crate::transport::iroh::Node>>,
     task: EndpointTask,
     options: Arc<Options>,
     route_id: u64,
@@ -351,6 +355,8 @@ struct Routing {
 pub(crate) struct Resources {
     io_pool: crate::context::IoPoolHandle,
     inproc_registry: Arc<crate::transport::inproc::InprocRegistry>,
+    #[cfg(feature = "iroh")]
+    iroh_registry: Arc<crate::transport::iroh::Registry>,
     pub(crate) payload_pools: Arc<super::pools::Configuration>,
     #[cfg(target_os = "linux")]
     shm_send_pool: omq_shm::SendPool,
@@ -381,6 +387,8 @@ impl SocketDriver {
         let resources = Resources {
             io_pool: env.io_pool,
             inproc_registry: env.inproc_registry,
+            #[cfg(feature = "iroh")]
+            iroh_registry: env.iroh_registry,
             payload_pools: Arc::new(super::pools::Configuration::new(socket_type, &options)),
             #[cfg(target_os = "linux")]
             shm_send_pool: send_strategy.shm_send_pool(&options),
@@ -575,17 +583,34 @@ impl SocketDriver {
             SocketCommand::Bind {
                 endpoint,
                 compression,
+                #[cfg(feature = "iroh")]
+                iroh,
                 ack,
             } => {
-                self.handle_bind_command(endpoint, compression, ack).await;
+                self.handle_bind_command(
+                    endpoint,
+                    compression,
+                    #[cfg(feature = "iroh")]
+                    iroh,
+                    ack,
+                )
+                .await;
             }
             SocketCommand::Connect {
                 endpoint,
                 compression,
+                #[cfg(feature = "iroh")]
+                iroh,
                 ack,
             } => {
-                self.handle_connect_command(endpoint, compression, ack)
-                    .await;
+                self.handle_connect_command(
+                    endpoint,
+                    compression,
+                    #[cfg(feature = "iroh")]
+                    iroh,
+                    ack,
+                )
+                .await;
             }
             SocketCommand::SetIpAllowlist { allowlist, ack } => {
                 let _ = ack.send(self.set_ip_allowlist(allowlist));
@@ -636,10 +661,22 @@ impl SocketDriver {
         &mut self,
         endpoint: Endpoint,
         compression: Option<omq_proto::CompressionOptions>,
+        #[cfg(feature = "iroh")] iroh: IrohSnapshot,
         ack: oneshot::Sender<Result<Endpoint>>,
     ) {
         // Snapshot options now; later option changes must not affect this bind.
-        let options = self.capture_endpoint_options(compression);
+        let options = match self.capture_transport_options(
+            &endpoint,
+            compression,
+            #[cfg(feature = "iroh")]
+            iroh,
+        ) {
+            Ok(options) => options,
+            Err(error) => {
+                let _ = ack.send(Err(error));
+                return;
+            }
+        };
         if let Err(error) = self.validate_setup_options(&endpoint, &options) {
             let _ = ack.send(Err(error));
         } else if endpoint_resolution::needs_dns(&endpoint) {

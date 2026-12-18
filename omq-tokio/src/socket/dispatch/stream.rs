@@ -26,6 +26,8 @@ pub(crate) trait Migratable: Sized {
 /// and uses its own Message-typed channel pair (see `AnyConn`).
 #[derive(Debug)]
 pub(crate) enum AnyStream {
+    #[cfg(feature = "iroh")]
+    Iroh(Box<crate::transport::iroh::IrohStream>),
     #[cfg(test)]
     Memory(tokio::io::DuplexStream),
     Tcp(TcpStream),
@@ -42,6 +44,11 @@ impl AnyStream {
     /// Capture observations before the transport is split or migrated.
     pub(crate) fn addresses(&self) -> (Option<PeerIdent>, Option<PeerIdent>) {
         match self {
+            #[cfg(feature = "iroh")]
+            Self::Iroh(stream) => (
+                Some(PeerIdent::Iroh(stream.local_key())),
+                Some(PeerIdent::Iroh(stream.remote_key())),
+            ),
             Self::Tcp(stream) => (
                 stream.local_addr().ok().map(PeerIdent::Socket),
                 stream.peer_addr().ok().map(PeerIdent::Socket),
@@ -106,6 +113,8 @@ impl Migratable for AnyStream {
             Self::Memory(stream) => Ok(Self::Memory(stream)),
             #[cfg(target_os = "linux")]
             Self::Shm(s) => Ok(Self::Shm(s.migrate()?)),
+            #[cfg(feature = "iroh")]
+            Self::Iroh(s) => Ok(Self::Iroh(s)),
             Self::Tcp(s) => {
                 let std = s.into_std()?;
                 Ok(Self::Tcp(TcpStream::from_std(std)?))
@@ -166,6 +175,8 @@ impl AnyStream {
         match self {
             #[cfg(test)]
             Self::Memory(_) => Ok(()),
+            #[cfg(feature = "iroh")]
+            Self::Iroh(_) => Ok(()),
             Self::Tcp(s) => apply_tcp(s, options),
             #[cfg(unix)]
             Self::Ipc(s) => options.apply_socket_buffers(s),
@@ -289,6 +300,8 @@ impl AsyncWrite for AnyWriteHalf {
 }
 
 crate::transport::delegate_async_io!(AnyStream {
+    #[cfg(feature = "iroh")]
+    Iroh,
     #[cfg(test)]
     Memory,
     Tcp,

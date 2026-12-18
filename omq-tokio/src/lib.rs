@@ -84,3 +84,6 @@ compile_error!("omq-tokio requires target_has_atomic = \"64\"");
 /// Helpers shared by unit tests.
 #[cfg(test)]
 mod test_util;
+
+#[cfg(feature = "iroh")]
+pub use omq_proto::{IrohAddress, IrohOptions, IrohRelayMode};

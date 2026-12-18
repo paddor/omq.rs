@@ -91,6 +91,19 @@ See [SHM transport](../omq-shm/README.md).
 [`doc/architecture.md`](../doc/architecture.md) covers the actor shape,
 send/recv bypass, routing strategies, and arena encoding threshold.
 
+### Iroh
+
+The optional `iroh` feature adds `iroh://<Z85 public key>/<service>` endpoints;
+configure a nonzero secret seed through `Options::iroh` and bind with
+`iroh://*/service` to obtain the resolved public-key URI.
+Sockets in one `Context` share nodes with identical identity, discovery, and
+relay settings, while each service runs ZMTP NULL over an authenticated QUIC
+stream and retains its bind/connect configuration.
+Inbound authenticators receive the verified peer key with mechanism `IROH`;
+see [`IrohOptions`](../omq-proto/src/options/iroh.rs) for configuration.
+Network receive windows are configurable per session; send windows retain
+the released Iroh endpoint default.
+
 ## License
 
 ISC

@@ -57,6 +57,19 @@ env -u OMQ_SOAK_DURATION_SECS cargo test -p omq-tokio \
 For a short harness check, set `OMQ_SOAK_DURATION_SECS=5`. These tests are
 ignored by default so the ordinary soak suite does not gain 100 minutes.
 
+### Iroh Reliability Soak
+
+The ignored Iroh reliability soak defaults to six hours. It rotates core
+patterns, churns real QUIC connections, forces pipeline backpressure and checks
+multipart ordering and ownership cleanup. On Linux it also checks descriptor
+and RSS growth after warmup. Use a short duration only to check the harness.
+
+```sh
+OMQ_SOAK_DURATION_SECS=21600 cargo test -p omq-tokio --features iroh --lib \
+  sustained_network_churn_preserves_multipart_and_releases_owners \
+  -- --ignored --nocapture --test-threads=1
+```
+
 ### pyomq Soak Tests
 
 ```sh

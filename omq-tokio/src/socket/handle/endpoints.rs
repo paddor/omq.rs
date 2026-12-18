@@ -14,8 +14,13 @@ impl Socket {
         &self,
         endpoint: impl TryInto<Endpoint, Error: Into<Error>>,
     ) -> Result<Endpoint> {
-        self.bind_with_codec_snapshot(endpoint.try_into().map_err(Into::into)?, None)
-            .await
+        self.bind_with_codec_snapshot(
+            endpoint.try_into().map_err(Into::into)?,
+            None,
+            #[cfg(feature = "iroh")]
+            None,
+        )
+        .await
     }
 
     /// Bind a URI string or typed endpoint with a compression-parameter snapshot.
@@ -30,14 +35,20 @@ impl Socket {
         endpoint: impl TryInto<Endpoint, Error: Into<Error>>,
         compression: omq_proto::CompressionOptions,
     ) -> Result<Endpoint> {
-        self.bind_with_codec_snapshot(endpoint.try_into().map_err(Into::into)?, Some(compression))
-            .await
+        self.bind_with_codec_snapshot(
+            endpoint.try_into().map_err(Into::into)?,
+            Some(compression),
+            #[cfg(feature = "iroh")]
+            None,
+        )
+        .await
     }
 
     async fn bind_with_codec_snapshot(
         &self,
         endpoint: Endpoint,
         compression: Option<omq_proto::CompressionOptions>,
+        #[cfg(feature = "iroh")] iroh: crate::socket::actor::IrohSnapshot,
     ) -> Result<Endpoint> {
         self.inner.payload_pools.freeze();
         let (ack, rx) = oneshot::channel();
@@ -47,6 +58,8 @@ impl Socket {
             .send(SocketCommand::Bind {
                 endpoint,
                 compression,
+                #[cfg(feature = "iroh")]
+                iroh,
                 ack,
             })
             .await
@@ -87,8 +100,13 @@ impl Socket {
         &self,
         endpoint: impl TryInto<Endpoint, Error: Into<Error>>,
     ) -> Result<()> {
-        self.connect_with_codec_snapshot(endpoint.try_into().map_err(Into::into)?, None)
-            .await
+        self.connect_with_codec_snapshot(
+            endpoint.try_into().map_err(Into::into)?,
+            None,
+            #[cfg(feature = "iroh")]
+            None,
+        )
+        .await
     }
 
     /// Connect a URI string or typed endpoint with a compression snapshot.
@@ -106,6 +124,8 @@ impl Socket {
         self.connect_with_codec_snapshot(
             endpoint.try_into().map_err(Into::into)?,
             Some(compression),
+            #[cfg(feature = "iroh")]
+            None,
         )
         .await
     }
@@ -114,6 +134,7 @@ impl Socket {
         &self,
         endpoint: Endpoint,
         compression: Option<omq_proto::CompressionOptions>,
+        #[cfg(feature = "iroh")] iroh: crate::socket::actor::IrohSnapshot,
     ) -> Result<()> {
         self.inner.payload_pools.freeze();
         let (ack, rx) = oneshot::channel();
@@ -123,6 +144,8 @@ impl Socket {
             .send(SocketCommand::Connect {
                 endpoint,
                 compression,
+                #[cfg(feature = "iroh")]
+                iroh,
                 ack,
             })
             .await
@@ -266,5 +289,43 @@ impl Socket {
             .map_err(|_| Error::Closed)?;
 
         rx.await.map_err(|_| Error::Closed)?
+    }
+}
+
+#[cfg(feature = "iroh")]
+impl Socket {
+    /// Bind with an operation-specific Iroh identity and policy snapshot.
+    /// Used by language bindings whose socket options can change after bind.
+    ///
+    /// # Errors
+    /// Rejects a non-Iroh endpoint, invalid configuration, or bind failure.
+    #[doc(hidden)]
+    pub async fn bind_with_iroh_options(
+        &self,
+        endpoint: Endpoint,
+        options: omq_proto::Options,
+    ) -> Result<Endpoint> {
+        if !matches!(endpoint, Endpoint::Iroh(_)) {
+            return Err(Error::InvalidEndpoint("expected Iroh endpoint".into()));
+        }
+        self.bind_with_codec_snapshot(endpoint, None, Some(Box::new(options)))
+            .await
+    }
+
+    /// Connect with an immutable Iroh configuration retained across reconnects.
+    ///
+    /// # Errors
+    /// Rejects a non-Iroh endpoint, invalid configuration, or a closed socket.
+    #[doc(hidden)]
+    pub async fn connect_with_iroh_options(
+        &self,
+        endpoint: Endpoint,
+        options: omq_proto::Options,
+    ) -> Result<()> {
+        if !matches!(endpoint, Endpoint::Iroh(_)) {
+            return Err(Error::InvalidEndpoint("expected Iroh endpoint".into()));
+        }
+        self.connect_with_codec_snapshot(endpoint, None, Some(Box::new(options)))
+            .await
     }
 }

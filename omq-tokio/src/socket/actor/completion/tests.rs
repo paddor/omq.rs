@@ -47,6 +47,8 @@ fn fixture_with_pool(
     let env = super::super::DriverEnv {
         io_pool: pool,
         inproc_registry: Arc::new(crate::transport::inproc::InprocRegistry::new()),
+        #[cfg(feature = "iroh")]
+        iroh_registry: Arc::new(crate::transport::iroh::Registry::default()),
         recv_sink_config: None,
         compatibility: crate::routing::Compatibility::Native,
     };

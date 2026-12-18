@@ -41,6 +41,8 @@ pub mod subscription;
 pub mod type_state;
 
 pub use endpoint::IpcPath;
+#[cfg(feature = "iroh")]
+pub use endpoint::IrohAddress;
 pub use endpoint::{Endpoint, EndpointRole, EndpointSpec};
 pub use error::{Error, HandshakeRefusal, Result, TrySendError};
 pub use identity::{Identity, PeerAuthentication, PeerDiagnostics, PeerPublicKey};
@@ -60,6 +62,8 @@ pub use options::{
 };
 #[cfg(feature = "dart")]
 pub use options::{DartCongestion, DartEcn, DartOptions};
+#[cfg(feature = "iroh")]
+pub use options::{IrohOptions, IrohRelayMode};
 pub use payload_pool::{PayloadBuffer, PayloadLengthError, PayloadPool};
 pub use proto::mechanism::MechanismSetup;
 pub use proto::mechanism::{

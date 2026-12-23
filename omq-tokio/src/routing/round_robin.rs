@@ -191,24 +191,26 @@ impl ActivePipes {
 
     fn deactivate(&mut self, pos: usize) {
         let was_empty = self.inactive.is_empty();
-        let pipe = self.active.remove(pos);
+        let pipe = self.remove_active(pos);
         self.inactive.push(pipe);
 
         if was_empty {
             self.inactive_cursor = self.random_index(self.inactive.len());
         }
+    }
 
-        if self.active.is_empty() {
-            self.cursor = 0;
-        } else {
-            if pos < self.cursor {
-                self.cursor -= 1;
-            }
-
-            if self.cursor >= self.active.len() {
-                self.cursor = 0;
-            }
+    /// Remove an active pipe, keeping the cursor on the pipe it pointed at.
+    fn remove_active(&mut self, pos: usize) -> ActivePipe {
+        let pipe = self.active.remove(pos);
+        if pos < self.cursor {
+            self.cursor -= 1;
         }
+
+        if self.cursor >= self.active.len() {
+            self.cursor = 0;
+        }
+
+        pipe
     }
 
     fn try_reactivate_one(&mut self) {
@@ -252,20 +254,7 @@ impl ActivePipes {
     fn remove_peer(&mut self, peer_id: u64) -> Option<SendPipeProducer> {
         self.pipe_peers.remove(&peer_id);
         if let Some(pos) = self.active.iter().position(|p| p.peer_id == peer_id) {
-            let pipe = self.active.remove(pos);
-            if self.active.is_empty() {
-                self.cursor = 0;
-            } else {
-                if pos < self.cursor {
-                    self.cursor -= 1;
-                }
-
-                if self.cursor >= self.active.len() {
-                    self.cursor = 0;
-                }
-            }
-
-            return Some(pipe.tx);
+            return Some(self.remove_active(pos).tx);
         }
 
         let pos = self.inactive.iter().position(|p| p.peer_id == peer_id)?;
@@ -327,18 +316,12 @@ impl Submitter {
     }
 
     pub(crate) async fn send(&self, mut msg: Message) -> Result<()> {
-        loop {
-            match self.try_send(msg) {
-                Ok(()) => return Ok(()),
-                Err(omq_proto::error::TrySendError::Full(returned)) => msg = returned,
-                Err(omq_proto::error::TrySendError::Error(e)) => return Err(e),
-                Err(omq_proto::error::TrySendError::Closed) => {
-                    return Err(omq_proto::error::Error::Closed);
-                }
-            }
-
+        while let Some(returned) = super::unsent(self.try_send(msg))? {
+            msg = returned;
             self.wait_send_ready().await;
         }
+
+        Ok(())
     }
 
     /// Whether `try_send` would find a pipe with space. A closed socket is
@@ -447,18 +430,19 @@ impl Submitter {
 /// Round-robin send strategy.
 #[derive(Debug)]
 pub(crate) struct RoundRobinSend {
-    active: Arc<Mutex<ActivePipes>>,
-    active_changed: Arc<StateSignal>,
+    submitter: Submitter,
     pipe_cap: usize,
     pipe_mode: SendPipeMode,
-    closed: Arc<AtomicBool>,
 }
 
 impl RoundRobinSend {
     pub(crate) fn new(options: &Options) -> Self {
         Self {
-            active: Arc::new(Mutex::new(ActivePipes::default())),
-            active_changed: Arc::new(StateSignal::new()),
+            submitter: Submitter {
+                active: Arc::new(Mutex::new(ActivePipes::default())),
+                active_changed: Arc::new(StateSignal::new()),
+                closed: Arc::new(AtomicBool::new(false)),
+            },
             pipe_cap: if options.conflate {
                 1
             } else {
@@ -469,7 +453,6 @@ impl RoundRobinSend {
             } else {
                 SendPipeMode::Queue
             },
-            closed: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -490,14 +473,14 @@ impl RoundRobinSend {
 
     /// Route sends into a connect route's pipe, as at `connect()`.
     pub(crate) fn insert_connect_pipe(&mut self, route_id: u64, tx: SendPipeProducer) {
-        self.active.lock().insert_pipe(route_id, tx);
-        self.active_changed.notify_changed();
+        self.submitter.active.lock().insert_pipe(route_id, tx);
+        self.submitter.active_changed.notify_changed();
     }
 
     /// Stop routing into a route's pipe and hand back its producer.
     pub(crate) fn take_connect_pipe(&mut self, route_id: u64) -> Option<SendPipeProducer> {
-        let tx = self.active.lock().remove_peer(route_id);
-        self.active_changed.notify_changed();
+        let tx = self.submitter.active.lock().remove_peer(route_id);
+        self.submitter.active_changed.notify_changed();
         tx
     }
 
@@ -507,12 +490,12 @@ impl RoundRobinSend {
         handle: &ActorPeerDriverHandle,
         _is_inproc: bool,
     ) {
-        let mut active = self.active.lock();
+        let mut active = self.submitter.active.lock();
         // A direct inproc route replaces the connect-side pipe. Dropping
         // that producer ends the pipe, and the route delivers what it still
         // holds before any later message.
         if active.has_pipe(route_id) && handle.routes.inproc.is_none() {
-            self.active_changed.notify_changed();
+            self.submitter.active_changed.notify_changed();
             return;
         }
 
@@ -524,7 +507,7 @@ impl RoundRobinSend {
 
         if let Some(tx) = send_pipe {
             active.insert_pipe(route_id, tx);
-            self.active_changed.notify_changed();
+            self.submitter.active_changed.notify_changed();
         }
     }
 
@@ -536,33 +519,26 @@ impl RoundRobinSend {
     /// driver hand off `Send` command handling so the actor loop never
     /// blocks on HWM backpressure.
     pub(crate) fn submitter(&self) -> Submitter {
-        Submitter {
-            active: self.active.clone(),
-            active_changed: self.active_changed.clone(),
-            closed: self.closed.clone(),
-        }
+        self.submitter.clone()
     }
 
     pub(crate) fn stop_admission(&self) {
-        self.closed.store(true, Ordering::Release);
-        let active = self.active.lock();
+        self.submitter.closed.store(true, Ordering::Release);
+        let active = self.submitter.active.lock();
 
         for pipe in active.active.iter().chain(&active.inactive) {
             pipe.tx.space_available().notify_changed();
         }
 
-        self.active_changed.notify_changed();
+        self.submitter.active_changed.notify_changed();
     }
 
     pub(crate) fn shutdown(&self) {
-        self.closed.store(true, Ordering::Release);
-        let mut active = self.active.lock();
-        active.clear();
-        self.active_changed.notify_changed();
+        self.submitter.shutdown();
     }
 
     pub(crate) fn is_drained(&self) -> bool {
-        let guard = self.active.lock();
+        let guard = self.submitter.active.lock();
         let active_empty = guard.active.iter().all(|pipe| pipe.tx.is_empty());
         let inactive_empty = guard.inactive.iter().all(|pipe| pipe.tx.is_empty());
 
@@ -570,7 +546,7 @@ impl RoundRobinSend {
     }
 
     pub(crate) fn watch_close(&self, progress: &Arc<StateSignal>) {
-        let guard = self.active.lock();
+        let guard = self.submitter.active.lock();
         for pipe in guard.active.iter().chain(&guard.inactive) {
             pipe.tx.watch_close(progress);
         }

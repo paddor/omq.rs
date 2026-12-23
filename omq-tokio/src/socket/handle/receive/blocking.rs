@@ -4,29 +4,35 @@ use omq_proto::{
     error::{Error, Result},
     flow::DrainBudget,
     message::Message,
-    proto::SocketType,
 };
 
 impl Socket {
+    /// Admit a received REQ/REP message. Rejected messages count toward
+    /// `budget`, so a flood of them yields this thread.
+    fn admit_or_yield(&self, message: Message, budget: &mut DrainBudget) -> Option<Message> {
+        let byte_len = message.byte_len();
+        let admitted = self.prepare_external_recv(message);
+
+        if admitted.is_none() && !budget.account(byte_len) {
+            std::thread::yield_now();
+            budget.reset();
+        }
+
+        admitted
+    }
+
     /// Blocking receive for sync callers. Register the caller and park until
     /// a valid complete message arrives.
     pub(crate) fn blocking_recv(&self) -> Result<Message> {
-        if !matches!(self.inner.socket_type, SocketType::Req | SocketType::Rep) {
+        if !self.admits_on_receive() {
             return self.inner.recv_rx.blocking_recv();
         }
 
         let mut budget = DrainBudget::WORKER;
         loop {
             let message = self.inner.recv_rx.blocking_recv()?;
-            let byte_len = message.byte_len();
-
-            if let Some(message) = self.prepare_external_recv(message) {
+            if let Some(message) = self.admit_or_yield(message, &mut budget) {
                 return Ok(message);
-            }
-
-            if !budget.account(byte_len) {
-                std::thread::yield_now();
-                budget.reset();
             }
         }
     }
@@ -35,7 +41,7 @@ impl Socket {
         &self,
         cancel: &BlockingRecvCancel,
     ) -> Result<Option<Message>> {
-        if !matches!(self.inner.socket_type, SocketType::Req | SocketType::Rep) {
+        if !self.admits_on_receive() {
             return self.inner.recv_rx.blocking_recv_cancelable(cancel);
         }
 
@@ -45,14 +51,8 @@ impl Socket {
                 return Ok(None);
             };
 
-            let byte_len = message.byte_len();
-            if let Some(message) = self.prepare_external_recv(message) {
+            if let Some(message) = self.admit_or_yield(message, &mut budget) {
                 return Ok(Some(message));
-            }
-
-            if !budget.account(byte_len) {
-                std::thread::yield_now();
-                budget.reset();
             }
         }
     }
@@ -62,7 +62,7 @@ impl Socket {
         &self,
         cancel: &BlockingRecvCancel,
     ) -> Result<Option<Message>> {
-        if !matches!(self.inner.socket_type, SocketType::Req | SocketType::Rep) {
+        if !self.admits_on_receive() {
             return self
                 .inner
                 .recv_rx
@@ -79,14 +79,8 @@ impl Socket {
                 return Ok(None);
             };
 
-            let byte_len = message.byte_len();
-            if let Some(message) = self.prepare_external_recv(message) {
+            if let Some(message) = self.admit_or_yield(message, &mut budget) {
                 return Ok(Some(message));
-            }
-
-            if !budget.account(byte_len) {
-                std::thread::yield_now();
-                budget.reset();
             }
         }
     }
@@ -97,10 +91,7 @@ impl Socket {
         deadline: Option<std::time::Instant>,
         cancel: Option<&BlockingRecvCancel>,
     ) -> Result<Option<Message>> {
-        if deadline.is_none()
-            && cancel.is_none()
-            && !matches!(self.inner.socket_type, SocketType::Req | SocketType::Rep)
-        {
+        if deadline.is_none() && cancel.is_none() && !self.admits_on_receive() {
             return self.inner.recv_rx.blocking_recv().map(Some);
         }
 
@@ -124,24 +115,18 @@ impl Socket {
                 return Ok(None);
             };
 
-            let byte_len = message.byte_len();
-            if let Some(message) = self.prepare_external_recv(message) {
+            if let Some(message) = self.admit_or_yield(message, &mut budget) {
                 return Ok(Some(message));
             }
 
             if cancel.is_some_and(BlockingRecvCancel::is_canceled) {
                 return Ok(None);
             }
-
-            if !budget.account(byte_len) {
-                std::thread::yield_now();
-                budget.reset();
-            }
         }
     }
 
     pub(crate) fn blocking_recv_timeout(&self, timeout: std::time::Duration) -> Result<Message> {
-        if !matches!(self.inner.socket_type, SocketType::Req | SocketType::Rep) {
+        if !self.admits_on_receive() {
             return self.inner.recv_rx.blocking_recv_timeout(timeout);
         }
 
@@ -152,15 +137,8 @@ impl Socket {
         let mut budget = DrainBudget::WORKER;
         loop {
             let message = self.inner.recv_rx.blocking_recv_until(deadline)?;
-            let byte_len = message.byte_len();
-
-            if let Some(message) = self.prepare_external_recv(message) {
+            if let Some(message) = self.admit_or_yield(message, &mut budget) {
                 return Ok(message);
-            }
-
-            if !budget.account(byte_len) {
-                std::thread::yield_now();
-                budget.reset();
             }
         }
     }
@@ -185,9 +163,8 @@ impl Socket {
             result => return result,
         }
 
-        let start_len = out.len();
-        out.push(self.blocking_recv()?);
-        self.try_recv_many_after_first(max, start_len, out)
+        let first = self.blocking_recv()?;
+        self.append_ready(first, max, out)
     }
 
     pub(crate) fn blocking_recv_many_cancelable_into(
@@ -200,14 +177,11 @@ impl Socket {
             return Ok(Some(0));
         }
 
-        let start_len = out.len();
-        let Some(message) = self.blocking_recv_cancelable(cancel)? else {
+        let Some(first) = self.blocking_recv_cancelable(cancel)? else {
             return Ok(None);
         };
 
-        out.push(message);
-        self.try_recv_many_after_first(max, start_len, out)
-            .map(Some)
+        self.append_ready(first, max, out).map(Some)
     }
 
     #[inline]
@@ -221,14 +195,11 @@ impl Socket {
             return Ok(Some(0));
         }
 
-        let start_len = out.len();
-        let Some(message) = self.blocking_recv_registered_cancelable(cancel)? else {
+        let Some(first) = self.blocking_recv_registered_cancelable(cancel)? else {
             return Ok(None);
         };
 
-        out.push(message);
-        self.try_recv_many_after_first(max, start_len, out)
-            .map(Some)
+        self.append_ready(first, max, out).map(Some)
     }
 
     pub(crate) fn blocking_recv_many_timeout(
@@ -256,8 +227,7 @@ impl Socket {
             result => return result,
         }
 
-        let start_len = out.len();
-        out.push(self.blocking_recv_timeout(timeout)?);
-        self.try_recv_many_after_first(max, start_len, out)
+        let first = self.blocking_recv_timeout(timeout)?;
+        self.append_ready(first, max, out)
     }
 }

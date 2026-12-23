@@ -203,26 +203,33 @@ pub(crate) struct SpscAwareRecv {
 }
 
 impl SpscAwareRecv {
+    /// The fan-in queue, if its lanes can be claimed one by one.
+    fn source_aware_fanin(&self) -> Option<&Arc<super::fanin::Fanin>> {
+        self.handles
+            .fanin
+            .as_ref()
+            .filter(|fanin| fanin.source_aware())
+    }
+
+    fn receipt_receiver(&self) -> Result<&ReceiveCell<super::peer_recv::PeerReceiver>> {
+        self.handles.peer_recv.as_deref().ok_or_else(|| {
+            Error::Protocol(
+                "receipt receive requires native PEER, PULL, or GATHER without conflate".into(),
+            )
+        })
+    }
+
     pub(crate) async fn recv_with_receipt(
         &self,
         source: Option<&super::peer_recv::ReceiveLane>,
     ) -> Result<(super::peer_recv::ReceiveReceipt, Message)> {
         super::recv_budget::cooperate().await;
 
-        if let Some(fanin) = self
-            .handles
-            .fanin
-            .as_ref()
-            .filter(|fanin| fanin.source_aware())
-        {
+        if let Some(fanin) = self.source_aware_fanin() {
             return fanin.recv_with_receipt(source).await;
         }
 
-        let peer = self.handles.peer_recv.as_ref().ok_or_else(|| {
-            Error::Protocol(
-                "receipt receive requires native PEER, PULL, or GATHER without conflate".into(),
-            )
-        })?;
+        let peer = self.receipt_receiver()?;
 
         super::peer_recv::PeerReceiver::recv_with_receipt(peer, source).await
     }
@@ -231,20 +238,11 @@ impl SpscAwareRecv {
         &self,
         source: Option<&super::peer_recv::ReceiveLane>,
     ) -> Result<(super::peer_recv::ReceiveReceipt, Message)> {
-        if let Some(fanin) = self
-            .handles
-            .fanin
-            .as_ref()
-            .filter(|fanin| fanin.source_aware())
-        {
+        if let Some(fanin) = self.source_aware_fanin() {
             return fanin.try_recv_with_receipt(source);
         }
 
-        let peer = self.handles.peer_recv.as_ref().ok_or_else(|| {
-            Error::Protocol(
-                "receipt receive requires native PEER, PULL, or GATHER without conflate".into(),
-            )
-        })?;
+        let peer = self.receipt_receiver()?;
 
         peer.lock().try_recv_with_receipt(source)
     }
@@ -254,12 +252,7 @@ impl SpscAwareRecv {
         receipt: super::peer_recv::ReceiveReceipt,
         message: Message,
     ) -> std::result::Result<(), super::peer_recv::UnshiftError> {
-        if let Some(fanin) = self
-            .handles
-            .fanin
-            .as_ref()
-            .filter(|fanin| fanin.source_aware())
-        {
+        if let Some(fanin) = self.source_aware_fanin() {
             return fanin.unshift(receipt, message);
         }
 
@@ -405,12 +398,7 @@ impl SpscAwareRecv {
                     .peer_recv
                     .as_deref()
                     .map(super::peer_recv::PeerReceiver::wait);
-                let _fanin_waiter = self
-                    .handles
-                    .fanin
-                    .as_deref()
-                    .filter(|fanin| fanin.source_aware())
-                    .map(super::fanin::Fanin::wait);
+                let _fanin_waiter = self.source_aware_fanin().map(|fanin| fanin.wait());
 
                 tokio::select! {
                     biased;

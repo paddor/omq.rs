@@ -1,0 +1,459 @@
+//! Publication from the calling thread: lanes for wire peers, direct queues
+//! for the rest.
+
+use std::sync::Arc;
+#[cfg(feature = "dart")]
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use smallvec::SmallVec;
+
+use omq_proto::error::Result;
+use omq_proto::message::Message;
+
+use super::lane::{FanOutLanes, LaneAdmission};
+#[cfg(feature = "dart")]
+use super::native;
+use super::{FanOutConfig, FanOutMutePolicy, FanOutShared, fallback, filter};
+use crate::routing::Compatibility;
+use crate::routing::peer_outbound::PeerOutbound;
+
+/// Yield every N sends to keep latency bounded. Scales down with peer
+/// count and message size: fewer sends per yield when one send queues
+/// more total work. isqrt gives sub-linear peer scaling; floor of 16
+/// prevents over-yielding.
+pub(super) fn yield_interval(peer_count: usize, msg_bytes: usize) -> u32 {
+    if peer_count == 0 {
+        return 1;
+    }
+
+    let n = (peer_count as u32).max(1);
+    let peer_interval = (512 / n.isqrt()).max(16);
+    let byte_interval = (256 * 1024 / msg_bytes.max(1)).clamp(16, 512) as u32;
+
+    peer_interval.min(byte_interval)
+}
+
+#[derive(Debug)]
+pub(crate) struct Submitter {
+    pub(super) data_lanes: crate::engine::data_inbox::SenderLanes,
+    pub(super) lanes: Arc<FanOutLanes>,
+    pub(super) shared: Arc<FanOutShared>,
+    pub(super) config: FanOutConfig,
+    pub(super) send_count: Arc<AtomicU32>,
+    #[cfg(feature = "dart")]
+    pub(super) native: Arc<Mutex<native::Cache>>,
+}
+
+// Keep the existing small fallback list on the stack.
+#[cfg_attr(feature = "dart", expect(clippy::large_enum_variant))]
+enum FallbackTargets {
+    Inline(SmallVec<[PeerOutbound; 8]>),
+    #[cfg(feature = "dart")]
+    Native(Arc<native::Snapshot>),
+}
+
+impl FallbackTargets {
+    fn as_slice(&self) -> &[PeerOutbound] {
+        match self {
+            Self::Inline(targets) => targets,
+            #[cfg(feature = "dart")]
+            Self::Native(snapshot) => &snapshot.targets,
+        }
+    }
+}
+
+impl Clone for Submitter {
+    fn clone(&self) -> Self {
+        self.copy_with_lanes(self.data_lanes.clone())
+    }
+}
+
+impl Submitter {
+    fn try_admission(&self) -> LaneAdmission {
+        if self.config.compatibility == Compatibility::Libzmq && self.config.mute_policy.is_lossy()
+        {
+            LaneAdmission::Drop
+        } else {
+            LaneAdmission::Backpressure
+        }
+    }
+
+    pub(crate) fn clone_shared(&self) -> Self {
+        #[allow(unused_mut)] // The native cache exists only with DART.
+        let mut shared = self.copy_with_lanes(self.data_lanes.clone_shared());
+
+        #[cfg(feature = "dart")]
+        {
+            shared.native = self.native.clone();
+        }
+
+        shared
+    }
+
+    pub(crate) fn shutdown(&self) {
+        self.lanes.shutdown();
+    }
+
+    fn copy_with_lanes(&self, data_lanes: crate::engine::data_inbox::SenderLanes) -> Self {
+        Self {
+            data_lanes,
+            lanes: self.lanes.clone(),
+            shared: self.shared.clone(),
+            config: self.config,
+            send_count: self.send_count.clone(),
+            #[cfg(feature = "dart")]
+            native: Arc::new(Mutex::new(native::Cache::default())),
+        }
+    }
+
+    fn deactivate_target(&self, target: &PeerOutbound) {
+        self.shared.deactivate_target(target);
+    }
+
+    fn fallback_targets(&self, topic: &[u8], group: Option<&[u8]>) -> (FallbackTargets, bool) {
+        let g = self.shared.inner.lock().expect("fanout inner poisoned");
+        #[cfg(feature = "dart")]
+        if let Some((targets, has_lanes)) = self.native_targets(&g) {
+            return (FallbackTargets::Native(targets), has_lanes);
+        }
+
+        let all_subscribe_all =
+            filter::all_peers_subscribe_all(self.config.mode, g.subscribe_all_count, g.peers.len());
+
+        let targets = g
+            .peers
+            .values()
+            .filter(|peer| peer.is_active_fallback())
+            .filter(|peer| {
+                all_subscribe_all
+                    || filter::peer_matches(self.config.mode, &peer.filter, topic, group)
+            })
+            .map(|peer| peer.target.bind(&self.data_lanes))
+            .collect();
+
+        let has_lane_peers = g.peers.values().any(|peer| peer.lane.is_some());
+        (FallbackTargets::Inline(targets), has_lane_peers)
+    }
+
+    fn try_dispatch_raw(
+        &self,
+        msg: &Message,
+        group: Option<&[u8]>,
+        admission: LaneAdmission,
+    ) -> core::result::Result<(), omq_proto::error::TrySendError> {
+        // Fast path: no fallback peers, push raw message directly to lanes.
+        if self.shared.fallback_peer_count.load(Ordering::Relaxed) == 0 {
+            let lane_count = self.shared.lane_peer_count.load(Ordering::Acquire);
+            if lane_count > 0 {
+                self.lanes.try_dispatch(msg.clone(), admission)?;
+            }
+
+            return Ok(());
+        }
+
+        let topic = filter::first_frame_slice(msg);
+        let (targets, has_lane_peers) = self.fallback_targets(topic, group);
+        let fallback_targets = targets.as_slice();
+
+        #[cfg(feature = "dart")]
+        for target in fallback_targets {
+            target
+                .validate_dart(msg, false)
+                .map_err(omq_proto::TrySendError::Error)?;
+        }
+
+        if self.config.mute_policy == FanOutMutePolicy::Block {
+            return self.try_dispatch_blocking(msg, &targets, has_lane_peers, admission);
+        }
+
+        // A failed lane admission must leave fallback peers untouched so the
+        // caller can retry the complete publication without duplicates.
+        if has_lane_peers {
+            self.lanes.try_dispatch(msg.clone(), admission)?;
+        }
+
+        if !fallback_targets.is_empty() {
+            self.publish_fallback_lossy(fallback_targets, msg);
+        }
+
+        Ok(())
+    }
+
+    /// No-drop publication: reserve every fallback peer under the publish
+    /// lock before any queue changes, or report `Full`.
+    fn try_dispatch_blocking(
+        &self,
+        msg: &Message,
+        targets: &FallbackTargets,
+        has_lane_peers: bool,
+        admission: LaneAdmission,
+    ) -> core::result::Result<(), omq_proto::error::TrySendError> {
+        let fallback_targets = targets.as_slice();
+        let _publishing = self.shared.publish.lock().expect("fanout publish poisoned");
+
+        #[cfg(feature = "dart")]
+        if matches!(targets, FallbackTargets::Native(_)) {
+            let published = self
+                .native
+                .lock()
+                .expect("native fanout cache poisoned")
+                .publish(fallback_targets, msg, || {
+                    if has_lane_peers {
+                        self.lanes.try_dispatch(msg.clone(), admission)?;
+                    }
+
+                    Ok(())
+                })?;
+
+            return if published {
+                Ok(())
+            } else {
+                Err(omq_proto::TrySendError::Full(msg.clone()))
+            };
+        }
+
+        let Some(permits) = fallback::try_reserve_targets(fallback_targets) else {
+            return Err(omq_proto::error::TrySendError::Full(msg.clone()));
+        };
+
+        if has_lane_peers {
+            self.lanes.try_dispatch(msg.clone(), admission)?;
+        }
+
+        for permit in permits {
+            permit.send(msg.clone());
+        }
+
+        Ok(())
+    }
+
+    async fn dispatch_raw(
+        &self,
+        lanes: &FanOutLanes,
+        msg: &Message,
+        group: Option<&[u8]>,
+    ) -> Result<()> {
+        // Fast path: no fallback peers, push raw message directly to lanes.
+        if self.shared.fallback_peer_count.load(Ordering::Relaxed) == 0 {
+            let lane_count = self.shared.lane_peer_count.load(Ordering::Acquire);
+            if lane_count > 0 {
+                lanes.dispatch(msg.clone()).await;
+            }
+
+            return Ok(());
+        }
+
+        let topic = filter::first_frame_slice(msg);
+        let (targets, has_lane_peers) = self.fallback_targets(topic, group);
+        let fallback_targets = targets.as_slice();
+
+        #[cfg(feature = "dart")]
+        for target in fallback_targets {
+            target.validate_dart(msg, false)?;
+        }
+
+        if self.config.mute_policy == FanOutMutePolicy::Block {
+            self.dispatch_raw_blocking(lanes, msg, &targets, has_lane_peers)
+                .await;
+            return Ok(());
+        }
+
+        if !fallback_targets.is_empty() {
+            self.publish_fallback_lossy(fallback_targets, msg);
+        }
+
+        if has_lane_peers {
+            lanes.dispatch(msg.clone()).await;
+        }
+
+        Ok(())
+    }
+
+    /// Every fallback peer usually has space. Publish to them at once and
+    /// only set up per-peer waits when one is full. Lane peers proceed
+    /// concurrently with those waits.
+    async fn dispatch_raw_blocking(
+        &self,
+        lanes: &FanOutLanes,
+        msg: &Message,
+        targets: &FallbackTargets,
+        has_lane_peers: bool,
+    ) {
+        let fallback_targets = targets.as_slice();
+        let published = {
+            let _publishing = self.shared.publish.lock().expect("fanout publish poisoned");
+            #[cfg(feature = "dart")]
+            if matches!(targets, FallbackTargets::Native(_)) {
+                self.native
+                    .lock()
+                    .expect("native fanout cache poisoned")
+                    .publish(fallback_targets, msg, || Ok(()))
+                    .expect("no lane reservation during fallback publication")
+            } else {
+                Self::publish_fallback(fallback_targets, msg)
+            }
+
+            #[cfg(not(feature = "dart"))]
+            Self::publish_fallback(fallback_targets, msg)
+        };
+
+        let native = async {
+            if has_lane_peers {
+                lanes.dispatch(msg.clone()).await;
+            }
+        };
+
+        if published {
+            native.await;
+            return;
+        }
+
+        let fallback = async {
+            #[cfg(feature = "dart")]
+            if let FallbackTargets::Native(snapshot) = targets {
+                self.dispatch_native_blocking(snapshot, msg).await;
+                return;
+            }
+
+            fallback::dispatch_blocking(fallback_targets, msg, lanes, &self.shared.publish).await;
+        };
+
+        tokio::join!(fallback, native);
+    }
+
+    /// Publish to fallback peers under a lossy policy; full peers drop.
+    fn publish_fallback_lossy(&self, targets: &[PeerOutbound], msg: &Message) {
+        let publication = fallback::FallbackPublication {
+            targets,
+            msg,
+            policy: self.config.mute_policy,
+        };
+        publication.dispatch(&mut |target| self.deactivate_target(target));
+    }
+
+    fn publish_fallback(targets: &[PeerOutbound], msg: &Message) -> bool {
+        if let Some(reserved) = fallback::try_reserve_targets(targets) {
+            for peer in reserved {
+                peer.send(msg.clone());
+            }
+
+            true
+        } else {
+            false
+        }
+    }
+
+    async fn maybe_yield(&self, target_count: usize, msg_bytes: usize) {
+        let interval = yield_interval(target_count, msg_bytes);
+        if self.send_count.fetch_add(1, Ordering::Relaxed) % interval == interval - 1 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    fn blocked_fallback(&self) -> Option<PeerOutbound> {
+        if self.config.mute_policy.is_lossy()
+            || self.shared.fallback_peer_count.load(Ordering::Acquire) == 0
+        {
+            return None;
+        }
+
+        let peers = self.shared.inner.lock().expect("fanout inner poisoned");
+        peers
+            .peers
+            .values()
+            .filter(|peer| peer.is_active_fallback())
+            .map(|peer| peer.target.bind(&self.data_lanes))
+            .find(|target| !target.send_ready())
+    }
+
+    /// Native admission requires every active lane to have space. No-drop
+    /// additionally requires fallback capacity, before topic matching.
+    pub(crate) fn send_ready(&self) -> bool {
+        self.try_admission() == LaneAdmission::Drop
+            || self.lanes.admission_closed()
+            || ((self.shared.lane_peer_count.load(Ordering::Acquire) == 0
+                || self.lanes.dispatch_space().0)
+                && self.blocked_fallback().is_none())
+    }
+
+    pub(crate) async fn wait_send_ready(&self) {
+        if self.try_admission() == LaneAdmission::Drop {
+            return;
+        }
+
+        loop {
+            let (_, space) = self.lanes.dispatch_space();
+            // Observe membership and lane releases before choosing a peer.
+            // Removal must wake us even if its retained queue stays full.
+            let changed = crate::engine::signal::any_changed([self.shared.changed.clone(), space]);
+            let blocked = self.blocked_fallback();
+
+            if self.lanes.admission_closed()
+                || (blocked.is_none()
+                    && (self.shared.lane_peer_count.load(Ordering::Acquire) == 0
+                        || self.lanes.dispatch_space().0))
+            {
+                return;
+            }
+
+            tokio::select! {
+                () = changed.wait() => {},
+                () = async { blocked.as_ref().unwrap().wait_capacity().await },
+                    if blocked.is_some() => {},
+            }
+        }
+    }
+
+    pub(crate) fn try_send(
+        &self,
+        msg: Message,
+    ) -> core::result::Result<(), omq_proto::error::TrySendError> {
+        self.try_send_with_admission(msg, self.try_admission())
+    }
+
+    pub(crate) fn try_send_for_send(
+        &self,
+        msg: Message,
+    ) -> core::result::Result<(), omq_proto::error::TrySendError> {
+        self.try_send_with_admission(msg, self.config.mute_policy.lane_admission())
+    }
+
+    fn try_send_with_admission(
+        &self,
+        msg: Message,
+        admission: LaneAdmission,
+    ) -> core::result::Result<(), omq_proto::error::TrySendError> {
+        if self.lanes.admission_closed() {
+            return Err(omq_proto::error::TrySendError::Closed);
+        }
+
+        let group = filter::prepare(self.config.mode, &msg)
+            .map_err(omq_proto::error::TrySendError::Error)?;
+
+        match self.try_dispatch_raw(&msg, group, admission) {
+            Err(omq_proto::TrySendError::Full(_)) => Err(omq_proto::TrySendError::Full(msg)),
+            result => result,
+        }
+    }
+
+    pub(crate) async fn send(&self, msg: Message) -> Result<()> {
+        if self.lanes.admission_closed() {
+            return Err(omq_proto::Error::Closed);
+        }
+
+        let group = filter::prepare(self.config.mode, &msg)?;
+        let msg_bytes = msg.byte_len();
+
+        self.dispatch_raw(&self.lanes, &msg, group).await?;
+        if self.lanes.admission_closed() {
+            return Err(omq_proto::Error::Closed);
+        }
+
+        let target_count = self.shared.lane_peer_count.load(Ordering::Relaxed)
+            + self.shared.fallback_peer_count.load(Ordering::Relaxed);
+        self.maybe_yield(target_count, msg_bytes).await;
+
+        Ok(())
+    }
+}

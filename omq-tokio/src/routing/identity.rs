@@ -211,16 +211,12 @@ impl Submitter {
         mut msg: Message,
     ) -> Result<()> {
         msg = rep_reply_with_envelope(envelope, msg);
-        loop {
-            match self.try_send_rep_wire(peer_id, msg) {
-                Ok(()) => return Ok(()),
-                Err(TrySendError::Full(returned)) => msg = returned,
-                Err(TrySendError::Error(error)) => return Err(error),
-                Err(TrySendError::Closed) => return Err(Error::Closed),
-            }
-
+        while let Some(returned) = super::unsent(self.try_send_rep_wire(peer_id, msg))? {
+            msg = returned;
             self.wait_peer_send_progress(peer_id).await;
         }
+
+        Ok(())
     }
 
     pub(crate) fn try_send_rep(

@@ -1,6 +1,7 @@
 //! `zmq_recv`, frame popping, and authenticated receives.
 
-use super::{RecvWait, ZmqIovec, block_recv_result, checked_c_int_len};
+use super::{ZmqIovec, checked_c_int_len};
+use crate::consts::ZMQ_DONTWAIT;
 use crate::error::{ETERM, c_try, fail};
 use crate::notify::NotifyHandle;
 use crate::socket::OmqSocket;
@@ -8,6 +9,7 @@ use bytes::Bytes;
 use omq_tokio::flow::DrainBudget;
 use std::ffi::c_int;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Receive one frame, truncating the copy to buffer capacity; return its full length or -1
 /// with errno.
@@ -530,4 +532,90 @@ fn copy_to_buf(buf: *mut libc::c_void, buf_len: usize, src: &[u8]) {
     unsafe {
         std::ptr::copy_nonoverlapping(src.as_ptr(), buf.cast::<u8>(), copy_len);
     }
+}
+
+/// How long one receive call may wait, read once per call.
+#[derive(Clone, Copy, Debug)]
+struct RecvWait {
+    /// `ZMQ_DONTWAIT` or a zero receive timeout.
+    nonblocking: bool,
+    /// `ZMQ_RCVTIMEO` in milliseconds; negative waits forever.
+    rcvtimeo: i64,
+}
+
+impl RecvWait {
+    fn new(sock: &OmqSocket, flags: c_int) -> Self {
+        let rcvtimeo = sock
+            .recv
+            .timeout_ms
+            .load(std::sync::atomic::Ordering::Relaxed);
+
+        Self {
+            nonblocking: (flags & ZMQ_DONTWAIT) != 0 || rcvtimeo == 0,
+            rcvtimeo,
+        }
+    }
+}
+
+/// Wait for `try_pop` to yield a value, or `EAGAIN` right away for a
+/// nonblocking call.
+fn block_recv_result<T>(
+    sock: &OmqSocket,
+    wait: RecvWait,
+    mut try_pop: impl FnMut() -> Result<Option<T>, c_int>,
+) -> Result<T, c_int> {
+    if wait.nonblocking {
+        return Err(libc::EAGAIN);
+    }
+
+    let deadline = if wait.rcvtimeo > 0 {
+        Instant::now().checked_add(Duration::from_millis(wait.rcvtimeo as u64))
+    } else {
+        None
+    };
+
+    loop {
+        if sock.ctx.is_effectively_terminated() {
+            return Err(ETERM);
+        }
+
+        let ms = next_wait_ms(wait, deadline)?;
+        let recv_notify = sock.notify.recv_notifier();
+
+        let waited = recv_notify.wait_for_readable_or_signal(ms);
+        if waited == Ok(true) {
+            recv_notify.drain();
+        }
+
+        if sock.ctx.is_effectively_terminated() {
+            return Err(ETERM);
+        }
+
+        if let Some(val) = try_pop()? {
+            return Ok(val);
+        }
+        // A signal handler ran and nothing arrived: `EINTR`, as in libzmq,
+        // so the caller can act on the signal.
+        waited?;
+    }
+}
+
+/// How long the next readiness wait may take: 100 ms slices without a
+/// timeout, else the time left before `deadline`, or `EAGAIN` once it has
+/// passed. A deadline past `Instant`'s range waits in `i32::MAX` slices.
+fn next_wait_ms(wait: RecvWait, deadline: Option<Instant>) -> Result<c_int, c_int> {
+    if wait.rcvtimeo <= 0 {
+        return Ok(100);
+    }
+
+    let Some(deadline) = deadline else {
+        return Ok(i32::MAX);
+    };
+
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(libc::EAGAIN);
+    }
+
+    Ok(remaining.as_millis().min(i32::MAX as u128) as c_int)
 }

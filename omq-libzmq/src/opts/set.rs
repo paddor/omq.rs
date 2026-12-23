@@ -269,32 +269,17 @@ fn set_reconnect_option(
 ) -> Result<bool, c_int> {
     match option {
         ZMQ_RECONNECT_IVL => {
-            let v = optval.i32()?;
-            overlay(sock_arc)?.reconnect.ivl = if v <= 0 {
-                None
-            } else {
-                Some(Duration::from_millis(v as u64))
-            };
+            overlay(sock_arc)?.reconnect.ivl = optval.millis()?;
         }
         ZMQ_RECONNECT_IVL_MAX => {
-            let v = optval.i32()?;
-            overlay(sock_arc)?.reconnect.ivl_max = if v <= 0 {
-                None
-            } else {
-                Some(Duration::from_millis(v as u64))
-            };
+            overlay(sock_arc)?.reconnect.ivl_max = optval.millis()?;
         }
         ZMQ_RECONNECT_STOP => {
             let v = optval.i32()?;
             overlay(sock_arc)?.reconnect.stop = v;
         }
         ZMQ_HANDSHAKE_IVL => {
-            let v = optval.i32()?;
-            overlay(sock_arc)?.reconnect.handshake_ivl = if v <= 0 {
-                None
-            } else {
-                Some(Duration::from_millis(v as u64))
-            };
+            overlay(sock_arc)?.reconnect.handshake_ivl = optval.millis()?;
         }
         ZMQ_CONNECT_TIMEOUT => {
             let v = optval.i32()?;
@@ -314,28 +299,13 @@ fn set_heartbeat_option(
 ) -> Result<bool, c_int> {
     match option {
         ZMQ_HEARTBEAT_IVL => {
-            let v = optval.i32()?;
-            overlay(sock_arc)?.heartbeat.ivl = if v <= 0 {
-                None
-            } else {
-                Some(Duration::from_millis(v as u64))
-            };
+            overlay(sock_arc)?.heartbeat.ivl = optval.millis()?;
         }
         ZMQ_HEARTBEAT_TTL => {
-            let v = optval.i32()?;
-            overlay(sock_arc)?.heartbeat.ttl = if v <= 0 {
-                None
-            } else {
-                Some(Duration::from_millis(v as u64))
-            };
+            overlay(sock_arc)?.heartbeat.ttl = optval.millis()?;
         }
         ZMQ_HEARTBEAT_TIMEOUT => {
-            let v = optval.i32()?;
-            overlay(sock_arc)?.heartbeat.timeout = if v <= 0 {
-                None
-            } else {
-                Some(Duration::from_millis(v as u64))
-            };
+            overlay(sock_arc)?.heartbeat.timeout = optval.millis()?;
         }
         _ => return Ok(false),
     }
@@ -351,24 +321,13 @@ fn set_tcp_option(sock_arc: &Arc<OmqSocket>, option: c_int, optval: OptIn) -> Re
             overlay(sock_arc)?.tcp.keepalive = v;
         }
         ZMQ_TCP_KEEPALIVE_CNT => {
-            let v = optval.i32()?;
-            overlay(sock_arc)?.tcp.cnt = if v <= 0 { None } else { Some(v as u32) };
+            overlay(sock_arc)?.tcp.cnt = optval.positive()?;
         }
         ZMQ_TCP_KEEPALIVE_IDLE => {
-            let v = optval.i32()?;
-            overlay(sock_arc)?.tcp.idle = if v <= 0 {
-                None
-            } else {
-                Some(Duration::from_secs(v as u64))
-            };
+            overlay(sock_arc)?.tcp.idle = optval.secs()?;
         }
         ZMQ_TCP_KEEPALIVE_INTVL => {
-            let v = optval.i32()?;
-            overlay(sock_arc)?.tcp.intvl = if v <= 0 {
-                None
-            } else {
-                Some(Duration::from_secs(v as u64))
-            };
+            overlay(sock_arc)?.tcp.intvl = optval.secs()?;
         }
         ZMQ_TCP_MAXRT => {
             let v = optval.i32()?;
@@ -392,12 +351,10 @@ fn set_network_option(
 ) -> Result<bool, c_int> {
     match option {
         ZMQ_SNDBUF => {
-            let v = optval.i32()?;
-            overlay(sock_arc)?.sndbuf = if v <= 0 { None } else { Some(v as usize) };
+            overlay(sock_arc)?.sndbuf = optval.positive()?.map(|v| v as usize);
         }
         ZMQ_RCVBUF => {
-            let v = optval.i32()?;
-            overlay(sock_arc)?.rcvbuf = if v <= 0 { None } else { Some(v as usize) };
+            overlay(sock_arc)?.rcvbuf = optval.positive()?.map(|v| v as usize);
         }
         ZMQ_IPV6 => {
             let v = optval.i32()?;

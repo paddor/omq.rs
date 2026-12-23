@@ -787,7 +787,7 @@ fn main() {
 
     let context = Context::with_name("dartbench");
     affinity.pin_context("dartbench", 1, placement);
-    affinity.pin(if config.role.receiving() { 5 } else { 0 });
+    pin_caller(&config, &affinity);
     let socket = context.blocking_socket(config.role.socket_type(), config.options());
     let pool = config.send_pool();
 
@@ -812,11 +812,19 @@ fn main() {
     context.term();
 }
 
+fn pin_caller(config: &Config, affinity: &affinity::Affinity) {
+    if config.role.receiving() {
+        affinity.pin_receiver();
+    } else {
+        affinity.pin(0);
+    }
+}
+
 /// Run a latency role on the caller's current-thread runtime instead of an
 /// owned OMQ context.
 fn run_current_runtime(config: &Config, affinity: &affinity::Affinity) {
     assert!(config.role.latency());
-    affinity.pin(if config.role.receiving() { 5 } else { 0 });
+    pin_caller(config, affinity);
 
     // A poll interval of 1 checks IO on every scheduler tick.
     tokio::runtime::Builder::new_current_thread()

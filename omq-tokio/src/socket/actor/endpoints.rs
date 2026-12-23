@@ -38,7 +38,7 @@ impl SocketDriver {
         overrides: EndpointOverrides,
         ack: super::oneshot::Sender<Result<()>>,
     ) {
-        let options = match self.capture_connect_options(&endpoint, overrides) {
+        let options = match self.capture_transport_options(&endpoint, overrides) {
             Ok(options) => options,
             Err(error) => {
                 let _ = ack.send(Err(error));

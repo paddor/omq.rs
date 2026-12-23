@@ -178,9 +178,6 @@ pub(crate) struct SocketDriver {
     peers: FxHashMap<u64, PeerEntry>,
     next_peer_id: u64,
     last_stream_routing_id: Option<bytes::Bytes>,
-    /// Temporary identity for Iroh connects of a socket without a key.
-    #[cfg(feature = "iroh")]
-    iroh_dial_key: Option<zeroize::Zeroizing<[u8; 32]>>,
     /// Receive blocked on a full pipe or sink, retried every pass.
     pending_receive: Option<PendingReceive>,
     endpoints: EndpointTable,
@@ -412,8 +409,6 @@ impl SocketDriver {
             peers: FxHashMap::default(),
             next_peer_id: 0,
             last_stream_routing_id: None,
-            #[cfg(feature = "iroh")]
-            iroh_dial_key: None,
             pending_receive: None,
             endpoints: EndpointTable::new(options.max_pending_handshakes),
             routing: Routing {

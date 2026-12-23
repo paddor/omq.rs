@@ -55,8 +55,7 @@ impl Default for IrohDiscovery {
 /// [`IrohDiscovery::NONE`] and `relay_mode` to [`IrohRelayMode::Disabled`] to
 /// use none of it.
 ///
-/// Binding needs a secret key. A socket that only connects can go without one:
-/// it generates a temporary key and keeps it until it closes.
+/// Binding and connecting both need a secret key.
 #[derive(Clone)]
 pub struct IrohOptions {
     /// Inbound admission callback using the verified Iroh node identity.

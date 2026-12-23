@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Experimental Iroh transport with shared context nodes, service ALPNs, discovery,
   relay configuration, verified peer admission, and per-endpoint option snapshots.
   It uses n0's public relays and publishes addresses through n0's DNS, mDNS and the
-  Mainline DHT by default. Sockets that only connect need no secret key.
+  Mainline DHT by default.
   An Iroh bind requires `IrohOptions::authenticator` when the socket has another
   authenticator or an IP allowlist, since Iroh applies neither.
 

@@ -96,11 +96,8 @@ send/recv bypass, routing strategies, and arena encoding threshold.
 Experimental: the API and defaults may change in any release.
 
 The optional `iroh` feature adds `iroh://<Z85 public key>/<service>` endpoints.
-To bind, configure a nonzero secret seed through `Options::iroh` and use
-`iroh://*/service` to obtain the resolved public-key URI. Connecting needs only
-that URI: a socket without a seed generates a temporary key and keeps it for all
-its Iroh connects until it closes. Each such socket runs its own Iroh node;
-configure one seed for the sockets of a context to share a node.
+Binding and connecting both need a nonzero secret seed in `Options::iroh`. Bind
+with `iroh://*/service` to obtain the resolved public-key URI.
 
 By default, every Iroh node uses n0's public relays and publishes its addresses
 through n0's DNS, mDNS on the local network, and the Mainline DHT. This includes

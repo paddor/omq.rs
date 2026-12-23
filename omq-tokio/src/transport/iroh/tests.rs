@@ -18,6 +18,24 @@ fn options(seed: u8) -> IrohOptions {
 }
 
 #[tokio::test]
+async fn bind_and_connect_require_a_key() {
+    let mut keyless = options(100);
+    let address = omq_proto::IrohAddress::new(Some(keyless.public_key().unwrap()), "peer").unwrap();
+    keyless.set_secret_key(&[0; 32]).unwrap();
+    let options = omq_proto::Options {
+        iroh: keyless,
+        ..Default::default()
+    };
+    let socket = socket(Arc::default(), options);
+
+    let connect = socket.connect(omq_proto::Endpoint::Iroh(address)).await;
+    assert!(matches!(connect, Err(Error::Config(_))), "{connect:?}");
+    let bind = socket.bind("iroh://*/service").await;
+    assert!(matches!(bind, Err(Error::Config(_))), "{bind:?}");
+    socket.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn registry_shares_identical_tuples_and_releases_last_owner() {
     let registry = Registry::default();
     let opts = options(1);
@@ -537,7 +555,6 @@ mod pubsub;
 mod reconnect;
 mod reliability;
 mod takeover;
-mod temporary_key;
 
 #[cfg(feature = "curve")]
 mod mixed_security;

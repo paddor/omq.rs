@@ -29,6 +29,7 @@ async fn handshake_stop_does_not_disable_retries_for_other_dial_errors() {
                     stop_conn_refused: false,
                     stop_handshake_failed: stop,
                     attempt: 0,
+                    first_delay: None,
                 },
                 &CancellationToken::new(),
                 |_, _| {},

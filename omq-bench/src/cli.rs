@@ -1,4 +1,6 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use std::path::PathBuf;
+use std::time::Duration;
 
 #[derive(Parser)]
 #[command(name = "omq_bench", about = "OMQ benchmark runner")]
@@ -17,6 +19,10 @@ pub(crate) enum Command {
     },
     /// Generate charts from cached JSONL data.
     Chart {
+        /// Output directory.
+        #[arg(long, global = true, default_value = "doc/charts")]
+        out: PathBuf,
+
         #[command(subcommand)]
         sub: Option<ChartSub>,
     },
@@ -129,6 +135,11 @@ pub(crate) struct ComparisonsArgs {
     /// Measurement rounds. Defaults to 1; keeps the median throughput or p99-latency round.
     #[arg(long)]
     pub rounds: Option<u32>,
+
+    /// Seconds to pause before every measurement, for machines that throttle.
+    /// Also checks the CPU speed after each one and warns when it dropped.
+    #[arg(long, value_parser = parse_seconds)]
+    pub cooldown: Option<Duration>,
 
     /// Skip throughput measurements.
     #[arg(long)]
@@ -365,6 +376,11 @@ pub(crate) struct CompressionArgs {
     /// Dict sizes to train (comma-separated).
     #[arg(long, value_delimiter = ',', default_values_t = [2048])]
     pub dict_sizes: Vec<u64>,
+}
+
+fn parse_seconds(value: &str) -> Result<Duration, String> {
+    let seconds: f64 = value.parse().map_err(|_| "not a number".to_owned())?;
+    Duration::try_from_secs_f64(seconds).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

@@ -1,4 +1,5 @@
 use super::make_run_id;
+use super::pacing::{Paced, Pacer};
 use crate::cli::ComparisonsArgs;
 use crate::jsonl::{self, ComparisonRow};
 use crate::process;
@@ -25,7 +26,9 @@ use select::{
     COMPARISON_CHART_SIZES, duration_and_rounds, exit_on_unknown_impls, latency_sizes_from,
     peer_features, random_base_port, selected_impl_names, selected_sizes, selected_transports,
 };
-use table::{fmt_compact, fmt_full, print_latency_header, print_throughput_header, run_table};
+use table::{
+    Table, fmt_compact, fmt_full, median_by, print_latency_header, print_throughput_header,
+};
 
 // ---- Address generation ---------------------------------------------------
 
@@ -82,6 +85,7 @@ struct ComparisonRun<'a> {
     binaries: &'a HashMap<String, PathBuf>,
     duration: f64,
     rounds: u32,
+    pacer: &'a Pacer,
     base_port: u16,
     run_id: &'a str,
     jsonl_path: &'a Path,
@@ -157,10 +161,12 @@ impl ComparisonRun<'_> {
         cell: &Cell<'_>,
         kind: CellKind,
         peers: Option<u64>,
-        result: &CellResult,
+        paced: &Paced<CellResult>,
     ) {
+        let result = &paced.result;
         let mut row = self.row(cell.def.name, kind.as_str(), cell.transport, cell.size);
         row.peers = peers;
+        row.cpu_speed = paced.cpu_speed;
         row.blocking_inproc.clone_from(&result.blocking_inproc);
         row.msgs_s = Some(result.msgs_s);
         row.mbps = Some(result.mbps);
@@ -203,11 +209,13 @@ impl ComparisonRun<'_> {
         &self,
         cell: &Cell<'_>,
         workload: &LatencyWorkload<'_>,
-        result: &LatencyResult,
+        paced: &Paced<LatencyResult>,
     ) {
+        let result = &paced.result;
         let name = cell.def.name;
         let mut row = self.row(name, "latency", cell.transport, cell.size);
 
+        row.cpu_speed = paced.cpu_speed;
         row.elapsed = result.elapsed;
         row.cpu_time = result.cpu_time;
         row.req_cpu_time = result.req_cpu;
@@ -312,13 +320,19 @@ impl ComparisonRun<'_> {
         eprintln!("\n=== Throughput / {} ===", transport.as_str());
         print_throughput_header(&impls);
 
-        run_table(self.sizes, &impls, 14, |name, size| {
-            let cell = self.cell(name, transport, size);
-            let result = run_throughput_cell(&cell, self.duration, self.rounds);
-            self.record_cell(&cell, CellKind::Throughput, None, &result);
+        self.table(self.sizes, &impls, 14).run(
+            |name, size| {
+                let cell = self.cell(name, transport, size);
+                self.measure(&cell, || run_throughput_cell(&cell, self.duration))
+            },
+            |name, size, rounds| {
+                let cell = self.cell(name, transport, size);
+                let kept = median_by(rounds, |paced| paced.result.msgs_s);
+                self.record_cell(&cell, CellKind::Throughput, None, &kept);
 
-            fmt_full(&result, size)
-        });
+                fmt_full(&kept.result, size)
+            },
+        );
     }
 
     fn run_latency(&self, transport: TransportKind, active: &[&str]) {
@@ -347,23 +361,46 @@ impl ComparisonRun<'_> {
                 print_latency_header(&impls);
                 let workload = LatencyWorkload::new(pair, profile, &self.args.latency);
 
-                run_table(&sizes, &impls, 14, |name, size| {
-                    let cell = self.cell(name, transport, size);
-                    let result = self.measure_latency(&cell, &workload);
-                    self.record_latency(&cell, &workload, &result);
+                self.table(&sizes, &impls, 14).run(
+                    |name, size| {
+                        let cell = self.cell(name, transport, size);
+                        self.measure_latency(&cell, &workload)
+                    },
+                    |name, size, rounds| {
+                        let cell = self.cell(name, transport, size);
+                        let kept = median_by(rounds, |paced| paced.result.p99_us);
+                        self.record_latency(&cell, &workload, &kept);
 
-                    format!("{:.1}", result.p99_us)
-                });
+                        format!("{:.1}", kept.result.p99_us)
+                    },
+                );
             }
         }
     }
 
-    /// Runs every latency round of one cell and keeps the median-p99 round.
-    fn measure_latency(&self, cell: &Cell<'_>, workload: &LatencyWorkload<'_>) -> LatencyResult {
-        let mut results = Vec::new();
+    fn table<'t>(&self, sizes: &'t [u64], impls: &'t [&'t str], width: usize) -> Table<'t> {
+        Table {
+            sizes,
+            impls,
+            width,
+            rounds: self.rounds,
+        }
+    }
 
-        for round in 0..self.rounds {
-            let result = run_latency_cell(cell, workload).unwrap_or_else(|| {
+    /// One paced round of one cell.
+    fn measure<R>(&self, cell: &Cell<'_>, run: impl FnOnce() -> R) -> Paced<R> {
+        let label = format!("{} {} B", cell.def.name, cell.size);
+        self.pacer.measure(&label, run)
+    }
+
+    /// One latency round. Prints its percentiles when there are more.
+    fn measure_latency(
+        &self,
+        cell: &Cell<'_>,
+        workload: &LatencyWorkload<'_>,
+    ) -> Paced<LatencyResult> {
+        let paced = self.measure(cell, || {
+            run_latency_cell(cell, workload).unwrap_or_else(|| {
                 panic!(
                     "latency measurement failed: {} {} {} {} {} B",
                     cell.def.name,
@@ -372,29 +409,18 @@ impl ComparisonRun<'_> {
                     cell.transport.as_str(),
                     cell.size
                 )
-            });
+            })
+        });
 
-            if self.rounds > 1 {
-                eprintln!(
-                    "  {} {} B round {}/{}: p50/p99/p99.9 {:.3}/{:.3}/{:.3} us",
-                    cell.def.name,
-                    cell.size,
-                    round + 1,
-                    self.rounds,
-                    result.p50_us,
-                    result.p99_us,
-                    result.p999_us
-                );
-            }
-
-            results.push(result);
+        if self.rounds > 1 {
+            let result = &paced.result;
+            eprintln!(
+                "  {} {} B: p50/p99/p99.9 {:.3}/{:.3}/{:.3} us",
+                cell.def.name, cell.size, result.p50_us, result.p99_us, result.p999_us
+            );
         }
 
-        results.sort_by(|a, b| a.p99_us.total_cmp(&b.p99_us));
-        results
-            .into_iter()
-            .nth((self.rounds.saturating_sub(1) / 2) as usize)
-            .expect("at least one latency round")
+        paced
     }
 
     fn run_pubsub(
@@ -410,18 +436,26 @@ impl ComparisonRun<'_> {
             eprintln!("\n=== {label} {peers}p / {} ===", transport.as_str());
             print_throughput_header(impls);
 
-            run_table(&sizes, impls, if curve { 14 } else { 8 }, |name, size| {
-                let cell = self.cell(name, transport, size);
-                let result =
-                    run_pubsub_cell(&cell, peers, self.duration, self.rounds, &self.args.pubsub);
-                self.record_cell(&cell, CellKind::PubSub, Some(peers), &result);
+            let width = if curve { 14 } else { 8 };
+            self.table(&sizes, impls, width).run(
+                |name, size| {
+                    let cell = self.cell(name, transport, size);
+                    self.measure(&cell, || {
+                        run_pubsub_cell(&cell, peers, self.duration, &self.args.pubsub)
+                    })
+                },
+                |name, size, rounds| {
+                    let cell = self.cell(name, transport, size);
+                    let kept = median_by(rounds, |paced| paced.result.msgs_s);
+                    self.record_cell(&cell, CellKind::PubSub, Some(peers), &kept);
 
-                if curve {
-                    fmt_full(&result, size)
-                } else {
-                    fmt_compact(&result, size)
-                }
-            });
+                    if curve {
+                        fmt_full(&kept.result, size)
+                    } else {
+                        fmt_compact(&kept.result, size)
+                    }
+                },
+            );
         }
     }
 
@@ -472,23 +506,37 @@ impl ComparisonRun<'_> {
             eprintln!("\n=== {label} {peers}p / {} ===", transport.as_str());
             print_throughput_header(&impls);
 
-            run_table(&sizes, &impls, 8, |name, size| {
-                let cell = match kind {
-                    CellKind::PeerFanOut => self.peer_fanout_cell(name, transport, size),
-                    _ => self.cell(name, transport, size),
-                };
-                let result = match kind {
-                    CellKind::FanOut => run_fanout_cell(&cell, peers, self.duration, self.rounds),
-                    CellKind::FanIn => run_fanin_cell(&cell, peers, self.duration, self.rounds),
-                    CellKind::PeerFanOut => {
-                        run_peer_fanout_cell(&cell, peers, self.duration, self.rounds)
-                    }
-                    _ => unreachable!(),
-                };
+            self.table(&sizes, &impls, 8).run(
+                |name, size| {
+                    let cell = self.fanio_cell(name, kind, transport, size);
+                    self.measure(&cell, || match kind {
+                        CellKind::FanOut => run_fanout_cell(&cell, peers, self.duration),
+                        CellKind::FanIn => run_fanin_cell(&cell, peers, self.duration),
+                        CellKind::PeerFanOut => run_peer_fanout_cell(&cell, peers, self.duration),
+                        _ => unreachable!(),
+                    })
+                },
+                |name, size, rounds| {
+                    let cell = self.fanio_cell(name, kind, transport, size);
+                    let kept = median_by(rounds, |paced| paced.result.msgs_s);
+                    self.record_cell(&cell, kind, Some(peers), &kept);
 
-                self.record_cell(&cell, kind, Some(peers), &result);
-                fmt_compact(&result, size)
-            });
+                    fmt_compact(&kept.result, size)
+                },
+            );
+        }
+    }
+
+    fn fanio_cell(
+        &self,
+        name: &str,
+        kind: CellKind,
+        transport: TransportKind,
+        size: u64,
+    ) -> Cell<'_> {
+        match kind {
+            CellKind::PeerFanOut => self.peer_fanout_cell(name, transport, size),
+            _ => self.cell(name, transport, size),
         }
     }
 }
@@ -521,6 +569,8 @@ pub(crate) fn run(args: &ComparisonsArgs) {
     let run_id = make_run_id(args.id.as_deref());
     let jsonl_path = jsonl::cache_dir().join("comparisons.jsonl");
 
+    let pacer = Pacer::new(args.cooldown);
+
     let run = ComparisonRun {
         args,
         sizes: &sizes,
@@ -528,6 +578,7 @@ pub(crate) fn run(args: &ComparisonsArgs) {
         binaries: &binaries,
         duration,
         rounds,
+        pacer: &pacer,
         base_port,
         run_id: &run_id,
         jsonl_path: &jsonl_path,
@@ -542,6 +593,9 @@ pub(crate) fn run(args: &ComparisonsArgs) {
     }
 
     eprintln!("\nResults appended to {}", jsonl_path.display());
+    if let Some(warning) = pacer.summary() {
+        eprintln!("{warning}");
+    }
 }
 
 #[cfg(test)]

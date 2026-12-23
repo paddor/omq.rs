@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use plotters::coord::ranged1d::{Ranged, ValueFormatter};
 use plotters::coord::types::RangedCoordf64;
@@ -499,10 +500,16 @@ pub(crate) fn append_row_titles(
     Ok(())
 }
 
-pub(crate) fn out_dir() -> std::path::PathBuf {
-    let repo = std::env::current_dir().expect("cwd");
-    let dir = repo.join("doc/charts");
-    std::fs::create_dir_all(&dir).expect("create charts dir");
+static OUT_DIR: OnceLock<PathBuf> = OnceLock::new();
 
-    dir
+/// Sets the directory for all charts of this process.
+pub(crate) fn set_out_dir(dir: PathBuf) {
+    OUT_DIR.set(dir).expect("chart directory is set once");
+}
+
+pub(crate) fn out_dir() -> PathBuf {
+    let dir = OUT_DIR.get().expect("chart directory is set");
+    std::fs::create_dir_all(dir).expect("create charts dir");
+
+    dir.clone()
 }

@@ -2,8 +2,8 @@
 //! PUSH fan-out and PEER fan-out share the fan-out cell.
 
 use super::{
-    BinderCmd, Cell, CellResult, push_start_env, representative_of, size_and_peers, spawn_binder,
-    start_at, zero_result,
+    BinderCmd, Cell, CellResult, push_start_env, size_and_peers, spawn_binder, start_at,
+    zero_result,
 };
 use crate::bench::comparisons::impls::ImplDef;
 use crate::parse;
@@ -21,35 +21,25 @@ struct FanoutSockets<'a> {
 }
 
 /// PUSH fan-out: one bound PUSH round-robins to `peers` PULLs.
-pub(crate) fn run_fanout_cell(
-    cell: &Cell<'_>,
-    peers: u64,
-    duration: f64,
-    rounds: u32,
-) -> CellResult {
+pub(crate) fn run_fanout_cell(cell: &Cell<'_>, peers: u64, duration: f64) -> CellResult {
     let sockets = FanoutSockets {
         binder: cell.def.fanout_subcmd,
         binder_peers: cell.def.fanio_needs_peer_count,
         receiver: "multi-pull",
     };
 
-    representative_of(rounds, |_| run_fanout_once(cell, &sockets, peers, duration))
+    run_fanout_once(cell, &sockets, peers, duration)
 }
 
 /// PEER fan-out: one bound PEER sends to `peers` PEERs in turn.
-pub(crate) fn run_peer_fanout_cell(
-    cell: &Cell<'_>,
-    peers: u64,
-    duration: f64,
-    rounds: u32,
-) -> CellResult {
+pub(crate) fn run_peer_fanout_cell(cell: &Cell<'_>, peers: u64, duration: f64) -> CellResult {
     let sockets = FanoutSockets {
         binder: "peer-fanout",
         binder_peers: true,
         receiver: "multi-peer",
     };
 
-    representative_of(rounds, |_| run_fanout_once(cell, &sockets, peers, duration))
+    run_fanout_once(cell, &sockets, peers, duration)
 }
 
 fn run_fanout_once(
@@ -213,16 +203,7 @@ impl FanoutReceivers<'_> {
     }
 }
 
-pub(crate) fn run_fanin_cell(
-    cell: &Cell<'_>,
-    peers: u64,
-    duration: f64,
-    rounds: u32,
-) -> CellResult {
-    representative_of(rounds, |_| run_fanin_once(cell, peers, duration))
-}
-
-fn run_fanin_once(cell: &Cell<'_>, peers: u64, duration: f64) -> CellResult {
+pub(crate) fn run_fanin_cell(cell: &Cell<'_>, peers: u64, duration: f64) -> CellResult {
     let def = cell.def;
     let size_str = cell.size.to_string();
     let dur_str = format!("{duration:.1}");

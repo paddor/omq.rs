@@ -19,6 +19,13 @@ Benchmark and chart commands for omq.rs. Build, test, and CI notes live in
   CPUs 1-2 and the other to CPUs 3-4. Run latency and 2 IO impls
   (`omq-tokio-2t`, `omq-curve-2t`, `libzmq-2t`, `libzmq-curve-2t`) unpinned:
   on two CPUs, two IO threads compete with the application thread.
+- On machines that throttle under sustained load, pass `--cooldown SECONDS`
+  to `run comparisons`. It pauses before every measurement and compares the
+  CPU speed after each one with the cool machine's. Below 95% it warns; then
+  raise the cooldown and rerun. It does not reliably notice other programs.
+  Rows record the ratio as `cpu_speed`.
+- `--rounds N` alternates between implementations: every one runs round 1
+  before any runs round 2. Rows keep the median round.
 - Chart subtitles come from `.chart_hw` in the repo root:
 
 ```text
@@ -93,6 +100,14 @@ show only the interesting process's CPU:
 | REQ/REP latency | sender (REQ) | `req_cpu_time` |
 
 ## Updating charts
+
+`chart` writes to `doc/charts/`. `--out DIR` selects another directory, for
+example one per architecture. Charts use every row in the cache, so keep each
+machine's results in its own `XDG_CACHE_HOME`:
+
+```sh
+cargo run --release -p omq-bench -- chart main --out doc/charts/aarch64
+```
 
 ### Main TCP charts
 

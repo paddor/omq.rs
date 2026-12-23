@@ -1,5 +1,6 @@
 use super::{Cli, Command, RunSub};
 use clap::{CommandFactory, Parser};
+use std::time::Duration;
 
 fn run(args: &[&str]) -> RunSub {
     let cli = Cli::try_parse_from([&["omq_bench", "run"], args].concat()).unwrap();
@@ -75,4 +76,43 @@ fn peer_fanout_is_opt_in_with_one_four_and_thirty_two_peers() {
 
     assert!(args.fanio.peer_fanout && !args.fanio.fanout);
     assert_eq!(args.fanio.peer_fanout_peers, [2, 8]);
+}
+
+#[test]
+fn charts_go_to_doc_charts_unless_told_otherwise() {
+    for (args, expected) in [
+        (&["omq_bench", "chart"][..], "doc/charts"),
+        (
+            &["omq_bench", "chart", "main", "--out", "doc/charts/aarch64"],
+            "doc/charts/aarch64",
+        ),
+    ] {
+        let Command::Chart { out, .. } = Cli::try_parse_from(args).unwrap().command else {
+            panic!("not chart");
+        };
+
+        assert_eq!(out.to_str(), Some(expected));
+    }
+}
+
+#[test]
+fn cooldown_is_off_by_default_and_takes_fractional_seconds() {
+    for (args, expected) in [
+        (&["comparisons"][..], None),
+        (
+            &["comparisons", "--cooldown", "2.5"],
+            Some(Duration::from_millis(2500)),
+        ),
+    ] {
+        let RunSub::Comparisons(args) = run(args) else {
+            panic!("not comparisons");
+        };
+
+        assert_eq!(args.cooldown, expected);
+    }
+
+    for bad in ["-1", "NaN", "soon"] {
+        let args = ["omq_bench", "run", "comparisons", "--cooldown", bad];
+        assert!(Cli::try_parse_from(args).is_err(), "{bad}");
+    }
 }

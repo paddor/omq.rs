@@ -154,7 +154,7 @@ pub(super) fn duration_and_rounds(args: &ComparisonsArgs) -> (f64, u32) {
             .unwrap_or(DEFAULT_ROUNDS)
     };
 
-    (duration, rounds)
+    (duration, rounds.max(1))
 }
 
 pub(super) fn exit_on_unknown_impls(impl_names: &[&str]) {

@@ -171,11 +171,7 @@ fn size_and_peers<'a>(size: &'a str, peers: &'a str, with_peers: bool) -> Vec<&'
     tail
 }
 
-pub(super) fn run_throughput_cell(cell: &Cell<'_>, duration: f64, rounds: u32) -> CellResult {
-    representative_of(rounds, |_| run_throughput_once(cell, duration))
-}
-
-fn run_throughput_once(cell: &Cell<'_>, duration: f64) -> CellResult {
+pub(super) fn run_throughput_cell(cell: &Cell<'_>, duration: f64) -> CellResult {
     if cell.transport == TransportKind::Inproc {
         return run_inproc_cell(cell, cell.def.inproc_tput_subcmd, &[], duration);
     }
@@ -286,13 +282,8 @@ pub(super) fn run_pubsub_cell(
     cell: &Cell<'_>,
     peers: u64,
     duration: f64,
-    rounds: u32,
     pubsub: &PubsubArgs,
 ) -> CellResult {
-    representative_of(rounds, |_| run_pubsub_once(cell, peers, duration, pubsub))
-}
-
-fn run_pubsub_once(cell: &Cell<'_>, peers: u64, duration: f64, pubsub: &PubsubArgs) -> CellResult {
     if cell.transport == TransportKind::Inproc {
         let peers = peers.to_string();
         return run_inproc_cell(cell, cell.def.inproc_pubsub_subcmd, &[&peers], duration);
@@ -381,17 +372,4 @@ fn subscriber_env<'a>(
     }
 
     env
-}
-
-fn representative_of(rounds: u32, mut f: impl FnMut(u32) -> CellResult) -> CellResult {
-    let mut results = Vec::new();
-    for i in 0..rounds {
-        results.push(f(i));
-    }
-
-    results.sort_by(|a, b| a.msgs_s.total_cmp(&b.msgs_s));
-    results
-        .into_iter()
-        .nth((rounds.saturating_sub(1) / 2) as usize)
-        .unwrap_or_else(|| zero_result(0.0))
 }

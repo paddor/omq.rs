@@ -27,7 +27,7 @@ fn main() {
             RunSub::AeronDart(args) => bench::datagram::aeron::run(args),
             RunSub::QuinnDatagram(args) => bench::datagram::quinn::run(args),
         },
-        Command::Chart { sub } => chart::generate(sub),
+        Command::Chart { out, sub } => chart::generate(out, sub),
     });
 
     process::reap_all();

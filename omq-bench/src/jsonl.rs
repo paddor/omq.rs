@@ -142,6 +142,10 @@ pub(crate) struct ComparisonRow {
     pub peer_p90: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zero_transport: Option<bool>,
+    /// CPU speed right after the measurement, as a fraction of the cool
+    /// machine's. Recorded with `--cooldown`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_speed: Option<f64>,
 }
 
 impl ComparisonRow {

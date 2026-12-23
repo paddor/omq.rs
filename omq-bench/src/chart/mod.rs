@@ -15,6 +15,7 @@ mod shm;
 pub(crate) use common::fmt_size;
 
 use crate::cli::ChartSub;
+use std::path::PathBuf;
 
 /// Chart sets a bare `chart` command generates, in this order.
 const ALL: [ChartSub; 11] = [
@@ -33,8 +34,10 @@ const ALL: [ChartSub; 11] = [
     ChartSub::RateLimit,
 ];
 
-/// Generates the chart set `sub`, or every set in `ALL` order without one.
-pub(crate) fn generate(sub: Option<ChartSub>) {
+/// Generates the chart set `sub` under `out`, or every set in `ALL` order
+/// without one.
+pub(crate) fn generate(out: PathBuf, sub: Option<ChartSub>) {
+    common::set_out_dir(out);
     match sub {
         Some(sub) => generate_set(&sub),
         None => ALL.iter().for_each(generate_set),

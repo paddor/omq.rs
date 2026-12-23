@@ -193,3 +193,49 @@ fn ordinary_socket_keeps_direct_receive_without_metadata() {
     assert_eq!(crate::zmq_close(socket), 0);
     assert_eq!(crate::zmq_ctx_term(context), 0);
 }
+
+/// Take the socket's direct receive ring as its next peer would.
+fn take_ring(socket: &OmqSocket) -> omq_tokio::engine::YringSink {
+    let config = socket.recv.sink_config.get().unwrap();
+    config.refill_sink();
+    let Some(omq_tokio::engine::RecvSink::Yring(ring)) = config.take_sink() else {
+        panic!("expected a direct receive ring");
+    };
+    ring
+}
+
+#[cfg(unix)]
+#[test]
+fn recv_fd_stays_readable_when_a_new_ring_fills_during_the_drain() {
+    let ctx = crate::zmq_ctx_new();
+    let pull = crate::zmq_socket(ctx, 7);
+    assert_eq!(crate::zmq_bind(pull, c"inproc://fd-new-ring".as_ptr()), 0);
+    // SAFETY: pull is a live socket returned by zmq_socket.
+    let socket = unsafe { crate::handle::socket(pull) }.unwrap();
+
+    // The application still reads the first ring when the second one fills.
+    drop(take_ring(socket));
+    let mut ring = take_ring(socket);
+    ring.producer
+        .push(omq_tokio::Message::single("new"))
+        .unwrap();
+    ring.producer.flush();
+    (ring.signal)();
+
+    // SAFETY: no other thread receives on this socket.
+    let consumers = unsafe { socket.recv.consumers.get() }.as_mut().unwrap();
+    recv::settle_recv_fd(socket, consumers);
+
+    let mut fd = libc::pollfd {
+        fd: socket.notify.recv_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: fd points to one live pollfd.
+    assert_eq!(unsafe { libc::poll(&raw mut fd, 1, 0) }, 1);
+    assert!(try_pop_dual(consumers, socket).is_some());
+
+    drop(ring);
+    assert_eq!(crate::zmq_close(pull), 0);
+    assert_eq!(crate::zmq_ctx_term(ctx), 0);
+}

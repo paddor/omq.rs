@@ -264,3 +264,113 @@ fn inproc_pub_sub() {
     zmq_close(pub_);
     zmq_ctx_term(ctx);
 }
+
+const ZMQ_SNDHWM: i32 = 23;
+const ZMQ_RCVHWM: i32 = 24;
+const ZMQ_LINGER: i32 = 17;
+const ZMQ_SNDTIMEO: i32 = 28;
+
+fn hwm_socket(ctx: *mut c_void, socket_type: i32, send_hwm: i32, recv_hwm: i32) -> *mut c_void {
+    let socket = zmq_socket(ctx, socket_type);
+    helpers::set_int_opt(socket, ZMQ_SNDHWM, send_hwm);
+    helpers::set_int_opt(socket, ZMQ_RCVHWM, recv_hwm);
+    helpers::set_int_opt(socket, ZMQ_LINGER, 0);
+    socket
+}
+
+fn send_number(socket: *mut c_void, number: u32) -> bool {
+    let body = number.to_le_bytes();
+    zmq_send(socket, body.as_ptr().cast(), body.len(), 0) == 4
+}
+
+fn recv_number(socket: *mut c_void) -> u32 {
+    let mut body = [0u8; 4];
+    let rc = zmq_recv(socket, body.as_mut_ptr().cast(), body.len(), 0);
+    assert_eq!(rc, 4, "recv failed, errno={}", zmq_errno());
+    u32::from_le_bytes(body)
+}
+
+/// Fill an unread inproc pipe, then drain it and send once more. Returns how
+/// many messages the pipe took.
+fn fill_and_drain(types: (i32, i32), hwms: (i32, i32), bind_first: bool) -> u32 {
+    let ctx = zmq_ctx_new();
+    let sender = hwm_socket(ctx, types.0, hwms.0, 1);
+    // The receiver's own send HWM must not count toward this direction.
+    let receiver = hwm_socket(ctx, types.1, 1000, hwms.1);
+    let addr = c"inproc://hwm-sum";
+
+    if bind_first {
+        assert_eq!(zmq_bind(receiver, addr.as_ptr()), 0);
+        assert_eq!(zmq_connect(sender, addr.as_ptr()), 0);
+    } else {
+        assert_eq!(zmq_connect(sender, addr.as_ptr()), 0);
+        assert_eq!(zmq_bind(receiver, addr.as_ptr()), 0);
+    }
+
+    // The first send waits for the connection. A later one that waits this
+    // long found the pipe full.
+    helpers::set_int_opt(sender, ZMQ_SNDTIMEO, 5000);
+    helpers::set_rcvtimeo(receiver, 5000);
+    assert!(send_number(sender, 0));
+    helpers::set_int_opt(sender, ZMQ_SNDTIMEO, 300);
+    let accepted = (1..10_000)
+        .find(|&number| !send_number(sender, number))
+        .unwrap();
+
+    for number in 0..accepted {
+        assert_eq!(recv_number(receiver), number);
+    }
+
+    helpers::set_int_opt(sender, ZMQ_SNDTIMEO, 5000);
+    assert!(send_number(sender, accepted), "drained pipe stayed full");
+    assert_eq!(recv_number(receiver), accepted);
+
+    zmq_close(sender);
+    zmq_close(receiver);
+    zmq_ctx_term(ctx);
+    accepted
+}
+
+/// libzmq gives an inproc pipe the sender's HWM plus the receiver's. OMQ
+/// rounds the sum up to a power of two.
+#[test]
+fn inproc_pipe_holds_send_hwm_plus_recv_hwm() {
+    for types in [(ZMQ_PUSH, ZMQ_PULL), (ZMQ_PAIR, ZMQ_PAIR)] {
+        for hwms in [(1, 1), (3, 5), (1, 100), (100, 1)] {
+            for bind_first in [true, false] {
+                let expected = u32::try_from(hwms.0 + hwms.1).unwrap().next_power_of_two();
+                assert_eq!(
+                    fill_and_drain(types, hwms, bind_first),
+                    expected,
+                    "types {types:?}, HWMs {hwms:?}, bind first: {bind_first}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn inproc_pipe_keeps_its_hwm_after_the_sender_reconnects() {
+    let ctx = zmq_ctx_new();
+    let receiver = hwm_socket(ctx, ZMQ_PULL, 1, 1);
+    let addr = c"inproc://hwm-reconnect";
+    assert_eq!(zmq_bind(receiver, addr.as_ptr()), 0);
+    helpers::set_rcvtimeo(receiver, 5000);
+
+    // Each sender leaves its messages queued for the receiver.
+    for _ in 0..5 {
+        let sender = hwm_socket(ctx, ZMQ_PUSH, 7, 1);
+        helpers::set_int_opt(sender, ZMQ_SNDTIMEO, 5000);
+        assert_eq!(zmq_connect(sender, addr.as_ptr()), 0);
+        for number in 0..8 {
+            assert!(send_number(sender, number), "errno={}", zmq_errno());
+        }
+        zmq_close(sender);
+        for number in 0..8 {
+            assert_eq!(recv_number(receiver), number);
+        }
+    }
+
+    zmq_close(receiver);
+    zmq_ctx_term(ctx);
+}

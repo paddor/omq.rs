@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Box rare large items in the socket and peer control queues, so idle sockets
   and peers hold less memory.
 
+### Fixed
+
+- `RecvSinkConfig` sizes an inproc peer's ring for the peer's send HWM plus the
+  receive HWM. It held only the receive HWM.
+
 ## [0.44.0] - 2026-12-13
 
 ### Breaking

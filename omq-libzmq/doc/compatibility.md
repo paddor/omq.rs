@@ -55,6 +55,9 @@ Socket options fall into three groups:
 bounds every queue, so 0 sets the largest bound, 1,048,576 messages. Queues grow
 with the backlog, not up front. The option reads back as 0.
 
+An inproc pipe holds the sender's `ZMQ_SNDHWM` plus the receiver's `ZMQ_RCVHWM`,
+rounded up to a power of two. DEALER to ROUTER can hold more.
+
 `ZMQ_BACKLOG` sets the listen backlog of TCP, WebSocket and IPC listeners. It
 defaults to 1024, not libzmq's 100.
 

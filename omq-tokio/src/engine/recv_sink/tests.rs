@@ -89,3 +89,38 @@ async fn authenticated_direct_sink_reports_full_and_recovers_when_drained() {
     drop(receiver);
     assert!(sink.direct_has_space());
 }
+
+fn fill(sink: &mut RecvSink) -> usize {
+    std::iter::from_fn(|| sink.try_deliver(Message::single("fill")).ok()).count()
+}
+
+#[test]
+fn inproc_ring_holds_both_hwms_and_reaches_the_consumer() {
+    let (producer, mut first) = yring::spsc(1);
+    let config = RecvSinkConfig::new(
+        RecvSink::Yring(YringSink {
+            producer,
+            signal: Box::new(|| {}),
+            space: Arc::new(StateSignal::new()),
+        }),
+        Arc::new(|| {}),
+        Arc::new(StateSignal::new()),
+        1,
+    );
+
+    // The initial ring, then the replacement a departed peer leaves.
+    for peer_id in 0..2 {
+        let mut sink = config.take_sink_for_inproc_peer(peer_id, 7).unwrap();
+        assert!(first.is_disconnected());
+        assert_eq!(fill(&mut sink), 8);
+        first = config.try_take_pending_consumer().unwrap();
+        assert_eq!(first.prefetch(), 8);
+        while first.pop().is_some() {}
+        drop(sink);
+        config.peer_disconnected(peer_id);
+    }
+
+    // A wire peer has its own send queue, so its ring keeps the receive HWM.
+    let mut wire = config.take_sink_for_peer(2).unwrap();
+    assert_eq!(fill(&mut wire), 1);
+}

@@ -451,13 +451,15 @@ fn prepare_external_recv(
 
 /// Keep `ZMQ_FD` level-triggered: once both rings are empty, reset the
 /// readiness counter. A message that lands in between is signaled again.
-fn settle_recv_fd(sock: &OmqSocket, cons: &crate::socket::RecvConsumers) {
+pub(super) fn settle_recv_fd(sock: &OmqSocket, cons: &mut crate::socket::RecvConsumers) {
     if !cons.fast.is_empty() || !cons.pump.is_empty() {
         return;
     }
 
     let notify = sock.notify.recv_notifier();
     notify.drain();
+    // A new peer's ring may have replaced the empty one and signaled already.
+    cons.refresh(sock.recv.sink_config.get());
 
     if !cons.fast.is_empty() || !cons.pump.is_empty() {
         notify.signal();

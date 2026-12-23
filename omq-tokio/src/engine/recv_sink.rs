@@ -205,30 +205,62 @@ impl RecvSinkConfig {
             return;
         }
 
-        let (prod, cons) = super::queue_ring(self.cap);
+        let (sink, consumer) = self.new_ring(self.cap);
+        slot.sink = Some(sink);
+        *pending = Some(consumer);
+    }
+
+    fn new_ring(&self, capacity: usize) -> (RecvSink, yring::Consumer<Message>) {
+        let (producer, consumer) = super::queue_ring(capacity);
         let signal = self.signal.clone();
-        slot.sink = Some(RecvSink::Yring(YringSink {
-            producer: prod,
+        let sink = RecvSink::Yring(YringSink {
+            producer,
             signal: Box::new(move || signal()),
             space: self.space.clone(),
-        }));
-        *pending = Some(cons);
+        });
+
+        (sink, consumer)
+    }
+
+    /// Replace a sink that no peer has used with one over a ring of
+    /// `capacity`. The application adopts the new ring once it sees that
+    /// the old one lost its producer.
+    fn resize_unused(&self, sink: RecvSink, capacity: usize) -> RecvSink {
+        if capacity == self.cap || !matches!(sink, RecvSink::Yring(_)) {
+            return sink;
+        }
+
+        let (resized, consumer) = self.new_ring(capacity);
+        // A ring still pending here is the unused sink's own, so it is empty.
+        // Publish the new one before the old producer drops with `sink`.
+        *self.pending_consumer.lock().unwrap() = Some(consumer);
+        resized
     }
 
     /// Take the current sink, or register a separate authenticated peer lane.
     pub fn take_sink(&self) -> Option<RecvSink> {
-        self.take_for_owner(None)
+        self.take_for_owner(None, self.cap)
     }
 
     pub(crate) fn take_sink_for_peer(&self, peer_id: u64) -> Option<RecvSink> {
-        self.take_for_owner(Some(peer_id))
+        self.take_for_owner(Some(peer_id), self.cap)
     }
 
-    fn take_for_owner(&self, peer_id: Option<u64>) -> Option<RecvSink> {
+    /// Take a sink for an inproc peer. Its queue is the whole pipe between
+    /// both sockets, so it also holds the peer's send HWM, as in libzmq.
+    pub(crate) fn take_sink_for_inproc_peer(
+        &self,
+        peer_id: u64,
+        peer_send_hwm: usize,
+    ) -> Option<RecvSink> {
+        self.take_for_owner(Some(peer_id), self.cap.saturating_add(peer_send_hwm))
+    }
+
+    fn take_for_owner(&self, peer_id: Option<u64>, capacity: usize) -> Option<RecvSink> {
         let mut slot = self.slot.lock().unwrap();
         if let Some(RecvSink::Authenticated(sink)) = slot.sink.as_ref() {
             let mut peer = sink.clone();
-            peer.sender = sink.registration.register();
+            peer.sender = sink.registration.register(capacity);
             return Some(RecvSink::Authenticated(peer));
         }
 
@@ -238,7 +270,7 @@ impl RecvSinkConfig {
 
         let sink = slot.sink.take()?;
         slot.owner_peer = peer_id;
-        Some(sink)
+        Some(self.resize_unused(sink, capacity))
     }
 
     pub(crate) fn peer_disconnected(&self, peer_id: u64) {

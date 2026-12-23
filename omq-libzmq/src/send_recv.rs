@@ -4,7 +4,9 @@
 //! Recv: yring consumers -> block on `RecvNotify`.
 use std::ffi::c_int;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 use bytes::Bytes;
 
@@ -12,6 +14,8 @@ use crate::consts::{ZMQ_DONTWAIT, ZMQ_SNDMORE};
 use crate::error::{ETERM, fail};
 use crate::notify::NotifyHandle;
 use crate::socket::OmqSocket;
+#[cfg(not(unix))]
+use crate::socket::run_on_socket;
 
 pub(crate) mod fd_edge;
 mod recv;

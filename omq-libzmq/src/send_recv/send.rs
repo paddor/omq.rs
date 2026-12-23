@@ -3,13 +3,16 @@
 use std::ffi::c_int;
 use std::sync::Arc;
 use std::time::Duration;
+#[cfg(not(unix))]
+use std::time::Instant;
 
 use bytes::Bytes;
 
 use super::{
-    SendCall, ZmqIovec, arm_progress_wake, arm_send_wake, checked_c_int_len,
-    ensure_libzmq_send_route, fd_edge, park_for_send, send_deadline, send_zap_bytes,
+    SendCall, ZmqIovec, checked_c_int_len, ensure_libzmq_send_route, fd_edge, send_zap_bytes,
 };
+#[cfg(unix)]
+use super::{arm_progress_wake, arm_send_wake, park_for_send, send_deadline};
 use crate::error::{ETERM, c_try, fail, map_omq_err};
 use crate::socket::{OmqSocket, materialized, run_on_socket};
 

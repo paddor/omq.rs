@@ -195,6 +195,7 @@ fn ordinary_socket_keeps_direct_receive_without_metadata() {
 }
 
 /// Take the socket's direct receive ring as its next peer would.
+#[cfg(unix)]
 fn take_ring(socket: &OmqSocket) -> omq_tokio::engine::YringSink {
     let config = socket.recv.sink_config.get().unwrap();
     config.refill_sink();

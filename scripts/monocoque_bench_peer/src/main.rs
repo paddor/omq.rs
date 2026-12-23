@@ -48,11 +48,16 @@ async fn barrier() {
 }
 
 // Write coalescing everywhere except the REQ/REP latency test, which stays
-// eager so each request and reply leaves as soon as it is sent. The read
-// buffer stays at its default: it starts at 32 KiB and grows by itself, and
-// forcing 64 KiB up front halved PULL throughput at 1 KiB.
+// eager so each request and reply leaves as soon as it is sent. Coalesced
+// messages wait for 64 KiB, the send HWM or `flush`, so an application must
+// flush before it goes idle. OMQ_BENCH_WRITE_COALESCING=0 measures the
+// library's default, one write per send.
+//
+// The read buffer stays at its default: it starts at 32 KiB and grows by
+// itself, and forcing 64 KiB up front halved PULL throughput at 1 KiB.
 fn throughput_options() -> SocketOptions {
-    SocketOptions::default().with_write_coalescing(true)
+    let coalesce = std::env::var("OMQ_BENCH_WRITE_COALESCING").map_or(true, |v| v != "0");
+    SocketOptions::default().with_write_coalescing(coalesce)
 }
 
 fn latency_options() -> SocketOptions {

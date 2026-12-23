@@ -96,7 +96,9 @@ fn other_impl_version(key: &str) -> Option<&'static str> {
         "libzmq"
     } else if key == "zmq.rs" {
         "zmq.rs"
-    } else if matches!(key, "r0z-async" | "tmq" | "monocoque-tokio-ct") {
+    } else if key.starts_with("monocoque") {
+        "monocoque-tokio-ct"
+    } else if matches!(key, "r0z-async" | "tmq") {
         key
     } else if matches!(key, "rzmq" | "rzmq-iouring") {
         "rzmq"

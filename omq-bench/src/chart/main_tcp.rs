@@ -23,7 +23,14 @@ const PUSHPULL_IMPLS: &[Impl] = &[
     },
     series::TMQ,
     series::R0Z_ASYNC,
-    series::MONOCOQUE_TOKIO_CT,
+    series::MONOCOQUE_TOKIO_CT_EAGER,
+    // Write coalescing holds messages until 64 KiB, the HWM or `flush()`.
+    Impl {
+        key: "monocoque-tokio-ct",
+        label: "monocoque (manual flush)",
+        threads: "CT",
+        color: C_MONOCOQUE,
+    },
     series::ZMQ_RS,
     series::RZMQ_IOURING,
 ];

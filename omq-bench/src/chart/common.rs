@@ -122,6 +122,7 @@ pub(crate) const C_OMQ_EXCLUSIVE: RGBColor = RGBColor(45, 212, 191);
 pub(crate) const C_OMQ_2T: RGBColor = RGBColor(185, 28, 28);
 pub(crate) const C_ZMQRS: RGBColor = RGBColor(96, 165, 250);
 pub(crate) const C_MONOCOQUE: RGBColor = RGBColor(37, 99, 235);
+pub(crate) const C_MONOCOQUE_EAGER: RGBColor = RGBColor(203, 213, 225);
 pub(crate) const C_R0Z: RGBColor = RGBColor(34, 211, 238);
 pub(crate) const C_TMQ: RGBColor = RGBColor(168, 85, 247);
 pub(crate) const C_RZMQ_IOURING: RGBColor = RGBColor(16, 185, 129);

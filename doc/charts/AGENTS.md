@@ -24,7 +24,7 @@ Data: `comparisons.jsonl`. External impls required.
 
 | file | impls |
 |------|-------|
-| `main_pushpull_tcp.svg` | libzmq 1IO, omq 1IO, omq CT, omq MT, tmq, r0z-async, monocoque CT, zmq.rs, rzmq-iouring |
+| `main_pushpull_tcp.svg` | libzmq 1IO, omq 1IO, omq CT, omq MT, tmq, r0z-async, monocoque CT (default and manual flush), zmq.rs, rzmq-iouring |
 | `main_reqrep_tcp.svg` | libzmq 1IO, omq 1IO, omq 1IO with 50 μs receive spin, omq CT, tmq, r0z-async, monocoque CT, zmq.rs, rzmq-iouring |
 | `main_pubsub_tcp.svg` | libzmq 1IO, libzmq 2IO, omq 1IO/2IO, tmq, r0z-async, monocoque CT + 1 worker, zmq.rs, rzmq-iouring |
 

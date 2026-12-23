@@ -1,8 +1,8 @@
 //! Chart series that several charts plot.
 
 use super::{
-    C_LIBZMQ, C_LIBZMQ_2T, C_MONOCOQUE, C_OMQ_1T, C_OMQ_2T, C_OMQ_CT, C_OMQ_SPIN, C_R0Z,
-    C_RZMQ_IOURING, C_TMQ, C_ZMQRS, Impl,
+    C_LIBZMQ, C_LIBZMQ_2T, C_MONOCOQUE, C_MONOCOQUE_EAGER, C_OMQ_1T, C_OMQ_2T, C_OMQ_CT,
+    C_OMQ_SPIN, C_R0Z, C_RZMQ_IOURING, C_TMQ, C_ZMQRS, Impl,
 };
 
 pub(crate) const LIBZMQ: Impl = Impl {
@@ -31,6 +31,14 @@ pub(crate) const MONOCOQUE_TOKIO_CT: Impl = Impl {
     label: "monocoque",
     threads: "CT",
     color: C_MONOCOQUE,
+};
+
+/// Library defaults: every send writes at once.
+pub(crate) const MONOCOQUE_TOKIO_CT_EAGER: Impl = Impl {
+    key: "monocoque-tokio-ct-eager",
+    label: "monocoque",
+    threads: "CT",
+    color: C_MONOCOQUE_EAGER,
 };
 
 pub(crate) const OMQ_TOKIO_1T: Impl = Impl {

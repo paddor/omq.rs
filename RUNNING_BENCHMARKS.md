@@ -59,7 +59,7 @@ easy to spot in `top`.
 | `omq_libzmq_baseline_peer` | `scripts/libzmq_bench_peer.c` | libzmq, libzmq-2t |
 | `omq_tmq_bench_peer` | `scripts/tmq_bench_peer/` | tmq |
 | `omq_r0z_bench_peer` | `scripts/r0z_bench_peer/` | r0z-async |
-| `omq_monocoque_bench_peer` | `scripts/monocoque_bench_peer/` | monocoque-tokio-ct |
+| `omq_monocoque_bench_peer` | `scripts/monocoque_bench_peer/` | monocoque-tokio-ct, monocoque-tokio-ct-eager |
 | `omq_zmqrs_bench_peer` | `scripts/zmqrs_bench_peer/` | zmq.rs |
 | `omq_rzmq_bench_peer` | `scripts/rzmq_bench_peer/` | rzmq, rzmq-iouring |
 
@@ -68,6 +68,9 @@ Peer subcommands: `push`/`pull`, `pub`/`sub`, `inproc`, and `rep`/`req`.
 
 Useful variants:
 
+- `monocoque-tokio-ct-eager`: PUSH/PULL only, monocoque's default of one write
+  per send. `monocoque-tokio-ct` turns on write coalescing for PUSH/PULL and
+  PUB/SUB, which leaves held messages to an explicit `flush()`.
 - `omq-tokio-1t-spin50`: latency only, 50 us receive spin on both ends
   (`OMQ_BENCH_RECV_SPIN_US` for direct peer runs).
 - `omq-tokio-2ut-blocking`: inproc with two blocking application threads;

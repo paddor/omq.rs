@@ -122,6 +122,34 @@ impl Socket {
             .await
     }
 
+    /// Connect a URI string or typed endpoint to the CURVE server with the
+    /// long-term key `server_public`. The connection authenticates with the
+    /// socket's own keypair and keeps the server key across retries and
+    /// reconnects. Other connections and binds keep the socket's mechanism.
+    ///
+    /// Use it on a [`CurveClient`](omq_proto::MechanismSetup::CurveClient)
+    /// socket to reach servers with different keys, or on a
+    /// [`CurveServer`](omq_proto::MechanismSetup::CurveServer) socket that
+    /// also connects. A socket type that ignores a repeated connect to one
+    /// endpoint keeps the first key.
+    ///
+    /// # Errors
+    /// Returns [`Error::Config`] when the socket's mechanism is not CURVE or
+    /// the endpoint's transport cannot use CURVE, [`Error::InvalidEndpoint`]
+    /// for `inproc://`, or [`Error::Closed`] after close.
+    #[cfg(feature = "curve")]
+    pub async fn connect_with_curve_server_key(
+        &self,
+        endpoint: impl TryInto<Endpoint, Error: Into<Error>>,
+        server_public: omq_proto::CurvePublicKey,
+    ) -> Result<()> {
+        self.connect_with_overrides(
+            endpoint.try_into().map_err(Into::into)?,
+            server_public.into(),
+        )
+        .await
+    }
+
     async fn connect_with_overrides(
         &self,
         endpoint: Endpoint,

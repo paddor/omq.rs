@@ -257,6 +257,10 @@ name = "omq_curve"
 path = "tests/curve.rs"
 
 [[test]]
+name = "omq_curve_server_key"
+path = "tests/curve_server_key.rs"
+
+[[test]]
 name = "omq_double_close"
 path = "tests/double_close.rs"
 

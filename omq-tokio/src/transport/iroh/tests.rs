@@ -528,6 +528,7 @@ mod pubsub;
 mod reconnect;
 mod reliability;
 mod takeover;
+mod temporary_key;
 
 #[cfg(feature = "curve")]
 mod mixed_security;

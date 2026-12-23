@@ -29,59 +29,86 @@ fn needs_finite_setup(endpoint: &Endpoint) -> bool {
     false
 }
 
+/// Apply what every Iroh endpoint needs. This replaces the mechanism, so
+/// checks that depend on the configured one must run before it.
+#[cfg(feature = "iroh")]
+fn finish_iroh_options(mut options: Options) -> Result<Arc<Options>> {
+    options.iroh.validate_endpoint()?;
+    options.mechanism = omq_proto::MechanismConfig::Null;
+    if options.identity.is_empty() {
+        options.identity = if options.iroh.random_routing_id {
+            let mut id = [0_u8; 5];
+            id[1..].copy_from_slice(&rand::random::<u32>().to_ne_bytes());
+            bytes::Bytes::copy_from_slice(&id)
+        } else {
+            bytes::Bytes::copy_from_slice(&options.iroh.public_key()?)
+        };
+    }
+    Ok(Arc::new(options))
+}
+
 impl SocketDriver {
     /// Capture the options of one bind.
+    #[cfg_attr(not(feature = "iroh"), expect(clippy::unnecessary_wraps))]
     pub(super) fn capture_bind_options(
         &self,
         endpoint: &Endpoint,
         overrides: EndpointOverrides,
     ) -> Result<Arc<Options>> {
-        // Before the capture, which replaces the mechanism with NULL.
         #[cfg(feature = "iroh")]
         if matches!(endpoint, Endpoint::Iroh(_)) {
-            overrides
-                .iroh
-                .as_deref()
-                .unwrap_or(&self.options)
-                .validate_iroh_bind()?;
+            let options = self.capture_iroh_options(overrides);
+            options.validate_iroh_bind()?;
+            return finish_iroh_options(options);
         }
 
-        self.capture_transport_options(endpoint, overrides)
+        let _ = endpoint;
+        Ok(self.capture_endpoint_options(overrides))
     }
 
+    /// Capture the options of one connect.
     #[cfg_attr(not(feature = "iroh"), expect(clippy::unnecessary_wraps))]
-    pub(super) fn capture_transport_options(
-        &self,
+    pub(super) fn capture_connect_options(
+        &mut self,
         endpoint: &Endpoint,
-        #[cfg_attr(not(feature = "iroh"), expect(unused_mut))] mut overrides: EndpointOverrides,
+        overrides: EndpointOverrides,
     ) -> Result<Arc<Options>> {
         #[cfg(feature = "iroh")]
-        let iroh = overrides.iroh.take();
-        let options = self.capture_endpoint_options(overrides);
-        #[cfg(feature = "iroh")]
         if matches!(endpoint, Endpoint::Iroh(_)) {
-            let mut options = options.as_ref().clone();
-            if let Some(snapshot) = iroh {
-                let receive_pool = options.recv_payload_pool.take();
-                options = *snapshot;
-                options.recv_payload_pool = receive_pool;
-            }
-            options.iroh.validate_endpoint()?;
-            options.mechanism = omq_proto::MechanismConfig::Null;
-            if options.identity.is_empty() {
-                options.identity = if options.iroh.random_routing_id {
-                    let mut id = [0_u8; 5];
-                    id[1..].copy_from_slice(&rand::random::<u32>().to_ne_bytes());
-                    bytes::Bytes::copy_from_slice(&id)
-                } else {
-                    bytes::Bytes::copy_from_slice(&options.iroh.public_key()?)
-                };
-            }
-            return Ok(Arc::new(options));
+            let mut options = self.capture_iroh_options(overrides);
+            self.ensure_iroh_dial_key(&mut options.iroh)?;
+            return finish_iroh_options(options);
         }
-        #[cfg(not(feature = "iroh"))]
+
         let _ = endpoint;
-        Ok(options)
+        Ok(self.capture_endpoint_options(overrides))
+    }
+
+    /// Capture the socket's options, or the Iroh snapshot that replaces them.
+    #[cfg(feature = "iroh")]
+    fn capture_iroh_options(&self, mut overrides: EndpointOverrides) -> Options {
+        let snapshot = overrides.iroh.take();
+        let mut options = Arc::unwrap_or_clone(self.capture_endpoint_options(overrides));
+        if let Some(snapshot) = snapshot {
+            let receive_pool = options.recv_payload_pool.take();
+            options = *snapshot;
+            options.recv_payload_pool = receive_pool;
+        }
+        options
+    }
+
+    /// Give a connect without a configured key the socket's temporary one.
+    /// All connects of the socket share it, so peers see one identity.
+    #[cfg(feature = "iroh")]
+    fn ensure_iroh_dial_key(&mut self, options: &mut omq_proto::IrohOptions) -> Result<()> {
+        if options.public_key().is_ok() {
+            return Ok(());
+        }
+
+        let key = self
+            .iroh_dial_key
+            .get_or_insert_with(|| zeroize::Zeroizing::new(rand::random()));
+        options.set_secret_key(key.as_slice())
     }
 
     /// Replace the IP allowlist that later binds capture. Bound IP endpoints

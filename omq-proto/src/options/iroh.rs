@@ -15,6 +15,13 @@ pub enum IrohRelayMode {
 }
 
 /// Per-endpoint Iroh configuration. The secret is never included in debug output.
+///
+/// The defaults use public infrastructure: n0's relays, and address discovery
+/// through n0's DNS, mDNS and the Mainline DHT. Set `discovery` to 0 and
+/// `relay_mode` to [`IrohRelayMode::Disabled`] to use none of it.
+///
+/// Binding needs a secret key. A socket that only connects can go without one:
+/// it generates a temporary key and keeps it until it closes.
 #[derive(Clone)]
 pub struct IrohOptions {
     /// Inbound admission callback using the verified Iroh node identity.
@@ -25,9 +32,11 @@ pub struct IrohOptions {
     /// socket that has either fails unless this callback is set.
     pub authenticator: Option<crate::Authenticator>,
     secret_key: Option<std::sync::Arc<iroh_base::SecretKey>>,
-    /// Discovery bitmask: DNS/Pkarr = 1, mDNS = 2, Mainline DHT = 4.
+    /// Discovery bitmask: DNS/Pkarr = 1, mDNS = 2, Mainline DHT = 4. Each one
+    /// both looks up peers and publishes this node's addresses. All are on by
+    /// default; 0 turns discovery off.
     pub discovery: u8,
-    /// Home relay selection.
+    /// Home relay selection. Uses n0's public relays by default.
     pub relay_mode: IrohRelayMode,
     relay_url: String,
     /// Optional direct peer address, used only for outgoing connections.

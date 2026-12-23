@@ -30,6 +30,9 @@ async fn a_full_driver_lane_cannot_take_another_drivers_capacity_or_starve_it() 
             data.message.part_slice(0),
             Some(next.to_le_bytes().as_slice())
         );
+        // Receives may return slots in batches. The actor returns the rest
+        // after each drain.
+        receive.release_consumed();
         busy.try_send(
             1,
             Message::single((256 + next).to_le_bytes().to_vec()),

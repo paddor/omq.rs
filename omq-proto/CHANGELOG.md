@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Breaking
 
 - Add `Error::AuthenticationFailed` and an optional `auth_status` field to `MonitorEvent::HandshakeFailed`. Update exhaustive error matches and event patterns.
+- `Options` has a new public field, `reconnect_after_refusal`. It keeps
+  reconnecting to a peer that refuses the handshake. Exhaustive struct
+  literals need it.
 
 ### Changed
 

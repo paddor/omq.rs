@@ -4,6 +4,7 @@ use super::{
     peer_ident_socket_addr,
 };
 use crate::socket::actor::lifecycle::PeerLifecycle;
+use crate::socket::actor::peer_entry::Ending;
 use crate::socket::actor::peer_materialize::{ByteStreamConnection, PeerSetup};
 use crate::socket::dispatch::InprocSetup;
 use std::sync::atomic::Ordering;
@@ -74,18 +75,22 @@ impl SocketDriver {
     }
 
     async fn handle_peer_closed(&mut self, peer_id: u64, reason: DisconnectReason) {
-        let refused = matches!(reason, DisconnectReason::HandshakeRefused(_))
-            || self
-                .peers
-                .get(&peer_id)
-                .is_some_and(PeerEntry::stop_after_handshake_failure);
-        self.publish_close_failure(peer_id, &reason, refused);
+        let refused = matches!(reason, DisconnectReason::HandshakeRefused(_));
+        let ending = self.peers.get(&peer_id).map_or(
+            if refused {
+                Ending::Stop
+            } else {
+                Ending::Redial
+            },
+            |peer| peer.ending(refused),
+        );
+        self.publish_close_failure(peer_id, &reason, ending == Ending::Stop);
 
         let Some(peer) = PeerLifecycle::new(self).remove_peer(peer_id, reason) else {
             return;
         };
 
-        self.finish_peer_close(peer_id, peer, refused).await;
+        self.finish_peer_close(peer_id, peer, ending).await;
     }
 
     /// Close one peer on request. The connection heals like any dropped one:
@@ -98,13 +103,13 @@ impl SocketDriver {
         };
 
         peer.handle.cancel.cancel();
-        self.finish_peer_close(peer_id, peer, false).await;
+        self.finish_peer_close(peer_id, peer, Ending::Redial).await;
         Ok(())
     }
 
     /// Stop a removed peer's task, then redial it if its route stays live.
     #[cfg_attr(not(feature = "dart"), expect(unused_variables))]
-    async fn finish_peer_close(&mut self, peer_id: u64, mut peer: PeerEntry, refused: bool) {
+    async fn finish_peer_close(&mut self, peer_id: u64, mut peer: PeerEntry, ending: Ending) {
         if let Some(task) = peer.task.take() {
             super::stop_peer_task(task).await;
         }
@@ -116,7 +121,7 @@ impl SocketDriver {
         }
 
         // A refused handshake would be refused again; stop dialing.
-        if refused {
+        if ending == Ending::Stop {
             if peer.origin.side.is_connect() {
                 self.drop_dial_route(peer.origin.route_id);
             }
@@ -133,7 +138,7 @@ impl SocketDriver {
                 self.drop_dial_route(peer.origin.route_id);
             } else {
                 // Removing the peer parked its queue if the route keeps it.
-                self.redial_closed_peer(self.lost_route(&peer));
+                self.redial_closed_peer(self.lost_route(&peer, ending));
             }
         }
     }
@@ -148,12 +153,13 @@ impl SocketDriver {
         let Some(peer) = self.peers.get_mut(&peer_id) else {
             return;
         };
-        let refused = peer.progress.completion.as_ref().is_none_or(|completion| {
-            matches!(completion.reason, DisconnectReason::HandshakeRefused(_))
-        });
+        let Some(completion) = peer.progress.completion.as_ref() else {
+            return;
+        };
+        let refused = matches!(completion.reason, DisconnectReason::HandshakeRefused(_));
+        let ending = peer.ending(refused);
         // Removal handles a refused peer, a disabled reconnect and DART.
-        if refused
-            || peer.stop_after_handshake_failure()
+        if ending == Ending::Stop
             || peer.progress.redialed
             || !peer.origin.side.is_connect()
             || matches!(peer.origin.options.reconnect, ReconnectPolicy::Disabled)
@@ -168,7 +174,7 @@ impl SocketDriver {
         // Its route still holds the queue: the peer is removed later.
         let peer = &self.peers[&peer_id];
         self.reclaim_route_queue(peer_id, peer);
-        self.redial_closed_peer(self.lost_route(peer));
+        self.redial_closed_peer(self.lost_route(peer, ending));
     }
 
     /// Redial a route whose connected transport produced no peer. Its dial
@@ -257,6 +263,7 @@ impl SocketDriver {
             options,
             was_ready,
             keep_queue,
+            delay,
         } = lost;
         // Transport success does not reset backoff: READY does.
         let failed_attempts = if was_ready {
@@ -285,6 +292,7 @@ impl SocketDriver {
                 #[cfg(feature = "iroh")]
                 iroh_node,
                 failed_attempts,
+                first_delay: delay,
                 queue,
                 ..Default::default()
             },
@@ -608,16 +616,22 @@ struct LostRoute {
     options: std::sync::Arc<omq_proto::Options>,
     was_ready: bool,
     keep_queue: bool,
+    /// How long to wait at first, if not as the reconnect policy says.
+    delay: Option<std::time::Duration>,
 }
 
 impl SocketDriver {
-    fn lost_route(&self, peer: &PeerEntry) -> LostRoute {
+    fn lost_route(&self, peer: &PeerEntry, ending: Ending) -> LostRoute {
         LostRoute {
             route_id: peer.origin.route_id,
             endpoint: peer.origin.endpoint.clone(),
             options: peer.origin.options.clone(),
             was_ready: peer.handshake.ready,
             keep_queue: self.keeps_route_queue(peer),
+            delay: match ending {
+                Ending::RedialAfter(delay) => Some(delay),
+                Ending::Stop | Ending::Redial => None,
+            },
         }
     }
 }

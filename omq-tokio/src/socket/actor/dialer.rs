@@ -39,6 +39,8 @@ pub(super) struct DialTask {
     pub(super) setup: DialSetup,
     pub(super) first: FirstAttempt,
     pub(super) failed_attempts: Arc<AtomicU32>,
+    /// Wait this long before the first retry: a peer refused the last.
+    pub(super) first_delay: Option<std::time::Duration>,
     #[cfg_attr(not(feature = "quic"), expect(dead_code))]
     pub(super) io_pool: crate::context::IoPoolHandle,
 }
@@ -53,6 +55,7 @@ impl DialTask {
             stop_conn_refused: self.options.reconnect_stop_conn_refused,
             stop_handshake_failed: self.options.reconnect_stop_handshake_failed,
             attempt: self.failed_attempts.load(Ordering::Relaxed),
+            first_delay: self.first_delay,
         };
 
         let result = dial_with_backoff_from(

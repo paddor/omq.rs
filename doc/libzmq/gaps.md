@@ -98,7 +98,7 @@ down and reconnects.
 | Fixed interval + jitter (no max) | base + random % base | `Fixed(d)` with +/-10% jitter | **=** |
 | Overflow guard | INT_MAX cap | Duration arithmetic; no overflow risk | **=** |
 | RECONNECT_STOP_CONN_REFUSED | Stop on ECONNREFUSED | `reconnect_stop_conn_refused` | **=** |
-| RECONNECT_STOP_HANDSHAKE_FAILED | Reclassify as protocol_error | A peer's fatal handshake ERROR stops redial (`ConnectStopped`); local protocol, timeout, and IO errors retry | **~** similar effect |
+| RECONNECT_STOP_HANDSHAKE_FAILED | Reclassify as protocol_error | A peer's fatal handshake ERROR stops redial (`ConnectStopped`) unless `reconnect_after_refusal` is set; local protocol, timeout, and IO errors retry | **~** similar effect |
 | RECONNECT_STOP_AFTER_DISCONNECT | Stop after zmq_disconnect() | CancellationToken on disconnect | **=** equivalent |
 | Resubscription on reconnect | Hiccup pipe -> SUB/XSUB/DISH resend subs | Subscriptions re-sent on new connection | **=** |
 

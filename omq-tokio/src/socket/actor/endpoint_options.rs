@@ -2,8 +2,27 @@
 
 use omq_proto::{IpAllowlist, Options};
 use std::sync::Arc;
+use std::time::Duration;
 
-use super::{Endpoint, Error, Result, SocketDriver, SocketType};
+use super::{Endpoint, EndpointOverrides, Error, Result, SocketDriver, SocketType};
+
+/// Time a connection has for carrier setup and the handshake. A carrier
+/// that needs a finite deadline gets the default when none is set.
+pub(super) fn setup_timeout(endpoint: &Endpoint, options: &Options) -> Option<Duration> {
+    options.handshake_timeout.or_else(|| {
+        needs_finite_setup(endpoint).then_some(omq_proto::options::DEFAULT_HANDSHAKE_TIMEOUT)
+    })
+}
+
+#[cfg(feature = "quic")]
+fn needs_finite_setup(endpoint: &Endpoint) -> bool {
+    endpoint.is_quic_family()
+}
+
+#[cfg(not(feature = "quic"))]
+const fn needs_finite_setup(_endpoint: &Endpoint) -> bool {
+    false
+}
 
 impl SocketDriver {
     /// Replace the IP allowlist that later binds capture. Bound IP endpoints
@@ -19,10 +38,8 @@ impl SocketDriver {
         Ok(())
     }
 
-    pub(super) fn capture_endpoint_options(
-        &self,
-        compression: Option<omq_proto::CompressionOptions>,
-    ) -> Arc<Options> {
+    pub(super) fn capture_endpoint_options(&self, overrides: EndpointOverrides) -> Arc<Options> {
+        let EndpointOverrides { compression } = overrides;
         let mut options = self.options.clone();
         options.recv_payload_pool = self.resources.payload_pools.receive();
 
@@ -114,3 +131,6 @@ impl SocketDriver {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

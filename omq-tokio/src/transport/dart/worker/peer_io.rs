@@ -60,7 +60,7 @@ impl PeerIo {
                 }
                 PeerDriverCommand::ActivateDataPlane => self.active = true,
                 PeerDriverCommand::ActivateWithRecvSink(sink) => {
-                    self.queues.sink = Some(sink);
+                    self.queues.sink = Some(*sink);
                     self.register_space(signal);
                     self.active = true;
                 }

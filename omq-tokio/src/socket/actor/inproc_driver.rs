@@ -504,7 +504,7 @@ impl InprocRelay {
         match cmd {
             Some(PeerDriverCommand::ActivateDataPlane) => self.activate(),
             Some(PeerDriverCommand::ActivateWithRecvSink(sink)) => {
-                self.receive.recv_sink = Some(sink);
+                self.receive.recv_sink = Some(*sink);
                 self.activate();
             }
             Some(PeerDriverCommand::SendCommand(command)) => {

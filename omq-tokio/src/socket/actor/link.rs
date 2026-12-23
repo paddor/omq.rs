@@ -14,17 +14,33 @@ use super::{
     Result,
 };
 
+/// Settings one bind or connect replaces in the options its endpoint
+/// captures. A setting that only some transports use belongs here, so it
+/// passes the handle, command and capture steps without its own argument.
+#[derive(Debug, Default)]
+pub(crate) struct EndpointOverrides {
+    pub(crate) compression: Option<Box<omq_proto::CompressionOptions>>,
+}
+
+impl From<omq_proto::CompressionOptions> for EndpointOverrides {
+    fn from(compression: omq_proto::CompressionOptions) -> Self {
+        Self {
+            compression: Some(Box::new(compression)),
+        }
+    }
+}
+
 /// Requests from the socket handle to its actor.
 #[derive(Debug)]
 pub(crate) enum SocketCommand {
     Bind {
         endpoint: Endpoint,
-        compression: Option<omq_proto::CompressionOptions>,
+        overrides: EndpointOverrides,
         ack: oneshot::Sender<Result<Endpoint>>,
     },
     Connect {
         endpoint: Endpoint,
-        compression: Option<omq_proto::CompressionOptions>,
+        overrides: EndpointOverrides,
         ack: oneshot::Sender<Result<()>>,
     },
     /// Replace the IP allowlist that later binds capture.

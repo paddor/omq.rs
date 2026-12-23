@@ -1,7 +1,6 @@
 use super::Socket;
 use crate::socket::actor::SocketCommand;
 use crate::socket::monitor::{ConnectionStatus, MonitorStream, PeerInfo, PeerSubscriptions};
-use futures::channel::oneshot;
 use omq_proto::{
     error::{Error, Result},
     proto::SocketType,
@@ -33,14 +32,8 @@ impl Socket {
             ));
         }
 
-        let (ack, rx) = oneshot::channel();
-        self.inner
-            .cmd_tx
-            .send(SocketCommand::MonitorWithSubscriptions { ack })
+        self.request(|ack| SocketCommand::MonitorWithSubscriptions { ack })
             .await
-            .map_err(|_| Error::Closed)?;
-
-        rx.await.map_err(|_| Error::Closed)
     }
 
     /// Snapshot the live status of one connected peer by `connection_id`.
@@ -48,14 +41,8 @@ impl Socket {
     /// already disconnected). `Err(Error::Closed)` means the socket
     /// driver is gone.
     pub async fn connection_info(&self, connection_id: u64) -> Result<Option<ConnectionStatus>> {
-        let (ack, rx) = oneshot::channel();
-        self.inner
-            .cmd_tx
-            .send(SocketCommand::QueryConnection { connection_id, ack })
+        self.request(|ack| SocketCommand::QueryConnection { connection_id, ack })
             .await
-            .map_err(|_| Error::Closed)?;
-
-        rx.await.map_err(|_| Error::Closed)
     }
 
     /// Snapshot the peer addressed by a routing id received on a SERVER socket.
@@ -67,14 +54,8 @@ impl Socket {
             ));
         }
 
-        let (ack, rx) = oneshot::channel();
-        self.inner
-            .cmd_tx
-            .send(SocketCommand::QueryPeerInfo { routing_id, ack })
+        self.request(|ack| SocketCommand::QueryPeerInfo { routing_id, ack })
             .await
-            .map_err(|_| Error::Closed)?;
-
-        rx.await.map_err(|_| Error::Closed)
     }
 
     /// Wait until at least `min_peers` peers have completed the ZMTP
@@ -167,14 +148,8 @@ impl Socket {
     /// connection is removed at once when another one takes its identity
     /// over ([`DisconnectReason::Handover`](crate::DisconnectReason::Handover)).
     pub async fn connections(&self) -> Result<Vec<ConnectionStatus>> {
-        let (ack, rx) = oneshot::channel();
-        self.inner
-            .cmd_tx
-            .send(SocketCommand::QueryConnections { ack })
+        self.request(|ack| SocketCommand::QueryConnections { ack })
             .await
-            .map_err(|_| Error::Closed)?;
-
-        rx.await.map_err(|_| Error::Closed)
     }
 
     /// Generation of the ready connection set. It advances whenever a peer

@@ -1,5 +1,5 @@
 use super::Socket;
-use crate::socket::actor::SocketCommand;
+use crate::socket::actor::{EndpointOverrides, SocketCommand};
 use futures::channel::oneshot;
 use omq_proto::{
     endpoint::Endpoint,
@@ -7,6 +7,27 @@ use omq_proto::{
 };
 
 impl Socket {
+    /// Send the actor the command built around a reply channel, then wait
+    /// for the reply. The command is built before the future, which then
+    /// holds it once.
+    pub(super) fn request<T>(
+        &self,
+        command: impl FnOnce(oneshot::Sender<T>) -> SocketCommand,
+    ) -> impl Future<Output = Result<T>> {
+        let (ack, reply) = oneshot::channel();
+        let command = command(ack);
+
+        async move {
+            self.inner
+                .cmd_tx
+                .send(command)
+                .await
+                .map_err(|_| Error::Closed)?;
+
+            reply.await.map_err(|_| Error::Closed)
+        }
+    }
+
     /// Bind a URI string or typed endpoint. Returns the resolved endpoint once
     /// the listener is active. For wildcard binds (`tcp://...:0`), the returned
     /// endpoint contains the actual port.
@@ -14,8 +35,11 @@ impl Socket {
         &self,
         endpoint: impl TryInto<Endpoint, Error: Into<Error>>,
     ) -> Result<Endpoint> {
-        self.bind_with_codec_snapshot(endpoint.try_into().map_err(Into::into)?, None)
-            .await
+        self.bind_with_overrides(
+            endpoint.try_into().map_err(Into::into)?,
+            EndpointOverrides::default(),
+        )
+        .await
     }
 
     /// Bind a URI string or typed endpoint with a compression-parameter snapshot.
@@ -30,29 +54,23 @@ impl Socket {
         endpoint: impl TryInto<Endpoint, Error: Into<Error>>,
         compression: omq_proto::CompressionOptions,
     ) -> Result<Endpoint> {
-        self.bind_with_codec_snapshot(endpoint.try_into().map_err(Into::into)?, Some(compression))
+        self.bind_with_overrides(endpoint.try_into().map_err(Into::into)?, compression.into())
             .await
     }
 
-    async fn bind_with_codec_snapshot(
+    async fn bind_with_overrides(
         &self,
         endpoint: Endpoint,
-        compression: Option<omq_proto::CompressionOptions>,
+        overrides: EndpointOverrides,
     ) -> Result<Endpoint> {
         self.inner.payload_pools.freeze();
-        let (ack, rx) = oneshot::channel();
-
-        self.inner
-            .cmd_tx
-            .send(SocketCommand::Bind {
+        let resolved = self
+            .request(|ack| SocketCommand::Bind {
                 endpoint,
-                compression,
+                overrides,
                 ack,
             })
-            .await
-            .map_err(|_| Error::Closed)?;
-
-        let resolved = rx.await.map_err(|_| Error::Closed)??;
+            .await??;
         *self.inner.last_bound_endpoint.write().unwrap() = Some(resolved.clone());
         Ok(resolved)
     }
@@ -71,14 +89,8 @@ impl Socket {
             return Err(Error::Protocol("expected a STREAM socket".into()));
         }
 
-        let (ack, rx) = oneshot::channel();
-        self.inner
-            .cmd_tx
-            .send(SocketCommand::QueryStreamRoutingId { ack })
+        self.request(|ack| SocketCommand::QueryStreamRoutingId { ack })
             .await
-            .map_err(|_| Error::Closed)?;
-
-        rx.await.map_err(|_| Error::Closed)
     }
 
     /// Queue a connect attempt to a URI string or typed endpoint.
@@ -87,8 +99,11 @@ impl Socket {
         &self,
         endpoint: impl TryInto<Endpoint, Error: Into<Error>>,
     ) -> Result<()> {
-        self.connect_with_codec_snapshot(endpoint.try_into().map_err(Into::into)?, None)
-            .await
+        self.connect_with_overrides(
+            endpoint.try_into().map_err(Into::into)?,
+            EndpointOverrides::default(),
+        )
+        .await
     }
 
     /// Connect a URI string or typed endpoint with a compression snapshot.
@@ -103,32 +118,22 @@ impl Socket {
         endpoint: impl TryInto<Endpoint, Error: Into<Error>>,
         compression: omq_proto::CompressionOptions,
     ) -> Result<()> {
-        self.connect_with_codec_snapshot(
-            endpoint.try_into().map_err(Into::into)?,
-            Some(compression),
-        )
-        .await
+        self.connect_with_overrides(endpoint.try_into().map_err(Into::into)?, compression.into())
+            .await
     }
 
-    async fn connect_with_codec_snapshot(
+    async fn connect_with_overrides(
         &self,
         endpoint: Endpoint,
-        compression: Option<omq_proto::CompressionOptions>,
+        overrides: EndpointOverrides,
     ) -> Result<()> {
         self.inner.payload_pools.freeze();
-        let (ack, rx) = oneshot::channel();
-
-        self.inner
-            .cmd_tx
-            .send(SocketCommand::Connect {
-                endpoint,
-                compression,
-                ack,
-            })
-            .await
-            .map_err(|_| Error::Closed)?;
-
-        rx.await.map_err(|_| Error::Closed)?
+        self.request(|ack| SocketCommand::Connect {
+            endpoint,
+            overrides,
+            ack,
+        })
+        .await?
     }
 
     /// Replace the IP allowlist for later binds. `None` admits every peer; an
@@ -140,14 +145,8 @@ impl Socket {
     /// Returns [`Error::Config`] while a TCP, WS, QUIC, DART, or UDP endpoint
     /// is bound or resolving, or [`Error::Closed`] after close.
     pub async fn set_ip_allowlist(&self, allowlist: Option<omq_proto::IpAllowlist>) -> Result<()> {
-        let (ack, rx) = oneshot::channel();
-        self.inner
-            .cmd_tx
-            .send(SocketCommand::SetIpAllowlist { allowlist, ack })
-            .await
-            .map_err(|_| Error::Closed)?;
-
-        rx.await.map_err(|_| Error::Closed)?
+        self.request(|ack| SocketCommand::SetIpAllowlist { allowlist, ack })
+            .await?
     }
 
     /// Subscribe to a topic prefix. Only valid on SUB / XSUB sockets; other
@@ -155,64 +154,40 @@ impl Socket {
     /// topics. Sends a ZMTP SUBSCRIBE command to every currently-connected
     /// publisher and is replayed to new publishers on connect.
     pub async fn subscribe(&self, prefix: impl Into<bytes::Bytes>) -> Result<()> {
-        let (ack, rx) = oneshot::channel();
-        self.inner
-            .cmd_tx
-            .send(SocketCommand::Subscribe {
-                prefix: prefix.into(),
-                ack,
-            })
-            .await
-            .map_err(|_| Error::Closed)?;
-
-        rx.await.map_err(|_| Error::Closed)?
+        self.request(|ack| SocketCommand::Subscribe {
+            prefix: prefix.into(),
+            ack,
+        })
+        .await?
     }
 
     /// Cancel a previously-registered subscription prefix. No-op if the
     /// prefix wasn't subscribed.
     pub async fn unsubscribe(&self, prefix: impl Into<bytes::Bytes>) -> Result<()> {
-        let (ack, rx) = oneshot::channel();
-        self.inner
-            .cmd_tx
-            .send(SocketCommand::Unsubscribe {
-                prefix: prefix.into(),
-                ack,
-            })
-            .await
-            .map_err(|_| Error::Closed)?;
-
-        rx.await.map_err(|_| Error::Closed)?
+        self.request(|ack| SocketCommand::Unsubscribe {
+            prefix: prefix.into(),
+            ack,
+        })
+        .await?
     }
 
     /// Join a group. Only valid on DISH sockets. Sends a ZMTP JOIN command
     /// to every connected RADIO peer; replayed to new peers on connect.
     pub async fn join(&self, group: impl Into<bytes::Bytes>) -> Result<()> {
-        let (ack, rx) = oneshot::channel();
-        self.inner
-            .cmd_tx
-            .send(SocketCommand::Join {
-                group: group.into(),
-                ack,
-            })
-            .await
-            .map_err(|_| Error::Closed)?;
-
-        rx.await.map_err(|_| Error::Closed)?
+        self.request(|ack| SocketCommand::Join {
+            group: group.into(),
+            ack,
+        })
+        .await?
     }
 
     /// Leave a previously-joined group. No-op if not joined.
     pub async fn leave(&self, group: impl Into<bytes::Bytes>) -> Result<()> {
-        let (ack, rx) = oneshot::channel();
-        self.inner
-            .cmd_tx
-            .send(SocketCommand::Leave {
-                group: group.into(),
-                ack,
-            })
-            .await
-            .map_err(|_| Error::Closed)?;
-
-        rx.await.map_err(|_| Error::Closed)?
+        self.request(|ack| SocketCommand::Leave {
+            group: group.into(),
+            ack,
+        })
+        .await?
     }
 
     /// Tear down a previously-established bind. Cancels the listener's
@@ -222,14 +197,8 @@ impl Socket {
     /// Accepts a URI string or typed endpoint.
     pub async fn unbind(&self, endpoint: impl TryInto<Endpoint, Error: Into<Error>>) -> Result<()> {
         let endpoint = endpoint.try_into().map_err(Into::into)?;
-        let (ack, rx) = oneshot::channel();
-        self.inner
-            .cmd_tx
-            .send(SocketCommand::Unbind { endpoint, ack })
-            .await
-            .map_err(|_| Error::Closed)?;
-
-        rx.await.map_err(|_| Error::Closed)?
+        self.request(|ack| SocketCommand::Unbind { endpoint, ack })
+            .await?
     }
 
     /// Tear down a previously-started connect. Cancels the dial loop,
@@ -241,14 +210,8 @@ impl Socket {
         endpoint: impl TryInto<Endpoint, Error: Into<Error>>,
     ) -> Result<()> {
         let endpoint = endpoint.try_into().map_err(Into::into)?;
-        let (ack, rx) = oneshot::channel();
-        self.inner
-            .cmd_tx
-            .send(SocketCommand::Disconnect { endpoint, ack })
-            .await
-            .map_err(|_| Error::Closed)?;
-
-        rx.await.map_err(|_| Error::Closed)?
+        self.request(|ack| SocketCommand::Disconnect { endpoint, ack })
+            .await?
     }
 
     /// Close one peer connection by `connection_id`, as listed by
@@ -258,13 +221,7 @@ impl Socket {
     /// `Options::subscription_admission`. Returns `Error::Unroutable` if no
     /// such connection exists.
     pub async fn disconnect_peer(&self, connection_id: u64) -> Result<()> {
-        let (ack, rx) = oneshot::channel();
-        self.inner
-            .cmd_tx
-            .send(SocketCommand::DisconnectPeer { connection_id, ack })
-            .await
-            .map_err(|_| Error::Closed)?;
-
-        rx.await.map_err(|_| Error::Closed)?
+        self.request(|ack| SocketCommand::DisconnectPeer { connection_id, ack })
+            .await?
     }
 }

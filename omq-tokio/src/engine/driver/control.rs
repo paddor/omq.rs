@@ -211,7 +211,7 @@ pub(super) fn handle_pre_activation_inbox_command(
             Ok(PreActivationStep::Continue)
         }
         Some(PeerDriverCommand::ActivateWithRecvSink(sink)) => {
-            *recv_direct = Some(sink);
+            *recv_direct = Some(*sink);
             Ok(PreActivationStep::Activate)
         }
         Some(PeerDriverCommand::SendCommand(c)) => {

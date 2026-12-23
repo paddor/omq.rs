@@ -358,7 +358,7 @@ impl SocketDriver {
         let peer = self.peers.get(&peer_id)?;
         match routes.register_peer(identity.clone(), peer.handle.cancel.clone()) {
             Ok(sink) => Some(crate::engine::PeerDriverCommand::ActivateWithRecvSink(
-                crate::engine::RecvSink::Peer(sink),
+                Box::new(crate::engine::RecvSink::Peer(sink)),
             )),
             Err(error) => {
                 if let Some(peer) = self.peers.get(&peer_id) {

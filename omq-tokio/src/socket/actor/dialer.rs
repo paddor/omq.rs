@@ -150,7 +150,7 @@ impl DialTask {
         };
 
         let delivery = self.tx.send(InternalEvent::Connected {
-            conn,
+            conn: Box::new(conn),
             endpoint: self.endpoint.clone(),
             route_id: self.route_id,
         });

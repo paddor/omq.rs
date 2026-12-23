@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Breaking
 
 - Preserve authentication status in handshake failures and disconnect reasons. Update exhaustive matches for `AuthenticationFailed` and include `auth_status` or `..` in handshake failure patterns.
+- `engine::PeerDriverCommand::ActivateWithRecvSink` holds a `Box<RecvSink>`.
 
 ### Changed
 
@@ -17,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Apply the configured handover policy to duplicate identities. The default still requires the same principal.
 - Stop retries on handshake failure when configured. Local admission pressure remains retryable.
 - ZAP receive queues now apply `recv_hwm` per peer, so total buffering grows with peer count. Receive rotates across peers instead of global arrival order. Metadata-capable inproc peers can deliver directly. Inproc still rejects authentication mechanisms.
+- Box rare large items in the socket and peer control queues, so idle sockets
+  and peers hold less memory.
 
 ## [0.44.0] - 2026-12-13
 

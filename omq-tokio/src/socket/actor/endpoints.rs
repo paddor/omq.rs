@@ -2,10 +2,12 @@ use omq_proto::Options;
 use std::sync::Arc;
 
 use super::dialer::FirstAttempt;
+use super::endpoint_options::setup_timeout;
 use super::route_queue::{CarriedQueue, RouteQueue};
 use super::{
-    ConnectionStatus, DialerEntry, DisconnectReason, Endpoint, EndpointTask, Error, MonitorEvent,
-    PeerInfo, Result, Side, SocketDriver, SocketType, bind_any, reject_encrypted_inproc,
+    ConnectionStatus, DialerEntry, DisconnectReason, Endpoint, EndpointOverrides, EndpointTask,
+    Error, MonitorEvent, PeerInfo, Result, Side, SocketDriver, SocketType, bind_any,
+    reject_encrypted_inproc,
 };
 use crate::socket::actor::lifecycle::PeerLifecycle;
 
@@ -31,10 +33,10 @@ impl SocketDriver {
     pub(super) async fn handle_connect_command(
         &mut self,
         endpoint: Endpoint,
-        compression: Option<omq_proto::CompressionOptions>,
+        overrides: EndpointOverrides,
         ack: super::oneshot::Sender<Result<()>>,
     ) {
-        let options = self.capture_endpoint_options(compression);
+        let options = self.capture_endpoint_options(overrides);
         if self.socket_type == SocketType::Stream && !endpoint.is_tcp_family() {
             let _ = ack.send(Err(Error::Protocol(
                 "STREAM sockets only support tcp:// endpoints".into(),
@@ -401,7 +403,7 @@ impl SocketDriver {
             options,
             setup: crate::transport::setup::AcceptSetup {
                 admission: self.endpoints.setup_admission.clone(),
-                timeout: carrier_setup_timeout(endpoint, options),
+                timeout: setup_timeout(endpoint, options).unwrap_or_default(),
                 cancel: cancel.clone(),
                 monitor: self.link.monitor.clone(),
                 allowlist: options.ip_allowlist.clone(),
@@ -550,37 +552,15 @@ impl SocketDriver {
     }
 }
 
-/// Listener setup deadline. QUIC always has a finite deadline.
-#[cfg(any(feature = "ws", feature = "quic"))]
-fn carrier_setup_timeout(endpoint: &Endpoint, options: &Options) -> std::time::Duration {
-    #[cfg(feature = "quic")]
-    if endpoint.is_quic_family() {
-        return options
-            .handshake_timeout
-            .unwrap_or(omq_proto::options::DEFAULT_HANDSHAKE_TIMEOUT);
-    }
-
-    let _ = endpoint;
-    options.handshake_timeout.unwrap_or_default()
-}
-
 /// One connect-side budget across DNS, carrier setup, and ZMTP READY.
+/// Inproc has neither a carrier nor a handshake.
 pub(super) fn dial_setup_timeout(
     endpoint: &Endpoint,
     options: &Options,
 ) -> Option<std::time::Duration> {
-    #[cfg(feature = "quic")]
-    if endpoint.is_quic_family() {
-        return Some(
-            options
-                .handshake_timeout
-                .unwrap_or(omq_proto::options::DEFAULT_HANDSHAKE_TIMEOUT),
-        );
-    }
-
     if matches!(endpoint, Endpoint::Inproc { .. }) {
         None
     } else {
-        options.handshake_timeout
+        setup_timeout(endpoint, options)
     }
 }

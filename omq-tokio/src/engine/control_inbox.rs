@@ -122,10 +122,6 @@ pub(crate) fn channel(capacity: usize) -> (Sender, Receiver) {
 }
 
 impl Sender {
-    #[expect(
-        clippy::result_large_err,
-        reason = "return original command without an error allocation"
-    )]
     pub(crate) fn try_send(
         &self,
         command: PeerDriverCommand,

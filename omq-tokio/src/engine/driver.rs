@@ -99,7 +99,8 @@ pub enum PeerDriverCommand {
     ActivateDataPlane,
     /// Install a socket-selected receive sink before activating application
     /// traffic. Used for PEER receive queues after handshake.
-    ActivateWithRecvSink(RecvSink),
+    /// Boxed: it is sent once per peer and would set the size of every slot.
+    ActivateWithRecvSink(Box<RecvSink>),
     /// Queue a ZMTP command for send (SUBSCRIBE, CANCEL, JOIN, LEAVE, ...).
     SendCommand(Command),
     /// Inproc only: send a settle mark behind the queued commands. Other

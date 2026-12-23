@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Mainline DHT by default.
   An Iroh bind requires `IrohOptions::authenticator` when the socket has another
   authenticator or an IP allowlist, since Iroh applies neither.
+- `Socket::connect_with_curve_server_key` connects to a CURVE server with its
+  own key, so one CURVE socket can reach servers with different keys, and a
+  CURVE server socket can also connect to other servers.
 
 ### Changed
 

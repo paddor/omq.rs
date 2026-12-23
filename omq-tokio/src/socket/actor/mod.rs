@@ -144,6 +144,8 @@ async fn stop_matching(tasks: &mut Vec<EndpointTask>, endpoint: &Endpoint) -> us
 }
 
 struct DialerEntry {
+    #[cfg(feature = "iroh")]
+    iroh_node: Option<Arc<crate::transport::iroh::Node>>,
     task: EndpointTask,
     options: Arc<Options>,
     route_id: u64,
@@ -355,6 +357,8 @@ struct Routing {
 pub(crate) struct Resources {
     io_pool: crate::context::IoPoolHandle,
     inproc_registry: Arc<crate::transport::inproc::InprocRegistry>,
+    #[cfg(feature = "iroh")]
+    iroh_registry: Arc<crate::transport::iroh::Registry>,
     pub(crate) payload_pools: Arc<super::pools::Configuration>,
     #[cfg(target_os = "linux")]
     shm_send_pool: omq_shm::SendPool,
@@ -385,6 +389,8 @@ impl SocketDriver {
         let resources = Resources {
             io_pool: env.io_pool,
             inproc_registry: env.inproc_registry,
+            #[cfg(feature = "iroh")]
+            iroh_registry: env.iroh_registry,
             payload_pools: Arc::new(super::pools::Configuration::new(socket_type, &options)),
             #[cfg(target_os = "linux")]
             shm_send_pool: send_strategy.shm_send_pool(&options),
@@ -641,7 +647,13 @@ impl SocketDriver {
         ack: oneshot::Sender<Result<Endpoint>>,
     ) {
         // Snapshot options now; later option changes must not affect this bind.
-        let options = self.capture_endpoint_options(overrides);
+        let options = match self.capture_bind_options(&endpoint, overrides) {
+            Ok(options) => options,
+            Err(error) => {
+                let _ = ack.send(Err(error));
+                return;
+            }
+        };
         if let Err(error) = self.validate_setup_options(&endpoint, &options) {
             let _ = ack.send(Err(error));
         } else if endpoint_resolution::needs_dns(&endpoint) {

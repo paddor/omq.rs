@@ -20,12 +20,27 @@ use super::{
 #[derive(Debug, Default)]
 pub(crate) struct EndpointOverrides {
     pub(crate) compression: Option<Box<omq_proto::CompressionOptions>>,
+    /// Identity and policy for one Iroh endpoint.
+    #[cfg(feature = "iroh")]
+    pub(crate) iroh: Option<Box<omq_proto::Options>>,
+}
+
+#[cfg(feature = "iroh")]
+impl From<omq_proto::Options> for EndpointOverrides {
+    fn from(iroh: omq_proto::Options) -> Self {
+        Self {
+            iroh: Some(Box::new(iroh)),
+            ..Self::default()
+        }
+    }
 }
 
 impl From<omq_proto::CompressionOptions> for EndpointOverrides {
     fn from(compression: omq_proto::CompressionOptions) -> Self {
         Self {
             compression: Some(Box::new(compression)),
+            #[cfg(feature = "iroh")]
+            iroh: None,
         }
     }
 }
@@ -164,6 +179,8 @@ impl HandleShared {
 pub(crate) struct DriverEnv {
     pub(crate) io_pool: crate::context::IoPoolHandle,
     pub(crate) inproc_registry: Arc<crate::transport::inproc::InprocRegistry>,
+    #[cfg(feature = "iroh")]
+    pub(crate) iroh_registry: Arc<crate::transport::iroh::Registry>,
     pub(crate) recv_sink_config: Option<Arc<crate::engine::RecvSinkConfig>>,
     pub(crate) compatibility: crate::routing::Compatibility,
 }

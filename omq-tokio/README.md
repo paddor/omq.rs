@@ -91,6 +91,36 @@ See [SHM transport](../omq-shm/README.md).
 [`doc/architecture.md`](../doc/architecture.md) covers the actor shape,
 send/recv bypass, routing strategies, and arena encoding threshold.
 
+### Iroh
+
+The optional `iroh` feature adds `iroh://<Z85 public key>/<service>` endpoints;
+configure a nonzero secret seed through `Options::iroh` and bind with
+`iroh://*/service` to obtain the resolved public-key URI.
+Sockets in one `Context` share nodes with identical identity, discovery, and
+relay settings, while each service runs ZMTP NULL over an authenticated QUIC
+stream and retains its bind/connect configuration.
+Inbound authenticators receive the verified peer key with mechanism `IROH`;
+see [`IrohOptions`](../omq-proto/src/options/iroh.rs) for configuration.
+Iroh applies neither the PLAIN, CURVE or NULL authenticator nor the IP
+allowlist. Binding `iroh://` on a socket with either fails until
+`IrohOptions::authenticator` is set.
+Network receive windows are configurable per session; send windows retain
+the released Iroh endpoint default.
+
+Z85 keys can start with `*/`. A bare `*/` plus 38 valid service bytes selects
+a wildcard bind. For a key starting with those two characters, include the
+service explicitly (use `/default` for the default). A valid 40-byte key
+followed by a slash takes precedence. Use `IrohAddress::new(None, service)`
+for a wildcard service that would otherwise look like a key plus a suffix.
+
+An unset handshake timeout uses the finite QUIC default on both ends.
+A missing service on a reachable node counts as connection refusal, so the
+handshake-failure stop policy still allows connecting before bind. Mainline
+DHT bootstrap runs in the background. A pending OS resolver call may finish
+after shutdown, with at most four concurrent bootstrap workers per process.
+For same-key local messaging, use separate ROUTER and DEALER sockets.
+A ROUTER dialing itself can evict its own duplicate routing identity.
+
 ## License
 
 ISC

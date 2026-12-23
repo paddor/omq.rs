@@ -205,13 +205,20 @@ impl PendingHandshake {
 }
 
 /// Listener-side setup policy shared by encrypted carriers.
-#[cfg(any(feature = "ws", feature = "quic"))]
+#[cfg(any(feature = "ws", feature = "quic", feature = "iroh"))]
 pub(crate) struct AcceptSetup {
     pub(crate) admission: Admission,
     pub(crate) timeout: Duration,
     pub(crate) cancel: CancellationToken,
     pub(crate) monitor: crate::socket::monitor::MonitorPublisher,
     /// Peer addresses the listener admits. `None` admits every peer.
+    #[cfg_attr(
+        not(any(feature = "ws", feature = "quic")),
+        expect(
+            dead_code,
+            reason = "Iroh admission uses authenticated identities, not IP allowlists"
+        )
+    )]
     pub(crate) allowlist: Option<omq_proto::IpAllowlist>,
     /// Data IO runtimes for carriers that place setup work per peer.
     #[cfg_attr(not(feature = "quic"), expect(dead_code))]

@@ -14,7 +14,7 @@ fn snapshot() -> InprocPeerSnapshot {
 }
 
 async fn bind_result_for_test(endpoint: &Endpoint) -> Result<BoundListener> {
-    #[cfg(any(feature = "ws", feature = "quic"))]
+    #[cfg(any(feature = "ws", feature = "quic", feature = "iroh"))]
     let carrier_options = omq_proto::Options::default();
 
     let inproc = InprocSetup {
@@ -30,8 +30,10 @@ async fn bind_result_for_test(endpoint: &Endpoint) -> Result<BoundListener> {
         endpoint,
         omq_proto::options::DEFAULT_BACKLOG,
         &inproc,
-        #[cfg(any(feature = "ws", feature = "quic"))]
+        #[cfg(any(feature = "ws", feature = "quic", feature = "iroh"))]
         CarrierAccept {
+            #[cfg(feature = "iroh")]
+            iroh_registry: Arc::new(crate::transport::iroh::Registry::default()),
             options: &carrier_options,
             setup: crate::transport::setup::AcceptSetup {
                 admission: crate::transport::setup::Admission::new(128),
@@ -397,4 +399,14 @@ async fn unset_tcp_keepalive_knobs_keep_the_os_defaults() {
         sock.tcp_keepalive_retries().unwrap(),
         u32::try_from(sysctl("tcp_keepalive_probes")).unwrap()
     );
+}
+
+#[cfg(feature = "iroh")]
+#[test]
+fn outbound_iroh_monitor_uses_target_key() {
+    let mut opts = omq_proto::IrohOptions::default();
+    opts.set_secret_key(&[37; 32]).unwrap();
+    let key = opts.public_key().unwrap();
+    let endpoint = Endpoint::Iroh(omq_proto::IrohAddress::new(Some(key), "svc").unwrap());
+    assert_eq!(peer_ident_for_endpoint(&endpoint), PeerIdent::Iroh(key));
 }

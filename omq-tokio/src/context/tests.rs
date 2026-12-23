@@ -263,11 +263,79 @@ async fn io_lease_releases_unpolled_aborted_and_panicked_tasks() {
     assert_eq!(load(), 0);
 }
 
+#[cfg(feature = "iroh")]
+#[test]
+fn termination_closes_iroh_before_stopping_owned_runtime() {
+    use futures::FutureExt;
+    for (keep_node, explicit_term) in [(false, false), (false, true), (true, false), (true, true)] {
+        let context = super::Context::new();
+        let registry = context.inner.iroh_registry.clone();
+        let (node, endpoint) = context.block_on(async move {
+            let mut options = omq_proto::IrohOptions::default();
+            options.set_secret_key(&[81; 32]).unwrap();
+            options.discovery = 0;
+            options.relay_mode = omq_proto::IrohRelayMode::Disabled;
+            let node = registry.acquire(&options).unwrap();
+            let endpoint = node.endpoint().await.unwrap().clone();
+            (node, endpoint)
+        });
+        assert!(endpoint.closed().now_or_never().is_none());
+        let node = if keep_node {
+            Some(node)
+        } else {
+            drop(node);
+            None
+        };
+        if explicit_term {
+            context.term();
+        }
+        drop(context);
+        assert!(endpoint.closed().now_or_never().is_some());
+        drop(node);
+    }
+}
+
 #[test]
 fn termination_from_an_owned_io_thread_without_transports_does_not_wait_on_itself() {
     for (io_threads, index) in [(1, 0), (2, 0), (2, 2)] {
         for explicit_term in [false, true] {
             let (context, pool) = owned_context(io_threads);
+            let cancelled = pool.cancel.clone();
+            let (done, completed) = mpsc::channel();
+            drop(pool.threads[index].handle.spawn(async move {
+                if explicit_term {
+                    context.term();
+                }
+                drop(context);
+                done.send(cancelled.is_cancelled()).unwrap();
+            }));
+            assert!(
+                completed.recv_timeout(Duration::from_secs(3)).unwrap(),
+                "without Iroh cleanup, shutdown must cancel before returning"
+            );
+            assert_eq!(pool.joinable_threads(), 1);
+            pool.shutdown();
+            assert_eq!(pool.joinable_threads(), 0);
+        }
+    }
+}
+
+#[cfg(feature = "iroh")]
+#[test]
+fn termination_from_an_owned_io_thread_does_not_wait_on_itself() {
+    for (io_threads, index) in [(1, 0), (2, 0), (2, 2)] {
+        for explicit_term in [false, true] {
+            let (context, pool) = owned_context(io_threads);
+            let registry = context.inner.iroh_registry.clone();
+            let (node, endpoint) = context.block_on(async move {
+                let mut options = omq_proto::IrohOptions::default();
+                options.set_secret_key(&[83; 32]).unwrap();
+                options.discovery = 0;
+                options.relay_mode = omq_proto::IrohRelayMode::Disabled;
+                let node = registry.acquire(&options).unwrap();
+                let endpoint = node.endpoint().await.unwrap().clone();
+                (node, endpoint)
+            });
             let (done, completed) = mpsc::channel();
             drop(pool.threads[index].handle.spawn(async move {
                 if explicit_term {
@@ -276,15 +344,20 @@ fn termination_from_an_owned_io_thread_without_transports_does_not_wait_on_itsel
                 drop(context);
                 done.send(()).unwrap();
             }));
-            completed.recv_timeout(Duration::from_secs(3)).unwrap();
-            super::build_current_thread_runtime().block_on(async {
-                tokio::time::timeout(Duration::from_secs(3), pool.cancel.cancelled())
-                    .await
-                    .unwrap();
+            completed
+                .recv_timeout(Duration::from_secs(3))
+                .expect("context shutdown must not block its own IO thread");
+            let runtime = super::build_current_thread_runtime();
+            runtime.block_on(async {
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    endpoint.closed().await;
+                    pool.cancel.cancelled().await;
+                })
+                .await
+                .expect("endpoint close must precede IO pool shutdown");
             });
-            assert_eq!(pool.joinable_threads(), 1);
             pool.shutdown();
-            assert_eq!(pool.joinable_threads(), 0);
+            drop(node);
         }
     }
 }

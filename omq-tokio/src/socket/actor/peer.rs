@@ -187,13 +187,25 @@ impl SocketDriver {
             .failed_attempts
             .load(Ordering::Relaxed)
             .saturating_add(1);
+        #[cfg(feature = "iroh")]
+        let iroh_node = dialer.iroh_node.clone();
         // Local admission limits can clear. No peer handshake has failed.
         let redial = !matches!(options.reconnect, ReconnectPolicy::Disabled);
         // Nothing took from the queue: the connection never became a peer.
         let queue = self.take_route_queue(route_id, redial);
         self.endpoints.dialers.retain(|d| d.route_id != route_id);
         if redial {
-            self.start_redial(endpoint, options, failed_attempts, queue);
+            self.start_redial(
+                endpoint,
+                options,
+                super::endpoints::DialStart {
+                    #[cfg(feature = "iroh")]
+                    iroh_node,
+                    failed_attempts,
+                    queue,
+                    ..Default::default()
+                },
+            );
         }
     }
 
@@ -254,10 +266,25 @@ impl SocketDriver {
                 .saturating_add(1)
         };
 
+        #[cfg(feature = "iroh")]
+        let iroh_node = self
+            .endpoints
+            .dialer(route_id)
+            .and_then(|dialer| dialer.iroh_node.clone());
         let queue = self.take_route_queue(route_id, keep_queue);
         // Only this route: the endpoint may carry other connects.
         self.endpoints.dialers.retain(|d| d.route_id != route_id);
-        self.start_redial(endpoint, options, failed_attempts, queue);
+        self.start_redial(
+            endpoint,
+            options,
+            super::endpoints::DialStart {
+                #[cfg(feature = "iroh")]
+                iroh_node,
+                failed_attempts,
+                queue,
+                ..Default::default()
+            },
+        );
     }
 
     pub(super) fn evict_peer_for_handover(&mut self, peer_id: u64) {

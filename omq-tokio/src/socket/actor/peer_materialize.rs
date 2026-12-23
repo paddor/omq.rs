@@ -484,6 +484,8 @@ fn build_codec(
         .defer_authentication(true);
 
     let peer_address = match &peer.ident {
+        #[cfg(feature = "iroh")]
+        PeerIdent::Iroh(_) => Some(peer.ident.to_string()),
         PeerIdent::Socket(address) => Some(address.ip().to_string()),
         PeerIdent::Path(path) => Some(path.clone()),
         _ => None,
@@ -491,6 +493,11 @@ fn build_codec(
 
     if let Some(address) = peer_address {
         cfg = cfg.peer_address(address);
+    }
+
+    #[cfg(feature = "iroh")]
+    if let PeerIdent::Iroh(key) = peer.ident {
+        cfg = cfg.iroh_peer(key, options.iroh.authenticator.clone());
     }
 
     if let Some(n) = options.max_message_size {

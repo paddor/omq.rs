@@ -13,6 +13,50 @@ const ZSTD_LEVEL_MAX: i32 = 4;
 const MAX_HEARTBEAT_TTL_MS: u128 = 6_553_500;
 
 impl Options {
+    /// Validate socket construction before an endpoint transport is selected.
+    /// Iroh ignores ZMTP security settings, so sockets with an Iroh identity
+    /// defer those settings' validation until an ordinary endpoint is used.
+    /// Endpoint setup must still call [`Self::validate`] on its snapshot.
+    ///
+    /// # Errors
+    /// Rejects invalid transport-independent settings, and invalid security
+    /// settings when no Iroh identity is configured.
+    #[doc(hidden)]
+    pub fn validate_socket(&self) -> crate::error::Result<()> {
+        #[cfg(feature = "iroh")]
+        if self.iroh.public_key().is_ok() {
+            let mut options = self.clone();
+            options.mechanism = crate::MechanismSetup::Null;
+            return options.validate();
+        }
+        self.validate()
+    }
+
+    /// Check that an Iroh bind does not bypass the socket's access rules.
+    /// Iroh applies neither the mechanism's authenticator nor the IP
+    /// allowlist, so a socket with either needs an Iroh authenticator.
+    ///
+    /// # Errors
+    /// Rejects such a socket when no Iroh authenticator is configured.
+    #[cfg(feature = "iroh")]
+    #[doc(hidden)]
+    pub fn validate_iroh_bind(&self) -> crate::error::Result<()> {
+        if self.iroh.authenticator.is_some() {
+            return Ok(());
+        }
+
+        let rule = if self.mechanism.has_authenticator() {
+            "the mechanism's authenticator"
+        } else if self.ip_allowlist.is_some() {
+            "the IP allowlist"
+        } else {
+            return Ok(());
+        };
+        Err(crate::error::Error::Config(format!(
+            "iroh:// does not apply {rule}; set an Iroh authenticator to bind"
+        )))
+    }
+
     /// Check ZMTP protocol limits that would cause hard-to-debug wire
     /// failures if violated. Called from `Socket::new` in both backends.
     pub fn validate(&self) -> crate::error::Result<()> {

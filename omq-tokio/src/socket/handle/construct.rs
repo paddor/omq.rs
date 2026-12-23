@@ -20,6 +20,8 @@ use tokio_util::sync::CancellationToken;
 pub(crate) struct Placement<'a> {
     pub(crate) io_pool: &'a crate::context::IoPoolHandle,
     pub(crate) inproc_registry: Arc<InprocRegistry>,
+    #[cfg(feature = "iroh")]
+    pub(crate) iroh_registry: Arc<crate::transport::iroh::Registry>,
 }
 
 impl Placement<'_> {
@@ -28,6 +30,8 @@ impl Placement<'_> {
         Placement {
             io_pool,
             inproc_registry: crate::transport::inproc::standalone_registry(),
+            #[cfg(feature = "iroh")]
+            iroh_registry: Arc::new(crate::transport::iroh::Registry::default()),
         }
     }
 }
@@ -154,6 +158,8 @@ impl Socket {
         let env = DriverEnv {
             io_pool: placement.io_pool.clone(),
             inproc_registry: placement.inproc_registry,
+            #[cfg(feature = "iroh")]
+            iroh_registry: placement.iroh_registry,
             recv_sink_config: build.recv_sink_config,
             compatibility: build.compatibility,
         };
@@ -231,7 +237,7 @@ fn prepare_options(socket_type: SocketType, options: &mut Options) -> Result<()>
         options.max_message_size = Some(omq_proto::options::DEFAULT_PEER_MAX_BYTES);
     }
 
-    options.validate()?;
+    options.validate_socket()?;
 
     if options.conflate && !crate::routing::supports_conflate(socket_type) {
         return Err(Error::Config(format!(

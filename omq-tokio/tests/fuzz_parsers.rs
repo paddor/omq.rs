@@ -31,6 +31,10 @@ use omq_tokio::proto::{
     z85,
 };
 
+#[cfg(feature = "iroh")]
+#[path = "fuzz_parsers/iroh.rs"]
+mod iroh;
+
 fn iters() -> usize {
     std::env::var("OMQ_FUZZ_ITERS")
         .ok()
@@ -437,7 +441,7 @@ fn fuzz_endpoint_parse() {
     use std::str::FromStr;
     let mut rng = rng();
     let schemes = [
-        "tcp", "ipc", "inproc", "udp", "ws", "wss", "lz4+tcp", "lz4+ws", "bogus", "",
+        "tcp", "ipc", "inproc", "udp", "ws", "wss", "lz4+tcp", "lz4+ws", "iroh", "bogus", "",
     ];
 
     for i in 0..iters() / 2 {

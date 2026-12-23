@@ -12,6 +12,10 @@ mod buffers;
 mod compression;
 mod connection;
 mod ip_allowlist;
+#[cfg(feature = "iroh")]
+mod iroh;
+#[cfg(feature = "iroh")]
+pub use iroh::{IrohOptions, IrohRelayMode};
 mod queue;
 mod receive;
 #[cfg(any(feature = "plain", feature = "curve"))]
@@ -257,7 +261,7 @@ pub struct Options {
     /// deadline covers DNS, dialing, TLS/HTTP when applicable, and ZMTP
     /// authentication through READY. Reconnect attempts each get a fresh budget.
     ///
-    /// Encrypted mechanisms and WS/WSS require a finite timeout. QUIC uses
+    /// Encrypted mechanisms and WS/WSS require a finite timeout. QUIC and Iroh use
     /// the default when unset. Longer values
     /// give slow peers more time to finish authentication, but also let malicious
     /// peers hold pending-handshake slots longer.
@@ -288,6 +292,8 @@ pub struct Options {
     /// connection, before carrier setup, the ZMTP greeting, or a
     /// pending-handshake slot. UDP DISH drops datagrams from other
     /// addresses. Outbound connects, IPC, SHM, and inproc are unaffected.
+    /// Iroh cannot apply the list, so an Iroh bind with one set requires an
+    /// Iroh authenticator.
     pub ip_allowlist: Option<IpAllowlist>,
 
     /// Reject incoming messages larger than this. Accounting includes payload
@@ -537,6 +543,10 @@ pub struct Options {
     #[cfg(feature = "quic")]
     pub quic: QuicOptions,
 
+    /// Iroh identity, discovery and relay settings, captured per endpoint.
+    #[cfg(feature = "iroh")]
+    pub iroh: IrohOptions,
+
     /// Bounded datagram transport settings. Requires the `dart` feature.
     #[cfg(feature = "dart")]
     pub dart: DartOptions,
@@ -608,6 +618,8 @@ impl Default for Options {
             max_peer_subscriptions: Some(DEFAULT_MAX_PEER_SUBSCRIPTIONS),
             #[cfg(feature = "quic")]
             quic: QuicOptions::default(),
+            #[cfg(feature = "iroh")]
+            iroh: IrohOptions::default(),
             #[cfg(feature = "dart")]
             dart: DartOptions::default(),
             #[cfg(feature = "ws")]

@@ -27,6 +27,18 @@ fn only_carriers_that_need_a_deadline_replace_an_unset_timeout() {
         assert_eq!(setup_timeout(&quic, &unset), default);
         assert_eq!(dial_setup_timeout(&quic, &unset), default);
     }
+
+    #[cfg(feature = "iroh")]
+    {
+        // The Ed25519 base point, a valid public key.
+        let mut key = [0x66; 32];
+        key[0] = 0x58;
+        let address = omq_proto::IrohAddress::new(Some(key), "setup").unwrap();
+        let iroh = Endpoint::Iroh(address);
+        let default = Some(DEFAULT_HANDSHAKE_TIMEOUT);
+        assert_eq!(setup_timeout(&iroh, &unset), default);
+        assert_eq!(dial_setup_timeout(&iroh, &unset), default);
+    }
 }
 
 #[test]

@@ -225,3 +225,39 @@ impl Socket {
             .await?
     }
 }
+
+#[cfg(feature = "iroh")]
+impl Socket {
+    /// Bind with an operation-specific Iroh identity and policy snapshot.
+    /// Used by language bindings whose socket options can change after bind.
+    ///
+    /// # Errors
+    /// Rejects a non-Iroh endpoint, invalid configuration, or bind failure.
+    #[doc(hidden)]
+    pub async fn bind_with_iroh_options(
+        &self,
+        endpoint: Endpoint,
+        options: omq_proto::Options,
+    ) -> Result<Endpoint> {
+        if !matches!(endpoint, Endpoint::Iroh(_)) {
+            return Err(Error::InvalidEndpoint("expected Iroh endpoint".into()));
+        }
+        self.bind_with_overrides(endpoint, options.into()).await
+    }
+
+    /// Connect with an immutable Iroh configuration retained across reconnects.
+    ///
+    /// # Errors
+    /// Rejects a non-Iroh endpoint, invalid configuration, or a closed socket.
+    #[doc(hidden)]
+    pub async fn connect_with_iroh_options(
+        &self,
+        endpoint: Endpoint,
+        options: omq_proto::Options,
+    ) -> Result<()> {
+        if !matches!(endpoint, Endpoint::Iroh(_)) {
+            return Err(Error::InvalidEndpoint("expected Iroh endpoint".into()));
+        }
+        self.connect_with_overrides(endpoint, options.into()).await
+    }
+}

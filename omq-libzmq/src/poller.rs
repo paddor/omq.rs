@@ -3,9 +3,10 @@
 use std::ffi::{c_int, c_short, c_void};
 
 use crate::error::{c_try, fail};
+use crate::handle::{destroy_tagged, tagged};
 use crate::poll::{ZmqFd, ZmqPollItem, invalid_fd};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PollerTarget {
     Socket(*mut c_void),
     Fd(ZmqFd),
@@ -60,33 +61,50 @@ fn fd_is_invalid(fd: ZmqFd) -> bool {
     }
 }
 
-/// # Safety
-/// `ptr` must be null or readable for a handle tag. Like libzmq, a stale
-/// pointer is caught only while its memory still holds the dead tag.
-unsafe fn poller<'a>(ptr: *mut c_void) -> Result<&'a mut ZmqPoller, c_int> {
-    if ptr.is_null() {
-        return Err(libc::EFAULT);
-    }
-
-    let poller = ptr.cast::<ZmqPoller>();
-    // SAFETY: the caller guarantees the tag is readable; it sits at offset 0.
-    if unsafe { (*poller).tag } != POLLER_TAG {
-        return Err(libc::EFAULT);
-    }
-    // SAFETY: the tag matched, so this is a live poller from zmq_poller_new.
-    Ok(unsafe { &mut *poller })
+// SAFETY: `ZmqPoller` is `#[repr(C)]` with its tag first, set to `POLLER_TAG` from
+// `Default`, and C sees only boxes from `zmq_poller_new`.
+unsafe impl crate::handle::Tagged for ZmqPoller {
+    const TAG: u32 = POLLER_TAG;
 }
 
-fn socket_entry(entries: &[PollerEntry], socket: *mut c_void) -> Option<usize> {
-    entries
-        .iter()
-        .position(|entry| matches!(entry.target, PollerTarget::Socket(s) if s == socket))
-}
+impl ZmqPoller {
+    /// The entry of a registered target, or `EINVAL`.
+    fn position(&self, target: PollerTarget) -> Result<usize, c_int> {
+        self.entries
+            .iter()
+            .position(|entry| entry.target == target)
+            .ok_or(libc::EINVAL)
+    }
 
-fn fd_entry(entries: &[PollerEntry], fd: ZmqFd) -> Option<usize> {
-    entries
-        .iter()
-        .position(|entry| matches!(entry.target, PollerTarget::Fd(f) if f == fd))
+    fn add(
+        &mut self,
+        target: PollerTarget,
+        user_data: *mut c_void,
+        events: c_short,
+    ) -> Result<(), c_int> {
+        if self.position(target).is_ok() {
+            return Err(libc::EINVAL);
+        }
+
+        self.entries.push(PollerEntry {
+            target,
+            user_data,
+            events,
+        });
+        Ok(())
+    }
+
+    fn modify(&mut self, target: PollerTarget, events: c_short) -> Result<(), c_int> {
+        let index = self.position(target)?;
+        self.entries[index].events = events;
+        Ok(())
+    }
+
+    fn remove(&mut self, target: PollerTarget) -> Result<(), c_int> {
+        let index = self.position(target)?;
+        self.entries.swap_remove(index);
+        Ok(())
+    }
 }
 
 /// Create an empty poller handle; release it with `zmq_poller_destroy`.
@@ -98,29 +116,15 @@ pub extern "C" fn zmq_poller_new() -> *mut c_void {
 /// Release the poller and clear the caller's handle pointer; return zero or -1 with errno.
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_poller_destroy(poller_p: *mut *mut c_void) -> c_int {
-    if poller_p.is_null() {
-        return fail(libc::EFAULT);
-    }
-
-    // SAFETY: poller_p is non-null (checked above).
-    let ptr = unsafe { *poller_p };
-    // SAFETY: C callers pass null or a pointer from this API.
-    let live = c_try!(unsafe { poller(ptr) });
-    // SAFETY: the tag matched, so ptr came from Box::into_raw in
-    // zmq_poller_new. It is marked dead before the memory is released.
-    unsafe {
-        std::ptr::write_volatile(&raw mut live.tag, crate::handle::DEAD_TAG);
-        drop(Box::from_raw(ptr.cast::<ZmqPoller>()));
-        *poller_p = std::ptr::null_mut();
-    }
-
+    // SAFETY: C callers pass null or a slot holding a pointer from this API.
+    c_try!(unsafe { destroy_tagged::<ZmqPoller>(poller_p) });
     0
 }
 
 /// Return the number of registered poller items, or -1 with errno.
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_poller_size(poller_ptr: *mut c_void) -> c_int {
-    match unsafe { poller(poller_ptr) } {
+    match unsafe { tagged::<ZmqPoller>(poller_ptr) } {
         Ok(p) => c_int::try_from(p.entries.len()).unwrap_or(c_int::MAX),
         Err(e) => fail(e),
     }
@@ -138,17 +142,8 @@ pub extern "C" fn zmq_poller_add(
         return fail(crate::error::ENOTSOCK);
     }
 
-    let p = c_try!(unsafe { poller(poller_ptr) });
-    if socket_entry(&p.entries, socket).is_some() {
-        return fail(libc::EINVAL);
-    }
-
-    p.entries.push(PollerEntry {
-        target: PollerTarget::Socket(socket),
-        user_data,
-        events,
-    });
-
+    let p = c_try!(unsafe { tagged::<ZmqPoller>(poller_ptr) });
+    c_try!(p.add(PollerTarget::Socket(socket), user_data, events));
     0
 }
 
@@ -163,12 +158,8 @@ pub extern "C" fn zmq_poller_modify(
         return fail(crate::error::ENOTSOCK);
     }
 
-    let p = c_try!(unsafe { poller(poller_ptr) });
-    let Some(idx) = socket_entry(&p.entries, socket) else {
-        return fail(libc::EINVAL);
-    };
-
-    p.entries[idx].events = events;
+    let p = c_try!(unsafe { tagged::<ZmqPoller>(poller_ptr) });
+    c_try!(p.modify(PollerTarget::Socket(socket), events));
     0
 }
 
@@ -179,12 +170,8 @@ pub extern "C" fn zmq_poller_remove(poller_ptr: *mut c_void, socket: *mut c_void
         return fail(crate::error::ENOTSOCK);
     }
 
-    let p = c_try!(unsafe { poller(poller_ptr) });
-    let Some(idx) = socket_entry(&p.entries, socket) else {
-        return fail(libc::EINVAL);
-    };
-
-    p.entries.swap_remove(idx);
+    let p = c_try!(unsafe { tagged::<ZmqPoller>(poller_ptr) });
+    c_try!(p.remove(PollerTarget::Socket(socket)));
     0
 }
 
@@ -201,17 +188,8 @@ pub extern "C" fn zmq_poller_add_fd(
         return fail(libc::EBADF);
     }
 
-    let p = c_try!(unsafe { poller(poller_ptr) });
-    if fd_entry(&p.entries, fd).is_some() {
-        return fail(libc::EINVAL);
-    }
-
-    p.entries.push(PollerEntry {
-        target: PollerTarget::Fd(fd),
-        user_data,
-        events,
-    });
-
+    let p = c_try!(unsafe { tagged::<ZmqPoller>(poller_ptr) });
+    c_try!(p.add(PollerTarget::Fd(fd), user_data, events));
     0
 }
 
@@ -222,24 +200,16 @@ pub extern "C" fn zmq_poller_modify_fd(
     fd: ZmqFd,
     events: c_short,
 ) -> c_int {
-    let p = c_try!(unsafe { poller(poller_ptr) });
-    let Some(idx) = fd_entry(&p.entries, fd) else {
-        return fail(libc::EINVAL);
-    };
-
-    p.entries[idx].events = events;
+    let p = c_try!(unsafe { tagged::<ZmqPoller>(poller_ptr) });
+    c_try!(p.modify(PollerTarget::Fd(fd), events));
     0
 }
 
 /// Remove a registered native descriptor; return zero or -1 with errno.
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_poller_remove_fd(poller_ptr: *mut c_void, fd: ZmqFd) -> c_int {
-    let p = c_try!(unsafe { poller(poller_ptr) });
-    let Some(idx) = fd_entry(&p.entries, fd) else {
-        return fail(libc::EINVAL);
-    };
-
-    p.entries.swap_remove(idx);
+    let p = c_try!(unsafe { tagged::<ZmqPoller>(poller_ptr) });
+    c_try!(p.remove(PollerTarget::Fd(fd)));
     0
 }
 
@@ -266,7 +236,7 @@ pub extern "C" fn zmq_poller_wait_all(
         return fail(libc::EFAULT);
     }
 
-    let p = c_try!(unsafe { poller(poller_ptr) });
+    let p = c_try!(unsafe { tagged::<ZmqPoller>(poller_ptr) });
 
     // `map[i]` is the entry index behind `poll_items[i]`; entries with no
     // interests are skipped.
@@ -362,7 +332,7 @@ pub extern "C" fn zmq_poller_fd(poller_ptr: *mut c_void, fd: *mut ZmqFd) -> c_in
         return fail(libc::EFAULT);
     }
 
-    if unsafe { poller(poller_ptr) }.is_err() {
+    if unsafe { tagged::<ZmqPoller>(poller_ptr) }.is_err() {
         return fail(libc::EFAULT);
     }
 

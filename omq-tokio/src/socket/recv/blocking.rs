@@ -10,11 +10,36 @@ use omq_proto::message::Message;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+/// Time left before `deadline`, or `Timeout` once it passed.
+fn remaining_until(deadline: Option<Instant>) -> Result<Option<Duration>> {
+    let Some(deadline) = deadline else {
+        return Ok(None);
+    };
+
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(Error::Timeout);
+    }
+
+    Ok(Some(remaining))
+}
+
 impl SpscAwareRecv {
     pub(crate) fn blocking_recv(&self) -> Result<Message> {
+        self.blocking_recv_before(None)
+    }
+
+    pub(crate) fn blocking_recv_until(&self, deadline: Instant) -> Result<Message> {
+        self.blocking_recv_before(Some(deadline))
+    }
+
+    /// Park until a message arrives. A ready message wins over an expired
+    /// deadline.
+    #[inline]
+    fn blocking_recv_before(&self, deadline: Option<Instant>) -> Result<Message> {
         let mut waiter = None;
         loop {
-            match self.try_drain_with_spin(None, || false) {
+            match self.try_drain_with_spin(deadline, || false) {
                 DrainResult::Message(msg) => return Ok(msg),
                 DrainResult::Closed => return Err(Error::Closed),
                 DrainResult::Empty => {}
@@ -24,18 +49,16 @@ impl SpscAwareRecv {
             waiter.prepare_sleep();
 
             match self.try_drain() {
-                DrainResult::Message(msg) => {
-                    return Ok(msg);
-                }
-                DrainResult::Closed => {
-                    return Err(Error::Closed);
-                }
-                DrainResult::Empty => {
-                    if !self.buffered_sources_empty() {
-                        continue;
-                    }
+                DrainResult::Message(msg) => return Ok(msg),
+                DrainResult::Closed => return Err(Error::Closed),
+                DrainResult::Empty => {}
+            }
 
-                    waiter.park();
+            let remaining = remaining_until(deadline)?;
+            if self.buffered_sources_empty() {
+                match remaining {
+                    Some(remaining) => waiter.park_timeout(remaining),
+                    None => waiter.park(),
                 }
             }
         }
@@ -112,15 +135,9 @@ impl SpscAwareRecv {
                         return Ok(None);
                     }
 
-                    if let Some(deadline) = deadline {
-                        let remaining = deadline.saturating_duration_since(Instant::now());
-                        if remaining.is_zero() {
-                            return Err(Error::Timeout);
-                        }
-
-                        waiter.park_timeout(remaining);
-                    } else {
-                        waiter.park();
+                    match remaining_until(deadline)? {
+                        Some(remaining) => waiter.park_timeout(remaining),
+                        None => waiter.park(),
                     }
 
                     woke_without_message = true;
@@ -144,45 +161,6 @@ impl SpscAwareRecv {
         waker: std::task::Waker,
     ) -> crate::engine::signal::WakerRegistration {
         self.handles.blocking_recv_waker.register_waker(waker)
-    }
-
-    pub(crate) fn blocking_recv_until(&self, deadline: Instant) -> Result<Message> {
-        let mut waiter = None;
-        loop {
-            match self.try_drain_with_spin(Some(deadline), || false) {
-                DrainResult::Message(msg) => return Ok(msg),
-                DrainResult::Closed => return Err(Error::Closed),
-                DrainResult::Empty => {}
-            }
-
-            let waiter = waiter.get_or_insert_with(|| self.handles.blocking_recv_waker.register());
-            waiter.prepare_sleep();
-
-            match self.try_drain() {
-                DrainResult::Message(msg) => {
-                    return Ok(msg);
-                }
-                DrainResult::Closed => {
-                    return Err(Error::Closed);
-                }
-                DrainResult::Empty => {
-                    if !self.buffered_sources_empty() {
-                        if Instant::now() >= deadline {
-                            return Err(Error::Timeout);
-                        }
-
-                        continue;
-                    }
-
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        return Err(Error::Timeout);
-                    }
-
-                    waiter.park_timeout(remaining);
-                }
-            }
-        }
     }
 
     /// Spin only after an empty drain, before the existing sleep/recheck

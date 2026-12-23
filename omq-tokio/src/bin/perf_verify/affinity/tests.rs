@@ -10,3 +10,15 @@ fn preserves_cpu_order_for_explicit_sibling_selection() {
 fn rejects_duplicate_cpus() {
     parse_cpus("0,2,0");
 }
+
+#[test]
+fn small_hosts_keep_the_receiver_off_busy_cpus() {
+    for (count, expected) in [(4, 2), (5, 2), (6, 5)] {
+        let affinity = Affinity {
+            cpus: (0..count).collect(),
+        };
+
+        assert_eq!(affinity.cpu(RECEIVER_SLOT), expected);
+        assert_eq!(affinity.cpu(1), 1);
+    }
+}

@@ -400,55 +400,41 @@ impl ReceiveBatch {
     /// Consume one complete datagram. The cursor survives a budget yield;
     /// receive again only after this returns `None`.
     pub fn pop_datagram(&mut self) -> Option<ReceivedDatagram<'_>> {
+        let (meta, bytes) = self.current_datagram()?;
+        self.advance_datagram();
+
+        Some(self.datagram(&meta, bytes))
+    }
+
+    pub(crate) fn peek_datagram(&mut self) -> Option<ReceivedDatagram<'_>> {
+        let (meta, bytes) = self.current_datagram()?;
+        Some(self.datagram(&meta, bytes))
+    }
+
+    /// Skip rejected buffers and locate the datagram at the cursor.
+    fn current_datagram(&mut self) -> Option<(RecvMeta, std::ops::Range<usize>)> {
         while self.cursor < self.count {
             let meta = self.metadata[self.cursor];
-            if !self.accepts(&meta) {
-                self.cursor += 1;
-                self.offset = 0;
-                continue;
+            if self.accepts(&meta) {
+                let slot = self.cursor * self.slot_size;
+                let end = (self.offset + meta.stride).min(meta.len);
+                return Some((meta, slot + self.offset..slot + end));
             }
 
-            let start = self.cursor * self.slot_size + self.offset;
-            let end_offset = (self.offset + meta.stride).min(meta.len);
-            let end = self.cursor * self.slot_size + end_offset;
-            self.offset = end_offset;
-
-            if end_offset == meta.len {
-                self.cursor += 1;
-                self.offset = 0;
-            }
-
-            return Some(ReceivedDatagram {
-                source: meta.addr,
-                destination: meta.dst_ip,
-                ecn: meta.ecn,
-                bytes: &self.storage[start..end],
-            });
+            self.cursor += 1;
+            self.offset = 0;
         }
 
         None
     }
 
-    pub(crate) fn peek_datagram(&mut self) -> Option<ReceivedDatagram<'_>> {
-        while self.cursor < self.count {
-            let meta = self.metadata[self.cursor];
-            if !self.accepts(&meta) {
-                self.cursor += 1;
-                self.offset = 0;
-                continue;
-            }
-
-            let start = self.cursor * self.slot_size + self.offset;
-            let end = self.cursor * self.slot_size + (self.offset + meta.stride).min(meta.len);
-            return Some(ReceivedDatagram {
-                source: meta.addr,
-                destination: meta.dst_ip,
-                ecn: meta.ecn,
-                bytes: &self.storage[start..end],
-            });
+    fn datagram(&self, meta: &RecvMeta, bytes: std::ops::Range<usize>) -> ReceivedDatagram<'_> {
+        ReceivedDatagram {
+            source: meta.addr,
+            destination: meta.dst_ip,
+            ecn: meta.ecn,
+            bytes: &self.storage[bytes],
         }
-
-        None
     }
 
     pub(crate) fn advance_datagram(&mut self) {

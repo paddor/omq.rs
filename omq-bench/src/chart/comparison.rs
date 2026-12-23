@@ -1,52 +1,16 @@
 use super::common::{
-    self, C_LIBZMQ, C_OMQ_1T, C_OMQ_CT, C_OMQ_EXCLUSIVE, C_OMQ_SPIN, COMPARISON_LATENCY_SIZES,
-    COMPARISON_SIZES, ChartSpec, CpuColumns, DualPanelStyle, Impl, LatencyLayout,
-    draw_latency_single_panel, draw_throughput_dual_panel, load_latency, load_tput, out_dir,
+    self, C_OMQ_1T, C_OMQ_EXCLUSIVE, C_OMQ_SPIN, COMPARISON_LATENCY_SIZES, COMPARISON_SIZES,
+    ChartSpec, CpuColumns, DualPanelStyle, Impl, LatencyLayout, draw_latency_single_panel,
+    draw_throughput_dual_panel, load_latency, load_tput, out_dir, series,
 };
 
-const TCP_TPUT_IMPLS: &[Impl] = &[
-    Impl {
-        key: "libzmq",
-        label: "libzmq",
-        threads: "1 IO",
-        color: C_LIBZMQ,
-    },
-    Impl {
-        key: "omq-tokio-1t",
-        label: "omq",
-        threads: "1 IO",
-        color: C_OMQ_1T,
-    },
-];
+const TCP_TPUT_IMPLS: &[Impl] = &[series::LIBZMQ, series::OMQ_TOKIO_1T];
 
-const IPC_TPUT_IMPLS: &[Impl] = &[
-    Impl {
-        key: "libzmq",
-        label: "libzmq",
-        threads: "1 IO",
-        color: C_LIBZMQ,
-    },
-    Impl {
-        key: "omq-tokio-1t",
-        label: "omq",
-        threads: "1 IO",
-        color: C_OMQ_1T,
-    },
-];
+const IPC_TPUT_IMPLS: &[Impl] = &[series::LIBZMQ, series::OMQ_TOKIO_1T];
 
 const INPROC_TPUT_IMPLS: &[Impl] = &[
-    Impl {
-        key: "libzmq",
-        label: "libzmq",
-        threads: "2 UT",
-        color: C_LIBZMQ,
-    },
-    Impl {
-        key: "omq-tokio-ct",
-        label: "omq",
-        threads: "CT",
-        color: C_OMQ_CT,
-    },
+    series::LIBZMQ_2_UT,
+    series::OMQ_TOKIO_CT,
     Impl {
         key: "omq-tokio-2ut",
         label: "omq",
@@ -56,30 +20,10 @@ const INPROC_TPUT_IMPLS: &[Impl] = &[
 ];
 
 const TCP_LAT_IMPLS: &[Impl] = &[
-    Impl {
-        key: "libzmq",
-        label: "libzmq",
-        threads: "1 IO",
-        color: C_LIBZMQ,
-    },
-    Impl {
-        key: "omq-tokio-1t",
-        label: "omq",
-        threads: "1 IO",
-        color: C_OMQ_1T,
-    },
-    Impl {
-        key: "omq-tokio-1t-spin50",
-        label: "omq (50 μs spin)",
-        threads: "1 IO",
-        color: C_OMQ_SPIN,
-    },
-    Impl {
-        key: "omq-tokio-ct",
-        label: "omq",
-        threads: "CT",
-        color: C_OMQ_CT,
-    },
+    series::LIBZMQ,
+    series::OMQ_TOKIO_1T,
+    series::OMQ_TOKIO_1T_SPIN50,
+    series::OMQ_TOKIO_CT,
     Impl {
         key: "omq-tokio-exclusive",
         label: "omq",
@@ -89,51 +33,26 @@ const TCP_LAT_IMPLS: &[Impl] = &[
 ];
 
 const IPC_LAT_IMPLS: &[Impl] = &[
-    Impl {
-        key: "libzmq",
-        label: "libzmq",
-        threads: "1 IO",
-        color: C_LIBZMQ,
-    },
-    Impl {
-        key: "omq-tokio-1t",
-        label: "omq",
-        threads: "1 IO",
-        color: C_OMQ_1T,
-    },
+    series::LIBZMQ,
+    series::OMQ_TOKIO_1T,
     Impl {
         key: "omq-tokio-1t-spin50",
         label: "omq (50 \u{03bc}s spin)",
         threads: "1 IO",
         color: C_OMQ_SPIN,
     },
-    Impl {
-        key: "omq-tokio-ct",
-        label: "omq",
-        threads: "CT",
-        color: C_OMQ_CT,
-    },
+    series::OMQ_TOKIO_CT,
 ];
 
 const INPROC_LAT_IMPLS: &[Impl] = &[
-    Impl {
-        key: "libzmq",
-        label: "libzmq",
-        threads: "2 UT",
-        color: C_LIBZMQ,
-    },
+    series::LIBZMQ_2_UT,
     Impl {
         key: "omq-tokio-1t",
         label: "omq",
         threads: "2 UT",
         color: C_OMQ_1T,
     },
-    Impl {
-        key: "omq-tokio-ct",
-        label: "omq",
-        threads: "CT",
-        color: C_OMQ_CT,
-    },
+    series::OMQ_TOKIO_CT,
 ];
 
 const TRANSPORTS: &[TransportConfig] = &[

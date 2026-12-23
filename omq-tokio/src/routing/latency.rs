@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::engine::{ActorPeerDriverHandle, SendPipeConsumer, SendPipeError, SendPipeProducer};
 use crate::routing::peer_outbound::PeerOutbound;
-use omq_proto::error::{Error, Result, TrySendError};
+use omq_proto::error::{Result, TrySendError};
 use omq_proto::message::Message;
 use omq_proto::options::Options;
 
@@ -35,36 +35,50 @@ struct State {
 
 #[derive(Debug)]
 pub(crate) struct LatencySend {
-    state: Arc<Mutex<State>>,
+    shared: Shared,
     pipe_cap: usize,
+}
+
+/// Route state shared by the strategy and its submitters.
+#[derive(Debug, Clone)]
+struct Shared {
+    state: Arc<Mutex<State>>,
     changed: Arc<crate::engine::signal::StateSignal>,
     closed: Arc<AtomicBool>,
+}
+
+impl Shared {
+    fn shutdown(&self) {
+        self.closed.store(true, Ordering::Release);
+        let mut state = self.state.lock().expect("latency send state");
+        state.peers.clear();
+        state.pending.clear();
+        self.changed.notify_changed();
+    }
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct Submitter {
     data_lanes: crate::engine::data_inbox::SenderLanes,
-    state: Arc<Mutex<State>>,
-    changed: Arc<crate::engine::signal::StateSignal>,
-    closed: Arc<AtomicBool>,
+    shared: Shared,
 }
 
 impl LatencySend {
     pub(crate) fn new(options: &Options) -> Self {
         Self {
-            state: Arc::new(Mutex::new(State::default())),
+            shared: Shared {
+                state: Arc::new(Mutex::new(State::default())),
+                changed: Arc::new(crate::engine::signal::StateSignal::new()),
+                closed: Arc::new(AtomicBool::new(false)),
+            },
             pipe_cap: options.send_queue_capacity(),
-            changed: Arc::new(crate::engine::signal::StateSignal::new()),
-            closed: Arc::new(AtomicBool::new(false)),
         }
     }
 
     pub(crate) fn submitter(&self) -> Submitter {
         Submitter {
             data_lanes: crate::engine::data_inbox::SenderLanes::default(),
-            state: self.state.clone(),
-            changed: self.changed.clone(),
-            closed: self.closed.clone(),
+            shared: self.shared.clone(),
         }
     }
 
@@ -85,32 +99,33 @@ impl LatencySend {
 
     /// Queue sends in a connect route's pipe until it has a ready peer.
     pub(crate) fn insert_connect_pipe(&mut self, route_id: u64, tx: SendPipeProducer) {
-        let mut state = self.state.lock().expect("latency send state");
+        let mut state = self.shared.state.lock().expect("latency send state");
         drop(state.remove_route(route_id));
         state.pending.push(PendingPipe { route_id, tx });
-        self.changed.notify_changed();
+        self.shared.changed.notify_changed();
     }
 
     /// Remove a route and hand back the producer of its pipe.
     pub(crate) fn take_connect_pipe(&mut self, route_id: u64) -> Option<SendPipeProducer> {
         let tx = self
+            .shared
             .state
             .lock()
             .expect("latency send state")
             .remove_route(route_id);
-        self.changed.notify_changed();
+        self.shared.changed.notify_changed();
         tx
     }
 
     pub(crate) fn connection_added(&mut self, route_id: u64, handle: &ActorPeerDriverHandle) {
-        let mut state = self.state.lock().expect("latency send state");
+        let mut state = self.shared.state.lock().expect("latency send state");
         state.remove_peer(route_id);
         state.peers.push(Peer {
             id: route_id,
             target: PeerOutbound::from_handle(handle),
         });
         state.cursor %= state.peers.len();
-        self.changed.notify_changed();
+        self.shared.changed.notify_changed();
     }
 
     pub(crate) fn connection_removed(&mut self, route_id: u64) {
@@ -118,16 +133,12 @@ impl LatencySend {
     }
 
     pub(crate) fn shutdown(&self) {
-        self.closed.store(true, Ordering::Release);
-        let mut state = self.state.lock().expect("latency send state");
-        state.peers.clear();
-        state.pending.clear();
-        self.changed.notify_changed();
+        self.shared.shutdown();
     }
 
     pub(crate) fn stop_admission(&self) {
-        self.closed.store(true, Ordering::Release);
-        let state = self.state.lock().expect("latency send state");
+        self.shared.closed.store(true, Ordering::Release);
+        let state = self.shared.state.lock().expect("latency send state");
 
         for peer in &state.peers {
             if let Some(space) = peer.target.space_available() {
@@ -139,17 +150,17 @@ impl LatencySend {
             pipe.tx.space_available().notify_changed();
         }
 
-        self.changed.notify_changed();
+        self.shared.changed.notify_changed();
     }
 
     pub(crate) fn is_drained(&self) -> bool {
-        let state = self.state.lock().expect("latency send state");
+        let state = self.shared.state.lock().expect("latency send state");
         state.peers.iter().all(|peer| peer.target.is_empty())
             && state.pending.iter().all(|pipe| pipe.tx.is_empty())
     }
 
     pub(crate) fn watch_close(&self, progress: &Arc<crate::engine::signal::StateSignal>) {
-        let state = self.state.lock().expect("latency send state");
+        let state = self.shared.state.lock().expect("latency send state");
         for peer in &state.peers {
             peer.target.watch_close(progress);
         }
@@ -164,41 +175,31 @@ impl Submitter {
     pub(crate) fn clone_shared(&self) -> Self {
         Self {
             data_lanes: self.data_lanes.clone_shared(),
-            state: self.state.clone(),
-            changed: self.changed.clone(),
-            closed: self.closed.clone(),
+            shared: self.shared.clone(),
         }
     }
 
     pub(crate) fn shutdown(&self) {
-        self.closed.store(true, Ordering::Release);
-        let mut state = self.state.lock().expect("latency send state");
-        state.peers.clear();
-        state.pending.clear();
-        self.changed.notify_changed();
+        self.shared.shutdown();
     }
 
     pub(crate) async fn send(&self, mut msg: Message) -> Result<()> {
-        loop {
-            match self.try_send(msg) {
-                Ok(()) => return Ok(()),
-                Err(TrySendError::Full(returned)) => msg = returned,
-                Err(TrySendError::Error(error)) => return Err(error),
-                Err(TrySendError::Closed) => return Err(Error::Closed),
-            }
-
+        while let Some(returned) = super::unsent(self.try_send(msg))? {
+            msg = returned;
             self.wait_send_progress().await;
         }
+
+        Ok(())
     }
 
     /// Whether `try_send` would find a live peer, or with no live peer a
     /// pending connect pipe, with space. A closed socket is ready.
     pub(crate) fn send_ready(&self) -> bool {
-        if self.closed.load(Ordering::Acquire) {
+        if self.shared.closed.load(Ordering::Acquire) {
             return true;
         }
 
-        let mut state = self.state.lock().expect("latency send state");
+        let mut state = self.shared.state.lock().expect("latency send state");
         if state.peers.iter().any(|peer| peer.target.is_alive()) {
             return state
                 .peers
@@ -213,7 +214,7 @@ impl Submitter {
         use futures::StreamExt;
         loop {
             let (peers, pending) = {
-                let state = self.state.lock().expect("latency send state");
+                let state = self.shared.state.lock().expect("latency send state");
                 // Dead peers leave through `changed`; their capacity waits
                 // would complete at once.
                 let peers: futures::stream::FuturesUnordered<_> = state
@@ -227,7 +228,7 @@ impl Submitter {
                     .collect();
 
                 let pending = crate::engine::signal::changed_since(
-                    std::iter::once(crate::engine::signal::observe(self.changed.clone()))
+                    std::iter::once(crate::engine::signal::observe(self.shared.changed.clone()))
                         .chain(state.pending.iter().flat_map(|pipe| pipe.tx.readiness())),
                 );
 
@@ -247,9 +248,9 @@ impl Submitter {
     }
 
     pub(crate) async fn wait_send_progress(&self) {
-        let seen = self.changed.generation();
+        let seen = self.shared.changed.generation();
         let (mut peers, notified) = {
-            let state = self.state.lock().expect("latency send state");
+            let state = self.shared.state.lock().expect("latency send state");
             (
                 state
                     .peers
@@ -264,7 +265,7 @@ impl Submitter {
             let peer = peers.pop().unwrap();
             tokio::select! {
                 () = peer.wait_capacity() => {},
-                () = self.changed.changed_after(seen) => {},
+                () = self.shared.changed.changed_after(seen) => {},
             }
 
             return;
@@ -281,18 +282,18 @@ impl Submitter {
 
             tokio::select! {
                 _ = waits.next() => {},
-                () = self.changed.changed_after(seen) => {},
+                () = self.shared.changed.changed_after(seen) => {},
             }
 
             return;
         }
 
         let ready = || {
-            if self.closed.load(Ordering::Acquire) {
+            if self.shared.closed.load(Ordering::Acquire) {
                 return true;
             }
 
-            let state = self.state.lock().expect("latency send state");
+            let state = self.shared.state.lock().expect("latency send state");
             state
                 .peers
                 .iter()
@@ -311,10 +312,10 @@ impl Submitter {
         if let Some(signal) = notified {
             tokio::select! {
                 () = signal.wait_until(ready) => {},
-                () = self.changed.changed_after(seen) => {},
+                () = self.shared.changed.changed_after(seen) => {},
             }
         } else {
-            self.changed.changed_after(seen).await;
+            self.shared.changed.changed_after(seen).await;
         }
     }
 
@@ -326,11 +327,11 @@ impl Submitter {
         &self,
         mut msg: Message,
     ) -> core::result::Result<u64, TrySendError> {
-        if self.closed.load(Ordering::Acquire) {
+        if self.shared.closed.load(Ordering::Acquire) {
             return Err(TrySendError::Closed);
         }
 
-        let mut state = self.state.lock().expect("latency send state");
+        let mut state = self.shared.state.lock().expect("latency send state");
         state.peers.retain(|peer| peer.target.is_alive());
 
         if state.peers.is_empty() {

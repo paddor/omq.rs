@@ -268,9 +268,8 @@ pub(crate) fn ensure_materialized(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
 
     let socket_type = sock.socket_type;
 
-    let cap = recv_hwm.max(16);
-    let (fast_prod, fast_cons) = omq_tokio::engine::queue_ring(cap);
-    let (pump_prod, pump_cons) = omq_tokio::engine::queue_ring(cap);
+    let (fast_prod, fast_cons) = omq_tokio::engine::queue_ring(recv_hwm);
+    let (pump_prod, pump_cons) = omq_tokio::engine::queue_ring(recv_hwm);
     // SAFETY: materialization happens before user recv access and must not
     // bind the later app-facing owner thread.
     *unsafe { sock.recv.consumers.get_unchecked() } =
@@ -279,7 +278,7 @@ pub(crate) fn ensure_materialized(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
     let recv_space = Arc::new(StateSignal::new());
     let _ = sock.recv.space.set(recv_space.clone());
 
-    let recv_sink_cfg = build_recv_sink(sock, cap, needs_zap, fast_prod, recv_space.clone());
+    let recv_sink_cfg = build_recv_sink(sock, recv_hwm, needs_zap, fast_prod, recv_space.clone());
     let _ = sock.recv.sink_config.set(recv_sink_cfg.clone());
 
     // Enter the tokio runtime context so that Socket::new (which calls

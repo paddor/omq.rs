@@ -316,7 +316,7 @@ fn transfer(senders: &[Socket], receivers: Vec<Socket>, workload: Workload) -> f
     let receiver_ready = ready.clone();
 
     let reader = thread::spawn(move || {
-        SETTINGS.affinity.pin(5);
+        SETTINGS.affinity.pin_receiver();
         receiver_ready.wait();
         count_blocking_many(
             &receivers,

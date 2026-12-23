@@ -69,7 +69,7 @@ pub(super) fn run_pubsub_sub_child(
     peers: usize,
     io_threads: usize,
 ) {
-    SETTINGS.affinity.pin(5);
+    SETTINGS.affinity.pin_receiver();
     let ctx = context(io_threads, Side::Receiver);
     let mut receivers = Vec::with_capacity(peers);
 
@@ -86,7 +86,7 @@ pub(super) fn run_pubsub_sub_child(
     // The publisher tags all traffic as warmup until this command reaches it.
     // Any warmup still in flight is discarded by the receiving counters.
     let coordinator = thread::spawn(move || {
-        SETTINGS.affinity.pin(5);
+        SETTINGS.affinity.pin_receiver();
         thread::sleep(window.start.saturating_duration_since(Instant::now()));
         println!("MEASURE");
         std::io::stdout()

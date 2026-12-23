@@ -67,12 +67,12 @@ async fn accept_remote(
 
     actor
         .handle_internal_event(InternalEvent::Accepted {
-            conn: AnyConn::ByteStream {
+            conn: Box::new(AnyConn::ByteStream {
                 stream: AnyStream::Memory(native),
                 peer_ident: PeerIdent::Socket("127.0.0.1:12345".parse().unwrap()),
                 leftover: Bytes::new(),
                 setup: None,
-            },
+            }),
             endpoint,
             options,
         })

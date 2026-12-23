@@ -1,7 +1,7 @@
 use super::common::{
-    C_LIBZMQ, C_LIBZMQ_2T, C_MONOCOQUE, C_OMQ_1T, C_OMQ_2T, C_OMQ_CT, C_OMQ_MT, C_OMQ_SPIN, C_R0Z,
-    C_RZMQ_IOURING, C_TMQ, C_ZMQRS, ChartSpec, CpuColumns, DualPanelStyle, Impl, LatencyLayout,
+    C_MONOCOQUE, C_OMQ_MT, ChartSpec, CpuColumns, DualPanelStyle, Impl, LatencyLayout,
     draw_latency_single_panel, draw_throughput_dual_panel, load_latency, load_tput, out_dir,
+    series,
 };
 
 const TPUT_SIZES: &[u64] = &[
@@ -12,174 +12,49 @@ const PUBSUB_SIZES: &[u64] = &[16, 64, 256, 1024, 4096, 16384];
 const LAT_SIZES: &[u64] = &[16, 64, 256, 1024, 4096];
 
 const PUSHPULL_IMPLS: &[Impl] = &[
-    Impl {
-        key: "libzmq",
-        label: "libzmq",
-        threads: "1 IO",
-        color: C_LIBZMQ,
-    },
-    Impl {
-        key: "omq-tokio-1t",
-        label: "omq",
-        threads: "1 IO",
-        color: C_OMQ_1T,
-    },
-    Impl {
-        key: "omq-tokio-ct",
-        label: "omq",
-        threads: "CT",
-        color: C_OMQ_CT,
-    },
+    series::LIBZMQ,
+    series::OMQ_TOKIO_1T,
+    series::OMQ_TOKIO_CT,
     Impl {
         key: "omq-tokio-mt",
         label: "omq",
         threads: "",
         color: C_OMQ_MT,
     },
-    Impl {
-        key: "tmq",
-        label: "tmq",
-        threads: "1 IO",
-        color: C_TMQ,
-    },
-    Impl {
-        key: "r0z-async",
-        label: "r0z-async",
-        threads: "1 IO",
-        color: C_R0Z,
-    },
-    Impl {
-        key: "monocoque-tokio-ct",
-        label: "monocoque",
-        threads: "CT",
-        color: C_MONOCOQUE,
-    },
-    Impl {
-        key: "zmq.rs",
-        label: "zmq.rs",
-        threads: "",
-        color: C_ZMQRS,
-    },
-    Impl {
-        key: "rzmq-iouring",
-        label: "rzmq-iouring",
-        threads: "",
-        color: C_RZMQ_IOURING,
-    },
+    series::TMQ,
+    series::R0Z_ASYNC,
+    series::MONOCOQUE_TOKIO_CT,
+    series::ZMQ_RS,
+    series::RZMQ_IOURING,
 ];
 
 const REQREP_IMPLS: &[Impl] = &[
-    Impl {
-        key: "libzmq",
-        label: "libzmq",
-        threads: "1 IO",
-        color: C_LIBZMQ,
-    },
-    Impl {
-        key: "omq-tokio-1t",
-        label: "omq",
-        threads: "1 IO",
-        color: C_OMQ_1T,
-    },
-    Impl {
-        key: "omq-tokio-1t-spin50",
-        label: "omq (50 μs spin)",
-        threads: "1 IO",
-        color: C_OMQ_SPIN,
-    },
-    Impl {
-        key: "omq-tokio-ct",
-        label: "omq",
-        threads: "CT",
-        color: C_OMQ_CT,
-    },
-    Impl {
-        key: "tmq",
-        label: "tmq",
-        threads: "1 IO",
-        color: C_TMQ,
-    },
-    Impl {
-        key: "r0z-async",
-        label: "r0z-async",
-        threads: "1 IO",
-        color: C_R0Z,
-    },
-    Impl {
-        key: "monocoque-tokio-ct",
-        label: "monocoque",
-        threads: "CT",
-        color: C_MONOCOQUE,
-    },
-    Impl {
-        key: "zmq.rs",
-        label: "zmq.rs",
-        threads: "",
-        color: C_ZMQRS,
-    },
-    Impl {
-        key: "rzmq-iouring",
-        label: "rzmq-iouring",
-        threads: "",
-        color: C_RZMQ_IOURING,
-    },
+    series::LIBZMQ,
+    series::OMQ_TOKIO_1T,
+    series::OMQ_TOKIO_1T_SPIN50,
+    series::OMQ_TOKIO_CT,
+    series::TMQ,
+    series::R0Z_ASYNC,
+    series::MONOCOQUE_TOKIO_CT,
+    series::ZMQ_RS,
+    series::RZMQ_IOURING,
 ];
 
 const PUBSUB_IMPLS: &[Impl] = &[
-    Impl {
-        key: "libzmq",
-        label: "libzmq",
-        threads: "1 IO",
-        color: C_LIBZMQ,
-    },
-    Impl {
-        key: "libzmq-2t",
-        label: "libzmq",
-        threads: "2 IO",
-        color: C_LIBZMQ_2T,
-    },
-    Impl {
-        key: "omq-tokio-1t",
-        label: "omq",
-        threads: "1 IO",
-        color: C_OMQ_1T,
-    },
-    Impl {
-        key: "omq-tokio-2t",
-        label: "omq",
-        threads: "2 IO",
-        color: C_OMQ_2T,
-    },
-    Impl {
-        key: "tmq",
-        label: "tmq",
-        threads: "1 IO",
-        color: C_TMQ,
-    },
-    Impl {
-        key: "r0z-async",
-        label: "r0z-async",
-        threads: "1 IO",
-        color: C_R0Z,
-    },
+    series::LIBZMQ,
+    series::LIBZMQ_2T,
+    series::OMQ_TOKIO_1T,
+    series::OMQ_TOKIO_2T,
+    series::TMQ,
+    series::R0Z_ASYNC,
     Impl {
         key: "monocoque-tokio-ct",
         label: "monocoque",
         threads: "CT + 1 worker",
         color: C_MONOCOQUE,
     },
-    Impl {
-        key: "zmq.rs",
-        label: "zmq.rs",
-        threads: "",
-        color: C_ZMQRS,
-    },
-    Impl {
-        key: "rzmq-iouring",
-        label: "rzmq-iouring",
-        threads: "",
-        color: C_RZMQ_IOURING,
-    },
+    series::ZMQ_RS,
+    series::RZMQ_IOURING,
 ];
 
 pub(crate) fn generate() {

@@ -10,6 +10,7 @@ mod error;
 mod frame;
 mod notify;
 mod options;
+mod outbound;
 mod peer_info;
 mod recv;
 mod runtime;

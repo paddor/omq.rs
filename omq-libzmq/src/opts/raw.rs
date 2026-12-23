@@ -1,6 +1,7 @@
 //! Read and write raw option values at the C boundary.
 
 use std::ffi::c_int;
+use std::time::Duration;
 
 /// Caller storage holding a `zmq_setsockopt`-style value. Readers fail with
 /// `EINVAL` for a null pointer or a value of the wrong size.
@@ -33,6 +34,21 @@ impl OptIn {
 
         // SAFETY: ptr is non-null (checked above) and points to at least 4 readable bytes.
         Ok(unsafe { std::ptr::read_unaligned(self.ptr.cast::<i32>()) })
+    }
+
+    /// An integer option whose zero and negative values mean "unset".
+    pub(super) fn positive(self) -> Result<Option<u32>, c_int> {
+        Ok(u32::try_from(self.i32()?).ok().filter(|value| *value > 0))
+    }
+
+    /// [`positive`](Self::positive) in milliseconds.
+    pub(super) fn millis(self) -> Result<Option<Duration>, c_int> {
+        Ok(self.positive()?.map(|ms| Duration::from_millis(ms.into())))
+    }
+
+    /// [`positive`](Self::positive) in seconds.
+    pub(super) fn secs(self) -> Result<Option<Duration>, c_int> {
+        Ok(self.positive()?.map(|s| Duration::from_secs(s.into())))
     }
 
     pub(super) fn i64(self) -> Result<i64, c_int> {

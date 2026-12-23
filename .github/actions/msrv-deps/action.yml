@@ -1,0 +1,16 @@
+name: MSRV dependencies
+description: >
+  Hold tokio at the last release that builds with Rust 1.92. The parking_lot
+  feature of tokio 1.55 needs Rust 1.95, which Cargo's MSRV-aware resolver
+  does not see because tokio itself declares an older Rust version.
+inputs:
+  manifest-path:
+    description: Workspace manifest without a committed Cargo.lock
+    default: Cargo.toml
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        MANIFEST_PATH: ${{ inputs.manifest-path }}
+      run: cargo update --manifest-path "$MANIFEST_PATH" tokio --precise 1.54.2

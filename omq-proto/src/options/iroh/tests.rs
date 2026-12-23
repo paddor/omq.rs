@@ -39,7 +39,7 @@ fn secret_encodings_and_redaction() {
 #[test]
 fn relay_normalization_and_mode_transitions() {
     let mut options = IrohOptions::default();
-    assert_eq!(options.discovery, 7);
+    assert_eq!(options.discovery, IrohDiscovery::ALL);
     assert_eq!(options.relay_mode, IrohRelayMode::Default);
     options
         .set_relay_url("https://RELAY.example.com/path///")
@@ -55,8 +55,7 @@ fn relay_normalization_and_mode_transitions() {
     options.relay_mode = IrohRelayMode::Custom;
     assert!(options.validate_endpoint().is_err());
     options.relay_mode = IrohRelayMode::Default;
-    options.discovery = 8;
-    assert!(options.validate_endpoint().is_err());
+    options.validate_endpoint().unwrap();
 }
 
 #[test]

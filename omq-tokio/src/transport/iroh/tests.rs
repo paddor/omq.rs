@@ -1,9 +1,18 @@
 use super::*;
 
+const DNS_ONLY: IrohDiscovery = IrohDiscovery {
+    dns: true,
+    ..IrohDiscovery::NONE
+};
+const MDNS_ONLY: IrohDiscovery = IrohDiscovery {
+    mdns: true,
+    ..IrohDiscovery::NONE
+};
+
 fn options(seed: u8) -> IrohOptions {
     let mut options = IrohOptions::default();
     options.set_secret_key(&[seed; 32]).unwrap();
-    options.discovery = 0;
+    options.discovery = IrohDiscovery::NONE;
     options.relay_mode = IrohRelayMode::Disabled;
     options
 }
@@ -28,7 +37,7 @@ async fn handover_is_required_only_for_a_different_live_tuple() {
     let registry = Registry::default();
     let mut opts = options(2);
     let original = registry.acquire(&opts).unwrap();
-    opts.discovery = 1;
+    opts.discovery = DNS_ONLY;
     assert!(
         matches!(registry.acquire(&opts), Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::AddrInUse)
     );
@@ -40,7 +49,7 @@ async fn handover_is_required_only_for_a_different_live_tuple() {
     assert!(Registry::default().acquire(&opts).is_ok());
     drop(original);
     drop(replacement);
-    opts.discovery = 2;
+    opts.discovery = MDNS_ONLY;
     assert!(registry.acquire(&opts).is_ok());
 }
 
@@ -65,7 +74,7 @@ async fn services_are_unique_across_handover_and_unbind_releases_registration() 
     let first = registry.reserve(&opts, &address, 4).unwrap();
     assert!(registry.reserve(&opts, &address, 4).is_err());
     let mut handover = opts.clone();
-    handover.discovery = 1;
+    handover.discovery = DNS_ONLY;
     handover.handover = true;
     assert!(registry.reserve(&handover, &address, 4).is_err());
     let other = registry
@@ -477,7 +486,7 @@ async fn redial_keeps_the_original_node_alive_until_disconnect() {
         }
         assert!(weak.upgrade().is_some(), "an active connect must keep its node across redials");
         let mut changed = opts.iroh.clone();
-        changed.discovery = 1;
+        changed.discovery = DNS_ONLY;
         assert!(matches!(registry.acquire(&changed), Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::AddrInUse));
         client.disconnect(bound).await.unwrap();
         client.close().await.unwrap();

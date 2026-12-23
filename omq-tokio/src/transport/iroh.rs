@@ -21,7 +21,7 @@ use std::{
     },
 };
 
-use omq_proto::{Error, IrohOptions, IrohRelayMode, Result};
+use omq_proto::{Error, IrohDiscovery, IrohOptions, IrohRelayMode, Result};
 use parking_lot::Mutex;
 use tokio::sync::OnceCell;
 use tokio_util::{
@@ -35,7 +35,7 @@ use tokio_util::{
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct NodeKey {
     public_key: [u8; 32],
-    discovery: u8,
+    discovery: IrohDiscovery,
     relay_mode: IrohRelayMode,
     relay_url: String,
 }

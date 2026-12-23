@@ -82,7 +82,7 @@ async fn check_takeover(separate_contexts: bool) {
     let replacement_registry = if separate_contexts {
         Arc::new(Registry::default())
     } else {
-        server_config.discovery = 2;
+        server_config.discovery = MDNS_ONLY;
         assert!(
             matches!(registry.acquire(&server_config), Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::AddrInUse)
         );

@@ -63,7 +63,7 @@ pub use options::{
 #[cfg(feature = "dart")]
 pub use options::{DartCongestion, DartEcn, DartOptions};
 #[cfg(feature = "iroh")]
-pub use options::{IrohOptions, IrohRelayMode};
+pub use options::{IrohDiscovery, IrohOptions, IrohRelayMode};
 pub use payload_pool::{PayloadBuffer, PayloadLengthError, PayloadPool};
 pub use proto::mechanism::MechanismSetup;
 pub use proto::mechanism::{

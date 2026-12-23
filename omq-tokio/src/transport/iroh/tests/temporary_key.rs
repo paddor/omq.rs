@@ -5,7 +5,7 @@ use std::time::Duration;
 /// Options of a socket without a key that reaches the server on loopback.
 fn keyless(port: u16) -> Options {
     let mut iroh = IrohOptions::default();
-    iroh.discovery = 0;
+    iroh.discovery = IrohDiscovery::NONE;
     iroh.relay_mode = IrohRelayMode::Disabled;
     iroh.connect_addr = Some(([127, 0, 0, 1], port).into());
     Options {

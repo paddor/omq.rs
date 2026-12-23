@@ -108,7 +108,7 @@ nodes that only connect. To use no public infrastructure, turn both off and
 give connecting sockets the peer's address:
 
 ```rust
-options.iroh.discovery = 0;
+options.iroh.discovery = IrohDiscovery::NONE;
 options.iroh.relay_mode = IrohRelayMode::Disabled;
 options.iroh.connect_addr = Some("192.0.2.1:5555".parse()?);
 ```

@@ -28,16 +28,16 @@ pub(super) fn builder(options: &IrohOptions) -> Result<Builder> {
         // Select the service's receive window after TLS identifies its ALPN.
         // CRYPTO frames do not consume stream credit, so TLS can finish at zero.
         .transport_config(transport_config().receive_window(0_u32.into()).build());
-    if options.discovery & 1 != 0 {
+    if options.discovery.dns {
         builder = builder
             .address_lookup(PkarrPublisher::n0_dns())
             .address_lookup(PkarrResolver::n0_dns())
             .address_lookup(DnsAddressLookup::n0_dns());
     }
-    if options.discovery & 2 != 0 {
+    if options.discovery.mdns {
         builder = builder.address_lookup(iroh_mdns_address_lookup::MdnsAddressLookup::builder());
     }
-    if options.discovery & 4 != 0 {
+    if options.discovery.dht {
         builder =
             builder.address_lookup(super::dht::DeferredDht::new(SecretKey::from_bytes(&secret)));
     }

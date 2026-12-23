@@ -29,6 +29,18 @@ fn needs_finite_setup(endpoint: &Endpoint) -> bool {
     false
 }
 
+/// Transports that connect without the ZMTP mechanism, whatever it is.
+/// The others apply it or refuse one they cannot.
+#[cfg(feature = "curve")]
+fn ignores_mechanism(endpoint: &Endpoint) -> bool {
+    #[cfg(feature = "iroh")]
+    if matches!(endpoint, Endpoint::Iroh(_)) {
+        return true;
+    }
+
+    matches!(endpoint, Endpoint::Udp { .. })
+}
+
 impl SocketDriver {
     /// Capture the options of one bind.
     pub(super) fn capture_bind_options(
@@ -49,8 +61,60 @@ impl SocketDriver {
         self.capture_transport_options(endpoint, overrides)
     }
 
+    /// Capture the options of one connect.
+    pub(super) fn capture_connect_options(
+        &self,
+        endpoint: &Endpoint,
+        #[cfg_attr(not(feature = "curve"), expect(unused_mut))] mut overrides: EndpointOverrides,
+    ) -> Result<Arc<Options>> {
+        #[cfg(feature = "curve")]
+        if let Some(server_public) = overrides.curve_server_key.take() {
+            let mechanism = self.curve_connect_mechanism(endpoint, *server_public)?;
+            let mut options = self.capture_transport_options(endpoint, overrides)?;
+            Arc::make_mut(&mut options).mechanism = mechanism;
+            return Ok(options);
+        }
+
+        self.capture_transport_options(endpoint, overrides)
+    }
+
+    /// The mechanism of one connect to the CURVE server `server_public`,
+    /// with the socket's own keypair.
+    ///
+    /// Send routing follows the socket's mechanism. On a socket without
+    /// CURVE, handles frame messages before the driver could encrypt them,
+    /// so such a socket cannot connect with CURVE.
+    #[cfg(feature = "curve")]
+    fn curve_connect_mechanism(
+        &self,
+        endpoint: &Endpoint,
+        server_public: omq_proto::CurvePublicKey,
+    ) -> Result<omq_proto::MechanismSetup> {
+        use omq_proto::MechanismSetup;
+
+        let (MechanismSetup::CurveServer { our_keypair, .. }
+        | MechanismSetup::CurveClient { our_keypair, .. }) = &self.options.mechanism
+        else {
+            return Err(Error::Config(
+                "a CURVE server key requires a socket with a CURVE mechanism".into(),
+            ));
+        };
+
+        if self.socket_type == SocketType::Stream || ignores_mechanism(endpoint) {
+            return Err(Error::Config(format!(
+                "a CURVE server key does not apply to {endpoint} on a {:?} socket",
+                self.socket_type
+            )));
+        }
+
+        Ok(MechanismSetup::CurveClient {
+            our_keypair: our_keypair.clone(),
+            server_public,
+        })
+    }
+
     #[cfg_attr(not(feature = "iroh"), expect(clippy::unnecessary_wraps))]
-    pub(super) fn capture_transport_options(
+    fn capture_transport_options(
         &self,
         endpoint: &Endpoint,
         #[cfg_attr(not(feature = "iroh"), expect(unused_mut))] mut overrides: EndpointOverrides,

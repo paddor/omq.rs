@@ -23,6 +23,19 @@ pub(crate) struct EndpointOverrides {
     /// Identity and policy for one Iroh endpoint.
     #[cfg(feature = "iroh")]
     pub(crate) iroh: Option<Box<omq_proto::Options>>,
+    /// Server key of one CURVE connect.
+    #[cfg(feature = "curve")]
+    pub(crate) curve_server_key: Option<Box<omq_proto::CurvePublicKey>>,
+}
+
+#[cfg(feature = "curve")]
+impl From<omq_proto::CurvePublicKey> for EndpointOverrides {
+    fn from(server_public: omq_proto::CurvePublicKey) -> Self {
+        Self {
+            curve_server_key: Some(Box::new(server_public)),
+            ..Self::default()
+        }
+    }
 }
 
 #[cfg(feature = "iroh")]
@@ -41,6 +54,8 @@ impl From<omq_proto::CompressionOptions> for EndpointOverrides {
             compression: Some(Box::new(compression)),
             #[cfg(feature = "iroh")]
             iroh: None,
+            #[cfg(feature = "curve")]
+            curve_server_key: None,
         }
     }
 }

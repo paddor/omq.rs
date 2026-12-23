@@ -7,10 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.45.0] - 2026-12-23
+
 ### Breaking
 
+- Require `omq-proto` 0.47.0.
 - Preserve authentication status in handshake failures and disconnect reasons. Update exhaustive matches for `AuthenticationFailed` and include `auth_status` or `..` in handshake failure patterns.
 - `engine::PeerDriverCommand::ActivateWithRecvSink` holds a `Box<RecvSink>`.
+- `engine::PeerDriverConfig` has a new field, `probe_router`, and
+  `transport::Canceled` a new variant, `StoppedHandshakeFailed`.
+  `engine::RingDrain::pop` is generic over the item type.
 
 ### Added
 
@@ -18,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   relay configuration, verified peer admission, and per-endpoint option snapshots.
   An Iroh bind requires `IrohOptions::authenticator` when the socket has another
   authenticator or an IP allowlist, since Iroh applies neither.
+- Monitors report failed binds, failed accepts and closed endpoints with
+  `BindFailed`, `AcceptFailed` and `EndpointClosed`.
 
 ### Changed
 
@@ -33,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `RecvSinkConfig` sizes an inproc peer's ring for the peer's send HWM plus the
   receive HWM. It held only the receive HWM.
 - Wait for Iroh node shutdown before terminating owned context runtimes.
+- `Context::term` or dropping the last context on one of its own IO threads
+  panicked, because the thread tried to join itself.
+- A connection takes its handshake deadline, heartbeats, receive rate limit and
+  large-message threshold from the options captured for its endpoint. It read
+  the socket's options.
 
 ## [0.44.0] - 2026-12-13
 

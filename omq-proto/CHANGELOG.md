@@ -7,19 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-23
+
 ### Breaking
 
 - Add `Error::AuthenticationFailed` and an optional `auth_status` field to `MonitorEvent::HandshakeFailed`. Update exhaustive error matches and event patterns.
+- `Options` has new public fields: `probe_router`, `router_handover` and
+  `reconnect_stop_handshake_failed`. Exhaustive struct literals need them.
+
+### Added
+
+- Optional Iroh endpoint syntax, identity, configuration and authenticated peer metadata.
+- `MonitorEvent::BindFailed`, `AcceptFailed` and `EndpointClosed`.
+  `MonitorFailure` carries the error kind, OS error and message.
 
 ### Changed
 
 - Expose `Options::probe_router` to request an initial empty routing probe.
 - Add `RouterHandover` to control duplicate routing identities.
 - Add an option to stop reconnecting after a handshake failure.
-
-### Added
-
-- Optional Iroh endpoint syntax, identity, configuration and authenticated peer metadata.
 
 ## [0.46.0] - 2026-12-13
 

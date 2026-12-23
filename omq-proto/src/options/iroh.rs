@@ -19,6 +19,10 @@ pub enum IrohRelayMode {
 pub struct IrohOptions {
     /// Inbound admission callback using the verified Iroh node identity.
     /// Runs on the backend blocking pool before ZMTP READY.
+    ///
+    /// Iroh listeners apply neither the socket mechanism's authenticator nor
+    /// [`Options::ip_allowlist`](crate::Options::ip_allowlist). Binding a
+    /// socket that has either fails unless this callback is set.
     pub authenticator: Option<crate::Authenticator>,
     secret_key: Option<std::sync::Arc<iroh_base::SecretKey>>,
     /// Discovery bitmask: DNS/Pkarr = 1, mDNS = 2, Mainline DHT = 4.

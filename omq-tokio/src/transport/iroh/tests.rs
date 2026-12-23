@@ -515,6 +515,7 @@ async fn shutdown_cancels_initialization_and_prevents_new_acquisitions() {
     .unwrap();
 }
 
+mod access_rules;
 mod backpressure;
 mod buffers;
 mod discovery;

@@ -30,6 +30,25 @@ fn needs_finite_setup(endpoint: &Endpoint) -> bool {
 }
 
 impl SocketDriver {
+    /// Capture the options of one bind.
+    pub(super) fn capture_bind_options(
+        &self,
+        endpoint: &Endpoint,
+        overrides: EndpointOverrides,
+    ) -> Result<Arc<Options>> {
+        // Before the capture, which replaces the mechanism with NULL.
+        #[cfg(feature = "iroh")]
+        if matches!(endpoint, Endpoint::Iroh(_)) {
+            overrides
+                .iroh
+                .as_deref()
+                .unwrap_or(&self.options)
+                .validate_iroh_bind()?;
+        }
+
+        self.capture_transport_options(endpoint, overrides)
+    }
+
     #[cfg_attr(not(feature = "iroh"), expect(clippy::unnecessary_wraps))]
     pub(super) fn capture_transport_options(
         &self,

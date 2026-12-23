@@ -101,6 +101,9 @@ relay settings, while each service runs ZMTP NULL over an authenticated QUIC
 stream and retains its bind/connect configuration.
 Inbound authenticators receive the verified peer key with mechanism `IROH`;
 see [`IrohOptions`](../omq-proto/src/options/iroh.rs) for configuration.
+Iroh applies neither the PLAIN, CURVE or NULL authenticator nor the IP
+allowlist. Binding `iroh://` on a socket with either fails until
+`IrohOptions::authenticator` is set.
 Network receive windows are configurable per session; send windows retain
 the released Iroh endpoint default.
 

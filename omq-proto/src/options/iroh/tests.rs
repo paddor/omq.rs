@@ -1,4 +1,5 @@
 use super::*;
+use crate::{Authenticator, Options};
 
 #[test]
 fn secret_encodings_and_redaction() {
@@ -85,4 +86,52 @@ fn socket_validation_defers_only_security_for_configured_iroh() {
     assert!(options.validate().is_err());
     options.max_message_parts = Some(0);
     assert!(options.validate_socket().is_err());
+}
+
+#[test]
+fn iroh_bind_requires_its_own_authenticator_when_other_rules_restrict_peers() {
+    let deny = || Authenticator::new(|_| false);
+    let null_server = Options {
+        mechanism: crate::MechanismSetup::NullServer {
+            authenticator: deny(),
+        },
+        ..Options::default()
+    };
+    let allowlist = Options {
+        ip_allowlist: Some(crate::options::IpAllowlist::default()),
+        ..Options::default()
+    };
+    #[cfg_attr(
+        not(any(feature = "plain", feature = "curve")),
+        expect(unused_mut, reason = "mechanisms with a feature extend the list")
+    )]
+    let mut restricted = vec![null_server, allowlist];
+    #[cfg(feature = "plain")]
+    restricted.push(Options::default().plain_server(|_| false));
+    #[cfg(feature = "curve")]
+    restricted.push(Options::default().curve_server_with_options(
+        crate::CurveKeypair::generate(),
+        crate::CurveServerOptions::new().authenticator(|_| false),
+    ));
+
+    for mut options in restricted {
+        assert!(options.validate_iroh_bind().is_err(), "{options:?}");
+        options.iroh.authenticator = Some(deny());
+        options.validate_iroh_bind().unwrap();
+    }
+}
+
+#[test]
+fn iroh_bind_accepts_mechanisms_without_an_authenticator() {
+    Options::default().validate_iroh_bind().unwrap();
+    #[cfg(feature = "plain")]
+    Options::default()
+        .plain_client("user", "password")
+        .validate_iroh_bind()
+        .unwrap();
+    #[cfg(feature = "curve")]
+    Options::default()
+        .curve_server(crate::CurveKeypair::generate())
+        .validate_iroh_bind()
+        .unwrap();
 }

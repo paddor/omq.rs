@@ -32,6 +32,31 @@ impl Options {
         self.validate()
     }
 
+    /// Check that an Iroh bind does not bypass the socket's access rules.
+    /// Iroh applies neither the mechanism's authenticator nor the IP
+    /// allowlist, so a socket with either needs an Iroh authenticator.
+    ///
+    /// # Errors
+    /// Rejects such a socket when no Iroh authenticator is configured.
+    #[cfg(feature = "iroh")]
+    #[doc(hidden)]
+    pub fn validate_iroh_bind(&self) -> crate::error::Result<()> {
+        if self.iroh.authenticator.is_some() {
+            return Ok(());
+        }
+
+        let rule = if self.mechanism.has_authenticator() {
+            "the mechanism's authenticator"
+        } else if self.ip_allowlist.is_some() {
+            "the IP allowlist"
+        } else {
+            return Ok(());
+        };
+        Err(crate::error::Error::Config(format!(
+            "iroh:// does not apply {rule}; set an Iroh authenticator to bind"
+        )))
+    }
+
     /// Check ZMTP protocol limits that would cause hard-to-debug wire
     /// failures if violated. Called from `Socket::new` in both backends.
     pub fn validate(&self) -> crate::error::Result<()> {

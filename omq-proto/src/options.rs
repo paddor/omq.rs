@@ -292,6 +292,8 @@ pub struct Options {
     /// connection, before carrier setup, the ZMTP greeting, or a
     /// pending-handshake slot. UDP DISH drops datagrams from other
     /// addresses. Outbound connects, IPC, SHM, and inproc are unaffected.
+    /// Iroh cannot apply the list, so an Iroh bind with one set requires an
+    /// Iroh authenticator.
     pub ip_allowlist: Option<IpAllowlist>,
 
     /// Reject incoming messages larger than this. Accounting includes payload

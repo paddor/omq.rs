@@ -149,6 +149,23 @@ impl MechanismSetup {
         }
     }
 
+    /// Whether an admission callback decides which peers may connect.
+    #[cfg(feature = "iroh")]
+    pub(crate) fn has_authenticator(&self) -> bool {
+        match self {
+            Self::Null => false,
+            Self::NullServer { .. } => true,
+            #[cfg(feature = "curve")]
+            Self::CurveServer { options, .. } => options.authenticator.is_some(),
+            #[cfg(feature = "curve")]
+            Self::CurveClient { .. } => false,
+            #[cfg(feature = "plain")]
+            Self::PlainServer { .. } => true,
+            #[cfg(feature = "plain")]
+            Self::PlainClient { .. } => false,
+        }
+    }
+
     /// Wire-level mechanism name for the greeting.
     pub fn wire_name(&self) -> MechanismName {
         match self {

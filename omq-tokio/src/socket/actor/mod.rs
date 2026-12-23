@@ -647,7 +647,7 @@ impl SocketDriver {
         ack: oneshot::Sender<Result<Endpoint>>,
     ) {
         // Snapshot options now; later option changes must not affect this bind.
-        let options = match self.capture_transport_options(&endpoint, overrides) {
+        let options = match self.capture_bind_options(&endpoint, overrides) {
             Ok(options) => options,
             Err(error) => {
                 let _ = ack.send(Err(error));

@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
-use omq_proto::backoff::next_delay;
+use omq_proto::backoff::{jitter, next_delay};
 use omq_proto::error::Result;
 use omq_proto::options::ReconnectPolicy;
 
@@ -40,6 +40,8 @@ pub(crate) struct DialRetry {
     pub(crate) stop_handshake_failed: bool,
     /// Failed attempts already made, so a resumed loop keeps its delay.
     pub(crate) attempt: u32,
+    /// Wait this long before the first retry, whatever the policy says.
+    pub(crate) first_delay: Option<Duration>,
 }
 
 /// Keep trying to connect. Returns the established stream on success, or
@@ -69,6 +71,7 @@ where
         stop_conn_refused,
         stop_handshake_failed: false,
         attempt: 0,
+        first_delay: None,
     };
 
     dial_with_backoff_from(dial, retry, cancel, on_delay).await
@@ -90,6 +93,7 @@ where
         stop_conn_refused,
         stop_handshake_failed,
         mut attempt,
+        mut first_delay,
     } = retry;
 
     loop {
@@ -98,7 +102,11 @@ where
         }
 
         if attempt > 0 {
-            let Some(delay) = next_delay(&policy, attempt) else {
+            let Some(delay) = first_delay
+                .take()
+                .map(jitter)
+                .or_else(|| next_delay(&policy, attempt))
+            else {
                 return Err(Canceled::PolicyDisabled);
             };
 

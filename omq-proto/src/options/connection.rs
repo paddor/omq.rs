@@ -83,6 +83,17 @@ impl Options {
         self
     }
 
+    /// Keep reconnecting when a peer refuses the handshake with an ERROR,
+    /// `delay` after each refusal. For peers that change their mind, such as
+    /// a CURVE server whose authenticator learns of keys while it runs. A
+    /// refusal still counts as a failure that `reconnect_stop_handshake_failed`
+    /// stops at.
+    #[must_use]
+    pub fn reconnect_after_refusal(mut self, delay: Duration) -> Self {
+        self.reconnect_after_refusal = Some(delay);
+        self
+    }
+
     #[must_use]
     /// Set interval between heartbeat PING commands.
     pub fn heartbeat_interval(mut self, d: Duration) -> Self {

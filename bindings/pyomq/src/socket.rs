@@ -24,6 +24,7 @@ use crate::error::{map_err, timeout_err};
 use crate::frame::Frame;
 use crate::notify::ReadinessSignal;
 use crate::options;
+use crate::outbound::{self, Outbound, SendArgs};
 use crate::runtime::ContextInner;
 
 /// Per-socket scratchpad for SNDMORE-style multipart construction.
@@ -861,32 +862,9 @@ impl Socket {
         copy: bool,
         track: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
-        if matches!(self.inner.socket_type, omq_tokio::SocketType::Radio) {
-            let Some(group) = conversions::group_from_pyany(payload) else {
-                return Err(PyValueError::new_err(
-                    "RADIO requires a group; pass group= or set Frame.group",
-                ));
-            };
-            if flags & crate::constants::SNDMORE != 0 {
-                return Err(PyValueError::new_err("RADIO group send cannot use SNDMORE"));
-            }
-            let (bytes, tracker) = conversions::payload_with_tracker(payload, copy, track)?;
-            self.send_message(py, omq_tokio::Message::with_group(group, bytes), flags)?;
-            return Ok(tracker);
-        }
-        let routing_id = conversions::routing_id_from_pyany(payload);
-        if routing_id != 0 && flags & crate::constants::SNDMORE != 0 {
-            return Err(PyValueError::new_err("routing_id send cannot use SNDMORE"));
-        }
-        let (bytes, tracker) = conversions::payload_with_tracker(payload, copy, track)?;
-        let Some(mut msg) = self.inner.build_or_buffer(bytes, flags) else {
-            return Ok(tracker);
-        };
-        if routing_id != 0 {
-            msg = msg.with_routing_id(routing_id);
-        }
-        self.send_message(py, msg, flags)?;
-        Ok(tracker)
+        let args = SendArgs { flags, copy, track };
+        let message = outbound::frame(&self.inner, payload, args)?;
+        self.send_outbound(py, message, flags)
     }
 
     #[expect(clippy::too_many_arguments, reason = "Python signature mirrors pyzmq")]
@@ -900,17 +878,9 @@ impl Socket {
         copy: bool,
         track: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
-        if !matches!(self.inner.socket_type, omq_tokio::SocketType::Radio) {
-            return Err(PyValueError::new_err(
-                "group is only valid on RADIO sockets",
-            ));
-        }
-        if flags & crate::constants::SNDMORE != 0 {
-            return Err(PyValueError::new_err("RADIO group send cannot use SNDMORE"));
-        }
-        let (bytes, tracker) = conversions::payload_with_tracker(payload, copy, track)?;
-        self.send_message(py, omq_tokio::Message::with_group(group, bytes), flags)?;
-        Ok(tracker)
+        let args = SendArgs { flags, copy, track };
+        let message = outbound::group_frame(&self.inner, payload, group, args)?;
+        self.send_outbound(py, message, flags)
     }
 
     #[expect(clippy::too_many_arguments, reason = "Python signature mirrors pyzmq")]
@@ -924,18 +894,9 @@ impl Socket {
         copy: bool,
         track: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
-        if flags & crate::constants::SNDMORE != 0 {
-            return Err(PyValueError::new_err("routing_id send cannot use SNDMORE"));
-        }
-        let (bytes, tracker) = conversions::payload_with_tracker(payload, copy, track)?;
-        let Some(mut msg) = self.inner.build_or_buffer(bytes, flags) else {
-            return Ok(tracker);
-        };
-        if routing_id != 0 {
-            msg = msg.with_routing_id(routing_id);
-        }
-        self.send_message(py, msg, flags)?;
-        Ok(tracker)
+        let args = SendArgs { flags, copy, track };
+        let message = outbound::routed_frame(&self.inner, payload, routing_id, args)?;
+        self.send_outbound(py, message, flags)
     }
 
     #[expect(clippy::too_many_arguments, reason = "Python signature mirrors pyzmq")]
@@ -948,17 +909,9 @@ impl Socket {
         copy: bool,
         track: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
-        if matches!(self.inner.socket_type, omq_tokio::SocketType::Radio) {
-            if flags & crate::constants::SNDMORE != 0 {
-                return Err(PyValueError::new_err("RADIO group send cannot use SNDMORE"));
-            }
-            let (msg, tracker) = conversions::radio_message_from_pyiterable(parts, copy, track)?;
-            self.send_message(py, msg, flags)?;
-            return Ok(tracker);
-        }
-        let (msg, tracker) = conversions::message_from_pyiterable(parts, copy, track)?;
-        self.send_message(py, msg, flags)?;
-        Ok(tracker)
+        let args = SendArgs { flags, copy, track };
+        let message = outbound::multipart(&self.inner, parts, args)?;
+        self.send_outbound(py, message, flags)
     }
 
     #[expect(clippy::too_many_arguments, reason = "Python signature mirrors pyzmq")]
@@ -972,23 +925,9 @@ impl Socket {
         copy: bool,
         track: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
-        if !matches!(self.inner.socket_type, omq_tokio::SocketType::Radio) {
-            return Err(PyValueError::new_err(
-                "group is only valid on RADIO sockets",
-            ));
-        }
-        if flags & crate::constants::SNDMORE != 0 {
-            return Err(PyValueError::new_err("RADIO group send cannot use SNDMORE"));
-        }
-        let (msg, tracker) = conversions::message_from_pyiterable(parts, copy, track)?;
-        if msg.len() != 1 {
-            return Err(PyValueError::new_err(
-                "RADIO group send requires exactly one message part",
-            ));
-        }
-        let body = msg.part_bytes(0).expect("one-part message has a body");
-        self.send_message(py, omq_tokio::Message::with_group(group, body), flags)?;
-        Ok(tracker)
+        let args = SendArgs { flags, copy, track };
+        let message = outbound::group_multipart(&self.inner, parts, group, args)?;
+        self.send_outbound(py, message, flags)
     }
 
     #[expect(clippy::too_many_arguments, reason = "Python signature mirrors pyzmq")]
@@ -1002,30 +941,22 @@ impl Socket {
         copy: bool,
         track: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
-        let (msg, tracker) = conversions::message_from_pyiterable(parts, copy, track)?;
-        self.send_message(py, msg.with_routing_id(routing_id), flags)?;
-        Ok(tracker)
+        let args = SendArgs { flags, copy, track };
+        let message = outbound::routed_multipart(parts, routing_id, args)?;
+        self.send_outbound(py, message, flags)
     }
 
     #[pyo3(signature = (flags = 0))]
     fn recv<'py>(&self, py: Python<'py>, flags: i32) -> PyResult<Bound<'py, PyBytes>> {
         if matches!(self.inner.socket_type, omq_tokio::SocketType::Dish) {
-            let msg = if flags & crate::constants::NOBLOCK != 0 {
-                self.try_recv_message()?
-            } else {
-                self.recv_message(py)?
-            };
+            let msg = self.recv_flagged(py, flags)?;
             let (_, body) = split_dish_message(msg)?;
             return Ok(PyBytes::new(py, body.as_slice()));
         }
         if let Some(head) = self.inner.pop_rxbuf_head() {
             return Ok(PyBytes::new(py, head.as_slice()));
         }
-        let msg = if flags & crate::constants::NOBLOCK != 0 {
-            self.try_recv_message()?
-        } else {
-            self.recv_message(py)?
-        };
+        let msg = self.recv_flagged(py, flags)?;
         let (head, _) = self.inner.split_head(msg);
         Ok(PyBytes::new(py, head.as_slice()))
     }
@@ -1039,20 +970,12 @@ impl Socket {
         flags: i32,
     ) -> PyResult<usize> {
         let data = if matches!(self.inner.socket_type, omq_tokio::SocketType::Dish) {
-            let msg = if flags & crate::constants::NOBLOCK != 0 {
-                self.try_recv_message()?
-            } else {
-                self.recv_message(py)?
-            };
+            let msg = self.recv_flagged(py, flags)?;
             split_dish_message(msg)?.1
         } else if let Some(head) = self.inner.pop_rxbuf_head() {
             head
         } else {
-            let msg = if flags & crate::constants::NOBLOCK != 0 {
-                self.try_recv_message()?
-            } else {
-                self.recv_message(py)?
-            };
+            let msg = self.recv_flagged(py, flags)?;
             self.inner.split_head(msg).0
         };
         conversions::copy_into_pybuffer(buffer, data.as_slice(), nbytes)
@@ -1061,11 +984,7 @@ impl Socket {
     #[pyo3(signature = (flags = 0))]
     fn recv_frame<'py>(&self, py: Python<'py>, flags: i32) -> PyResult<Bound<'py, Frame>> {
         if matches!(self.inner.socket_type, omq_tokio::SocketType::Dish) {
-            let msg = if flags & crate::constants::NOBLOCK != 0 {
-                self.try_recv_message()?
-            } else {
-                self.recv_message(py)?
-            };
+            let msg = self.recv_flagged(py, flags)?;
             let (group, body) = split_dish_message(msg)?;
             return Bound::new(
                 py,
@@ -1075,11 +994,7 @@ impl Socket {
         if let Some((head, more)) = self.inner.pop_rxbuf_head_with_more() {
             return Bound::new(py, Frame::from_payload_more(head, more));
         }
-        let msg = if flags & crate::constants::NOBLOCK != 0 {
-            self.try_recv_message()?
-        } else {
-            self.recv_message(py)?
-        };
+        let msg = self.recv_flagged(py, flags)?;
         let routing_id = msg.routing_id().unwrap_or(0);
         let (head, more) = self.inner.split_head(msg);
         Bound::new(py, Frame::from_payload_more_routing(head, more, routing_id))
@@ -1094,22 +1009,14 @@ impl Socket {
         copy: bool,
     ) -> PyResult<(crate::peer_info::Identity, Bound<'py, PyList>)> {
         self.inner.check_recv_from()?;
-        let msg = if flags & crate::constants::NOBLOCK != 0 {
-            self.try_recv_message()?
-        } else {
-            self.recv_message(py)?
-        };
+        let msg = self.recv_flagged(py, flags)?;
         crate::peer_info::received_from(py, msg, copy)
     }
 
     #[pyo3(signature = (flags = 0))]
     fn recv_multipart<'py>(&self, py: Python<'py>, flags: i32) -> PyResult<Bound<'py, PyList>> {
         if matches!(self.inner.socket_type, omq_tokio::SocketType::Dish) {
-            let msg = if flags & crate::constants::NOBLOCK != 0 {
-                self.try_recv_message()?
-            } else {
-                self.recv_message(py)?
-            };
+            let msg = self.recv_flagged(py, flags)?;
             let (_, body) = split_dish_message(msg)?;
             return PyList::new(py, [PyBytes::new(py, body.as_slice())]);
         }
@@ -1117,11 +1024,7 @@ impl Socket {
         if !leftover.is_empty() {
             return PyList::new(py, leftover.iter().map(|b| PyBytes::new(py, b.as_slice())));
         }
-        let msg = if flags & crate::constants::NOBLOCK != 0 {
-            self.try_recv_message()?
-        } else {
-            self.recv_message(py)?
-        };
+        let msg = self.recv_flagged(py, flags)?;
         conversions::parts_to_pylist(py, msg)
     }
 
@@ -1132,11 +1035,7 @@ impl Socket {
         flags: i32,
     ) -> PyResult<Bound<'py, PyList>> {
         if matches!(self.inner.socket_type, omq_tokio::SocketType::Dish) {
-            let msg = if flags & crate::constants::NOBLOCK != 0 {
-                self.try_recv_message()?
-            } else {
-                self.recv_message(py)?
-            };
+            let msg = self.recv_flagged(py, flags)?;
             let (group, body) = split_dish_message(msg)?;
             let frame = Bound::new(
                 py,
@@ -1148,11 +1047,7 @@ impl Socket {
         if !leftover.is_empty() {
             return conversions::frames_to_pylist(py, leftover);
         }
-        let msg = if flags & crate::constants::NOBLOCK != 0 {
-            self.try_recv_message()?
-        } else {
-            self.recv_message(py)?
-        };
+        let msg = self.recv_flagged(py, flags)?;
         conversions::message_to_frame_list(py, msg)
     }
 
@@ -1309,6 +1204,20 @@ impl Socket {
 }
 
 impl Socket {
+    /// Send a built message, if complete, and return its tracker.
+    fn send_outbound(
+        &self,
+        py: Python<'_>,
+        (message, tracker): Outbound,
+        flags: i32,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        if let Some(message) = message {
+            self.send_message(py, message, flags)?;
+        }
+
+        Ok(tracker)
+    }
+
     fn send_message(&self, py: Python<'_>, msg: omq_tokio::Message, flags: i32) -> PyResult<()> {
         if matches!(
             self.inner.socket_type,
@@ -1334,22 +1243,31 @@ impl Socket {
         }
     }
 
-    fn recv_message(&self, py: Python<'_>) -> PyResult<omq_tokio::Message> {
-        let cached = {
-            let mut msgs = self.inner.rxmsgs.lock().unwrap();
-            if msgs.is_empty() {
-                None
-            } else {
-                Some(msgs.remove(0))
+    /// The next message staged by an earlier poll, if it is still valid.
+    fn take_staged(&self) -> PyResult<Option<omq_tokio::Message>> {
+        let staged = {
+            let mut messages = self.inner.rxmsgs.lock().unwrap();
+            if messages.is_empty() {
+                return Ok(None);
             }
+            messages.remove(0)
         };
-        if let Some(msg) = cached
-            && let Some(msg) = self
-                .inner
-                .ensure_blocking_socket()?
-                .into_async()
-                .prepare_external_recv(msg)
-        {
+
+        let socket = self.inner.ensure_blocking_socket()?;
+        Ok(socket.into_async().prepare_external_recv(staged))
+    }
+
+    /// Receive a message, without waiting under `NOBLOCK`.
+    fn recv_flagged(&self, py: Python<'_>, flags: i32) -> PyResult<omq_tokio::Message> {
+        if flags & crate::constants::NOBLOCK != 0 {
+            self.try_recv_message()
+        } else {
+            self.recv_message(py)
+        }
+    }
+
+    fn recv_message(&self, py: Python<'_>) -> PyResult<omq_tokio::Message> {
+        if let Some(msg) = self.take_staged()? {
             return Ok(msg);
         }
         let sock = self.inner.ensure_blocking_socket()?;
@@ -1371,21 +1289,7 @@ impl Socket {
     }
 
     fn try_recv_message(&self) -> PyResult<omq_tokio::Message> {
-        let cached = {
-            let mut msgs = self.inner.rxmsgs.lock().unwrap();
-            if msgs.is_empty() {
-                None
-            } else {
-                Some(msgs.remove(0))
-            }
-        };
-        if let Some(msg) = cached
-            && let Some(msg) = self
-                .inner
-                .ensure_blocking_socket()?
-                .into_async()
-                .prepare_external_recv(msg)
-        {
+        if let Some(msg) = self.take_staged()? {
             return Ok(msg);
         }
         let sock = self.inner.ensure_blocking_socket()?;

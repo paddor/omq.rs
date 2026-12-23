@@ -19,7 +19,7 @@ use bytes::Bytes;
 use omq_proto::error::Error as PError;
 
 use crate::error::timeout_err;
-use pyo3::exceptions::PyValueError;
+use crate::outbound::{self, Outbound, SendArgs};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyType};
 
@@ -142,6 +142,20 @@ impl AsyncSocket {
     }
 }
 
+impl AsyncSocket {
+    /// Queue a built message, if complete, and return its tracker.
+    fn submit_outbound(
+        &self,
+        py: Python<'_>,
+        (message, tracker): Outbound,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        match message {
+            Some(message) => submit(py, &self.inner, message, tracker),
+            None => Ok(tracker),
+        }
+    }
+}
+
 #[pymethods]
 impl AsyncSocket {
     fn socket_id(&self) -> PyResult<u64> {
@@ -180,35 +194,9 @@ impl AsyncSocket {
         copy: bool,
         track: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
-        if matches!(self.inner.socket_type, omq_tokio::SocketType::Radio) {
-            let Some(group) = conversions::group_from_pyany(payload) else {
-                return Err(PyValueError::new_err(
-                    "RADIO requires a group; pass group= or set Frame.group",
-                ));
-            };
-            if flags & crate::constants::SNDMORE != 0 {
-                return Err(PyValueError::new_err("RADIO group send cannot use SNDMORE"));
-            }
-            let (bytes, tracker) = conversions::payload_with_tracker(payload, copy, track)?;
-            return submit(
-                payload.py(),
-                &self.inner,
-                omq_tokio::Message::with_group(group, bytes),
-                tracker,
-            );
-        }
-        let routing_id = conversions::routing_id_from_pyany(payload);
-        if routing_id != 0 && flags & crate::constants::SNDMORE != 0 {
-            return Err(PyValueError::new_err("routing_id send cannot use SNDMORE"));
-        }
-        let (bytes, tracker) = conversions::payload_with_tracker(payload, copy, track)?;
-        let Some(mut msg) = self.inner.build_or_buffer(bytes, flags) else {
-            return Ok(tracker);
-        };
-        if routing_id != 0 {
-            msg = msg.with_routing_id(routing_id);
-        }
-        submit(payload.py(), &self.inner, msg, tracker)
+        let args = SendArgs { flags, copy, track };
+        let message = outbound::frame(&self.inner, payload, args)?;
+        self.submit_outbound(payload.py(), message)
     }
 
     #[expect(clippy::too_many_arguments, reason = "Python signature mirrors pyzmq")]
@@ -221,21 +209,9 @@ impl AsyncSocket {
         copy: bool,
         track: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
-        if !matches!(self.inner.socket_type, omq_tokio::SocketType::Radio) {
-            return Err(PyValueError::new_err(
-                "group is only valid on RADIO sockets",
-            ));
-        }
-        if flags & crate::constants::SNDMORE != 0 {
-            return Err(PyValueError::new_err("RADIO group send cannot use SNDMORE"));
-        }
-        let (bytes, tracker) = conversions::payload_with_tracker(payload, copy, track)?;
-        submit(
-            payload.py(),
-            &self.inner,
-            omq_tokio::Message::with_group(group, bytes),
-            tracker,
-        )
+        let args = SendArgs { flags, copy, track };
+        let message = outbound::group_frame(&self.inner, payload, group, args)?;
+        self.submit_outbound(payload.py(), message)
     }
 
     #[expect(clippy::too_many_arguments, reason = "Python signature mirrors pyzmq")]
@@ -248,17 +224,9 @@ impl AsyncSocket {
         copy: bool,
         track: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
-        if flags & crate::constants::SNDMORE != 0 {
-            return Err(PyValueError::new_err("routing_id send cannot use SNDMORE"));
-        }
-        let (bytes, tracker) = conversions::payload_with_tracker(payload, copy, track)?;
-        let Some(mut msg) = self.inner.build_or_buffer(bytes, flags) else {
-            return Ok(tracker);
-        };
-        if routing_id != 0 {
-            msg = msg.with_routing_id(routing_id);
-        }
-        submit(payload.py(), &self.inner, msg, tracker)
+        let args = SendArgs { flags, copy, track };
+        let message = outbound::routed_frame(&self.inner, payload, routing_id, args)?;
+        self.submit_outbound(payload.py(), message)
     }
 
     #[pyo3(signature = (parts, flags = 0, copy = true, track = false))]
@@ -269,16 +237,9 @@ impl AsyncSocket {
         copy: bool,
         track: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
-        if matches!(self.inner.socket_type, omq_tokio::SocketType::Radio) {
-            if flags & crate::constants::SNDMORE != 0 {
-                return Err(PyValueError::new_err("RADIO group send cannot use SNDMORE"));
-            }
-            let (msg, tracker) = conversions::radio_message_from_pyiterable(parts, copy, track)?;
-            return submit(parts.py(), &self.inner, msg, tracker);
-        }
-        let _ = flags;
-        let (msg, tracker) = conversions::message_from_pyiterable(parts, copy, track)?;
-        submit(parts.py(), &self.inner, msg, tracker)
+        let args = SendArgs { flags, copy, track };
+        let message = outbound::multipart(&self.inner, parts, args)?;
+        self.submit_outbound(parts.py(), message)
     }
 
     #[expect(clippy::too_many_arguments, reason = "Python signature mirrors pyzmq")]
@@ -291,27 +252,9 @@ impl AsyncSocket {
         copy: bool,
         track: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
-        if !matches!(self.inner.socket_type, omq_tokio::SocketType::Radio) {
-            return Err(PyValueError::new_err(
-                "group is only valid on RADIO sockets",
-            ));
-        }
-        if flags & crate::constants::SNDMORE != 0 {
-            return Err(PyValueError::new_err("RADIO group send cannot use SNDMORE"));
-        }
-        let (msg, tracker) = conversions::message_from_pyiterable(parts, copy, track)?;
-        if msg.len() != 1 {
-            return Err(PyValueError::new_err(
-                "RADIO group send requires exactly one message part",
-            ));
-        }
-        let body = msg.part_bytes(0).expect("one-part message has a body");
-        submit(
-            parts.py(),
-            &self.inner,
-            omq_tokio::Message::with_group(group, body),
-            tracker,
-        )
+        let args = SendArgs { flags, copy, track };
+        let message = outbound::group_multipart(&self.inner, parts, group, args)?;
+        self.submit_outbound(parts.py(), message)
     }
 
     #[expect(clippy::too_many_arguments, reason = "Python signature mirrors pyzmq")]
@@ -324,14 +267,9 @@ impl AsyncSocket {
         copy: bool,
         track: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
-        let _ = flags;
-        let (msg, tracker) = conversions::message_from_pyiterable(parts, copy, track)?;
-        submit(
-            parts.py(),
-            &self.inner,
-            msg.with_routing_id(routing_id),
-            tracker,
-        )
+        let args = SendArgs { flags, copy, track };
+        let message = outbound::routed_multipart(parts, routing_id, args)?;
+        self.submit_outbound(parts.py(), message)
     }
 
     // ── Recv (try-poll + readiness fd for async notification) ────────

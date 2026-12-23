@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use omq_tokio::endpoint::Host;
 use omq_tokio::{
@@ -90,7 +90,7 @@ fn auth_ep(_name: &str) -> Endpoint {
 
 #[tokio::test]
 async fn curve_refusal_stops_automatic_reconnect() {
-    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let attempts = Arc::new(AtomicUsize::new(0));
     let observed = attempts.clone();
     let server_kp = CurveKeypair::generate();
     let server_pub = server_kp.public;
@@ -137,6 +137,57 @@ async fn curve_refusal_stops_automatic_reconnect() {
     assert_eq!(refusal.status_code(), Some(400));
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(attempts.load(Ordering::SeqCst), 1, "refused key retried");
+    client.close().await.unwrap();
+    server.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_refused_key_connects_once_the_server_learns_of_it() {
+    let known = Arc::new(AtomicBool::new(false));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let (allowed, observed) = (known.clone(), attempts.clone());
+    let server_kp = CurveKeypair::generate();
+    let server_pub = server_kp.public;
+    let server = Socket::new(
+        SocketType::Router,
+        Options::default().curve_server_with_options(
+            server_kp,
+            CurveServerOptions::default().authenticator(move |_| {
+                observed.fetch_add(1, Ordering::SeqCst);
+                allowed.load(Ordering::SeqCst)
+            }),
+        ),
+    );
+    let endpoint = server.bind(auth_ep("refusal-retry")).await.unwrap();
+    // The policy would retry at once: the pause after a refusal is its own.
+    let client = Socket::new(
+        SocketType::Dealer,
+        Options::default()
+            .curve_client(CurveKeypair::generate(), server_pub)
+            .reconnect(omq_tokio::ReconnectPolicy::Fixed(Duration::from_millis(1)))
+            .reconnect_after_refusal(Duration::from_millis(200)),
+    );
+    let mut monitor = client.monitor();
+    client.connect(endpoint).await.unwrap();
+    client.send(Message::single("queued")).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while attempts.load(Ordering::SeqCst) < 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let refused = std::time::Instant::now();
+        known.store(true, Ordering::SeqCst);
+        let received = server.recv().await.unwrap();
+        assert_eq!(received.iter().last().unwrap(), "queued");
+        assert!(refused.elapsed() >= Duration::from_millis(100));
+    })
+    .await
+    .unwrap();
+    assert_eq!(attempts.load(Ordering::SeqCst), 4);
+    while let Ok(Ok(event)) = tokio::time::timeout(Duration::from_millis(10), monitor.recv()).await
+    {
+        let stopped = matches!(event, omq_tokio::MonitorEvent::ConnectStopped { .. });
+        assert!(!stopped, "{event:?}");
+    }
     client.close().await.unwrap();
     server.close().await.unwrap();
 }

@@ -23,6 +23,17 @@ impl Side {
     }
 }
 
+/// What follows an ended connection that this socket dialed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Ending {
+    /// Dialing again would fail again.
+    Stop,
+    /// Dial again, as the reconnect policy says.
+    Redial,
+    /// Dial again, after this long at first.
+    RedialAfter(std::time::Duration),
+}
+
 /// Where a peer came from. Fixed once the peer is registered.
 pub(super) struct PeerOrigin {
     /// Immutable endpoint-generation configuration, including reconnects.
@@ -154,6 +165,19 @@ impl PeerEntry {
     /// True while a byte-stream peer is inside its ZMTP handshake.
     pub(super) fn pending_handshake(&self) -> bool {
         self.handshake.admission.is_some()
+    }
+
+    /// What follows this connection, which its peer `refused` or which ended
+    /// otherwise.
+    pub(super) fn ending(&self, refused: bool) -> Ending {
+        if self.stop_after_handshake_failure() {
+            return Ending::Stop;
+        }
+        match self.origin.options.reconnect_after_refusal {
+            _ if !refused => Ending::Redial,
+            Some(delay) => Ending::RedialAfter(delay),
+            None => Ending::Stop,
+        }
     }
 
     pub(super) fn stop_after_handshake_failure(&self) -> bool {

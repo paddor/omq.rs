@@ -18,6 +18,8 @@ pub(super) struct DialStart {
     pub(super) iroh_node: Option<Arc<crate::transport::iroh::Node>>,
     pub(super) first: FirstAttempt,
     pub(super) failed_attempts: u32,
+    /// Wait this long before the first retry, whatever the policy says.
+    pub(super) first_delay: Option<std::time::Duration>,
     /// The queue of the route this dial loop replaces.
     pub(super) queue: Option<CarriedQueue>,
 }
@@ -516,6 +518,7 @@ impl SocketDriver {
             iroh_node,
             first,
             failed_attempts,
+            first_delay,
             queue,
         } = start;
         let Some(route_id) = self.alloc_id() else {
@@ -550,6 +553,7 @@ impl SocketDriver {
                 setup,
                 first,
                 failed_attempts: failed_attempts.clone(),
+                first_delay,
                 io_pool: self.resources.io_pool.clone(),
             }
             .run(),

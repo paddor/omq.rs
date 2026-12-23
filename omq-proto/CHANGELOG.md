@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Expose `Options::probe_router` to request an initial empty routing probe.
 - Add `RouterHandover` to control duplicate routing identities.
 - Add an option to stop reconnecting after a handshake failure.
+- Add `Options::reconnect_after_refusal` to keep reconnecting to a peer that
+  refuses the handshake.
 
 ### Added
 

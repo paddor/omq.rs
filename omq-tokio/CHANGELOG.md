@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Socket::connect_with_curve_server_key` connects to a CURVE server with its
   own key, so one CURVE socket can reach servers with different keys, and a
   CURVE server socket can also connect to other servers.
+- `Options::reconnect_after_refusal` keeps a socket reconnecting to a peer that
+  refuses its handshake, for a server that learns of keys while it runs.
 
 ### Changed
 

@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use super::endpoint_options::setup_timeout;
 use super::lifecycle::PeerLifecycle;
 use super::{
     AnyStream, ConnectionConfig, ConnectionDriver, Endpoint, PeerDriverConfig, PeerDriverHandle,
@@ -530,7 +531,7 @@ fn peer_driver_config(socket_type: SocketType, peer: &PeerSetup) -> PeerDriverCo
     let endpoint = &peer.endpoint;
     let config = PeerDriverConfig {
         probe_router: probes_router(socket_type, options),
-        handshake_timeout: options.handshake_timeout,
+        handshake_timeout: setup_timeout(endpoint, options),
         heartbeat_interval: options.heartbeat_interval,
         heartbeat_timeout: options.heartbeat_timeout,
         heartbeat_ttl: options.heartbeat_ttl,
@@ -543,9 +544,6 @@ fn peer_driver_config(socket_type: SocketType, peer: &PeerSetup) -> PeerDriverCo
     #[cfg(feature = "quic")]
     if endpoint.is_quic_family() {
         return PeerDriverConfig {
-            handshake_timeout: config
-                .handshake_timeout
-                .or(Some(omq_proto::options::DEFAULT_HANDSHAKE_TIMEOUT)),
             heartbeat_interval: None,
             heartbeat_timeout: None,
             heartbeat_ttl: None,
@@ -553,7 +551,6 @@ fn peer_driver_config(socket_type: SocketType, peer: &PeerSetup) -> PeerDriverCo
         };
     }
 
-    let _ = endpoint;
     config
 }
 

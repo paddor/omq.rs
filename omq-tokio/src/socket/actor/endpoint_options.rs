@@ -2,18 +2,43 @@
 
 use omq_proto::{IpAllowlist, Options};
 use std::sync::Arc;
+use std::time::Duration;
 
-use super::{Endpoint, Error, Result, SocketDriver, SocketType};
+use super::{Endpoint, EndpointOverrides, Error, Result, SocketDriver, SocketType};
+
+/// Time a connection has for carrier setup and the handshake. A carrier
+/// that needs a finite deadline gets the default when none is set.
+pub(super) fn setup_timeout(endpoint: &Endpoint, options: &Options) -> Option<Duration> {
+    options.handshake_timeout.or_else(|| {
+        needs_finite_setup(endpoint).then_some(omq_proto::options::DEFAULT_HANDSHAKE_TIMEOUT)
+    })
+}
+
+fn needs_finite_setup(endpoint: &Endpoint) -> bool {
+    #[cfg(feature = "quic")]
+    if endpoint.is_quic_family() {
+        return true;
+    }
+
+    #[cfg(feature = "iroh")]
+    if matches!(endpoint, Endpoint::Iroh(_)) {
+        return true;
+    }
+
+    let _ = endpoint;
+    false
+}
 
 impl SocketDriver {
     #[cfg_attr(not(feature = "iroh"), expect(clippy::unnecessary_wraps))]
     pub(super) fn capture_transport_options(
         &self,
         endpoint: &Endpoint,
-        compression: Option<omq_proto::CompressionOptions>,
-        #[cfg(feature = "iroh")] iroh: super::IrohSnapshot,
+        #[cfg_attr(not(feature = "iroh"), expect(unused_mut))] mut overrides: EndpointOverrides,
     ) -> Result<Arc<Options>> {
-        let options = self.capture_endpoint_options(compression);
+        #[cfg(feature = "iroh")]
+        let iroh = overrides.iroh.take();
+        let options = self.capture_endpoint_options(overrides);
         #[cfg(feature = "iroh")]
         if matches!(endpoint, Endpoint::Iroh(_)) {
             let mut options = options.as_ref().clone();
@@ -53,10 +78,8 @@ impl SocketDriver {
         Ok(())
     }
 
-    pub(super) fn capture_endpoint_options(
-        &self,
-        compression: Option<omq_proto::CompressionOptions>,
-    ) -> Arc<Options> {
+    pub(super) fn capture_endpoint_options(&self, overrides: EndpointOverrides) -> Arc<Options> {
+        let compression = overrides.compression;
         let mut options = self.options.clone();
         options.recv_payload_pool = self.resources.payload_pools.receive();
 
@@ -148,3 +171,6 @@ impl SocketDriver {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

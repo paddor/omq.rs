@@ -22,9 +22,9 @@ mod udp_endpoints;
 mod xpub_reports;
 
 use close::{CloseState, PEER_TASK_JOIN_TIMEOUT, stop_peer_task};
-#[cfg(feature = "iroh")]
-pub(crate) use link::IrohSnapshot;
-pub(crate) use link::{CloseLinger, DriverEnv, HandleLink, HandleShared, SocketCommand};
+pub(crate) use link::{
+    CloseLinger, DriverEnv, EndpointOverrides, HandleLink, HandleShared, SocketCommand,
+};
 pub(crate) use peer::spawn_driver;
 use peer_entry::{PeerEntry, PeerHandshake, PeerOrigin, Side};
 
@@ -72,16 +72,18 @@ use crate::engine::{
 
 /// Events produced inside the driver (listeners accepting, connections
 /// emitting ZMTP events, etc.) and funnelled through one shared mpsc.
+/// Connections are boxed: each arrives once and would set the size of every
+/// slot.
 enum InternalEvent {
     #[cfg(feature = "dart")]
     DartReady(crate::transport::dart::worker::ReadyPeer),
     Accepted {
-        conn: AnyConn,
+        conn: Box<AnyConn>,
         endpoint: Endpoint,
         options: Arc<Options>,
     },
     Connected {
-        conn: AnyConn,
+        conn: Box<AnyConn>,
         endpoint: Endpoint,
         route_id: u64,
     },
@@ -577,40 +579,21 @@ impl SocketDriver {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "one arm per socket command")]
     async fn handle_command(&mut self, cmd: SocketCommand) {
         match cmd {
             SocketCommand::Bind {
                 endpoint,
-                compression,
-                #[cfg(feature = "iroh")]
-                iroh,
+                overrides,
                 ack,
             } => {
-                self.handle_bind_command(
-                    endpoint,
-                    compression,
-                    #[cfg(feature = "iroh")]
-                    iroh,
-                    ack,
-                )
-                .await;
+                self.handle_bind_command(endpoint, overrides, ack).await;
             }
             SocketCommand::Connect {
                 endpoint,
-                compression,
-                #[cfg(feature = "iroh")]
-                iroh,
+                overrides,
                 ack,
             } => {
-                self.handle_connect_command(
-                    endpoint,
-                    compression,
-                    #[cfg(feature = "iroh")]
-                    iroh,
-                    ack,
-                )
-                .await;
+                self.handle_connect_command(endpoint, overrides, ack).await;
             }
             SocketCommand::SetIpAllowlist { allowlist, ack } => {
                 let _ = ack.send(self.set_ip_allowlist(allowlist));
@@ -660,17 +643,11 @@ impl SocketDriver {
     async fn handle_bind_command(
         &mut self,
         endpoint: Endpoint,
-        compression: Option<omq_proto::CompressionOptions>,
-        #[cfg(feature = "iroh")] iroh: IrohSnapshot,
+        overrides: EndpointOverrides,
         ack: oneshot::Sender<Result<Endpoint>>,
     ) {
         // Snapshot options now; later option changes must not affect this bind.
-        let options = match self.capture_transport_options(
-            &endpoint,
-            compression,
-            #[cfg(feature = "iroh")]
-            iroh,
-        ) {
+        let options = match self.capture_transport_options(&endpoint, overrides) {
             Ok(options) => options,
             Err(error) => {
                 let _ = ack.send(Err(error));

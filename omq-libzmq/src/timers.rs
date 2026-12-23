@@ -4,6 +4,7 @@ use std::ffi::{c_int, c_long, c_void};
 use std::time::{Duration, Instant};
 
 use crate::error::{c_try, fail};
+use crate::handle::{destroy_tagged, tagged};
 
 type TimerFn = unsafe extern "C" fn(c_int, *mut c_void);
 
@@ -39,22 +40,10 @@ impl Default for ZmqTimers {
     }
 }
 
-/// # Safety
-/// `ptr` must be null or readable for a handle tag. Like libzmq, a stale
-/// pointer is caught only while its memory still holds the dead tag.
-unsafe fn timers<'a>(ptr: *mut c_void) -> Result<&'a mut ZmqTimers, c_int> {
-    if ptr.is_null() {
-        return Err(libc::EFAULT);
-    }
-
-    let timers = ptr.cast::<ZmqTimers>();
-    // SAFETY: the caller guarantees the tag is readable; it sits at offset 0.
-    if unsafe { (*timers).tag } != TIMERS_TAG {
-        return Err(libc::EFAULT);
-    }
-    // SAFETY: the tag matched, so this is a live timer set from
-    // zmq_timers_new.
-    Ok(unsafe { &mut *timers })
+// SAFETY: `ZmqTimers` is `#[repr(C)]` with its tag first, set to `TIMERS_TAG` from
+// `Default`, and C sees only boxes from `zmq_timers_new`.
+unsafe impl crate::handle::Tagged for ZmqTimers {
+    const TAG: u32 = TIMERS_TAG;
 }
 
 fn find_timer(entries: &[TimerEntry], id: c_int) -> Option<usize> {
@@ -78,22 +67,8 @@ pub extern "C" fn zmq_timers_new() -> *mut c_void {
 /// Release a timer set and clear the caller's handle pointer; return zero or -1 with errno.
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_timers_destroy(timers_p: *mut *mut c_void) -> c_int {
-    if timers_p.is_null() {
-        return fail(libc::EFAULT);
-    }
-
-    // SAFETY: timers_p is non-null (checked above).
-    let ptr = unsafe { *timers_p };
-    // SAFETY: C callers pass null or a pointer from this API.
-    let live = c_try!(unsafe { timers(ptr) });
-    // SAFETY: the tag matched, so ptr came from Box::into_raw in
-    // zmq_timers_new. It is marked dead before the memory is released.
-    unsafe {
-        std::ptr::write_volatile(&raw mut live.tag, crate::handle::DEAD_TAG);
-        drop(Box::from_raw(ptr.cast::<ZmqTimers>()));
-        *timers_p = std::ptr::null_mut();
-    }
-
+    // SAFETY: C callers pass null or a slot holding a pointer from this API.
+    c_try!(unsafe { destroy_tagged::<ZmqTimers>(timers_p) });
     0
 }
 
@@ -109,7 +84,7 @@ pub extern "C" fn zmq_timers_add(
         return fail(libc::EFAULT);
     };
 
-    let timers = c_try!(unsafe { timers(timers_ptr) });
+    let timers = c_try!(unsafe { tagged::<ZmqTimers>(timers_ptr) });
     let id = timers.next_id;
     timers.next_id = timers.next_id.saturating_add(1).max(1);
     let interval = interval_from_ms(interval);
@@ -127,7 +102,7 @@ pub extern "C" fn zmq_timers_add(
 /// Remove a timer by ID; return zero or -1 with errno.
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_timers_cancel(timers_ptr: *mut c_void, timer_id: c_int) -> c_int {
-    let timers = c_try!(unsafe { timers(timers_ptr) });
+    let timers = c_try!(unsafe { tagged::<ZmqTimers>(timers_ptr) });
     let Some(idx) = find_timer(&timers.entries, timer_id) else {
         return fail(libc::EINVAL);
     };
@@ -144,7 +119,7 @@ pub extern "C" fn zmq_timers_set_interval(
     timer_id: c_int,
     interval: usize,
 ) -> c_int {
-    let timers = c_try!(unsafe { timers(timers_ptr) });
+    let timers = c_try!(unsafe { tagged::<ZmqTimers>(timers_ptr) });
     let Some(idx) = find_timer(&timers.entries, timer_id) else {
         return fail(libc::EINVAL);
     };
@@ -159,7 +134,7 @@ pub extern "C" fn zmq_timers_set_interval(
 /// Restart a timer's deadline using its current interval; return zero or -1 with errno.
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_timers_reset(timers_ptr: *mut c_void, timer_id: c_int) -> c_int {
-    let timers = c_try!(unsafe { timers(timers_ptr) });
+    let timers = c_try!(unsafe { tagged::<ZmqTimers>(timers_ptr) });
     let Some(idx) = find_timer(&timers.entries, timer_id) else {
         return fail(libc::EINVAL);
     };
@@ -171,7 +146,7 @@ pub extern "C" fn zmq_timers_reset(timers_ptr: *mut c_void, timer_id: c_int) -> 
 /// Return milliseconds until the next timer, or -1 when the set is empty or invalid.
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_timers_timeout(timers_ptr: *mut c_void) -> c_long {
-    let timers = match unsafe { timers(timers_ptr) } {
+    let timers = match unsafe { tagged::<ZmqTimers>(timers_ptr) } {
         Ok(t) => t,
         Err(e) => return c_long::from(fail(e)),
     };
@@ -200,7 +175,7 @@ pub extern "C" fn zmq_timers_timeout(timers_ptr: *mut c_void) -> c_long {
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_timers_execute(timers_ptr: *mut c_void) -> c_int {
     let now = Instant::now();
-    let due: Vec<c_int> = c_try!(unsafe { timers(timers_ptr) })
+    let due: Vec<c_int> = c_try!(unsafe { tagged::<ZmqTimers>(timers_ptr) })
         .entries
         .iter()
         .filter(|entry| entry.next.is_some_and(|next| next <= now))
@@ -210,7 +185,7 @@ pub extern "C" fn zmq_timers_execute(timers_ptr: *mut c_void) -> c_int {
     for id in due {
         let callback = {
             // SAFETY: callbacks must not destroy the set they run from.
-            let Ok(timers) = (unsafe { timers(timers_ptr) }) else {
+            let Ok(timers) = (unsafe { tagged::<ZmqTimers>(timers_ptr) }) else {
                 break;
             };
 

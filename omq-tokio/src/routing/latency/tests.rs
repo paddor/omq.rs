@@ -167,7 +167,7 @@ fn state_prefers_peer_space_before_pending_space() {
     let (handle, _receiver) = direct_peer_handle(slot.clone());
     send.connection_added(2, &handle);
 
-    let state = send.state.lock().expect("latency send state");
+    let state = send.shared.state.lock().expect("latency send state");
     let peer_signal = match &state.peers[0] {
         Peer {
             target: PeerOutbound::Wire { slot, .. },

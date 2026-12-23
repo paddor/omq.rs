@@ -18,6 +18,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Honor the handshake failure flag in `ZMQ_RECONNECT_STOP` and report terminal stops.
 - ZAP sockets now apply `ZMQ_RCVHWM` per peer, so total buffering grows with peer count. Receive rotates across peers instead of global arrival order. Metadata-capable inproc peers can deliver directly. Inproc still rejects authentication mechanisms.
 
+### Fixed
+
+- An inproc pipe holds `ZMQ_SNDHWM` plus `ZMQ_RCVHWM` messages, as in libzmq,
+  rounded up to a power of two. It ignored the sender's HWM, so a sender with
+  HWM 100 got `EAGAIN` after 16 messages to a receiver with HWM 1.
+- `ZMQ_RCVHWM` below 16 bounds the receive queue. The C sockets still held at
+  least 16 messages.
+- `ZMQ_FD` stays readable when a message arrives on a new peer's receive ring
+  while the application drains the previous one.
+
 ## [0.18.0] - 2026-12-13
 
 ### Changed

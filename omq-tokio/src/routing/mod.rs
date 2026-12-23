@@ -46,6 +46,39 @@ pub(crate) use round_robin::{RoundRobinSend, Submitter as RoundRobinSubmitter};
 
 pub(crate) use omq_proto::routing::supports_conflate;
 
+/// Dispatch over the routed variants of [`SendStrategy`] or
+/// [`SendSubmitter`]. `none` is the value for sockets that cannot send.
+macro_rules! each_route {
+    ($value:expr, none => $none:expr, $route:ident => $body:expr $(,)?) => {
+        match $value {
+            Self::None => $none,
+            Self::RoundRobin($route) => $body,
+            Self::Latency($route) => $body,
+            Self::Exclusive($route) => $body,
+            Self::FanOut($route) => $body,
+            Self::Identity($route) => $body,
+        }
+    };
+}
+
+fn send_unsupported() -> Error {
+    Error::Protocol("socket type does not support send".into())
+}
+
+/// Sort out one send attempt: `None` once admitted, or the message handed
+/// back by a full route.
+#[inline]
+pub(crate) fn unsent(
+    attempt: core::result::Result<(), omq_proto::TrySendError>,
+) -> Result<Option<Message>> {
+    match attempt {
+        Ok(()) => Ok(None),
+        Err(omq_proto::TrySendError::Full(message)) => Ok(Some(message)),
+        Err(omq_proto::TrySendError::Error(error)) => Err(error),
+        Err(omq_proto::TrySendError::Closed) => Err(Error::Closed),
+    }
+}
+
 /// Max messages one outbound drain batch encodes before flushing.
 pub(crate) const OUTBOUND_BATCH_MAX_MSGS: usize = 512;
 
@@ -147,16 +180,12 @@ impl SendSubmitter {
         mut message: Message,
         request: &crate::socket::handle::ReqAwaitingReply,
     ) -> Result<()> {
-        loop {
-            match self.try_send_request(message, request) {
-                Ok(()) => return Ok(()),
-                Err(omq_proto::TrySendError::Full(returned)) => message = returned,
-                Err(omq_proto::TrySendError::Error(error)) => return Err(error),
-                Err(omq_proto::TrySendError::Closed) => return Err(Error::Closed),
-            }
-
+        while let Some(returned) = unsent(self.try_send_request(message, request))? {
+            message = returned;
             self.wait_send_ready().await;
         }
+
+        Ok(())
     }
 
     pub(crate) fn clone_shared(&self) -> Self {
@@ -169,14 +198,7 @@ impl SendSubmitter {
     }
 
     pub(crate) fn shutdown(&self) {
-        match self {
-            Self::None => {}
-            Self::RoundRobin(s) => s.shutdown(),
-            Self::Latency(s) => s.shutdown(),
-            Self::Exclusive(s) => s.shutdown(),
-            Self::FanOut(s) => s.shutdown(),
-            Self::Identity(s) => s.shutdown(),
-        }
+        each_route!(self, none => {}, s => s.shutdown());
     }
 
     /// One synchronous attempt for routes whose [`send`](Self::send) starts
@@ -192,23 +214,11 @@ impl SendSubmitter {
             Self::None | Self::FanOut(_) | Self::Identity(_) => return Ok(Some(msg)),
         };
 
-        match attempt {
-            Ok(()) => Ok(None),
-            Err(omq_proto::error::TrySendError::Full(msg)) => Ok(Some(msg)),
-            Err(omq_proto::error::TrySendError::Error(error)) => Err(error),
-            Err(omq_proto::error::TrySendError::Closed) => Err(Error::Closed),
-        }
+        unsent(attempt)
     }
 
     pub(crate) async fn send(&self, msg: Message) -> Result<()> {
-        match self {
-            Self::None => Err(Error::Protocol("socket type does not support send".into())),
-            Self::RoundRobin(s) => s.send(msg).await,
-            Self::Latency(s) => s.send(msg).await,
-            Self::Exclusive(s) => s.send(msg).await,
-            Self::FanOut(s) => s.send(msg).await,
-            Self::Identity(s) => s.send(msg).await,
-        }
+        each_route!(self, none => Err(send_unsupported()), s => s.send(msg).await)
     }
 
     pub(crate) async fn send_to(&self, identity: &[u8], msg: Message) -> Result<()> {
@@ -281,16 +291,11 @@ impl SendSubmitter {
         &self,
         msg: Message,
     ) -> core::result::Result<(), omq_proto::error::TrySendError> {
-        match self {
-            Self::None => Err(omq_proto::error::TrySendError::Error(Error::Protocol(
-                "socket type does not support send".into(),
-            ))),
-            Self::RoundRobin(s) => s.try_send(msg),
-            Self::Latency(s) => s.try_send(msg),
-            Self::Exclusive(s) => s.try_send(msg),
-            Self::FanOut(s) => s.try_send(msg),
-            Self::Identity(s) => s.try_send(msg),
-        }
+        each_route!(
+            self,
+            none => Err(omq_proto::TrySendError::Error(send_unsupported())),
+            s => s.try_send(msg),
+        )
     }
 
     pub(crate) fn try_send_many(
@@ -328,27 +333,17 @@ impl SendSubmitter {
 
     /// Whether `try_send` of an ordinary message would be admitted now.
     pub(crate) fn send_ready(&self) -> bool {
-        match self {
-            Self::None => false,
-            Self::RoundRobin(s) => s.send_ready(),
-            Self::Latency(s) => s.send_ready(),
-            Self::Exclusive(s) => s.send_ready(),
-            Self::FanOut(s) => s.send_ready(),
-            Self::Identity(s) => s.send_ready(),
-        }
+        each_route!(self, none => false, s => s.send_ready())
     }
 
     /// Completes once [`Self::send_ready`] is true. Never completes for
     /// socket types that cannot send.
     pub(crate) async fn wait_send_ready(&self) {
-        match self {
-            Self::None => std::future::pending().await,
-            Self::RoundRobin(s) => s.wait_send_ready().await,
-            Self::Latency(s) => s.wait_send_ready().await,
-            Self::Exclusive(s) => s.wait_send_ready().await,
-            Self::FanOut(s) => s.wait_send_ready().await,
-            Self::Identity(s) => s.wait_send_ready().await,
-        }
+        each_route!(
+            self,
+            none => std::future::pending().await,
+            s => s.wait_send_ready().await,
+        );
     }
 
     pub(crate) fn rep_send_ready(&self, peer_id: u64) -> bool {
@@ -394,14 +389,7 @@ impl SendStrategy {
         &self,
         progress: &std::sync::Arc<crate::engine::signal::StateSignal>,
     ) {
-        match self {
-            Self::None => {}
-            Self::RoundRobin(send) => send.watch_close(progress),
-            Self::Latency(send) => send.watch_close(progress),
-            Self::Exclusive(send) => send.watch_close(progress),
-            Self::FanOut(send) => send.watch_close(progress),
-            Self::Identity(send) => send.watch_close(progress),
-        }
+        each_route!(self, none => {}, send => send.watch_close(progress));
     }
 
     pub(crate) fn for_socket_type(
@@ -659,36 +647,15 @@ impl SendStrategy {
 
     /// Reject new sends while retaining every already accepted queue owner.
     pub(crate) fn stop_admission(&self) {
-        match self {
-            Self::None => {}
-            Self::RoundRobin(s) => s.stop_admission(),
-            Self::Latency(s) => s.stop_admission(),
-            Self::Exclusive(s) => s.stop_admission(),
-            Self::FanOut(s) => s.stop_admission(),
-            Self::Identity(s) => s.stop_admission(),
-        }
+        each_route!(self, none => {}, s => s.stop_admission());
     }
 
     pub(crate) fn shutdown(&self) {
-        match self {
-            Self::None => {}
-            Self::RoundRobin(s) => s.shutdown(),
-            Self::Latency(s) => s.shutdown(),
-            Self::Exclusive(s) => s.shutdown(),
-            Self::FanOut(s) => s.shutdown(),
-            Self::Identity(s) => s.shutdown(),
-        }
+        each_route!(self, none => {}, s => s.shutdown());
     }
 
     pub(crate) fn is_drained(&self) -> bool {
-        match self {
-            Self::None => true,
-            Self::RoundRobin(s) => s.is_drained(),
-            Self::Latency(s) => s.is_drained(),
-            Self::Exclusive(s) => s.is_drained(),
-            Self::FanOut(s) => s.is_drained(),
-            Self::Identity(s) => s.is_drained(),
-        }
+        each_route!(self, none => true, s => s.is_drained())
     }
 }
 

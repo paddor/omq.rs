@@ -4,34 +4,14 @@ use std::path::Path;
 use super::common::{
     C_LIBZMQ, C_LIBZMQ_2T, C_OMQ_1T, C_OMQ_2T, COMPARISON_SIZES, ChartSpec, CpuColumns, CpuData,
     DualPanelStyle, Impl, ThroughputRow, ValMap, draw_multirow_throughput,
-    draw_throughput_dual_panel, load_tput, merge_cpu_data, out_dir,
+    draw_throughput_dual_panel, load_tput, merge_cpu_data, out_dir, series,
 };
 
 const PUBSUB_IMPLS: &[Impl] = &[
-    Impl {
-        key: "libzmq",
-        label: "libzmq",
-        threads: "1 IO",
-        color: C_LIBZMQ,
-    },
-    Impl {
-        key: "libzmq-2t",
-        label: "libzmq",
-        threads: "2 IO",
-        color: C_LIBZMQ_2T,
-    },
-    Impl {
-        key: "omq-tokio-1t",
-        label: "omq",
-        threads: "1 IO",
-        color: C_OMQ_1T,
-    },
-    Impl {
-        key: "omq-tokio-2t",
-        label: "omq",
-        threads: "2 IO",
-        color: C_OMQ_2T,
-    },
+    series::LIBZMQ,
+    series::LIBZMQ_2T,
+    series::OMQ_TOKIO_1T,
+    series::OMQ_TOKIO_2T,
 ];
 
 const CURVE_IMPLS: &[Impl] = &[

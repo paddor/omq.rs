@@ -334,7 +334,7 @@ pub(super) fn transfer_blocking_many(
     let receiver_ready = ready.clone();
 
     let handle = thread::spawn(move || {
-        SETTINGS.affinity.pin(5);
+        SETTINGS.affinity.pin_receiver();
         receiver_ready.wait();
         let window = window_rx.recv().expect("receive benchmark window");
 

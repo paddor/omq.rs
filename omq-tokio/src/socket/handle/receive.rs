@@ -86,6 +86,12 @@ impl Socket {
         self.inner.recv_rx.try_recv()
     }
 
+    /// REQ and REP check each message against their request state on receive.
+    #[inline]
+    fn admits_on_receive(&self) -> bool {
+        matches!(self.inner.socket_type, SocketType::Req | SocketType::Rep)
+    }
+
     /// Validate and admit a transport item at application receive. REQ and REP
     /// retain their source peer through every queue; REP also keeps its envelope.
     #[doc(hidden)]
@@ -124,7 +130,7 @@ impl Socket {
     /// Receive the next message. Blocks until one is available or the socket
     /// is closed.
     pub async fn recv(&self) -> Result<Message> {
-        if !matches!(self.inner.socket_type, SocketType::Req | SocketType::Rep) {
+        if !self.admits_on_receive() {
             return self.inner.recv_rx.recv().await;
         }
 
@@ -195,25 +201,20 @@ impl Socket {
             result => return result,
         }
 
-        let start_len = out.len();
-        out.push(self.recv().await?);
-        self.try_recv_many_after_first(max, start_len, out)
+        let first = self.recv().await?;
+        self.append_ready(first, max, out)
     }
 
-    fn try_recv_many_after_first(
-        &self,
-        max: usize,
-        start_len: usize,
-        out: &mut Vec<Message>,
-    ) -> Result<usize> {
-        let appended = out.len() - start_len;
-        if matches!(self.inner.socket_type, SocketType::Req | SocketType::Rep) {
-            return Ok(appended);
+    /// Append `first` and the messages ready behind it, up to `max` in all.
+    fn append_ready(&self, first: Message, max: usize, out: &mut Vec<Message>) -> Result<usize> {
+        out.push(first);
+        if self.admits_on_receive() {
+            return Ok(1);
         }
 
         match self.inner.recv_rx.try_recv_many_after_first(max, out) {
-            Ok(n) => Ok(appended + n),
-            Err(Error::WouldBlock | Error::Closed) => Ok(appended),
+            Ok(n) => Ok(1 + n),
+            Err(Error::WouldBlock | Error::Closed) => Ok(1),
             Err(error) => Err(error),
         }
     }
@@ -226,7 +227,7 @@ impl Socket {
 
     /// Try to receive up to `max` ready messages into `out` without blocking.
     pub fn try_recv_many_into(&self, max: usize, out: &mut Vec<Message>) -> Result<usize> {
-        if matches!(self.inner.socket_type, SocketType::Req | SocketType::Rep) {
+        if self.admits_on_receive() {
             if max == 0 {
                 return Ok(0);
             }
@@ -243,7 +244,7 @@ impl Socket {
     /// delivered by the background driver are visible.
     #[inline]
     pub fn try_recv(&self) -> Result<Message> {
-        if !matches!(self.inner.socket_type, SocketType::Req | SocketType::Rep) {
+        if !self.admits_on_receive() {
             return self.inner.recv_rx.try_recv();
         }
 

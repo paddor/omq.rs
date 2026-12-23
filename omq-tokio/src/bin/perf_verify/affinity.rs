@@ -1,3 +1,6 @@
+/// Slots: caller, two TX IOs, two RX IOs, receiver.
+const RECEIVER_SLOT: usize = 5;
+
 #[derive(Debug)]
 pub(super) struct Affinity {
     cpus: Vec<usize>,
@@ -44,8 +47,26 @@ impl Affinity {
 
     pub(super) fn pin(&self, slot: usize) {
         if !self.cpus.is_empty() {
-            platform::pin(0, self.cpus[slot % self.cpus.len()]);
+            platform::pin(0, self.cpu(slot));
         }
+    }
+
+    pub(super) fn pin_receiver(&self) {
+        self.pin(RECEIVER_SLOT);
+    }
+
+    /// CPU for a placement slot. Slots wrap, except that four or five CPUs
+    /// give the receiver the second TX IO slot, which one-IO cases leave idle.
+    /// Wrapping would starve it behind the first TX IO thread or the caller.
+    fn cpu(&self, slot: usize) -> usize {
+        let count = self.cpus.len();
+        let slot = if slot == RECEIVER_SLOT && matches!(count, 4 | 5) {
+            2
+        } else {
+            slot
+        };
+
+        self.cpus[slot % count]
     }
 
     pub(super) fn pin_context(&self, prefix: &str, io_threads: usize, side: Side) {
@@ -56,22 +77,16 @@ impl Affinity {
         assert!((1..=2).contains(&io_threads));
         let (control, first_io) = match side {
             Side::Sender => (0, 1),
-            Side::Receiver => (5, 3),
+            Side::Receiver => (RECEIVER_SLOT, 3),
         };
 
         let mut names = Vec::new();
         if io_threads > 1 {
-            names.push((
-                format!("{prefix}/Ctrl"),
-                self.cpus[control % self.cpus.len()],
-            ));
+            names.push((format!("{prefix}/Ctrl"), self.cpu(control)));
         }
 
         for index in 0..io_threads {
-            names.push((
-                format!("{prefix}/IO/{index}"),
-                self.cpus[(first_io + index) % self.cpus.len()],
-            ));
+            names.push((format!("{prefix}/IO/{index}"), self.cpu(first_io + index)));
         }
 
         platform::pin_named_threads(&names);

@@ -204,6 +204,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.92"
+      - uses: ./.github/actions/msrv-deps
+        with:
+          manifest-path: bindings/go/native/Cargo.toml
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: bindings/go/native
@@ -344,6 +347,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.92"
+      - uses: ./.github/actions/msrv-deps
+        with:
+          manifest-path: bindings/go/native/Cargo.toml
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: bindings/go/native
@@ -758,6 +764,8 @@ jobs:
         with:
           toolchain: ${{ matrix.toolchain }}
           targets: ${{ matrix.target || '' }}
+      - uses: ./.github/actions/msrv-deps
+        if: matrix.toolchain == '1.92'
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
@@ -856,6 +864,8 @@ jobs:
         with:
           toolchain: ${{ matrix.toolchain }}
           targets: ${{ matrix.target || '' }}
+      - uses: ./.github/actions/msrv-deps
+        if: matrix.toolchain == '1.92'
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
@@ -887,6 +897,8 @@ jobs:
         with:
           toolchain: ${{ matrix.toolchain }}
           targets: ${{ matrix.target || '' }}
+      - uses: ./.github/actions/msrv-deps
+        if: matrix.toolchain == '1.92'
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
@@ -1102,6 +1114,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.92"
+      - uses: ./.github/actions/msrv-deps
       - uses: taiki-e/install-action@v2
         with:
           tool: cross
@@ -1310,6 +1323,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.92"
+      - uses: ./.github/actions/msrv-deps
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: bindings/java/native

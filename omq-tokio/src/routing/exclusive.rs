@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::engine::signal::StateSignal;
 use crate::engine::{ActorPeerDriverHandle, SendPipeError, SendPipeProducer};
-use omq_proto::error::{Error, Result};
+use omq_proto::error::Result;
 use omq_proto::message::Message;
 
 #[derive(Debug, Clone)]
@@ -21,16 +21,12 @@ impl Submitter {
     }
 
     pub(crate) async fn send(&self, mut msg: Message) -> Result<()> {
-        loop {
-            match self.try_send(msg) {
-                Ok(()) => return Ok(()),
-                Err(omq_proto::error::TrySendError::Full(returned)) => msg = returned,
-                Err(omq_proto::error::TrySendError::Error(e)) => return Err(e),
-                Err(omq_proto::error::TrySendError::Closed) => return Err(Error::Closed),
-            }
-
+        while let Some(returned) = super::unsent(self.try_send(msg))? {
+            msg = returned;
             self.wait_send_ready().await;
         }
+
+        Ok(())
     }
 
     /// Whether `try_send` would find the peer pipe with space. A closed
@@ -98,27 +94,23 @@ impl Submitter {
 #[derive(Debug)]
 pub(crate) struct ExclusiveSend {
     peer_id: Option<u64>,
-    pipe: Arc<Mutex<Option<SendPipeProducer>>>,
-    peer_ready: Arc<StateSignal>,
-    closed: Arc<AtomicBool>,
+    submitter: Submitter,
 }
 
 impl ExclusiveSend {
     pub(crate) fn new() -> Self {
         Self {
             peer_id: None,
-            pipe: Arc::new(Mutex::new(None)),
-            peer_ready: Arc::new(StateSignal::new()),
-            closed: Arc::new(AtomicBool::new(false)),
+            submitter: Submitter {
+                pipe: Arc::new(Mutex::new(None)),
+                peer_ready: Arc::new(StateSignal::new()),
+                closed: Arc::new(AtomicBool::new(false)),
+            },
         }
     }
 
     pub(crate) fn submitter(&self) -> Submitter {
-        Submitter {
-            pipe: self.pipe.clone(),
-            peer_ready: self.peer_ready.clone(),
-            closed: self.closed.clone(),
-        }
+        self.submitter.clone()
     }
 
     #[expect(clippy::needless_pass_by_value)]
@@ -128,9 +120,9 @@ impl ExclusiveSend {
             .send_pipe
             .as_ref()
             .and_then(|pipe| pipe.lock().expect("exclusive send pipe").take());
-        *self.pipe.lock().expect("exclusive pipe") = send_pipe;
+        *self.submitter.pipe.lock().expect("exclusive pipe") = send_pipe;
         self.peer_id = Some(peer_id);
-        self.peer_ready.notify_changed();
+        self.submitter.peer_ready.notify_changed();
     }
 
     pub(crate) fn connection_removed(&mut self, peer_id: u64) {
@@ -140,32 +132,30 @@ impl ExclusiveSend {
         }
 
         self.peer_id = None;
-        *self.pipe.lock().expect("exclusive pipe") = None;
-        self.peer_ready.notify_changed();
+        *self.submitter.pipe.lock().expect("exclusive pipe") = None;
+        self.submitter.peer_ready.notify_changed();
     }
 
     pub(crate) fn shutdown(&self) {
-        self.closed.store(true, Ordering::Release);
-        *self.pipe.lock().expect("exclusive pipe") = None;
-        self.peer_ready.notify_changed();
+        self.submitter.shutdown();
     }
 
     pub(crate) fn stop_admission(&self) {
-        self.closed.store(true, Ordering::Release);
-        if let Some(pipe) = self.pipe.lock().expect("exclusive pipe").as_ref() {
+        self.submitter.closed.store(true, Ordering::Release);
+        if let Some(pipe) = self.submitter.pipe.lock().expect("exclusive pipe").as_ref() {
             pipe.space_available().notify_changed();
         }
 
-        self.peer_ready.notify_changed();
+        self.submitter.peer_ready.notify_changed();
     }
 
     pub(crate) fn is_drained(&self) -> bool {
-        let guard = self.pipe.lock().expect("exclusive pipe");
+        let guard = self.submitter.pipe.lock().expect("exclusive pipe");
         guard.as_ref().is_none_or(SendPipeProducer::is_empty)
     }
 
     pub(crate) fn watch_close(&self, progress: &Arc<StateSignal>) {
-        if let Some(pipe) = self.pipe.lock().expect("exclusive pipe").as_ref() {
+        if let Some(pipe) = self.submitter.pipe.lock().expect("exclusive pipe").as_ref() {
             pipe.watch_close(progress);
         }
     }

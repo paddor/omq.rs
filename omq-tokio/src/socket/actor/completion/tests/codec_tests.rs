@@ -109,12 +109,12 @@ async fn attach_on_route(
 ) -> RemoteWire {
     let (native, remote) = tokio::io::duplex(16 * 1024);
     let mut remote = RemoteWire::spawn(remote, &endpoint, &options);
-    let conn = AnyConn::ByteStream {
+    let conn = Box::new(AnyConn::ByteStream {
         stream: AnyStream::Memory(native),
         peer_ident: PeerIdent::Socket("127.0.0.1:12345".parse().unwrap()),
         leftover: Bytes::new(),
         setup: None,
-    };
+    });
 
     let event = match route_id {
         Some(route_id) => InternalEvent::Connected {
@@ -204,14 +204,20 @@ async fn queued_generations_materialize_original_codec_settings_after_defaults_c
             let (mut driver, _consumer) = fixture_for(SocketType::Pub);
             driver.options.max_message_size = Some(8192);
             driver.options.max_recv_dict_size = Some(4096);
-            let first = driver.capture_endpoint_options(Some(CompressionOptions {
-                threshold: Some(64),
-                ..CompressionOptions::default()
-            }));
-            let second = driver.capture_endpoint_options(Some(CompressionOptions {
-                threshold: Some(8192),
-                ..CompressionOptions::default()
-            }));
+            let first = driver.capture_endpoint_options(
+                CompressionOptions {
+                    threshold: Some(64),
+                    ..CompressionOptions::default()
+                }
+                .into(),
+            );
+            let second = driver.capture_endpoint_options(
+                CompressionOptions {
+                    threshold: Some(8192),
+                    ..CompressionOptions::default()
+                }
+                .into(),
+            );
             driver.options.compression_threshold = Some(512);
             let mut peers = vec![
                 attach(&mut driver, endpoint(kind), first).await,
@@ -261,12 +267,11 @@ async fn connect_by_name(
     driver
         .handle_command(SocketCommand::Connect {
             endpoint: named,
-            #[cfg(feature = "iroh")]
-            iroh: None,
-            compression: Some(CompressionOptions {
+            overrides: CompressionOptions {
                 threshold: Some(64),
                 ..CompressionOptions::default()
-            }),
+            }
+            .into(),
             ack,
         })
         .await;
@@ -384,14 +389,20 @@ async fn resolution_handoff_and_peer_reconnect_retain_the_operation_snapshot() {
 async fn old_listener_dictionary_survives_new_profile_and_late_subscriber() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let (mut driver, _consumer) = fixture_for(SocketType::Pub);
-        let first = driver.capture_endpoint_options(Some(CompressionOptions {
-            dict: Some(Bytes::from_static(b"old-dictionary")),
-            ..CompressionOptions::default()
-        }));
-        let second = driver.capture_endpoint_options(Some(CompressionOptions {
-            dict: Some(Bytes::from_static(b"new-dictionary")),
-            ..CompressionOptions::default()
-        }));
+        let first = driver.capture_endpoint_options(
+            CompressionOptions {
+                dict: Some(Bytes::from_static(b"old-dictionary")),
+                ..CompressionOptions::default()
+            }
+            .into(),
+        );
+        let second = driver.capture_endpoint_options(
+            CompressionOptions {
+                dict: Some(Bytes::from_static(b"new-dictionary")),
+                ..CompressionOptions::default()
+            }
+            .into(),
+        );
 
         let endpoint = endpoint(Some(CompressionKind::Lz4));
         let mut peers = vec![attach(&mut driver, endpoint.clone(), first.clone()).await];
@@ -434,12 +445,12 @@ async fn handshake_stop_retries_after_local_admission_pressure() {
         let (native, _other) = tokio::io::duplex(1024);
         driver
             .handle_internal_event(InternalEvent::Connected {
-                conn: AnyConn::ByteStream {
+                conn: Box::new(AnyConn::ByteStream {
                     stream: AnyStream::Memory(native),
                     peer_ident: PeerIdent::Socket("127.0.0.1:12345".parse().unwrap()),
                     leftover: Bytes::new(),
                     setup: None,
-                },
+                }),
                 endpoint: resolved.clone(),
                 route_id: first,
             })

@@ -216,7 +216,7 @@ fn spawn_echo(
     stop: Arc<AtomicBool>,
 ) -> thread::JoinHandle<omq_tokio::blocking::Socket> {
     thread::spawn(move || {
-        SETTINGS.affinity.pin(5);
+        SETTINGS.affinity.pin_receiver();
         // A short receive timeout keeps the stop flag responsive.
         while !stop.load(Ordering::Acquire) {
             match responder.recv_timeout(Duration::from_millis(20)) {

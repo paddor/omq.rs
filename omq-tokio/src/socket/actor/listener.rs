@@ -115,7 +115,7 @@ impl ListenerTask {
 
     fn deliver(&self, conn: AnyConn) -> bool {
         match self.tx.try_send(InternalEvent::Accepted {
-            conn,
+            conn: Box::new(conn),
             endpoint: self.endpoint.clone(),
             options: self.options.clone(),
         }) {

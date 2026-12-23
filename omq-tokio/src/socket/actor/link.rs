@@ -14,24 +14,48 @@ use super::{
     Result,
 };
 
+/// Settings one bind or connect replaces in the options its endpoint
+/// captures. A setting that only some transports use belongs here, so it
+/// passes the handle, command and capture steps without its own argument.
+#[derive(Debug, Default)]
+pub(crate) struct EndpointOverrides {
+    pub(crate) compression: Option<Box<omq_proto::CompressionOptions>>,
+    /// Identity and policy for one Iroh endpoint.
+    #[cfg(feature = "iroh")]
+    pub(crate) iroh: Option<Box<omq_proto::Options>>,
+}
+
 #[cfg(feature = "iroh")]
-pub(crate) type IrohSnapshot = Option<Box<omq_proto::Options>>;
+impl From<omq_proto::Options> for EndpointOverrides {
+    fn from(iroh: omq_proto::Options) -> Self {
+        Self {
+            iroh: Some(Box::new(iroh)),
+            ..Self::default()
+        }
+    }
+}
+
+impl From<omq_proto::CompressionOptions> for EndpointOverrides {
+    fn from(compression: omq_proto::CompressionOptions) -> Self {
+        Self {
+            compression: Some(Box::new(compression)),
+            #[cfg(feature = "iroh")]
+            iroh: None,
+        }
+    }
+}
 
 /// Requests from the socket handle to its actor.
 #[derive(Debug)]
 pub(crate) enum SocketCommand {
     Bind {
         endpoint: Endpoint,
-        compression: Option<omq_proto::CompressionOptions>,
-        #[cfg(feature = "iroh")]
-        iroh: IrohSnapshot,
+        overrides: EndpointOverrides,
         ack: oneshot::Sender<Result<Endpoint>>,
     },
     Connect {
         endpoint: Endpoint,
-        compression: Option<omq_proto::CompressionOptions>,
-        #[cfg(feature = "iroh")]
-        iroh: IrohSnapshot,
+        overrides: EndpointOverrides,
         ack: oneshot::Sender<Result<()>>,
     },
     /// Replace the IP allowlist that later binds capture.

@@ -23,6 +23,16 @@ pub struct CurveKeypair {
     pub secret: CurveSecretKey,
 }
 
+fn decode_z85(s: &str, kind: &str) -> Result<[u8; 32]> {
+    let raw = z85::decode(s)?;
+    <[u8; 32]>::try_from(raw.as_slice()).map_err(|_| {
+        Error::Protocol(format!(
+            "CURVE {kind} key must decode to 32 bytes, got {}",
+            raw.len()
+        ))
+    })
+}
+
 impl CurvePublicKey {
     /// Construct a key from its raw 32-byte representation.
     pub fn from_bytes(b: [u8; 32]) -> Self {
@@ -36,17 +46,7 @@ impl CurvePublicKey {
 
     /// Decode from a 40-char Z85 string.
     pub fn from_z85(s: &str) -> Result<Self> {
-        let raw = z85::decode(s)?;
-        if raw.len() != 32 {
-            return Err(Error::Protocol(format!(
-                "CURVE public key must decode to 32 bytes, got {}",
-                raw.len()
-            )));
-        }
-
-        let mut out = [0u8; 32];
-        out.copy_from_slice(&raw);
-        Ok(Self(out))
+        decode_z85(s, "public").map(Self)
     }
 
     /// Encode to a 40-char Z85 string.
@@ -74,17 +74,7 @@ impl CurveSecretKey {
 
     /// Decode from a 40-char Z85 string.
     pub fn from_z85(s: &str) -> Result<Self> {
-        let raw = z85::decode(s)?;
-        if raw.len() != 32 {
-            return Err(Error::Protocol(format!(
-                "CURVE secret key must decode to 32 bytes, got {}",
-                raw.len()
-            )));
-        }
-
-        let mut out = [0u8; 32];
-        out.copy_from_slice(&raw);
-        Ok(Self(out))
+        decode_z85(s, "secret").map(Self)
     }
 
     /// Encode to a 40-char Z85 string. Use only when persisting keys.

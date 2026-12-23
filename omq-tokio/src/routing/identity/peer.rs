@@ -59,6 +59,15 @@ impl Route {
             .into_iter()
             .collect();
 
+        // The route table is published before these producers drop and wake
+        // waiters. Old cached tables retain no payload queues.
+        self.for_each_lane(|producer| retired.extend(producer.take().map(PeerTarget::Pipe)));
+
+        retired
+    }
+
+    /// Visit the producer slot of every sender clone's live lane.
+    fn for_each_lane(&self, mut visit: impl FnMut(&mut Option<SendPipeProducer>)) {
         for lane in self
             .lanes
             .lock()
@@ -66,14 +75,8 @@ impl Route {
             .iter()
             .filter_map(Weak::upgrade)
         {
-            if let Some(producer) = lane.producer.lock().expect("peer producer poisoned").take() {
-                // The route table is published before these producers drop and
-                // wake waiters. Old cached tables retain no payload queues.
-                retired.push(PeerTarget::Pipe(producer));
-            }
+            visit(&mut lane.producer.lock().expect("peer producer poisoned"));
         }
-
-        retired
     }
 
     fn check_size(&self, message: &Message, preparation: SendPreparation) -> Result<()> {
@@ -417,22 +420,11 @@ impl PeerRoutes {
 
         for route in table.iter().flat_map(|table| table.values()) {
             route.notify_retired();
-            for lane in route
-                .lanes
-                .lock()
-                .expect("peer lanes poisoned")
-                .iter()
-                .filter_map(Weak::upgrade)
-            {
-                if let Some(producer) = lane
-                    .producer
-                    .lock()
-                    .expect("peer producer poisoned")
-                    .as_ref()
-                {
+            route.for_each_lane(|producer| {
+                if let Some(producer) = producer {
                     producer.space_available().notify_changed();
                 }
-            }
+            });
 
             if let Some(space) = route
                 .target
@@ -464,21 +456,12 @@ impl PeerRoutes {
                     .as_ref()
                     .is_none_or(PeerTarget::is_empty);
 
-                root_empty
-                    && route
-                        .lanes
-                        .lock()
-                        .expect("peer lanes poisoned")
-                        .iter()
-                        .all(|lane| {
-                            lane.upgrade().is_none_or(|lane| {
-                                lane.producer
-                                    .lock()
-                                    .expect("peer producer poisoned")
-                                    .as_ref()
-                                    .is_none_or(SendPipeProducer::is_empty)
-                            })
-                        })
+                let mut lanes_empty = true;
+                route.for_each_lane(|producer| {
+                    lanes_empty &= producer.as_ref().is_none_or(SendPipeProducer::is_empty);
+                });
+
+                root_empty && lanes_empty
             })
         })
     }
@@ -495,22 +478,11 @@ impl PeerRoutes {
                     target.watch_close(progress);
                 }
 
-                for lane in route
-                    .lanes
-                    .lock()
-                    .expect("peer lanes poisoned")
-                    .iter()
-                    .filter_map(Weak::upgrade)
-                {
-                    if let Some(producer) = lane
-                        .producer
-                        .lock()
-                        .expect("peer producer poisoned")
-                        .as_ref()
-                    {
+                route.for_each_lane(|producer| {
+                    if let Some(producer) = producer {
                         producer.watch_close(progress);
                     }
-                }
+                });
             }
         }
     }

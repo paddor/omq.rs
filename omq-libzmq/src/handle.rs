@@ -12,7 +12,7 @@ use crate::socket::OmqSocket;
 // libzmq's ctx_t and socket_base_t tags.
 const CONTEXT_TAG: u32 = 0xabad_cafe;
 const SOCKET_TAG: u32 = 0xbadd_ecaf;
-pub(crate) const DEAD_TAG: u32 = 0xdead_beef;
+const DEAD_TAG: u32 = 0xdead_beef;
 
 #[repr(C)]
 struct Handle<T> {
@@ -104,6 +104,57 @@ pub(crate) unsafe fn context<'a>(ptr: *mut c_void) -> Result<&'a Arc<OmqContext>
 pub(crate) unsafe fn take_context(ptr: *mut c_void) -> Result<Arc<OmqContext>, c_int> {
     // SAFETY: forwarded caller contract.
     unsafe { take(ptr, CONTEXT_TAG) }.ok_or(libc::EFAULT)
+}
+
+/// A C object handed out as a plain box, without the shared [`Handle`].
+///
+/// # Safety
+///
+/// Implementors are `#[repr(C)]`, start with a `u32` tag, set it to `TAG`
+/// while live, and reach C only through `Box::into_raw`.
+pub(crate) unsafe trait Tagged {
+    const TAG: u32;
+}
+
+/// Borrow a tagged object, or `EFAULT`.
+///
+/// # Safety
+///
+/// `ptr` must be null or readable for a handle tag. Like libzmq, a stale
+/// pointer is caught only while its memory still holds the dead tag.
+pub(crate) unsafe fn tagged<'a, T: Tagged>(ptr: *mut c_void) -> Result<&'a mut T, c_int> {
+    // SAFETY: the caller guarantees the tag is readable; it sits at offset 0.
+    if ptr.is_null() || unsafe { *ptr.cast::<u32>() } != T::TAG {
+        return Err(libc::EFAULT);
+    }
+
+    // SAFETY: the tag matched, so this is a live object of this type.
+    Ok(unsafe { &mut *ptr.cast::<T>() })
+}
+
+/// Free the tagged object in `slot` and null the slot, or `EFAULT`.
+///
+/// # Safety
+///
+/// `slot` must be null or writable, and its value as for [`tagged`].
+pub(crate) unsafe fn destroy_tagged<T: Tagged>(slot: *mut *mut c_void) -> Result<(), c_int> {
+    if slot.is_null() {
+        return Err(libc::EFAULT);
+    }
+
+    // SAFETY: slot is non-null (checked above).
+    let ptr = unsafe { *slot };
+    // SAFETY: forwarded caller contract.
+    unsafe { tagged::<T>(ptr) }?;
+    // SAFETY: the tag matched, so ptr came from Box::into_raw. It is marked
+    // dead before the memory is released.
+    unsafe {
+        std::ptr::write_volatile(ptr.cast::<u32>(), DEAD_TAG);
+        drop(Box::from_raw(ptr.cast::<T>()));
+        *slot = std::ptr::null_mut();
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]

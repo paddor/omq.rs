@@ -1,4 +1,5 @@
-use super::{FanOutMode, FanOutMutePolicy, FanOutSend, fan_out_mute_policy, yield_interval};
+use super::submit::yield_interval;
+use super::{FanOutMode, FanOutMutePolicy, FanOutSend, fan_out_mute_policy};
 use omq_proto::options::{OnMute, Options};
 use omq_proto::proto::SocketType;
 

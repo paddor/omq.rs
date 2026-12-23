@@ -21,7 +21,6 @@ mod tests;
 #[derive(Clone)]
 pub(super) struct Registration {
     lanes: Weak<Lanes>,
-    capacity: usize,
     signal: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -36,8 +35,8 @@ impl Registration {
         })
     }
 
-    pub(super) fn register(&self) -> Sender {
-        let (sender, receiver) = lane::channel(self.capacity, self.signal.clone());
+    pub(super) fn register(&self, capacity: usize) -> Sender {
+        let (sender, receiver) = lane::channel(capacity, self.signal.clone());
         if let Some(lanes) = self.lanes.upgrade() {
             let mut lanes = lanes.lock();
             // Churn without application receives must not retain empty dead lanes.
@@ -130,10 +129,9 @@ pub(super) fn channel(
     };
     let registration = Registration {
         lanes: Arc::downgrade(&lanes),
-        capacity,
         signal,
     };
-    let sender = registration.register();
+    let sender = registration.register(capacity);
     (
         RecvSink::Authenticated(AuthenticatedRecvSink {
             registration,

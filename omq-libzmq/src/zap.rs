@@ -60,6 +60,15 @@ struct Handler {
     rep_reply_route: Option<u64>,
 }
 
+impl Handler {
+    /// A REP handler answers a delivered request before receiving the next.
+    fn expect_reply(&mut self, route_id: u64) {
+        if self.kind == HandlerKind::Rep {
+            self.rep_reply_route = Some(route_id);
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct State {
     handler: Option<Handler>,
@@ -215,17 +224,7 @@ impl ZapService {
 
     pub(crate) fn try_recv_frame(&self, handler_id: u64) -> Result<Option<(Bytes, bool)>, i32> {
         let mut state = self.state.lock().map_err(|_| ETERM)?;
-        let handler = state
-            .handler
-            .as_mut()
-            .filter(|handler| handler.id == handler_id)
-            .ok_or(EFSM)?;
-
-        if handler.kind == HandlerKind::Rep && handler.rep_reply_route.is_some() {
-            return Err(EFSM);
-        }
-
-        ensure_delivery(handler);
+        let handler = receiving_handler(&mut state, handler_id)?;
         let Some(delivery) = handler.receiving.as_mut() else {
             update_readable(handler);
             return Ok(None);
@@ -240,10 +239,7 @@ impl ZapService {
         if !more {
             let route_id = delivery.exchange.route_id;
             handler.receiving = None;
-
-            if handler.kind == HandlerKind::Rep {
-                handler.rep_reply_route = Some(route_id);
-            }
+            handler.expect_reply(route_id);
         }
 
         update_readable(handler);
@@ -252,17 +248,7 @@ impl ZapService {
 
     pub(crate) fn try_recv_message(&self, handler_id: u64) -> Result<Option<Vec<Bytes>>, i32> {
         let mut state = self.state.lock().map_err(|_| ETERM)?;
-        let handler = state
-            .handler
-            .as_mut()
-            .filter(|handler| handler.id == handler_id)
-            .ok_or(EFSM)?;
-
-        if handler.kind == HandlerKind::Rep && handler.rep_reply_route.is_some() {
-            return Err(EFSM);
-        }
-
-        ensure_delivery(handler);
+        let handler = receiving_handler(&mut state, handler_id)?;
         let Some(delivery) = handler.receiving.take() else {
             update_readable(handler);
             return Ok(None);
@@ -271,9 +257,7 @@ impl ZapService {
         let route_id = delivery.exchange.route_id;
         let frames = delivery.frames.into_iter().collect();
 
-        if handler.kind == HandlerKind::Rep {
-            handler.rep_reply_route = Some(route_id);
-        }
+        handler.expect_reply(route_id);
 
         update_readable(handler);
         Ok(Some(frames))
@@ -282,11 +266,7 @@ impl ZapService {
     pub(crate) fn respond(&self, handler_id: u64, response: &[Bytes]) -> Result<(), i32> {
         let (exchange, result, handler_socket, wake_handler) = {
             let mut state = self.state.lock().map_err(|_| ETERM)?;
-            let handler = state
-                .handler
-                .as_mut()
-                .filter(|handler| handler.id == handler_id)
-                .ok_or(EFSM)?;
+            let handler = registered(&mut state.handler, handler_id)?;
 
             let (route_id, frames) = match handler.kind {
                 HandlerKind::Rep => {
@@ -391,6 +371,25 @@ impl ZapService {
 
         update_readable(handler);
     }
+}
+
+/// The bound handler, or `EFSM` once another one replaced `handler_id`.
+fn registered(handler: &mut Option<Handler>, handler_id: u64) -> Result<&mut Handler, i32> {
+    handler
+        .as_mut()
+        .filter(|handler| handler.id == handler_id)
+        .ok_or(EFSM)
+}
+
+/// The handler with its next delivery staged, or `EFSM` while it owes a reply.
+fn receiving_handler(state: &mut State, handler_id: u64) -> Result<&mut Handler, i32> {
+    let handler = registered(&mut state.handler, handler_id)?;
+    if handler.kind == HandlerKind::Rep && handler.rep_reply_route.is_some() {
+        return Err(EFSM);
+    }
+
+    ensure_delivery(handler);
+    Ok(handler)
 }
 
 fn ensure_delivery(handler: &mut Handler) {

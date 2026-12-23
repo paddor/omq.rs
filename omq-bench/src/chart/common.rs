@@ -9,6 +9,7 @@ use plotters::prelude::*;
 mod latency;
 mod legend;
 mod load;
+pub(crate) mod series;
 mod throughput;
 
 pub(crate) use latency::{

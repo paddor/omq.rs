@@ -19,6 +19,7 @@ fn batches_preserve_round_robin_order_and_scalar_cursor() {
     let mut send = RoundRobinSend::new(&Options::default().send_hwm(16));
     let mut receivers: Vec<_> = (0..3).map(|id| connect_pipe(&mut send, id)).collect();
     let order: Vec<_> = send
+        .submitter
         .active
         .lock()
         .active
@@ -98,7 +99,7 @@ fn batch_cut_short_by_close_reports_what_it_accepted() {
         let mut send = RoundRobinSend::new(&Options::default().send_hwm(4096));
         let _receivers: Vec<_> = (0..2).map(|id| connect_pipe(&mut send, id)).collect();
         let submitter = send.submitter();
-        let closed = send.closed.clone();
+        let closed = send.submitter.closed.clone();
         let start = Arc::new(AtomicBool::new(false));
         let closing = std::thread::spawn({
             let start = start.clone();

@@ -224,6 +224,8 @@ Pure implementations speak ZMTP without the Rust engine:
 ## Platform and requirements
 
 - Rust 1.92 or newer (edition 2024).
+  Before Rust 1.95, hold tokio below 1.55, whose `parking_lot` dependency
+  needs 1.95: `cargo update tokio --precise 1.54.2`.
 - Linux (`x86_64`, `aarch64`, `i686-unknown-linux-gnu`, `armv7-unknown-linux-gnueabihf`)
 - macOS (ARM/Intel)
 - Windows

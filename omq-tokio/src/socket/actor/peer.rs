@@ -34,7 +34,7 @@ impl SocketDriver {
                     send_pipe_rx: None,
                 };
 
-                self.spawn_on_handshake(conn, peer);
+                self.spawn_on_handshake(*conn, peer);
             }
             InternalEvent::Connected {
                 conn,
@@ -60,7 +60,7 @@ impl SocketDriver {
                     send_pipe_rx: self.lend_route_queue(route_id),
                 };
 
-                self.spawn_on_handshake(conn, peer);
+                self.spawn_on_handshake(*conn, peer);
                 self.redial_unmaterialized_route(route_id);
             }
             InternalEvent::ConnectGaveUp { route_id } => self.drop_dial_route(route_id),

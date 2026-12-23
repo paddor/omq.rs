@@ -14,8 +14,9 @@ use std::sync::{Arc, Mutex};
 /// Receive sink for an inproc peer that has no receive port. Its
 /// messages are relayed by the peer task. Sockets with a fan-in queue
 /// always have a port, so that queue never appears here.
-fn inproc_sink(socket: &SocketDriver, peer_id: u64) -> Option<RecvSink> {
-    let mut recv_sink = take_inproc_recv_sink(socket, peer_id).or_else(|| socket.conflate_sink());
+fn inproc_sink(socket: &SocketDriver, peer_id: u64, peer_send_hwm: usize) -> Option<RecvSink> {
+    let mut recv_sink =
+        take_inproc_recv_sink(socket, peer_id, peer_send_hwm).or_else(|| socket.conflate_sink());
     if matches!(socket.socket_type, SocketType::Server | SocketType::Req) {
         // Routed receives need a sink that tags each message.
         recv_sink.get_or_insert_with(|| RecvSink::Channel(socket.link.recv_tx.clone()));
@@ -256,7 +257,7 @@ fn inproc_receive_path(
     // ring through it: the peer's own threads when it sends directly, this
     // peer task otherwise.
     let Some(port) = inbound else {
-        return (inproc_sink(socket, peer_id), None);
+        return (inproc_sink(socket, peer_id, peer_send_hwm), None);
     };
 
     let sink = inproc_port_sink(socket, peer_id, peer_send_hwm);
@@ -276,7 +277,7 @@ fn inproc_receive_path(
 /// latest message, or that hand an external consumer their own ring, use
 /// that queue instead.
 fn inproc_port_sink(socket: &mut SocketDriver, peer_id: u64, peer_send_hwm: usize) -> RecvSink {
-    let sink = take_inproc_recv_sink(socket, peer_id)
+    let sink = take_inproc_recv_sink(socket, peer_id, peer_send_hwm)
         .or_else(|| socket.conflate_sink())
         .unwrap_or_else(|| {
             let cap = socket
@@ -297,7 +298,11 @@ fn inproc_port_sink(socket: &mut SocketDriver, peer_id: u64, peer_send_hwm: usiz
     wrap_routed_sink(socket.socket_type, peer_id, sink, rep)
 }
 
-fn take_inproc_recv_sink(socket: &SocketDriver, peer_id: u64) -> Option<RecvSink> {
+fn take_inproc_recv_sink(
+    socket: &SocketDriver,
+    peer_id: u64,
+    peer_send_hwm: usize,
+) -> Option<RecvSink> {
     if !can_bypass_actor_recv(socket.socket_type) && socket.socket_type != SocketType::Rep {
         return None;
     }
@@ -306,5 +311,5 @@ fn take_inproc_recv_sink(socket: &SocketDriver, peer_id: u64) -> Option<RecvSink
         .resources
         .recv_sink_config
         .as_ref()
-        .and_then(|cfg| cfg.take_sink_for_peer(peer_id))
+        .and_then(|cfg| cfg.take_sink_for_inproc_peer(peer_id, peer_send_hwm))
 }

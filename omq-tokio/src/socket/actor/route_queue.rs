@@ -101,6 +101,28 @@ impl SocketDriver {
         self.link.shared.req_awaiting_reply.route_removed(route_id);
     }
 
+    /// Whether no accepted message waits in a send queue. A queue that a lost
+    /// connection gave back is out of routing until the redial.
+    pub(super) fn sends_drained(&self) -> bool {
+        self.routing.send_strategy.is_drained()
+            && self.parked_producers().all(SendPipeProducer::is_empty)
+    }
+
+    /// Signal `close.progress` when a send queue drains.
+    pub(super) fn watch_send_queues(&self) {
+        self.routing.send_strategy.watch_close(&self.close.progress);
+        for tx in self.parked_producers() {
+            tx.watch_close(&self.close.progress);
+        }
+    }
+
+    fn parked_producers(&self) -> impl Iterator<Item = &SendPipeProducer> {
+        self.endpoints
+            .dialers
+            .iter()
+            .filter_map(|dialer| dialer.queue.parked.as_ref())
+    }
+
     /// Whether a dial route without a connection dials again. A close that
     /// still lingers redials while the route holds messages, so that the next
     /// connection takes them.

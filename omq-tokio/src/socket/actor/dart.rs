@@ -248,7 +248,7 @@ impl SocketDriver {
             return;
         };
 
-        if self.close.started && self.routing.send_strategy.is_drained() {
+        if self.close.started && self.sends_drained() {
             return;
         }
 

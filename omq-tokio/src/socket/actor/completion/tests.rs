@@ -1,4 +1,5 @@
 use super::*;
+use crate::socket::actor::endpoints::DialStart;
 use crate::socket::actor::{
     PeerDriverHandle, PeerEntry, PeerHandshake, PeerIdent, PeerOrigin, Side, SocketType,
 };
@@ -653,4 +654,28 @@ async fn handshake_stop_tracks_inproc_readiness_without_admission_credit() {
     assert!(peer.stop_after_handshake_failure());
     peer.handshake.ready = true;
     assert!(!peer.stop_after_handshake_failure());
+}
+
+/// The queue that a lost connection gave back to its route is out of routing
+/// until the redial. A lingering close must wait for it.
+#[tokio::test]
+async fn close_waits_for_a_queue_that_a_lost_connection_gave_back() {
+    let (mut driver, _rx) = fixture_for(SocketType::Push);
+    let options = Arc::new(driver.options.clone());
+    let endpoint = "inproc://close-waits-for-returned-queue".parse().unwrap();
+    driver.start_dial_task(endpoint, options, DialStart::default());
+    let route_id = driver.endpoints.dialers[0].route_id;
+    let submitter = driver.routing.send_strategy.submitter();
+    submitter.try_send(Message::single("queued")).unwrap();
+    let tx = driver
+        .routing
+        .send_strategy
+        .take_connect_pipe(route_id, true)
+        .unwrap();
+    driver.park_replaced_producer(route_id, tx);
+
+    driver.begin_close(None, None);
+    assert!(!driver.request_peer_close_if_drained().await);
+    assert!(!driver.close.peers_requested, "the close gave the queue up");
+    assert!(driver.redials_route(route_id));
 }

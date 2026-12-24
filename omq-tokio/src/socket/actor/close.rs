@@ -64,7 +64,7 @@ impl SocketDriver {
             return None;
         }
 
-        self.routing.send_strategy.watch_close(&self.close.progress);
+        self.watch_send_queues();
         Some(self.close.progress.generation())
     }
 
@@ -124,7 +124,7 @@ impl SocketDriver {
     pub(super) async fn request_peer_close_if_drained(&mut self) -> bool {
         if !self.close.started
             || self.close.peers_requested
-            || !self.routing.send_strategy.is_drained()
+            || !self.sends_drained()
         {
             return false;
         }

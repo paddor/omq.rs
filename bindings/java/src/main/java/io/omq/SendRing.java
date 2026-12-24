@@ -121,6 +121,12 @@ final class SendRing implements AutoCloseable {
             reclaimedHead++;
         }
         cachedHead = head;
+        if (head == tail) {
+            // The ring is empty. Start over at offset 0, so that a body fits that
+            // is larger than the space before and after the current offset.
+            payloadTail = 0;
+            payloadHead = 0;
+        }
     }
 
     boolean drainIfOpen(long timeoutMillis) {

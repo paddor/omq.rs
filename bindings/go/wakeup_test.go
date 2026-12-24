@@ -3,6 +3,7 @@ package omq
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -241,6 +242,43 @@ func TestFinishingSendRingWaitSeesContextEnd(t *testing.T) {
 		sendRingWakeNative(ring.handle)
 		<-done
 		t.Fatal("waitFinished slept on after its context ended")
+	}
+}
+
+func TestRunSendLargerThanRingHonorsContext(t *testing.T) {
+	ctx := openTestContext(t)
+	defer closeContext(t, ctx)
+	push := newTestSocket(t, ctx, Push)
+	defer closeSocket(t, push)
+	if _, err := push.Bind("inproc://go-wakeup-larger-than-ring"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- push.Run(context.Background(), func(bound *BoundSocket) error {
+			// Without a peer, this message keeps its ring slot.
+			if err := bound.TrySend(Bytes(make([]byte, 100))); err != nil {
+				return err
+			}
+			large := Bytes(make([]byte, defaultSendRingPayloadCapacity))
+			if err := bound.TrySend(large); !errors.Is(err, ErrAgain) {
+				return fmt.Errorf("TrySend err = %w, want ErrAgain", err)
+			}
+			sendCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			if err := bound.Send(sendCtx, large); !errors.Is(err, ErrTimeout) {
+				return fmt.Errorf("Send err = %w, want ErrTimeout", err)
+			}
+			return nil
+		})
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(wakeupTimeout):
+		t.Fatal("a send larger than the ring ignored its context")
 	}
 }
 

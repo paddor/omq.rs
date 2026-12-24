@@ -4,7 +4,6 @@ import (
 	"context"
 	"runtime"
 	"sync/atomic"
-	"time"
 	"unsafe"
 )
 
@@ -76,14 +75,17 @@ func (r *sendRing) trySend(body []byte) (bool, error) {
 	if r == nil || r.handle == nil {
 		return false, nil
 	}
-	if len(body) >= len(r.payload) {
-		if ok, err := r.drain(-1); err != nil || !ok {
-			return true, err
-		}
-		return false, nil
-	}
 	if r.closedAcquire() {
 		return true, r.error()
+	}
+	if len(body) >= len(r.payload) {
+		// The body doesn't fit into the ring. The caller sends it directly
+		// once the ring is empty.
+		r.reclaimConsumed()
+		if r.cachedHead != r.tail {
+			return true, ErrAgain
+		}
+		return false, nil
 	}
 	if r.descIsFull() {
 		return true, ErrAgain
@@ -188,44 +190,6 @@ func (r *sendRing) free() error {
 	return err
 }
 
-func (r *sendRing) drain(timeoutMillis int64) (bool, error) {
-	if r == nil || r.handle == nil {
-		return true, nil
-	}
-	start := time.Now()
-	timeout := saturatedNanos(timeoutMillis)
-	spins := 0
-	for {
-		epoch := atomic.LoadUint64(r.wakeEpochPtr())
-		head := r.headAcquire()
-		if r.tail == head {
-			break
-		}
-		if r.closedAcquire() {
-			return false, r.error()
-		}
-		if timeoutMillis == 0 {
-			return false, nil
-		}
-		remaining := int64(-1)
-		if timeoutMillis > 0 {
-			elapsed := time.Since(start)
-			if elapsed >= timeout {
-				return false, nil
-			}
-			remaining = max(1, (timeout - elapsed).Milliseconds())
-		}
-		if spins < sendRingSpinLimit {
-			runtime.Gosched()
-			spins++
-			continue
-		}
-		sendRingWaitNative(r.handle, head, epoch, remaining)
-	}
-	r.reclaimConsumed()
-	return true, nil
-}
-
 func (r *sendRing) descIsFull() bool {
 	if r.tail-r.cachedHead < uint64(len(r.descriptors)) {
 		return false
@@ -308,17 +272,6 @@ func (r *sendRing) closedPtr() *uint64 {
 type sendRingReservation struct {
 	offset uint64
 	end    uint64
-}
-
-func saturatedNanos(timeoutMillis int64) time.Duration {
-	if timeoutMillis <= 0 {
-		return time.Duration(timeoutMillis)
-	}
-	maxMillis := int64(1<<63-1) / int64(time.Millisecond)
-	if timeoutMillis >= maxMillis {
-		return time.Duration(1<<63 - 1)
-	}
-	return time.Duration(timeoutMillis) * time.Millisecond
 }
 
 func isPowerOfTwo(value uint64) bool {

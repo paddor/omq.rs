@@ -8,6 +8,8 @@
   send or `Close` could wait on after its context or linger had ended.
 - In `Socket.Run`, a PUSH or SCATTER send of 8 to 16 MiB could wait forever
   after a send of another size, although all earlier messages were gone.
+- In `Socket.Run`, `TrySend` of 16 MiB or more no longer waits for earlier
+  messages, and `Send` of such a body ends with its context meanwhile.
 
 ## [0.2.8] - 2026-12-06
 

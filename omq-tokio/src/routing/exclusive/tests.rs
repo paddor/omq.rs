@@ -148,10 +148,13 @@ fn sends_wait_for_the_next_peer_of_several_connect_routes() {
 
     send.connection_added(2, &borrowing_handle());
     submitter.try_send(Message::from("live")).unwrap();
+    assert_eq!(send.finished_route(), None, "the peer has a message left");
     assert_eq!(drained(&mut second), [Message::from("live")]);
+    assert_eq!(send.finished_route(), Some(2));
 
     let tx = send.take_connect_pipe(2, true).unwrap();
     send.redial_connect_pipe(2, 12, tx);
+    assert_eq!(send.finished_route(), None, "no peer is in the way");
     send.connection_added(11, &borrowing_handle());
     submitter.try_send(Message::from("later")).unwrap();
     assert_eq!(

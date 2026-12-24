@@ -257,6 +257,17 @@ impl ExclusiveSend {
         self.current_is_drained() && !self.waiting_pipes().any(|pipe| !pipe.is_empty())
     }
 
+    /// The peer's route, if it has nothing left to send while a connect route
+    /// still holds messages from before. That one gets its connection only
+    /// after this one's ends: the socket has one peer.
+    pub(crate) fn finished_route(&self) -> Option<u64> {
+        if self.is_drained() || !self.current_is_drained() {
+            return None;
+        }
+
+        self.peer
+    }
+
     pub(crate) fn watch_close(&self, progress: &Arc<StateSignal>) {
         for pipe in self.waiting_pipes() {
             pipe.watch_close(progress);

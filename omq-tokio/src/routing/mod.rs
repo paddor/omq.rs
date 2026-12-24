@@ -677,6 +677,15 @@ impl SendStrategy {
     pub(crate) fn is_drained(&self) -> bool {
         each_route!(self, none => true, s => s.is_drained())
     }
+
+    /// An exclusive route whose connection keeps others with queued messages
+    /// from connecting. See [`exclusive::ExclusiveSend::finished_route`].
+    pub(crate) fn finished_route(&self) -> Option<u64> {
+        match self {
+            Self::Exclusive(s) => s.finished_route(),
+            _ => None,
+        }
+    }
 }
 
 fn uses_latency_round_robin(t: SocketType, options: &Options) -> bool {

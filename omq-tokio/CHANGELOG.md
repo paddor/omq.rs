@@ -69,6 +69,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A closing socket dials again when a new connection turns out unusable, for
   example because the peer has an incompatible type. Before, a close with
   unlimited linger never ended.
+- A closing PAIR or CHANNEL socket with several `connect()` calls disconnects
+  a peer that has received everything while messages for another endpoint
+  wait. Before, `close` waited for that peer to leave.
 - Closing an inproc socket no longer waits for the linger deadline when a
   late binder takes the last queued message at the same moment.
 - `Context::term` wakes every blocked receive. A receive on a socket that

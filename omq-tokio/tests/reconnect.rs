@@ -849,3 +849,37 @@ async fn restarted_peer_keeps_the_sends_of_a_socket_with_two_connects() {
         tokio::join!(send, receive);
     }
 }
+
+/// While one connect route is the peer, another can hold messages from before
+/// it connected. A lingering close lets the peer go once it has everything,
+/// so that the other route gets its turn.
+#[tokio::test]
+async fn lingering_close_delivers_what_waits_behind_the_connected_peer() {
+    for (kind, transport) in [
+        (SocketType::Pair, "tcp"),
+        (SocketType::Pair, "inproc"),
+        (SocketType::Channel, "tcp"),
+    ] {
+        let late_ep = unbound(transport);
+        let peer = Socket::new(kind, Options::default());
+        let ep = peer.bind(bindable(transport)).await.unwrap();
+        let connecting = Socket::new(kind, fast_reconnect().linger_forever());
+        connecting.connect(late_ep.clone()).await.unwrap();
+        send_within(&connecting, "early").await;
+        let mut monitor = connecting.monitor();
+        connecting.connect(ep).await.unwrap();
+        test_support::wait_for_handshake_on(&mut monitor).await;
+        send_within(&connecting, "live").await;
+        recv_within(&peer, "live").await;
+
+        let closing = tokio::spawn(connecting.close());
+        let late = Socket::new(kind, Options::default());
+        rebind(&late, &late_ep).await;
+        recv_within(&late, "early").await;
+        tokio::time::timeout(Duration::from_secs(5), closing)
+            .await
+            .expect("close hung behind the connected peer")
+            .unwrap()
+            .unwrap();
+    }
+}

@@ -195,3 +195,42 @@ async fn tcp_user_timeout_drops_a_peer_that_stops_reading() {
         );
     }
 }
+
+/// Loopback segments are larger than a small receive buffer. A buffer size
+/// that TCP learns about only after its handshake stalls the transfer for
+/// about 200 ms per segment.
+#[tokio::test]
+async fn small_receive_buffer_does_not_stall_large_messages() {
+    const COUNT: usize = 40;
+
+    for pull_binds in [true, false] {
+        let small = Options::default().recv_buffer_size(16 * 1024);
+        let pull = Socket::new(SocketType::Pull, small);
+        let push = Socket::new(SocketType::Push, Options::default());
+        let (binder, connector) = if pull_binds {
+            (&pull, &push)
+        } else {
+            (&push, &pull)
+        };
+
+        let port = test_support::bind_loopback(binder).await;
+        connector
+            .connect(test_support::tcp_loopback(port))
+            .await
+            .unwrap();
+        test_support::wait_for_handshake(connector).await;
+
+        let payload = bytes::Bytes::from(vec![0; 64 * 1024]);
+        for _ in 0..COUNT {
+            push.send(Message::single(payload.clone())).await.unwrap();
+        }
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for _ in 0..COUNT {
+                assert_eq!(pull.recv().await.unwrap().byte_len(), payload.len());
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("transfer stalled, PULL binds: {pull_binds}"));
+    }
+}

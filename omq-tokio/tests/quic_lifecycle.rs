@@ -304,6 +304,44 @@ async fn subscriptions_replay_after_publisher_restart() {
     expect_filtered(&publisher, &sub).await;
 }
 
+/// With one IO thread, a listener without connections releases its UDP port
+/// before `unbind` returns.
+#[tokio::test]
+async fn an_idle_listener_port_is_free_once_unbind_returns() {
+    let context = context(1);
+    let pull = context.socket(SocketType::Pull, server_options(&tls()));
+
+    for _ in 0..50 {
+        let port = bind_ephemeral(&pull).await;
+        pull.unbind(quic(port)).await.unwrap();
+        std::net::UdpSocket::bind(("127.0.0.1", port)).unwrap();
+    }
+}
+
+/// A closed QUIC connection keeps its UDP socket for a while to answer late
+/// packets. That must not block the port for the next listener.
+#[tokio::test]
+async fn a_closed_listener_port_can_be_bound_at_once() {
+    let tls = tls();
+
+    for io_threads in [1, 3] {
+        let context = context(io_threads);
+        let mut pull = context.socket(SocketType::Pull, server_options(&tls));
+        let port = bind_ephemeral(&pull).await;
+
+        for round in 0..3_u8 {
+            let push = connect_to(SocketType::Push, client_options(&tls), quic(port)).await;
+            push.send(Message::single(vec![round])).await.unwrap();
+            assert_eq!(recv(&pull).await, Message::single(vec![round]));
+            pull.close().await.unwrap();
+            pull = context.socket(SocketType::Pull, server_options(&tls));
+            pull.bind(quic(port)).await.unwrap();
+        }
+
+        pull.close().await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn router_routes_to_a_reconnected_dealer_identity() {
     let tls = tls();

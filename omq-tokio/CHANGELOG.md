@@ -84,6 +84,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   another handle saw the close first.
 - A connecting PAIR or CHANNEL socket keeps its send queue when the connection
   ends and sends it after the reconnect. Before, the queue was dropped.
+- A QUIC port can be bound again in the same context while closed connections
+  of its last socket still drain. Before, `bind` failed with `AddrInUse`,
+  often for more than 100 ms.
+- Set `recv_buffer_size` and `send_buffer_size` before the TCP handshake, as
+  libzmq does. A receive buffer below about 64 KiB that TCP learned of only
+  afterward stalled each large message on loopback for hundreds of ms.
 
 ## [0.44.0] - 2026-12-13
 

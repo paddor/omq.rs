@@ -19,7 +19,7 @@ type Table = FxHashMap<Bytes, Arc<Route>>;
 pub(super) struct PeerRoutes {
     table: ArcSwapOption<Table>,
     update: Mutex<()>,
-    admission_closed: AtomicBool,
+    admission_closed: Arc<AtomicBool>,
 }
 
 #[derive(Debug)]
@@ -29,12 +29,14 @@ struct Route {
     space: Option<Arc<StateSignal>>,
     lanes: Mutex<Vec<Weak<Lane>>>,
     max_bytes: Option<usize>,
+    admission_closed: Arc<AtomicBool>,
 }
 
 impl Route {
-    fn new(id: u64, target: PeerTarget) -> Self {
+    fn new(id: u64, target: PeerTarget, admission_closed: Arc<AtomicBool>) -> Self {
         Self {
             id,
+            admission_closed,
             lanes: Mutex::new(Vec::new()),
             max_bytes: match &target {
                 PeerTarget::Pipe(pipe) => pipe.peer_max_bytes(),
@@ -100,6 +102,9 @@ impl Route {
 
     /// Offer a message to this clone's lane producer for the route, or to the
     /// shared target. Returns the result and the signal to wait on if full.
+    ///
+    /// The queue's lock covers the admission check: once a close has stopped
+    /// admission and seen the queues empty, no send may add a message.
     fn push(
         &self,
         lane: Option<&Lane>,
@@ -113,7 +118,7 @@ impl Route {
         // The wait signal is needed only when the send is refused.
         if let Some(lane) = lane {
             let mut producer = lane.producer.lock().expect("peer producer poisoned");
-            return match producer.as_mut() {
+            return match producer.as_mut().filter(|_| self.admits()) {
                 Some(producer) => {
                     let result = producer.try_send_prepared(message, preparation);
                     let space = result.is_err().then(|| producer.space_available());
@@ -124,7 +129,7 @@ impl Route {
         }
 
         let mut target = self.target.lock().expect("peer send queue poisoned");
-        match target.as_mut() {
+        match target.as_mut().filter(|_| self.admits()) {
             Some(target) => {
                 let result = target.try_send_prepared(message, preparation, data);
                 let space = if result.is_err() {
@@ -136,6 +141,10 @@ impl Route {
             }
             None => (Err(SendPipeError::Closed(message)), None),
         }
+    }
+
+    fn admits(&self) -> bool {
+        !self.admission_closed.load(Ordering::Acquire)
     }
 
     fn ready(&self) -> bool {
@@ -344,7 +353,7 @@ impl PeerRoutes {
         Self {
             table: ArcSwapOption::from(Some(Arc::new(Table::default()))),
             update: Mutex::new(()),
-            admission_closed: AtomicBool::new(false),
+            admission_closed: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -359,7 +368,10 @@ impl PeerRoutes {
         };
 
         let mut next = (**current).clone();
-        let previous = next.insert(identity, Arc::new(Route::new(id, target)));
+        let previous = next.insert(
+            identity,
+            Arc::new(Route::new(id, target, self.admission_closed.clone())),
+        );
         let retired = previous.as_ref().map(|route| route.retire());
         self.table.store(Some(Arc::new(next)));
         drop(update);
@@ -529,14 +541,14 @@ impl PeerRoutes {
         mut message: Message,
         lanes: &SenderLanes,
     ) -> Result<core::result::Result<(), SendRetry>> {
-        if self.admission_closed.load(Ordering::Acquire) {
-            return Err(Error::Closed);
-        }
-
         message = match lanes.try_cached(address, message) {
             CachedSend::Done(sent) => return sent,
             CachedSend::Miss(message) => message,
         };
+
+        if self.admission_closed.load(Ordering::Acquire) {
+            return Err(Error::Closed);
+        }
 
         // One replacement retry keeps churn from turning a send into an
         // unbounded loop. The async caller yields on a further replacement.
@@ -579,6 +591,10 @@ impl PeerRoutes {
                     return Ok(Err(SendRetry::Full(message, space)));
                 }
                 Err(SendPipeError::Closed(returned)) => {
+                    if self.admission_closed.load(Ordering::Acquire) {
+                        return Err(Error::Closed);
+                    }
+
                     self.remove(route.id);
                     message = returned;
                 }

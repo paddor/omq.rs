@@ -265,3 +265,70 @@ fn retired_table_views_cannot_keep_old_peer_producers_alive() {
         Err(TrySendError::Closed)
     ));
 }
+
+/// A close lets its peers go once admission stopped and the lanes are empty.
+/// A send that found the socket open just before must not add a message after
+/// that: it would report success and be dropped.
+#[test]
+fn no_send_succeeds_after_a_close_found_the_lanes_drained() {
+    use std::sync::atomic::AtomicUsize;
+
+    const ROUNDS: usize = 20_000;
+    for cached in [true, false] {
+        let mut receivers = Vec::new();
+        let sockets: Arc<Vec<_>> = Arc::new(
+            (0..ROUNDS)
+                .map(|_| {
+                    let routes = PeerRoutes::new();
+                    let (producer, mut receiver) =
+                        crate::engine::peer_send_pipe(4, &omq_proto::Options::default());
+                    routes.insert(1, Bytes::from_static(b"id"), PeerTarget::Pipe(producer));
+                    let lanes = SenderLanes::default();
+                    if cached {
+                        let first = Message::single("first");
+                        assert!(matches!(
+                            routes.try_send_to(b"id", first, true, &lanes),
+                            Ok(Ok(()))
+                        ));
+                        receiver.drain_into(&mut Vec::new(), 1, usize::MAX);
+                    }
+                    receivers.push(receiver);
+                    (routes, lanes)
+                })
+                .collect(),
+        );
+        // Both threads spin on these, so they meet within nanoseconds.
+        let started = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicUsize::new(0));
+        let sender = std::thread::spawn({
+            let (sockets, started, finished) = (sockets.clone(), started.clone(), finished.clone());
+            move || {
+                for (round, (routes, lanes)) in sockets.iter().enumerate() {
+                    while started.load(Ordering::Acquire) <= round {
+                        std::hint::spin_loop();
+                    }
+                    let _ = routes.try_send_to(b"id", Message::single("late"), true, lanes);
+                    finished.store(round + 1, Ordering::Release);
+                }
+            }
+        });
+        for (round, (routes, _)) in sockets.iter().enumerate() {
+            started.store(round + 1, Ordering::Release);
+            // Sweep the close across the send.
+            for _ in 0..round % 256 {
+                std::hint::spin_loop();
+            }
+            routes.stop_admission();
+            let drained = routes.is_drained();
+            while finished.load(Ordering::Acquire) <= round {
+                std::hint::spin_loop();
+            }
+            let late = receivers[round].drain_into(&mut Vec::new(), 4, usize::MAX);
+            assert!(
+                !drained || late == 0,
+                "cached={cached} round {round}: a send succeeded after the close saw empty lanes"
+            );
+        }
+        sender.join().unwrap();
+    }
+}

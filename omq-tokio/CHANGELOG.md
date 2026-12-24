@@ -41,8 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   full send queue.
 - `Socket::try_send` on a round-robin socket no longer returns `Full` while
   another connection has space, as `send_ready` reports it.
-- A send that races with a close from another handle no longer reports success
-  for a message that the close then drops despite its linger.
+- A PUSH, DEALER, REQ, CLIENT, SCATTER, PAIR, CHANNEL or PEER send that
+  races with a close from another handle no longer reports success for a
+  message that the close then drops despite its linger.
 - A latency-profile or REQ send that waits for space returns `Closed` when
   another handle closes the socket right before the wait starts. It stayed
   blocked until the linger deadline, forever with unlimited linger.

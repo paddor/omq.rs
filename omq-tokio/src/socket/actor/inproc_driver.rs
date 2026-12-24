@@ -63,16 +63,24 @@ impl ReceiveRoutes {
         }
     }
 
-    /// Wait for space on whichever route takes inbound messages. Only
-    /// polled when a route exists.
+    /// Wait for space on whichever route takes inbound messages, or until the
+    /// socket closes its receive side. Only polled when a route exists.
     async fn space_ready(&mut self) {
-        if let Some(port) = &self.inbound {
-            let space = port.space();
-            space.wait_until(|| port.has_space()).await;
-        } else if let Some(sink) = &mut self.recv_sink {
-            sink.receive_space_ready().await;
-        } else {
-            self.recv_direct.as_ref().unwrap().space_ready().await;
+        let (inbound, sink) = (&self.inbound, &mut self.recv_sink);
+        let space = async {
+            if let Some(port) = inbound {
+                let space = port.space();
+                space.wait_until(|| port.has_space()).await;
+            } else if let Some(sink) = sink {
+                sink.receive_space_ready().await;
+            } else {
+                self.recv_direct.as_ref().unwrap().space_ready().await;
+            }
+        };
+
+        tokio::select! {
+            () = space => {}
+            () = self.socket_close_state.closed() => {}
         }
     }
 
@@ -414,6 +422,14 @@ impl InprocRelay {
         completion: &mut crate::engine::peer_completion::CompletionProgress,
     ) -> bool {
         use omq_proto::TrySendError;
+
+        // A closed socket frees no space. The connection must not wait for it,
+        // or it never sees that the partner left.
+        if (self.pending.inbound.is_some() || self.receive.blocked())
+            && self.receive.socket_close_state.is_closed()
+        {
+            self.closing.discard_receive = true;
+        }
 
         if !self.closing.discard_receive
             && self

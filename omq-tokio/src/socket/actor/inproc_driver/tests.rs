@@ -287,3 +287,58 @@ async fn close_before_activation_ends_the_peer_and_returns_its_queue() {
     sender.return_backlog();
     assert!(home.lend().is_some());
 }
+
+/// During linger a closed socket keeps its receive queues, and nobody reads
+/// them. A connection that waited for space there never saw its partner leave,
+/// so the route was not dialed again and the close did not end.
+#[tokio::test]
+async fn close_of_the_receive_side_frees_a_blocked_connection() {
+    let (commands, inbox) = crate::engine::control_inbox::channel(1);
+    let (_data, data_inbox) = crate::engine::data_inbox::channel(1);
+    let (incoming, in_rx) = crate::transport::inproc::relay_channel(2);
+    let (out, outgoing) = crate::transport::inproc::relay_channel(1);
+    let (peer_out, mut events) = mpsc::channel(4);
+    let (completion, _finished) = crate::engine::peer_completion::CompletionProgress::reserve(7);
+    let cancel = CancellationToken::new();
+    let (mut ctx, recv, _consumer) = pair_ctx(
+        peer_out.clone(),
+        peer_out.into(),
+        completion,
+        cancel.clone(),
+    );
+
+    // A receive port with a full ring that stays open.
+    let (producer, _unread) = yring::spsc(1);
+    let port = crate::transport::inproc::InprocPort::new();
+    port.open(crate::transport::inproc::OpenPort {
+        sink: crate::engine::RecvSink::Yring(crate::engine::YringSink {
+            producer,
+            signal: Box::new(|| {}),
+            space: Arc::new(crate::engine::signal::StateSignal::new()),
+        }),
+        identity: None,
+        max_message_size: None,
+        cancel,
+    });
+    while port.try_send(Message::single("unread")).is_ok() {}
+    ctx.receive.inbound = Some(port);
+
+    let task = spawn_relay(inbox, data_inbox, in_rx, out, ctx);
+    events.recv().await.unwrap();
+    commands
+        .try_send(PeerDriverCommand::ActivateDataPlane)
+        .unwrap();
+    incoming
+        .try_send(InboundFrame::Message(Message::single("blocked")))
+        .unwrap();
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    drop((incoming, outgoing));
+    recv.close();
+
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("the connection waits for space in a closed socket")
+        .unwrap();
+}

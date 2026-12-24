@@ -249,7 +249,12 @@ impl Submitter {
 
     pub(crate) async fn wait_send_progress(&self) {
         let seen = self.shared.changed.generation();
-        let (mut peers, notified) = {
+        // `seen` already includes the wake of an earlier close.
+        if self.shared.closed.load(Ordering::Acquire) {
+            return;
+        }
+
+        let (peers, notified) = {
             let state = self.shared.state.lock().expect("latency send state");
             (
                 state
@@ -261,27 +266,9 @@ impl Submitter {
             )
         };
 
-        if peers.len() == 1 {
-            let peer = peers.pop().unwrap();
-            tokio::select! {
-                () = peer.wait_capacity() => {},
-                () = self.shared.changed.changed_after(seen) => {},
-            }
-
-            return;
-        }
-
         if !peers.is_empty() {
-            use futures::StreamExt;
-            // A muted multi-peer route needs one waiter per destination.
-            // Single-peer waits and synchronous Full retries allocate nothing.
-            let mut waits: futures::stream::FuturesUnordered<_> = peers
-                .into_iter()
-                .map(|peer| async move { peer.wait_capacity().await })
-                .collect();
-
             tokio::select! {
-                _ = waits.next() => {},
+                () = any_capacity(peers) => {},
                 () = self.shared.changed.changed_after(seen) => {},
             }
 
@@ -363,6 +350,24 @@ impl Submitter {
 
         Err(TrySendError::Full(msg))
     }
+}
+
+/// Wait until one of the peers has capacity.
+async fn any_capacity(mut peers: smallvec::SmallVec<[PeerOutbound; 1]>) {
+    use futures::StreamExt;
+
+    if peers.len() == 1 {
+        peers.pop().unwrap().wait_capacity().await;
+        return;
+    }
+
+    // A muted multi-peer route needs one waiter per destination. Single-peer
+    // waits and synchronous Full retries allocate nothing.
+    let mut waits: futures::stream::FuturesUnordered<_> = peers
+        .into_iter()
+        .map(|peer| async move { peer.wait_capacity().await })
+        .collect();
+    let _ = waits.next().await;
 }
 
 impl State {

@@ -213,3 +213,36 @@ fn taken_connect_pipe_keeps_its_queue_and_routes_again_under_a_new_route() {
         ]
     );
 }
+
+/// A close between a refused send and the wait for space ends that wait. The
+/// peers stay full, so nothing else would before the linger deadline.
+#[tokio::test]
+async fn wait_for_space_ends_when_the_socket_closed_before_it_started() {
+    for peers in [1, 2] {
+        let mut send = LatencySend::new(&Options::default().send_hwm(1));
+        let submitter = send.submitter();
+        let mut receivers = Vec::new();
+        for id in 0..peers {
+            let slot = PeerTransmitSlot::with_config(
+                id,
+                SlotConfig {
+                    arena_cap: 1024,
+                    cap: 1024 * 1024,
+                    msg_cap: 1,
+                    ..SlotConfig::default()
+                },
+            );
+            slot.mark_handshake_done();
+            let (handle, receiver) = direct_peer_handle(slot);
+            send.connection_added(id, &handle);
+            receivers.push(receiver);
+        }
+
+        let message = || Message::single(Bytes::from(vec![7; 64 * 1024 * 1024]));
+        while submitter.try_send(message()).is_ok() {}
+        send.stop_admission();
+        tokio::time::timeout(Duration::from_secs(5), submitter.wait_send_progress())
+            .await
+            .unwrap_or_else(|_| panic!("{peers} full peers: the wait outlived the close"));
+    }
+}

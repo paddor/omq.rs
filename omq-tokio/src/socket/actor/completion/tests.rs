@@ -683,7 +683,7 @@ async fn close_waits_for_a_queue_that_a_lost_connection_gave_back() {
 /// A closing PAIR socket with two connect routes. The first has a connected
 /// peer and holds a message, which the returned lease takes. The second is
 /// down and holds a message from before.
-async fn closing_pair_with_two_routes() -> (SocketDriver, u64, crate::engine::SendPipeLease) {
+fn closing_pair_with_two_routes() -> (SocketDriver, u64, crate::engine::SendPipeLease) {
     const PEER: u64 = 100;
     let (mut driver, _receive) = fixture_for(SocketType::Pair);
     let options = Arc::new(driver.options.clone());
@@ -727,7 +727,7 @@ async fn closing_pair_with_two_routes() -> (SocketDriver, u64, crate::engine::Se
 /// actor waits for the queues. No signal follows.
 #[tokio::test]
 async fn close_sees_a_peer_that_finished_before_the_wait() {
-    let (mut driver, peer_id, mut queue) = closing_pair_with_two_routes().await;
+    let (mut driver, peer_id, mut queue) = closing_pair_with_two_routes();
     assert!(!driver.request_peer_close_if_drained().await);
     assert!(!driver.close_can_advance());
 
@@ -749,7 +749,7 @@ async fn close_sees_a_peer_that_finished_before_the_wait() {
 /// Only its completion removes it, and redials the route if it must.
 #[tokio::test]
 async fn close_leaves_a_released_peer_to_its_completion() {
-    let (mut driver, peer_id, mut queue) = closing_pair_with_two_routes().await;
+    let (mut driver, peer_id, mut queue) = closing_pair_with_two_routes();
     let mut taken = Vec::new();
     queue
         .get_mut()

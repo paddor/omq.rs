@@ -374,8 +374,8 @@ pub struct Options {
     /// platforms and non-TCP transports. libzmq: `ZMQ_TCP_MAXRT`.
     pub tcp_user_timeout: Option<Duration>,
 
-    /// `SO_RCVBUF` size in bytes. Applied to every TCP/IPC stream after
-    /// connect/accept. `None` leaves the OS default. Larger values
+    /// `SO_RCVBUF` size in bytes. Applied to every TCP/IPC stream, for TCP
+    /// before its handshake. `None` leaves the OS default. Larger values
     /// reduce the number of kernel-to-userspace round-trips for large
     /// messages.
     ///
@@ -389,8 +389,8 @@ pub struct Options {
     /// BSDs reject sizes above `kern.ipc.maxsockbuf` and keep the old size.
     pub recv_buffer_size: Option<usize>,
 
-    /// `SO_SNDBUF` size in bytes. Applied to every TCP/IPC stream after
-    /// connect/accept, and to QUIC UDP sockets like `recv_buffer_size`.
+    /// `SO_SNDBUF` size in bytes. Applied to every TCP/IPC stream and to QUIC
+    /// UDP sockets, like `recv_buffer_size`.
     /// `None` leaves the OS default. Linux caps the size at
     /// `net.core.wmem_max`.
     pub send_buffer_size: Option<usize>,

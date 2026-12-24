@@ -105,8 +105,7 @@ pub(crate) struct WsTarget<'a> {
 
 pub(crate) async fn connect(
     target: WsTarget<'_>,
-    wss_tls: &omq_proto::options::WssTls,
-    mechanism: &omq_proto::MechanismSetup,
+    options: &omq_proto::Options,
 ) -> Result<WsUpgraded> {
     let WsTarget {
         host,
@@ -117,11 +116,11 @@ pub(crate) async fn connect(
 
     ws_handshake::validate_ws_address(host, path)?;
     let addrs = crate::transport::dns::connect_addrs(host, port).await?;
-    let stream = crate::transport::tcp::connect_any(addrs).await?;
+    let stream = crate::transport::tcp::connect_any(addrs, options).await?;
     let _ = stream.set_nodelay(true);
 
     let mut transport = if tls {
-        WsTransport::Tls(connect_tls(wss_tls, host, stream).await?)
+        WsTransport::Tls(connect_tls(&options.wss_tls, host, stream).await?)
     } else {
         WsTransport::Plain(stream)
     };
@@ -131,7 +130,7 @@ pub(crate) async fn connect(
         &mut transport,
         &host_header,
         path,
-        upgrade::mechanism_subprotocol(mechanism),
+        upgrade::mechanism_subprotocol(&options.mechanism),
     )
     .await?;
 

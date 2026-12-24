@@ -8,11 +8,11 @@
 use std::io;
 use std::net::SocketAddr;
 
-use tokio::net::{TcpListener as TokioTcpListener, TcpStream};
+use tokio::net::{TcpListener as TokioTcpListener, TcpSocket, TcpStream};
 
 use omq_proto::endpoint::{Endpoint, Host};
 use omq_proto::error::{Error, Result};
-use omq_proto::options::DEFAULT_BACKLOG;
+use omq_proto::options::Options;
 
 use super::{Listener, PeerIdent, Transport};
 
@@ -29,28 +29,31 @@ impl Transport for TcpTransport {
     }
 
     async fn bind(endpoint: &Endpoint) -> Result<Self::Listener> {
-        Self::bind_with_backlog(endpoint, DEFAULT_BACKLOG).await
+        Self::bind_with(endpoint, &Options::default()).await
     }
 
     async fn connect(endpoint: &Endpoint) -> Result<Self::Stream> {
+        Self::connect_with(endpoint, &Options::default()).await
+    }
+}
+
+impl TcpTransport {
+    /// Connect with the socket buffer sizes of `options`.
+    pub(crate) async fn connect_with(endpoint: &Endpoint, options: &Options) -> Result<TcpStream> {
         let Endpoint::Tcp { host, port } = endpoint else {
             return Err(Error::InvalidEndpoint(format!(
                 "TCP transport got non-TCP endpoint: {endpoint}"
             )));
         };
 
-        let stream = connect_any(super::dns::connect_addrs(host, *port).await?).await?;
+        let addrs = super::dns::connect_addrs(host, *port).await?;
+        let stream = connect_any(addrs, options).await?;
         stream.set_nodelay(true)?;
         Ok(stream)
     }
-}
 
-impl TcpTransport {
-    /// Bind with a listen backlog of `backlog` connections.
-    pub(crate) async fn bind_with_backlog(
-        endpoint: &Endpoint,
-        backlog: u32,
-    ) -> Result<TcpListener> {
+    /// Bind with the listen backlog and socket buffer sizes of `options`.
+    pub(crate) async fn bind_with(endpoint: &Endpoint, options: &Options) -> Result<TcpListener> {
         let Endpoint::Tcp { host, port } = endpoint else {
             return Err(Error::InvalidEndpoint(format!(
                 "TCP transport got non-TCP endpoint: {endpoint}"
@@ -58,7 +61,7 @@ impl TcpTransport {
         };
 
         let addr = super::dns::bind_addr(host, *port).await?;
-        let listener = reuse_addr_bind(addr, backlog)?;
+        let listener = reuse_addr_bind(addr, options)?;
         let local = listener.local_addr()?;
         let bound = Endpoint::Tcp {
             host: Host::Ip(local.ip()),
@@ -95,7 +98,11 @@ impl Listener for TcpListener {
     }
 }
 
-pub(crate) fn reuse_addr_bind(addr: SocketAddr, backlog: u32) -> Result<TokioTcpListener> {
+/// Listen on `addr` with the backlog and buffer sizes of `options`. Accepted
+/// connections inherit the sizes. The TCP handshake settles the segment size
+/// from them: with a smaller receive buffer set only afterward, a peer with
+/// large segments, as on loopback, stalls after nearly every one.
+pub(crate) fn reuse_addr_bind(addr: SocketAddr, options: &Options) -> Result<TokioTcpListener> {
     let domain = if addr.is_ipv4() {
         socket2::Domain::IPV4
     } else {
@@ -108,8 +115,10 @@ pub(crate) fn reuse_addr_bind(addr: SocketAddr, backlog: u32) -> Result<TokioTcp
     #[cfg(not(windows))]
     sock.set_reuse_address(true)?;
     sock.set_nonblocking(true)?;
+    // Best effort: an OS may reject a size above its limit.
+    let _ = options.apply_socket_buffers(&sock);
     sock.bind(&addr.into())?;
-    sock.listen(super::listen_backlog(backlog))?;
+    sock.listen(super::listen_backlog(options.backlog))?;
 
     Ok(TokioTcpListener::from_std(std::net::TcpListener::from(
         sock,
@@ -118,10 +127,17 @@ pub(crate) fn reuse_addr_bind(addr: SocketAddr, backlog: u32) -> Result<TokioTcp
 
 /// Dial `addrs` in order and return the first stream that connects. See
 /// [`super::dns::first_connected`]: an address that drops SYNs does not
-/// hold up the ones after it.
-pub(crate) async fn connect_any(addrs: Vec<SocketAddr>) -> Result<TcpStream> {
+/// hold up the ones after it. The buffer sizes of `options` are set before the
+/// handshake, as in [`reuse_addr_bind`].
+pub(crate) async fn connect_any(addrs: Vec<SocketAddr>, options: &Options) -> Result<TcpStream> {
     super::dns::first_connected(addrs, |addr| async move {
-        reject_self_connect(TcpStream::connect(addr).await?)
+        let socket = if addr.is_ipv4() {
+            TcpSocket::new_v4()?
+        } else {
+            TcpSocket::new_v6()?
+        };
+        let _ = options.apply_socket_buffers(&socket);
+        reject_self_connect(socket.connect(addr).await?)
     })
     .await
     .map_err(|error| {

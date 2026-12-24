@@ -111,6 +111,7 @@ impl DialTask {
                 first.admission,
                 connect_any(
                     &self.endpoint,
+                    &self.options,
                     &self.inproc,
                     first.settle,
                     #[cfg(any(feature = "ws", feature = "quic", feature = "iroh"))]

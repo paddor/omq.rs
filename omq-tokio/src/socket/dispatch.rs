@@ -189,7 +189,7 @@ pub(super) struct InprocSetup {
 /// transform is installed by the actor based on the endpoint scheme.
 pub(super) async fn bind_any(
     endpoint: &Endpoint,
-    backlog: u32,
+    options: &omq_proto::Options,
     inproc: &InprocSetup,
     #[cfg(any(feature = "ws", feature = "quic", feature = "iroh"))] carrier: CarrierAccept<'_>,
 ) -> Result<BoundListener> {
@@ -199,7 +199,7 @@ pub(super) async fn bind_any(
     }
     if endpoint.is_tcp_family() {
         let listener = AnyListener::Tcp(
-            TcpTransport::bind_with_backlog(&endpoint.without_compression(), backlog).await?,
+            TcpTransport::bind_with(&endpoint.without_compression(), options).await?,
         );
         let resolved = endpoint.rewrap(listener.local_endpoint().clone());
         return Ok(BoundListener {
@@ -228,7 +228,8 @@ pub(super) async fn bind_any(
 
     #[cfg(target_os = "linux")]
     if let Endpoint::Shm(path) = endpoint {
-        let listener = crate::transport::ipc::bind_shm(&Endpoint::Ipc(path.clone()), backlog)?;
+        let listener =
+            crate::transport::ipc::bind_shm(&Endpoint::Ipc(path.clone()), options.backlog)?;
         return Ok(BoundListener {
             listener: AnyListener::Shm(listener, endpoint.clone()),
             endpoint: endpoint.clone(),
@@ -243,7 +244,7 @@ pub(super) async fn bind_any(
             inproc.recv,
         )?),
         Endpoint::Ipc(_) => {
-            AnyListener::Ipc(IpcTransport::bind_with_backlog(endpoint, backlog).await?)
+            AnyListener::Ipc(IpcTransport::bind_with_backlog(endpoint, options.backlog).await?)
         }
         other => return Err(Error::UnsupportedScheme(other.scheme().to_string())),
     };
@@ -333,6 +334,7 @@ async fn preflight_connect_host(host: &Host, port: u16) -> Result<()> {
 /// Connect dispatch (single attempt). Used under `dial_with_backoff`.
 pub(super) async fn connect_any(
     endpoint: &Endpoint,
+    options: &omq_proto::Options,
     inproc: &InprocSetup,
     settle: inproc_transport::ConnectSettle,
     #[cfg(any(feature = "ws", feature = "quic", feature = "iroh"))] carrier: CarrierConnect<'_>,
@@ -342,7 +344,7 @@ pub(super) async fn connect_any(
         return connect_iroh(address, carrier).await;
     }
     if endpoint.is_tcp_family() {
-        let s = TcpTransport::connect(&endpoint.without_compression()).await?;
+        let s = TcpTransport::connect_with(&endpoint.without_compression(), options).await?;
         return Ok(byte_stream(
             AnyStream::Tcp(s),
             peer_ident_for_endpoint(endpoint),
@@ -418,9 +420,7 @@ async fn connect_ws(endpoint: &Endpoint, carrier: CarrierConnect<'_>) -> Result<
         tls: matches!(plain, Endpoint::Wss { .. }),
     };
 
-    let connected =
-        crate::transport::ws::connect(target, &carrier.options.wss_tls, &carrier.options.mechanism)
-            .await?;
+    let connected = crate::transport::ws::connect(target, carrier.options).await?;
 
     Ok(AnyConn::ByteStream {
         stream: AnyStream::Ws(Box::new(connected.transport)),

@@ -517,7 +517,7 @@ dependencies = [
 
 [[package]]
 name = "omq-proto"
-version = "0.46.0"
+version = "0.47.0"
 dependencies = [
  "bytes",
  "concurrent-queue",
@@ -536,7 +536,7 @@ dependencies = [
 
 [[package]]
 name = "omq-shm"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -548,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "omq-tokio"
-version = "0.44.0"
+version = "0.45.0"
 dependencies = [
  "arc-swap",
  "bytes",

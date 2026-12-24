@@ -7,10 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.45.0] - 2026-12-24
+
 ### Breaking
 
+- Require `omq-proto` 0.47.0.
 - Preserve authentication status in handshake failures and disconnect reasons. Update exhaustive matches for `AuthenticationFailed` and include `auth_status` or `..` in handshake failure patterns.
 - `engine::PeerDriverCommand::ActivateWithRecvSink` holds a `Box<RecvSink>`.
+- `engine::PeerDriverConfig` has a new field, `probe_router`, and
+  `transport::Canceled` a new variant, `StoppedHandshakeFailed`.
+  `engine::RingDrain::pop` is generic over the item type.
+- `Context` no longer implements `UnwindSafe` and `RefUnwindSafe`.
 
 ### Added
 
@@ -20,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Mainline DHT by default.
   An Iroh bind requires `IrohOptions::authenticator` when the socket has another
   authenticator or an IP allowlist, since Iroh applies neither.
+- Monitors report failed binds, failed accepts and closed endpoints with
+  `BindFailed`, `AcceptFailed` and `EndpointClosed`.
 - `Socket::connect_with_curve_server_key` connects to a CURVE server with its
   own key, so one CURVE socket can reach servers with different keys, and a
   CURVE server socket can also connect to other servers.
@@ -50,6 +59,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `RecvSinkConfig` sizes an inproc peer's ring for the peer's send HWM plus the
   receive HWM. It held only the receive HWM.
 - Wait for Iroh node shutdown before terminating owned context runtimes.
+- `Context::term` or dropping the last context on one of its own IO threads
+  panicked, because the thread tried to join itself.
+- A connection takes its handshake deadline, heartbeats, receive rate limit and
+  large-message threshold from the options captured for its endpoint. It read
+  the socket's options.
 - A send that waits for space on a direct inproc route no longer hangs when
   another handle of the socket sends or checks readiness while the receiver
   frees the queue.

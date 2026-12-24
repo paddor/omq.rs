@@ -7,12 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-24
+
 ### Breaking
 
 - Report local authentication rejections as `ZMQ_EVENT_HANDSHAKE_FAILED_AUTH` with the status code. Update monitors that previously handled only generic handshake failures.
 
+### Added
+
+- Monitors report `ZMQ_EVENT_CLOSED`, `ZMQ_EVENT_BIND_FAILED` and
+  `ZMQ_EVENT_ACCEPT_FAILED` with the errno, and `ZMQ_EVENT_CONNECT_RETRIED` with
+  the retry delay in milliseconds.
+
 ### Changed
 
+- Require `omq-tokio` 0.45.0.
 - Honor `ZMQ_PROBE_ROUTER`, including on compressed and shared-memory transports.
 - Honor `ZMQ_ROUTER_HANDOVER`. Zero rejects duplicate identities. Positive values and the default allow handover only for the same principal.
 - Honor the handshake failure flag in `ZMQ_RECONNECT_STOP` and report terminal stops.
@@ -32,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   least 16 messages.
 - `ZMQ_FD` stays readable when a message arrives on a new peer's receive ring
   while the application drains the previous one.
+- A monitor that falls behind keeps reporting later events. It stopped.
 
 ## [0.18.0] - 2026-12-13
 

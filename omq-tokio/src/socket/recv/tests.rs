@@ -533,6 +533,29 @@ async fn bulk_hot_peer_does_not_starve_newly_ready_peer_or_shared_pipe() {
     assert_eq!(out[1].part_slice(0).unwrap(), b"shared");
 }
 
+/// A closed socket ends its receives even while a connection still holds its
+/// ring. The ring's producer drops later without waking anyone.
+#[test]
+fn closed_socket_with_a_connected_ring_drains_it_then_reports_closed() {
+    for latency in [false, true] {
+        let (recv, mut producers, pipe) = bulk_receiver(1, 256, latency);
+        preload(&mut producers, 2, 8);
+        pipe.close();
+
+        assert!(recv.try_recv().is_ok());
+        assert_eq!(recv.try_recv_many_into(8, &mut Vec::new()).unwrap(), 1);
+        assert!(matches!(recv.try_recv(), Err(omq_proto::Error::Closed)));
+        assert!(matches!(
+            recv.try_recv_many_into(8, &mut Vec::new()),
+            Err(omq_proto::Error::Closed)
+        ));
+        assert!(matches!(
+            recv.blocking_recv_timeout(Duration::from_secs(1)),
+            Err(omq_proto::Error::Closed)
+        ));
+    }
+}
+
 #[test]
 fn bulk_disconnect_drains_unread_data_then_accepts_new_peer() {
     let (recv, mut producers, pipe) = bulk_receiver(4, 4, false);

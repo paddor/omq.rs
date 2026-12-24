@@ -55,6 +55,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unlimited linger never ended.
 - Closing an inproc socket no longer waits for the linger deadline when a
   late binder takes the last queued message at the same moment.
+- `Context::term` wakes every blocked receive. A receive on a socket that
+  still had a connection could sleep forever.
 
 ## [0.44.0] - 2026-12-13
 

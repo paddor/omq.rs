@@ -7,24 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-24
+
 ### Breaking
 
 - Add `Error::AuthenticationFailed` and an optional `auth_status` field to `MonitorEvent::HandshakeFailed`. Update exhaustive error matches and event patterns.
-- `Options` has a new public field, `reconnect_after_refusal`. It keeps
-  reconnecting to a peer that refuses the handshake. Exhaustive struct
-  literals need it.
+- `Options` has new public fields: `probe_router`, `router_handover`,
+  `reconnect_stop_handshake_failed` and `reconnect_after_refusal`. Exhaustive
+  struct literals need them.
 
 ### Changed
 
 - Expose `Options::probe_router` to request an initial empty routing probe.
 - Add `RouterHandover` to control duplicate routing identities.
 - Add an option to stop reconnecting after a handshake failure.
+- Add `Options::reconnect_after_refusal` to keep reconnecting to a peer that
+  refuses the handshake.
 - Require lz4rip 0.12.23 and zrip 0.8.38. Zstd messages with a dictionary
   decode faster.
 
 ### Added
 
 - Experimental Iroh endpoint syntax, identity, configuration and authenticated peer metadata.
+- `MonitorEvent::BindFailed`, `AcceptFailed` and `EndpointClosed`.
+  `MonitorFailure` carries the error kind, OS error and message.
 
 ## [0.46.0] - 2026-12-13
 

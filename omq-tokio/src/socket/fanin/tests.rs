@@ -11,9 +11,7 @@ fn queue(capacity: usize) -> Arc<Fanin> {
 #[test]
 fn single_receives_coalesce_space_wakes_until_release_boundary() {
     for capacity in [1_usize, 2, 4, 16, 32, 256] {
-        // The queue may return the slots of a small lane later than at half.
         let half = capacity.div_ceil(2);
-        let latest = half.max(64).min(capacity);
         let queue = queue(capacity);
         let mut sender = queue.register().unwrap();
 
@@ -33,7 +31,7 @@ fn single_receives_coalesce_space_wakes_until_release_boundary() {
 
             if seq + 1 < half {
                 assert_eq!(space.generation(), seen, "no per-message space wake");
-            } else if seq + 1 == latest {
+            } else if seq + 1 == half {
                 assert_ne!(space.generation(), seen, "LWM must wake the sender");
             }
         }

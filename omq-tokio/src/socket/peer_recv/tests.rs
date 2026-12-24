@@ -385,7 +385,7 @@ fn ordinary_drain_preserves_batched_producer_space_wakes() {
             consumed += 1;
         }
 
-        assert!(consumed >= capacity / 2, "woken after {consumed} messages");
+        assert_eq!(consumed, capacity / 2);
         assert_eq!(counter.count(), 1);
         assert!(ready.as_mut().poll(&mut cx).is_ready());
         drop(ready);
@@ -954,7 +954,7 @@ async fn drains_full_queue_and_wakes_without_a_timer() {
         consumed += 1;
     }
 
-    assert!(consumed >= 8, "woken after {consumed} messages");
+    assert_eq!(consumed, 8);
     assert!(sink.retry_pending());
     let mut out = Vec::with_capacity(16);
     assert_eq!(

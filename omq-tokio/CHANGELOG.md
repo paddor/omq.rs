@@ -34,9 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in libzmq. Before, sends waited and `try_send` returned `Full` until a peer
   was connected. With several `connect()` calls they still do, except with the
   latency profile, which queues them on all routes in turn as before.
-- A sender over shared memory continues once the receiver has taken half of a
-  queue below 128 messages, as for larger queues. It waited until the queue
-  was empty, or for 64 messages.
+- A waiting sender continues once the receiver has taken half of a queue below
+  128 messages, as for larger queues. It waited until the queue was empty, or
+  for 64 messages.
+- Require `fanring` 0.3.16 and `yring` 0.3.25. They fix receives that slept
+  through a message and senders that waited for free space after it was there.
 
 ### Fixed
 

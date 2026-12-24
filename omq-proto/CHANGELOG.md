@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Expose `Options::probe_router` to request an initial empty routing probe.
 - Add `RouterHandover` to control duplicate routing identities.
 - Add an option to stop reconnecting after a handshake failure.
+- Require lz4rip 0.12.23 and zrip 0.8.38. Zstd messages with a dictionary
+  decode faster.
 
 ### Added
 

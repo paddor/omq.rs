@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `RecvSinkConfig` sizes an inproc peer's ring for the peer's send HWM plus the
   receive HWM. It held only the receive HWM.
 - Wait for Iroh node shutdown before terminating owned context runtimes.
+- A send that waits for space on a direct inproc route no longer hangs when
+  another handle of the socket sends or checks readiness while the receiver
+  frees the queue.
 
 ## [0.44.0] - 2026-12-13
 

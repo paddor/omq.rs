@@ -8,7 +8,7 @@ use fanring::{mpsc, teardown::Teardown};
 /// The caller serializes producer access. A ready probe that cancels a
 /// pending ring waiter must notify the inbox's other capacity waiters.
 #[inline]
-pub(super) fn ready<T, P: Teardown>(
+pub(crate) fn ready<T, P: Teardown>(
     sender: &mut mpsc::Sender<T, P>,
     waiting: &AtomicBool,
     waker: &Waker,

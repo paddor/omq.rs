@@ -485,3 +485,52 @@ fn departed_lanes_count_dropped_producers_until_a_receive_retires_them() {
     assert_eq!(queue.departed_lanes(), 0);
     drop(live);
 }
+
+/// Handles that share a producer share its one ring waiter. A probe that
+/// finds space between the receiver's release and its wake cancels that
+/// waiter, and must wake the other handles instead.
+#[test]
+fn capacity_probe_never_swallows_the_wake_of_another_sender() {
+    use std::sync::atomic::AtomicUsize;
+
+    const ROUNDS: usize = 200_000;
+    let queue = queue(1);
+    let mut sender = queue.register().unwrap();
+    // Both threads spin on these, so they meet within nanoseconds.
+    let started = Arc::new(AtomicUsize::new(0));
+    let finished = Arc::new(AtomicUsize::new(0));
+    let receiver = std::thread::spawn({
+        let (started, finished) = (started.clone(), finished.clone());
+        move || {
+            for round in 1..=ROUNDS {
+                while started.load(Ordering::Acquire) != round {
+                    std::hint::spin_loop();
+                }
+                queue.try_recv().unwrap();
+                finished.store(round, Ordering::Release);
+            }
+        }
+    });
+    let space = sender.space();
+    for round in 1..=ROUNDS {
+        sender.try_send(Message::single("full")).unwrap();
+        // The handle that waits for space registers and parks.
+        assert!(sender.is_full());
+        let seen = space.generation();
+        started.store(round, Ordering::Release);
+        // Sweep the probe across the receive.
+        for _ in 0..round % 64 {
+            std::hint::spin_loop();
+        }
+        let _ = sender.is_full();
+        while finished.load(Ordering::Acquire) != round {
+            std::hint::spin_loop();
+        }
+        assert_ne!(
+            space.generation(),
+            seen,
+            "round {round}: the queue is empty, and the parked sender got no wake"
+        );
+    }
+    receiver.join().unwrap();
+}

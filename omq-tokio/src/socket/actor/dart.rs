@@ -248,7 +248,7 @@ impl SocketDriver {
             return;
         };
 
-        if self.close.started && self.sends_drained() {
+        if !self.takes_new_peers() {
             return;
         }
 

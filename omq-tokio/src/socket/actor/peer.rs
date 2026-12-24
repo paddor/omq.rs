@@ -355,7 +355,7 @@ impl SocketDriver {
         // During linger, the handshake may complete after begin_close().
         // Spawn anyway so queued messages can drain; teardown cancels once
         // the queue empties or linger expires.
-        if self.close.started && self.sends_drained() {
+        if !self.takes_new_peers() {
             return;
         }
 

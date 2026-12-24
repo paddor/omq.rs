@@ -767,3 +767,49 @@ async fn close_leaves_a_released_peer_to_its_completion() {
     assert!(driver.peers.contains_key(&peer_id), "still drains");
     assert!(!driver.should_exit());
 }
+
+/// Dial an inproc socket that accepts one connection and keeps it.
+fn dial_silent_puller(driver: &mut SocketDriver, name: &str) {
+    let snapshot = omq_proto::inproc::InprocPeerSnapshot {
+        socket_type: SocketType::Pull,
+        identity: bytes::Bytes::new(),
+    };
+    let recv = crate::transport::inproc::RecvConfig {
+        direct: true,
+        send_hwm: 1,
+    };
+    let registry = driver.resources.inproc_registry.clone();
+    let mut listener = crate::transport::inproc::bind(registry, name, snapshot, recv).unwrap();
+    tokio::spawn(async move {
+        let _connection = listener.accept().await.unwrap();
+        std::future::pending::<()>().await;
+    });
+
+    let endpoint = format!("inproc://{name}").parse().unwrap();
+    let options = Arc::new(driver.options.clone());
+    driver.start_dial_task(endpoint, options, DialStart::default());
+}
+
+/// Once a closing socket asked its peers to end, nobody asks a later one, so
+/// `close` would wait for it without limit.
+#[tokio::test]
+async fn close_takes_no_connection_after_it_asked_the_peers_to_end() {
+    let (mut driver, _receive) = fixture_for(SocketType::Push);
+    dial_silent_puller(&mut driver, "asked-to-end");
+    dial_silent_puller(&mut driver, "too-late");
+    let first = driver.mail.internal_rx.recv().await.unwrap();
+    let late = driver.mail.internal_rx.recv().await.unwrap();
+
+    driver.handle_internal_event(first).await;
+    let (peer_id, ready) = driver.mail.peer_control_rx.recv().await.unwrap();
+    driver.begin_close(None, None);
+    assert!(!driver.request_peer_close_if_drained().await);
+    assert!(driver.close.peers_requested);
+
+    // This READY was on its way. Its peer counts as undrained until it ends.
+    driver.handle_peer_control(peer_id, ready).await;
+    assert!(!driver.sends_drained());
+
+    driver.handle_internal_event(late).await;
+    assert_eq!(driver.peers.keys().collect::<Vec<_>>(), [&peer_id]);
+}

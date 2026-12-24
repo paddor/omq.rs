@@ -556,6 +556,41 @@ fn closed_socket_with_a_connected_ring_drains_it_then_reports_closed() {
     }
 }
 
+/// A handle that saw a disconnect holds the ring for a moment to remove it.
+/// A receive on another handle must not take that for a queued message: it
+/// would report an open socket and sleep, with the wake of the close gone.
+#[test]
+fn ring_held_by_another_handle_does_not_hide_the_close() {
+    for bulk in [false, true] {
+        let (recv, _producers, pipe) = bulk_receiver(1, 4, false);
+        pipe.close();
+        let ring = recv.handles.tcp_consumers.read().unwrap()[0].clone();
+        let held = ring.consumer.lock();
+
+        std::thread::scope(|scope| {
+            let receive = scope.spawn(|| {
+                if bulk {
+                    recv.try_recv_many_into(8, &mut Vec::new()).map(drop)
+                } else {
+                    recv.try_recv().map(drop)
+                }
+            });
+            // Release the ring once the receive returned, or waits for it.
+            let started = std::time::Instant::now();
+            while !receive.is_finished() && started.elapsed() < Duration::from_millis(50) {
+                std::thread::yield_now();
+            }
+
+            drop(held);
+            let result = receive.join().unwrap();
+            assert!(
+                matches!(result, Err(omq_proto::Error::Closed)),
+                "{result:?}"
+            );
+        });
+    }
+}
+
 #[test]
 fn bulk_disconnect_drains_unread_data_then_accepts_new_peer() {
     let (recv, mut producers, pipe) = bulk_receiver(4, 4, false);

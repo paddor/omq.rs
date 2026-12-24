@@ -448,14 +448,12 @@ impl SpscAwareRecv {
         SourceDrain::default()
     }
 
+    /// Waits for a ring that another handle or the actor holds, which they do
+    /// only to look at it. A guess would let a receive sleep through a close.
     pub(super) fn state_is_empty(state: &DrainState) -> bool {
         state.batch.is_empty()
             && state.recv_consumer.is_empty()
-            && state.tcp.iter().all(|tc| {
-                tc.consumer
-                    .try_lock()
-                    .is_some_and(|consumer| consumer.is_empty())
-            })
+            && state.tcp.iter().all(|tc| tc.consumer.lock().is_empty())
     }
 
     /// A fair round can leave a prefetched window partly consumed. Publish

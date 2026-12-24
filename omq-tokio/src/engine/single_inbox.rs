@@ -153,6 +153,21 @@ impl<T> Sender<T> {
         }
     }
 
+    /// Wait until the receiver closed or is gone.
+    pub(crate) async fn closed(&self) {
+        let shared = self
+            .0
+            .lock()
+            .expect("single producer poisoned")
+            .shared
+            .clone();
+        let closed = || shared.admitted.load(Ordering::Acquire) & CLOSED != 0;
+
+        while !closed() {
+            shared.space.wait_until(closed).await;
+        }
+    }
+
     pub(crate) async fn send(&self, mut value: T) -> Result<(), SendError<T>> {
         loop {
             match self.try_send(value) {

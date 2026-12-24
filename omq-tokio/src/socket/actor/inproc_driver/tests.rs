@@ -288,27 +288,37 @@ async fn close_before_activation_ends_the_peer_and_returns_its_queue() {
     assert!(home.lend().is_some());
 }
 
-/// During linger a closed socket keeps its receive queues, and nobody reads
-/// them. A connection that waited for space there never saw its partner leave,
-/// so the route was not dialed again and the close did not end.
-#[tokio::test]
-async fn close_of_the_receive_side_frees_a_blocked_connection() {
+/// A connection that holds back a message for the full ring of its socket.
+struct Blocked {
+    recv: Arc<crate::socket::recv::SharedRecvPipe>,
+    incoming: crate::transport::inproc::RelaySender,
+    outgoing: crate::transport::inproc::RelayReceiver,
+    task: tokio::task::JoinHandle<()>,
+    // What keeps the connection running.
+    _alive: (
+        crate::engine::control_inbox::Sender,
+        crate::engine::data_inbox::Sender,
+        mpsc::Receiver<(u64, PeerEvent)>,
+        [yring::Consumer<Message>; 2],
+    ),
+}
+
+async fn blocked_connection() -> Blocked {
     let (commands, inbox) = crate::engine::control_inbox::channel(1);
-    let (_data, data_inbox) = crate::engine::data_inbox::channel(1);
+    let (data, data_inbox) = crate::engine::data_inbox::channel(1);
     let (incoming, in_rx) = crate::transport::inproc::relay_channel(2);
     let (out, outgoing) = crate::transport::inproc::relay_channel(1);
     let (peer_out, mut events) = mpsc::channel(4);
     let (completion, _finished) = crate::engine::peer_completion::CompletionProgress::reserve(7);
     let cancel = CancellationToken::new();
-    let (mut ctx, recv, _consumer) = pair_ctx(
+    let (mut ctx, recv, consumer) = pair_ctx(
         peer_out.clone(),
         peer_out.into(),
         completion,
         cancel.clone(),
     );
 
-    // A receive port with a full ring that stays open.
-    let (producer, _unread) = yring::spsc(1);
+    let (producer, unread) = yring::spsc(1);
     let port = crate::transport::inproc::InprocPort::new();
     port.open(crate::transport::inproc::OpenPort {
         sink: crate::engine::RecvSink::Yring(crate::engine::YringSink {
@@ -328,17 +338,60 @@ async fn close_of_the_receive_side_frees_a_blocked_connection() {
     commands
         .try_send(PeerDriverCommand::ActivateDataPlane)
         .unwrap();
-    incoming
-        .try_send(InboundFrame::Message(Message::single("blocked")))
-        .unwrap();
-    for _ in 0..8 {
+    fill(&incoming).await;
+
+    Blocked {
+        recv,
+        incoming,
+        outgoing,
+        task,
+        _alive: (commands, data, events, [consumer, unread]),
+    }
+}
+
+/// Send until the connection takes no more. Returns how many it took.
+async fn fill(incoming: &crate::transport::inproc::RelaySender) -> usize {
+    let mut sent = 0;
+    for _ in 0..16 {
+        let message = InboundFrame::Message(Message::single("held back"));
+        sent += usize::from(incoming.try_send(message).is_ok());
         tokio::task::yield_now().await;
     }
-    drop((incoming, outgoing));
-    recv.close();
+    sent
+}
 
-    tokio::time::timeout(Duration::from_secs(5), task)
-        .await
-        .expect("the connection waits for space in a closed socket")
-        .unwrap();
+/// During linger a closed socket keeps its receive queues, and nobody reads
+/// them. A connection that waited for space there never saw its partner leave,
+/// so the route was not dialed again and the close did not end.
+#[tokio::test]
+async fn closed_socket_ends_a_blocked_connection_once_the_partner_left() {
+    for partner_leaves_first in [true, false] {
+        let blocked = blocked_connection().await;
+        let partner = (blocked.incoming, blocked.outgoing);
+        if partner_leaves_first {
+            drop(partner);
+            tokio::task::yield_now().await;
+            blocked.recv.close();
+        } else {
+            blocked.recv.close();
+            tokio::task::yield_now().await;
+            drop(partner);
+        }
+
+        tokio::time::timeout(Duration::from_secs(5), blocked.task)
+            .await
+            .expect("the connection waits for space in a closed socket")
+            .unwrap();
+    }
+}
+
+/// The next socket at this endpoint can still take what the partner sends.
+#[tokio::test]
+async fn closed_socket_takes_nothing_more_from_a_live_partner() {
+    let blocked = blocked_connection().await;
+    blocked.recv.close();
+    tokio::task::yield_now().await;
+
+    assert_eq!(fill(&blocked.incoming).await, 0);
+    assert!(!blocked.task.is_finished());
 }

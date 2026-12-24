@@ -63,9 +63,10 @@ impl ReceiveRoutes {
         }
     }
 
-    /// Wait for space on whichever route takes inbound messages, or until the
-    /// socket closes its receive side. Only polled when a route exists.
-    async fn space_ready(&mut self) {
+    /// Wait for space on whichever route takes inbound messages. False if none
+    /// will come, because the socket closed its receive side and
+    /// `partner_left`. Only polled when a route exists.
+    async fn space_ready(&mut self, partner_left: impl Future<Output = ()>) -> bool {
         let (inbound, sink) = (&self.inbound, &mut self.recv_sink);
         let space = async {
             if let Some(port) = inbound {
@@ -78,9 +79,15 @@ impl ReceiveRoutes {
             }
         };
 
+        let abandoned = async {
+            self.socket_close_state.closed().await;
+            partner_left.await;
+        };
+
         tokio::select! {
-            () = space => {}
-            () = self.socket_close_state.closed() => {}
+            biased;
+            () = space => true,
+            () = abandoned => false,
         }
     }
 
@@ -393,7 +400,9 @@ impl InprocRelay {
                     if !self.drain_send_pipe() { return; }
                 }
                 () = deliver_backlog(self.send.outbound.as_ref()), if self.data_plane_active && self.send.outbound.as_ref().is_some_and(|sender| !sender.is_empty()) => {}
-                () = self.receive.space_ready(), if (self.pending.inbound.is_some() && !actor_space) || recv_blocked => {}
+                space = self.receive.space_ready(partner_left(&self.channels.out, self.send.outbound.as_ref())), if (self.pending.inbound.is_some() && !actor_space) || recv_blocked => {
+                    if !space { return; }
+                }
                 message = self.channels.in_rx.data.recv(), if self.open.receive && self.data_plane_active && !recv_blocked && self.pending.inbound.is_none() && self.pending.control.is_none() => {
                     if !self.on_partner_message(message) { return; }
                 }
@@ -422,14 +431,6 @@ impl InprocRelay {
         completion: &mut crate::engine::peer_completion::CompletionProgress,
     ) -> bool {
         use omq_proto::TrySendError;
-
-        // A closed socket frees no space. The connection must not wait for it,
-        // or it never sees that the partner left.
-        if (self.pending.inbound.is_some() || self.receive.blocked())
-            && self.receive.socket_close_state.is_closed()
-        {
-            self.closing.discard_receive = true;
-        }
 
         if !self.closing.discard_receive
             && self
@@ -765,6 +766,25 @@ async fn send_pipe_ready(pipe: Option<&crate::engine::SendPipeConsumer>) {
 /// Only polled when the arm is enabled, which requires a port.
 async fn port_decided(port: Option<&crate::transport::inproc::InprocPort>) {
     port.unwrap().decided().await;
+}
+
+/// Wait until the partner takes nothing from this connection any more: its task
+/// ended, or its socket closed.
+async fn partner_left(
+    out: &crate::transport::inproc::RelaySender,
+    outbound: Option<&crate::transport::inproc::InprocSender>,
+) {
+    let port_closed = async {
+        match outbound {
+            Some(sender) => sender.closed().await,
+            None => std::future::pending().await,
+        }
+    };
+
+    tokio::select! {
+        () = out.data.closed() => {}
+        () = port_closed => {}
+    }
 }
 
 /// Only polled when the arm is enabled, which requires a sender.

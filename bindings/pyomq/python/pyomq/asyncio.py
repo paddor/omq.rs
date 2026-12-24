@@ -41,6 +41,7 @@ from . import (
     _copy_received_into,
     _native,
     _next_ctx_id,
+    _retry_after_wake,
     _zap,
     error,
 )
@@ -196,19 +197,17 @@ class _RecvFuture[T]:
         return False
 
     def result(self) -> T:
-        if self._exception is not None:
-            raise self._exception
-        if self._result is not _MISSING:
+        # Look before the first sleep: the wake may have come before the fd
+        # was armed, or another waiter on this socket may have taken it.
+        if self.done():
+            if self._exception is not None:
+                raise self._exception
             return cast(T, None if self._result is _SEND_DONE else self._result)
         try:
             while True:
                 _select.select([self._fd], [], [])
                 try:
-                    os.read(self._fd, 8)
-                except OSError:
-                    pass
-                try:
-                    r = self._try_fn()
+                    r = _retry_after_wake(self._fd, self._try_fn)
                 except Exception as e:
                     self._exception = e
                     raise
@@ -236,11 +235,7 @@ class _RecvFuture[T]:
             if fut.done():
                 return
             try:
-                os.read(fd, 8)
-            except OSError:
-                pass
-            try:
-                r = try_fn()
+                r = _retry_after_wake(fd, try_fn)
             except Exception as e:
                 if fut.done():
                     return
@@ -249,10 +244,6 @@ class _RecvFuture[T]:
                 fut.set_exception(e)
                 return
             if r is not None:
-                try:
-                    os.write(fd, b"\x01\x00\x00\x00\x00\x00\x00\x00")
-                except OSError:
-                    pass
                 if fut.done():
                     return
                 loop.remove_reader(fd)

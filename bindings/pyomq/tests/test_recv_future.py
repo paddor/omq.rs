@@ -1,10 +1,12 @@
 """_RecvFuture: both await and blocking .result() paths."""
 
 import asyncio
+import concurrent.futures
 import os
 import select
 import sys
 import threading
+import time
 import types
 from typing import Any
 
@@ -108,6 +110,204 @@ async def test_recv_future_done_transitions(tcp_endpoint):
     finally:
         push.close()
         pull.close()
+
+
+def _result_within(future, timeout=5.0):
+    """Run the blocking `.result()` without hanging the test run."""
+    outcome = concurrent.futures.Future()
+
+    def run():
+        try:
+            outcome.set_result(future.result())
+        except BaseException as e:
+            outcome.set_exception(e)
+
+    threading.Thread(target=run, daemon=True).start()
+    if not concurrent.futures.wait([outcome], timeout).done:
+        pytest.fail(".result() sleeps although it can finish")
+    return outcome.result()
+
+
+def _blocked_send(push):
+    """Fill the send queue. Return a send that waits, and how many did not."""
+    accepted = 0
+    while True:
+        sent = push.send(b"fill")
+        if isinstance(sent, zmq_async._RecvFuture):
+            # The send worker may still take a message off the queue.
+            time.sleep(0.05)
+            if not sent.done():
+                return sent, accepted
+        accepted += 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix fd readiness path only")
+def test_each_pending_result_gets_its_message(tcp_endpoint):
+    ctx = zmq_async.Context()
+    push = ctx.socket(pyomq.PUSH)
+    pull = ctx.socket(pyomq.PULL)
+    try:
+        pull.bind(tcp_endpoint)
+        push.connect(pull.last_endpoint)
+        first, second = pull.recv(), pull.recv()
+        push.send(b"1")
+        push.send(b"2")
+        # One wake covers both messages. The first result must not use it up.
+        assert _result_within(second) == b"1"
+        assert _result_within(first) == b"2"
+    finally:
+        push.close()
+        pull.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix fd readiness path only")
+@pytest.mark.parametrize("blocking", ["result", "shadow"])
+@pytest.mark.asyncio
+async def test_blocking_receive_leaves_the_wake_for_an_awaited_one(
+    inproc_endpoint, monkeypatch, blocking
+):
+    ctx = zmq_async.Context()
+    push = ctx.socket(pyomq.PUSH)
+    pull = ctx.socket(pyomq.PULL)
+    try:
+        pull.bind(inproc_endpoint)
+        push.connect(inproc_endpoint)
+        push.send(b"connected")
+        assert await pull.recv() == b"connected"
+
+        awaited = asyncio.create_task(_await(pull.recv()))
+        await asyncio.sleep(0)
+
+        messages = [b"1", b"2"]
+
+        def select_after_send(*args):
+            while messages:
+                push.send(messages.pop(0))
+            return select.select(*args)
+
+        proxy = types.SimpleNamespace(select=select_after_send)
+        monkeypatch.setattr(pyomq, "_select", proxy)
+        monkeypatch.setattr(zmq_async, "_select", proxy)
+        if blocking == "result":
+            assert pull.recv().result() == b"1"
+        else:
+            assert pyomq.Socket.shadow(pull).recv() == b"1"
+        assert not messages
+        assert await asyncio.wait_for(awaited, timeout=5.0) == b"2"
+    finally:
+        push.close()
+        pull.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix fd readiness path only")
+def test_send_result_sees_space_freed_before_it_waits(tcp_endpoint, monkeypatch):
+    ctx = zmq_async.Context()
+    push = ctx.socket(pyomq.PUSH)
+    pull = ctx.socket(pyomq.PULL)
+    try:
+        push.sndhwm = 1
+        pull.rcvhwm = 1
+        pull.bind(tcp_endpoint)
+        push.connect(pull.last_endpoint)
+        # recv() needs an event loop when a message is there already.
+        receiver = pyomq.Socket.shadow(pull)
+        accepted = 0
+        arm = push._send_with_backpressure
+
+        def drain_then_arm(pending):
+            for _ in range(accepted):
+                assert receiver.recv() == b"fill"
+            return arm(pending)
+
+        monkeypatch.setattr(push, "_send_with_backpressure", drain_then_arm)
+        while not isinstance(sent := push.send(b"fill"), zmq_async._RecvFuture):
+            accepted += 1
+        assert _result_within(sent) is None
+        assert receiver.recv() == b"fill"
+    finally:
+        push.close(linger=0)
+        pull.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix fd readiness path only")
+@pytest.mark.parametrize("blocking", ["result", "shadow"])
+@pytest.mark.asyncio
+async def test_blocking_send_leaves_the_wake_for_an_awaited_one(
+    tcp_endpoint, monkeypatch, blocking
+):
+    ctx = zmq_async.Context()
+    push = ctx.socket(pyomq.PUSH)
+    pull = pyomq.Context.shadow(ctx).socket(pyomq.PULL)
+    try:
+        push.sndhwm = 8
+        push.bind(tcp_endpoint)
+        pull.rcvtimeo = 5000
+        sent, accepted = _blocked_send(push)
+        awaited = asyncio.create_task(_await(sent))
+        await asyncio.sleep(0)
+
+        def select_after_drain(*args):
+            nonlocal accepted
+            if accepted:
+                pull.connect(push.last_endpoint)
+            while accepted:
+                assert pull.recv() == b"fill"
+                accepted -= 1
+            return select.select(*args)
+
+        proxy = types.SimpleNamespace(select=select_after_drain)
+        monkeypatch.setattr(pyomq, "_select", proxy)
+        monkeypatch.setattr(zmq_async, "_select", proxy)
+        # The peer frees every slot, but the queue asks for one wake.
+        if blocking == "result":
+            assert push.send(b"last").result() is None
+        else:
+            assert pyomq.Socket.shadow(push).send(b"last") is None
+        assert not accepted
+        assert await asyncio.wait_for(awaited, timeout=5.0) is None
+        assert sorted([pull.recv(), pull.recv()]) == [b"fill", b"last"]
+    finally:
+        push.close(linger=0)
+        pull.close()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="writes to the eventfd")
+@pytest.mark.parametrize("direction", ["recv", "send"])
+def test_close_wakes_every_pending_result(tcp_endpoint, monkeypatch, direction):
+    ctx = zmq_async.Context()
+    sock = ctx.socket(pyomq.PULL if direction == "recv" else pyomq.PUSH)
+    try:
+        sock.sndhwm = 1
+        sock.bind(tcp_endpoint)
+
+        if direction == "recv":
+            first, second = sock.recv(), sock.recv()
+        else:
+            first, second = _blocked_send(sock)[0], sock.send(b"fill")
+        pending: Any = first
+        # A wake with nothing left: another waiter took the item.
+        os.write(pending._fd, (1).to_bytes(8, sys.byteorder))
+
+        def close_then_read(fd, size):
+            sock.close(linger=0)
+            return os.read(fd, size)
+
+        def first_then_select(*args):
+            # The first wait runs to its end after the second one looked at
+            # the queue and before it sleeps.
+            monkeypatch.setattr(zmq_async, "_select", select)
+            with pytest.raises(pyomq.ZMQError):
+                first.result()
+            return select.select(*args)
+
+        proxy = types.SimpleNamespace(**vars(os) | {"read": close_then_read})
+        monkeypatch.setattr(pyomq, "os", proxy)
+        proxy = types.SimpleNamespace(select=first_then_select)
+        monkeypatch.setattr(zmq_async, "_select", proxy)
+        with pytest.raises(pyomq.ZMQError):
+            _result_within(second)
+    finally:
+        sock.close(linger=0)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Unix fd readiness path only")

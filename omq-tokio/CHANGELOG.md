@@ -56,6 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A closing PUSH, DEALER, CLIENT, SCATTER or unsent REQ keeps its queue when
   the connection ends during linger, and dials again to deliver it. Before,
   `close` returned at once and dropped the queue.
+- A closing socket with 1024 unread queues of departed peers delivers its
+  remaining messages. It refused its own connections, so `close` lasted until
+  the linger deadline and then dropped them.
 - Messages queued on a connecting inproc socket are no longer lost when the
   bound socket refuses the connection, has a full setup mailbox, or closes
   before it takes them. They wait for the next connection, as on other

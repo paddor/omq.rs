@@ -155,9 +155,11 @@ func (r *sendRing) waitFinished(ctx context.Context) error {
 		sendRingWakeNative(r.handle)
 		close(woken)
 	})
-	for errFromContext(ctx) == nil {
+	for {
+		// Read the epoch before the checks: a wake that comes after a check
+		// ends the wait below.
 		epoch := atomic.LoadUint64(r.wakeEpochPtr())
-		if r.finished() {
+		if r.finished() || errFromContext(ctx) != nil {
 			break
 		}
 		sendRingWaitNative(r.handle, r.headAcquire(), epoch, -1)

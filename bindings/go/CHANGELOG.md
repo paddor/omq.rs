@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- After a `Socket.Run` that left messages no peer had taken yet, a later
+  send or `Close` could wait on after its context or linger had ended.
+
 ## [0.2.8] - 2026-12-06
 
 ### Fixed

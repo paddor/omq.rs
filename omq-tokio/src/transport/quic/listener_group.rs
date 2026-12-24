@@ -122,6 +122,12 @@ impl ListenerGroup {
     /// UDP socket that long. A new listener on the port then reuses the group;
     /// a new socket could not be bound yet.
     pub(super) fn keep_until_idle(group: &Arc<Self>) {
+        // Without connections the port is free as soon as the group drops.
+        let mut endpoints = group.endpoints.iter();
+        if endpoints.all(|endpoint| endpoint.udp.open_connections() == 0) {
+            return;
+        }
+
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };

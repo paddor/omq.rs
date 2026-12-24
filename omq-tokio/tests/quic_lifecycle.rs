@@ -304,6 +304,20 @@ async fn subscriptions_replay_after_publisher_restart() {
     expect_filtered(&publisher, &sub).await;
 }
 
+/// With one IO thread, a listener without connections releases its UDP port
+/// before `unbind` returns.
+#[tokio::test]
+async fn an_idle_listener_port_is_free_once_unbind_returns() {
+    let context = context(1);
+    let pull = context.socket(SocketType::Pull, server_options(&tls()));
+
+    for _ in 0..50 {
+        let port = bind_ephemeral(&pull).await;
+        pull.unbind(quic(port)).await.unwrap();
+        std::net::UdpSocket::bind(("127.0.0.1", port)).unwrap();
+    }
+}
+
 /// A closed QUIC connection keeps its UDP socket for a while to answer late
 /// packets. That must not block the port for the next listener.
 #[tokio::test]

@@ -33,9 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `RecvSinkConfig` sizes an inproc peer's ring for the peer's send HWM plus the
   receive HWM. It held only the receive HWM.
 - Wait for Iroh node shutdown before terminating owned context runtimes.
-- A QUIC port can be bound again in the same context right after its socket
-  closed. Before, `bind` failed with `AddrInUse` while the closed connections
-  drained, often for more than 100 ms.
+- A QUIC port can be bound again in the same context while closed connections
+  of its last socket still drain. Before, `bind` failed with `AddrInUse`,
+  often for more than 100 ms.
 - Set `recv_buffer_size` and `send_buffer_size` before the TCP handshake, as
   libzmq does. A receive buffer below about 64 KiB that TCP learned of only
   afterward stalled each large message on loopback for hundreds of ms.

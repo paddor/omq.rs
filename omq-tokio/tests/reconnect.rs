@@ -641,3 +641,135 @@ async fn connecting_pair_queues_while_it_has_no_peer() {
         }
     }
 }
+
+/// A bound PAIR takes one peer. Over inproc, the queue of a refused connector
+/// waits until the bound socket has room for it.
+#[tokio::test]
+async fn refused_inproc_connection_keeps_the_queued_messages() {
+    let ep = test_support::inproc("refused-pair");
+    let bound = Socket::new(SocketType::Pair, Options::default());
+    let mut events = bound.monitor();
+    bound.bind(ep.clone()).await.unwrap();
+    let first = Socket::new(SocketType::Pair, fast_reconnect());
+    first.connect(ep.clone()).await.unwrap();
+    bound
+        .wait_connected(1, Duration::from_secs(5))
+        .await
+        .unwrap();
+
+    let second = Socket::new(SocketType::Pair, fast_reconnect());
+    second.connect(ep).await.unwrap();
+    for sequence in 0..8_u32 {
+        second
+            .send(Message::single(sequence.to_le_bytes().to_vec()))
+            .await
+            .unwrap();
+    }
+    // The first of these refusals can be older than the sends.
+    while events.try_recv().is_ok() {}
+    for _ in 0..2 {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !matches!(
+                events.recv().await,
+                Ok(MonitorEvent::HandshakeFailed { .. })
+            ) {}
+        })
+        .await
+        .expect("the bound PAIR stopped refusing the second peer");
+    }
+    first.close().await.unwrap();
+
+    for sequence in 0..8_u32 {
+        let message = tokio::time::timeout(Duration::from_secs(5), bound.recv())
+            .await
+            .unwrap_or_else(|_| panic!("message {sequence} was lost"))
+            .unwrap();
+        assert_eq!(
+            message.part_bytes(0).unwrap().as_ref(),
+            sequence.to_le_bytes()
+        );
+    }
+}
+
+/// Connectors that queued messages before the bind lose none of them when
+/// more of them arrive at once than the bound socket's setup mailbox takes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn crowded_inproc_bind_keeps_the_queued_messages() {
+    check_crowded_bind("crowded-bind", fast_reconnect()).await;
+}
+
+/// The same for messages that pass through the peer task.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn crowded_inproc_bind_keeps_the_conflated_message() {
+    check_crowded_bind("crowded-conflate", fast_reconnect().conflate(true)).await;
+}
+
+async fn check_crowded_bind(name: &str, options: Options) {
+    const CONNECTORS: u32 = 1000;
+    let ep = test_support::inproc(name);
+    let mut pushes = Vec::new();
+    for id in 0..CONNECTORS {
+        let push = Socket::new(SocketType::Push, options.clone());
+        push.connect(ep.clone()).await.unwrap();
+        push.send(Message::single(id.to_le_bytes().to_vec()))
+            .await
+            .unwrap();
+        pushes.push(push);
+    }
+
+    let pull = Socket::new(SocketType::Pull, Options::default());
+    pull.bind(ep).await.unwrap();
+    let mut missing: std::collections::BTreeSet<_> = (0..CONNECTORS).collect();
+    while !missing.is_empty() {
+        let message = tokio::time::timeout(Duration::from_secs(5), pull.recv())
+            .await
+            .unwrap_or_else(|_| panic!("{name}: {} messages were lost", missing.len()))
+            .unwrap();
+        let id = u32::from_le_bytes(message.part_bytes(0).unwrap()[..].try_into().unwrap());
+        assert!(missing.remove(&id), "message {id} arrived twice");
+    }
+}
+
+/// A bound socket that goes away before it takes the request leaves it
+/// queued. REQ waits for the reply of the next one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn inproc_request_outlives_a_bound_socket_that_never_took_it() {
+    let ep = test_support::inproc("early-close-rep");
+    for round in 0..200_u32 {
+        let req = Socket::new(
+            SocketType::Req,
+            Options::default().reconnect(ReconnectPolicy::Fixed(Duration::from_millis(1))),
+        );
+        req.connect(ep.clone()).await.unwrap();
+        req.send(Message::single(round.to_le_bytes().to_vec()))
+            .await
+            .unwrap();
+
+        // It may take the request before it closes. REQ then sends again.
+        let first = Socket::new(SocketType::Rep, Options::default());
+        rebind(&first, &ep).await;
+        first.close().await.unwrap();
+
+        let rep = Socket::new(SocketType::Rep, Options::default());
+        rebind(&rep, &ep).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let request = loop {
+                tokio::select! {
+                    request = rep.recv() => break request.unwrap(),
+                    result = req.send(Message::single(round.to_le_bytes().to_vec())) => {
+                        // A refused send means that the request still waits.
+                        if result.is_err() {
+                            tokio::time::sleep(Duration::from_millis(1)).await;
+                        }
+                    }
+                }
+            };
+            assert_eq!(request.part_bytes(0).unwrap()[..], round.to_le_bytes());
+            rep.send(Message::single("reply")).await.unwrap();
+            req.recv().await.unwrap();
+        })
+        .await
+        .unwrap_or_else(|_| panic!("round {round}: no reply"));
+        assert!(rep.try_recv().is_err(), "round {round}: a second request");
+    }
+}

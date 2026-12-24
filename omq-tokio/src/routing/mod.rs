@@ -443,7 +443,9 @@ impl SendStrategy {
         }
     }
 
-    pub(crate) fn connection_added(&mut self, peer: AddedPeer) {
+    /// Route sends to a ready peer. Returns the producer of its connect
+    /// route when the peer takes sends through its own.
+    pub(crate) fn connection_added(&mut self, peer: AddedPeer) -> Option<SendPipeProducer> {
         let AddedPeer {
             peer_id,
             route_id,
@@ -455,12 +457,14 @@ impl SendStrategy {
 
         match self {
             Self::None => {}
-            Self::RoundRobin(s) => s.connection_added(route_id, &handle, is_inproc),
+            Self::RoundRobin(s) => return s.connection_added(route_id, &handle),
             Self::Latency(s) => s.connection_added(route_id, &handle),
-            Self::Exclusive(s) => s.connection_added(route_id, &handle),
+            Self::Exclusive(s) => return s.connection_added(route_id, &handle),
             Self::FanOut(s) => s.connection_added(peer_id, handle, io_thread),
             Self::Identity(s) => s.connection_added(peer_id, handle, peer_identity, is_inproc),
         }
+
+        None
     }
 
     /// FanOut-only: register a peer that matches every group / every

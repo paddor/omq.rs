@@ -3,7 +3,7 @@
 use super::recv_bypass::{FaninProducer, fanin_recv_sink, wrap_routed_sink};
 use super::{PeerChannels, PeerEntry, PeerSetup, can_bypass_actor_recv, make_send_pipe};
 use crate::engine::send_pipe::SendPipeProducerHandle;
-use crate::engine::{RecvSink, SendPipeConsumer, SendPipeLease};
+use crate::engine::{RecvSink, SendPipeLease};
 use crate::socket::actor::inproc_driver::{
     InprocChannels, InprocDriverCtx, ReceiveRoutes, RelayOutside, SendRoutes, inproc_peer_driver,
 };
@@ -59,9 +59,10 @@ struct InprocDriverEnds {
     data_inbox: crate::engine::data_inbox::Receiver,
     cancel: tokio_util::sync::CancellationToken,
     recv_sink: Option<RecvSink>,
-    send_pipe_rx: Option<SendPipeConsumer>,
+    send_pipe_rx: SendPipeLease,
     probe_router: bool,
     outbound: Option<crate::transport::inproc::InprocSender>,
+    unopened: Option<Arc<crate::transport::inproc::InprocPort>>,
     io_assignment: crate::context::IoThreadLease,
 }
 
@@ -81,12 +82,12 @@ fn register_inproc_peer(
     let cancel = handle.cancel.clone();
 
     let probe_router = super::probes_router(socket.socket_type, &peer.options);
+    let unopened = conn.outbound.clone();
     let (send_pipe, send_pipe_rx, outbound) = inproc_send_path(
         socket,
         probe_router,
         conn.outbound.take(),
-        // The bound socket drains this queue; nothing comes back.
-        peer.send_pipe_rx.take().and_then(SendPipeLease::detach),
+        peer.send_pipe_rx.take().unwrap_or_default(),
     );
     let (recv_sink, inproc_inbound) = inproc_receive_path(
         socket,
@@ -120,6 +121,8 @@ fn register_inproc_peer(
         recv_sink,
         send_pipe_rx,
         probe_router,
+        // A direct sender watches the port itself.
+        unopened: unopened.filter(|_| outbound.is_none()),
         outbound,
         io_assignment,
     }
@@ -166,7 +169,12 @@ fn spawn_inproc_driver(
             recv_direct,
             socket_close_state: socket.link.recv_tx.clone(),
         },
-        send: SendRoutes::new(ends.outbound, ends.send_pipe_rx, ends.probe_router),
+        send: SendRoutes::new(
+            ends.outbound,
+            ends.send_pipe_rx,
+            ends.unopened,
+            ends.probe_router,
+        ),
         outside: RelayOutside {
             peer_control: socket.mail.peer_control_tx.clone(),
             peer_props,
@@ -214,10 +222,10 @@ fn inproc_send_path(
     socket: &SocketDriver,
     probe_router: bool,
     outbound: Option<Arc<crate::transport::inproc::InprocPort>>,
-    pre_ready_send_pipe_rx: Option<SendPipeConsumer>,
+    route_queue: SendPipeLease,
 ) -> (
     Option<SendPipeProducerHandle>,
-    Option<SendPipeConsumer>,
+    SendPipeLease,
     Option<crate::transport::inproc::InprocSender>,
 ) {
     // Sends go straight into the peer's receive queue when both the peer
@@ -230,12 +238,16 @@ fn inproc_send_path(
     });
 
     if let Some(port) = outbound {
-        let sender = crate::transport::inproc::InprocSender::new(port, pre_ready_send_pipe_rx);
+        let sender = crate::transport::inproc::InprocSender::new(port, route_queue);
         let pipe = crate::engine::inproc_send_pipe(sender.clone());
-        (Some(Arc::new(Mutex::new(Some(pipe)))), None, Some(sender))
+        let handle = Some(Arc::new(Mutex::new(Some(pipe))));
+        (handle, SendPipeLease::default(), Some(sender))
+    } else if route_queue.get().is_some() {
+        (None, route_queue, None)
     } else {
-        let (send_pipe, send_pipe_rx) = make_send_pipe(socket, pre_ready_send_pipe_rx);
-        (send_pipe, send_pipe_rx, None)
+        let (send_pipe, send_pipe_rx) = make_send_pipe(socket);
+        let send_pipe_rx = send_pipe_rx.map(SendPipeLease::owned);
+        (send_pipe, send_pipe_rx.unwrap_or_default(), None)
     }
 }
 

@@ -133,7 +133,7 @@ impl SocketDriver {
                 self.drop_dial_route(peer.origin.route_id);
             } else {
                 // Removing the peer parked its queue if the route keeps it.
-                self.redial_closed_peer(LostRoute::of(&peer, self.socket_type));
+                self.redial_closed_peer(self.lost_route(&peer));
             }
         }
     }
@@ -166,8 +166,9 @@ impl SocketDriver {
         }
         peer.progress.redialed = true;
         // Its route still holds the queue: the peer is removed later.
-        let lost = LostRoute::of(peer, self.socket_type);
-        self.redial_closed_peer(lost);
+        let peer = &self.peers[&peer_id];
+        self.reclaim_route_queue(peer_id, peer);
+        self.redial_closed_peer(self.lost_route(peer));
     }
 
     /// Redial a route whose connected transport produced no peer. Its dial
@@ -601,14 +602,14 @@ struct LostRoute {
     keep_queue: bool,
 }
 
-impl LostRoute {
-    fn of(peer: &PeerEntry, socket_type: SocketType) -> Self {
-        Self {
+impl SocketDriver {
+    fn lost_route(&self, peer: &PeerEntry) -> LostRoute {
+        LostRoute {
             route_id: peer.origin.route_id,
             endpoint: peer.origin.endpoint.clone(),
             options: peer.origin.options.clone(),
             was_ready: peer.handshake.ready,
-            keep_queue: SocketDriver::keeps_route_queue(peer, socket_type),
+            keep_queue: self.keeps_route_queue(peer),
         }
     }
 }

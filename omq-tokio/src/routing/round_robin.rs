@@ -284,8 +284,9 @@ impl ActivePipes {
         self.pipe_peers.contains(&peer_id)
     }
 
-    fn insert_pipe(&mut self, peer_id: u64, tx: SendPipeProducer) {
-        drop(self.remove_peer(peer_id));
+    /// Add a peer's pipe and hand back the one it replaces.
+    fn insert_pipe(&mut self, peer_id: u64, tx: SendPipeProducer) -> Option<SendPipeProducer> {
+        let replaced = self.remove_peer(peer_id);
         self.pipe_peers.insert(peer_id);
 
         let pos = {
@@ -294,6 +295,7 @@ impl ActivePipes {
         };
 
         self.active.insert(pos, ActivePipe { peer_id, tx });
+        replaced
     }
 
     fn has_any_pipe(&self) -> bool {
@@ -482,7 +484,7 @@ impl RoundRobinSend {
 
     /// Route sends into a connect route's pipe, as at `connect()`.
     pub(crate) fn insert_connect_pipe(&mut self, route_id: u64, tx: SendPipeProducer) {
-        self.submitter.active.lock().insert_pipe(route_id, tx);
+        drop(self.submitter.active.lock().insert_pipe(route_id, tx));
         self.submitter.active_changed.notify_changed();
     }
 
@@ -493,19 +495,18 @@ impl RoundRobinSend {
         tx
     }
 
+    /// Route sends to a ready connection. A direct inproc route replaces the
+    /// connect-side pipe and delivers what that still holds before any later
+    /// message. Returns the replaced producer.
     pub(crate) fn connection_added(
         &mut self,
         route_id: u64,
         handle: &ActorPeerDriverHandle,
-        _is_inproc: bool,
-    ) {
+    ) -> Option<SendPipeProducer> {
         let mut active = self.submitter.active.lock();
-        // A direct inproc route replaces the connect-side pipe. Dropping
-        // that producer ends the pipe, and the route delivers what it still
-        // holds before any later message.
         if active.has_pipe(route_id) && handle.routes.inproc.is_none() {
             self.submitter.active_changed.notify_changed();
-            return;
+            return None;
         }
 
         let send_pipe = handle
@@ -514,10 +515,9 @@ impl RoundRobinSend {
             .as_ref()
             .and_then(|pipe| pipe.lock().expect("round_robin send pipe").take());
 
-        if let Some(tx) = send_pipe {
-            active.insert_pipe(route_id, tx);
-            self.submitter.active_changed.notify_changed();
-        }
+        let replaced = active.insert_pipe(route_id, send_pipe?);
+        self.submitter.active_changed.notify_changed();
+        replaced
     }
 
     pub(crate) fn connection_removed(&mut self, route_id: u64) {

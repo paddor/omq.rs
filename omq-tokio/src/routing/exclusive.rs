@@ -172,7 +172,13 @@ impl ExclusiveSend {
         self.route_to(next, Some(tx))
     }
 
-    pub(crate) fn connection_added(&mut self, route_id: u64, handle: &ActorPeerDriverHandle) {
+    /// Route sends to a ready connection. Returns the producer of a connect
+    /// pipe that a direct inproc route replaces.
+    pub(crate) fn connection_added(
+        &mut self,
+        route_id: u64,
+        handle: &ActorPeerDriverHandle,
+    ) -> Option<SendPipeProducer> {
         if self.route_id != Some(route_id) {
             // Another connect route holds messages for its own peer.
             let tx = self.take_waiting(route_id);
@@ -187,7 +193,7 @@ impl ExclusiveSend {
         // route replaces it, and delivers what it still holds first.
         let has_pipe = self.submitter.lock_pipe().is_some();
         if has_pipe && handle.routes.inproc.is_none() {
-            return;
+            return None;
         }
 
         let send_pipe = handle
@@ -196,8 +202,10 @@ impl ExclusiveSend {
             .as_ref()
             .and_then(|pipe| pipe.lock().expect("exclusive send pipe").take());
         if send_pipe.is_some() {
-            self.route_to(route_id, send_pipe);
+            return self.route_to(route_id, send_pipe);
         }
+
+        None
     }
 
     pub(crate) fn connection_removed(&mut self, route_id: u64) {

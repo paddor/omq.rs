@@ -618,6 +618,15 @@ impl ReqAwaitingReply {
         }
     }
 
+    /// A lost connection left the request in its route's queue. The reply
+    /// comes from the route's next connection.
+    pub(crate) fn request_returned(&self, route_id: u64, peer_id: u64) {
+        let mut routes = self.routes.lock().expect("REQ routes");
+        if routes.selected == Some(ReqReplySource::Connected(peer_id)) {
+            routes.selected = Some(ReqReplySource::Pending(route_id));
+        }
+    }
+
     /// A connect route's queue moved to the route that redials it.
     pub(crate) fn route_moved(&self, from: u64, to: u64) {
         let mut routes = self.routes.lock().expect("REQ routes");

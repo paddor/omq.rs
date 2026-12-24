@@ -257,7 +257,7 @@ fn connection_added_reuses_connect_pipe() {
         },
     };
 
-    send.connection_added(7, &handle, false);
+    send.connection_added(7, &handle);
 
     submitter.try_send(Message::single("post")).unwrap();
 

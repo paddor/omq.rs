@@ -15,7 +15,10 @@ fn close_sees_the_backlog_clear_or_its_progress_wake() {
     let senders: Vec<_> = (0..ROUNDS)
         .map(|_| {
             let (_, pre_ready) = crate::engine::send_pipe(1);
-            InprocSender::new(InprocPort::new(), Some(pre_ready))
+            InprocSender::new(
+                InprocPort::new(),
+                crate::engine::SendPipeLease::owned(pre_ready),
+            )
         })
         .collect();
     let senders = Arc::new(senders);

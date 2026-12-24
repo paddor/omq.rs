@@ -312,7 +312,7 @@ impl SocketDriver {
                 ready.io_thread,
             );
         } else {
-            self.routing.send_strategy.connection_added(AddedPeer {
+            let replaced = self.routing.send_strategy.connection_added(AddedPeer {
                 peer_id,
                 route_id: ready.route_id,
                 handle: ready.handle.clone(),
@@ -320,6 +320,9 @@ impl SocketDriver {
                 is_inproc: matches!(ready.peer_ident, PeerIdent::Inproc(_)),
                 io_thread: ready.io_thread,
             });
+            if let Some(tx) = replaced {
+                self.park_replaced_producer(ready.route_id, tx);
+            }
         }
 
         self.routing.recv_strategy.admitted(peer_id, sender.clone());

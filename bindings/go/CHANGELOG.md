@@ -10,6 +10,10 @@
   after a send of another size, although all earlier messages were gone.
 - In `Socket.Run`, `TrySend` of 16 MiB or more no longer waits for earlier
   messages, and `Send` of such a body ends with its context meanwhile.
+- In `Socket.Run` on PUSH and SCATTER, multipart messages and bodies of
+  16 MiB or more no longer overtake single-part messages sent before them.
+  `TrySend` returns `ErrAgain` until the socket has taken those. A body of
+  that size no longer waits until peers have received them.
 
 ## [0.2.8] - 2026-12-06
 

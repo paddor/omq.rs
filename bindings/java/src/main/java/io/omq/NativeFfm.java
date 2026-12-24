@@ -43,6 +43,7 @@ final class NativeFfm {
     private static final MethodHandle SEND_RING_ERROR_MESSAGE;
     private static final MethodHandle SEND_RING_WAKE;
     private static final MethodHandle SEND_RING_WAIT;
+    private static final MethodHandle SEND_RING_WAIT_SUBMITTED;
 
     static {
         Native.ensureLoaded();
@@ -85,6 +86,9 @@ final class NativeFfm {
                 FunctionDescriptor.ofVoid(JAVA_LONG));
         SEND_RING_WAIT = downcall(
                 "omq_java_send_ring_wait",
+                FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG));
+        SEND_RING_WAIT_SUBMITTED = downcall(
+                "omq_java_send_ring_wait_submitted",
                 FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG));
         SEND_RING_CLOSE = downcall(
                 "omq_java_send_ring_close",
@@ -217,6 +221,20 @@ final class NativeFfm {
     static boolean sendRingWait(long handle, long seenHead, long timeoutMillis) {
         try {
             return (int) SEND_RING_WAIT.invokeExact(handle, seenHead, timeoutMillis) == 0;
+        } catch (RuntimeException error) {
+            throw error;
+        } catch (Throwable error) {
+            throw new OMQException("native FFM call failed", error);
+        }
+    }
+
+    /**
+     * Parks until the socket has taken every message before {@code cursor}; returns false on
+     * timeout.
+     */
+    static boolean sendRingWaitSubmitted(long handle, long cursor, long timeoutMillis) {
+        try {
+            return (int) SEND_RING_WAIT_SUBMITTED.invokeExact(handle, cursor, timeoutMillis) == 0;
         } catch (RuntimeException error) {
             throw error;
         } catch (Throwable error) {

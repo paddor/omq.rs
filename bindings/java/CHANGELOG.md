@@ -7,6 +7,10 @@
 - `Socket.send(byte[])` on PUSH and SCATTER could wait forever with a body of
   8 to 16 MiB after a body of another size, although all earlier messages
   were gone.
+- On PUSH and SCATTER, a multipart, timed, async, or oversized send after
+  `Socket.send(byte[])` waited until the peer had received the earlier
+  message if that was over 256 bytes, and `trySend` returned false. They now
+  wait only until the socket has taken it.
 
 ## [0.6.6] - 2026-12-06
 

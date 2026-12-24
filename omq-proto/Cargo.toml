@@ -52,13 +52,13 @@ thiserror = "2.0.21"
 zeroize = { version = "1.9.1", features = ["zeroize_derive"], optional = true }
 
 [dependencies.lz4rip]
-version = "0.12.20"
+version = "0.12.23"
 default-features = false
 features = ["std"]
 optional = true
 
 [dependencies.zrip]
-version = "0.8.35"
+version = "0.8.38"
 default-features = false
 features = ["std", "frame", "dict_builder"]
 optional = true

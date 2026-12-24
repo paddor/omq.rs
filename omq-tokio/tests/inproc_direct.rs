@@ -325,6 +325,35 @@ fn ring_holds_send_hwm_plus_recv_hwm() {
     drop(release);
 }
 
+/// A waiting send continues once the receiver has taken half of the queue. A
+/// receiver that handles one message at a time would stall its sender if the
+/// queue had to be empty first.
+#[test]
+fn waiting_send_continues_once_half_of_the_queue_is_taken() {
+    for hwm in [1, 8, 32] {
+        let ctx = Context::new();
+        let options = || Options::default().send_hwm(hwm).recv_hwm(hwm);
+        let pull = ctx.blocking_socket(SocketType::Pull, options());
+        let push = ctx.blocking_socket(SocketType::Push, options());
+        let endpoint = inproc(&format!("direct-half-{hwm}"));
+        pull.bind(endpoint.clone()).unwrap();
+        push.connect(endpoint).unwrap();
+        push.wait_connected(1, TIMEOUT).unwrap();
+
+        let mut queued = 0;
+        while push.try_send(Message::single("queued")).is_ok() {
+            queued += 1;
+        }
+
+        for _ in 0..queued / 2 {
+            pull.recv_timeout(TIMEOUT).unwrap();
+        }
+
+        push.send_timeout(Message::single("more"), TIMEOUT)
+            .unwrap_or_else(|error| panic!("{queued} queued, half taken: {error}"));
+    }
+}
+
 #[test]
 fn sends_before_the_peer_binds_arrive_first_and_in_order() {
     let ctx = Context::new();

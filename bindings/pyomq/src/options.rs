@@ -14,7 +14,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 /// Helper: turn an `i64` into a `Bound<PyAny>` for `getsockopt` returns.
-fn int_to_bound(py: Python<'_>, v: i64) -> Bound<'_, PyAny> {
+pub(crate) fn int_to_bound(py: Python<'_>, v: i64) -> Bound<'_, PyAny> {
     // This conversion cannot fail,
     // since `v` is a valid `i64` and `PyLong` can represent any `i64`.
     v.into_pyobject(py).unwrap().into_any()
@@ -1016,20 +1016,8 @@ pub fn getsockopt<'py>(
         }
         constants::EVENTS => {
             // Another thread can hold a lock of the socket and wait for the GIL.
-            let (readable, writable) = py.detach(|| {
-                (
-                    crate::runtime::recv_ready(sock),
-                    crate::runtime::send_ready(sock),
-                )
-            });
-            let mut flags = 0;
-            if readable {
-                flags |= crate::runtime::POLLIN;
-            }
-            if writable {
-                flags |= crate::runtime::POLLOUT;
-            }
-            Ok(int_to_bound(py, i64::from(flags)))
+            let events = py.detach(|| crate::runtime::events(sock));
+            Ok(int_to_bound(py, i64::from(events)))
         }
         constants::ZAP_DOMAIN => {
             let v = sock.overlay.lock().unwrap().zap_domain.clone();

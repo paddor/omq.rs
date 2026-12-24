@@ -240,7 +240,8 @@ fn store_before_use(
 ) -> PyResult<()> {
     let materialized = inner.materialized.read().unwrap();
     let blocking_materialized = inner.blocking_materialized.read().unwrap();
-    if materialized.is_some() || blocking_materialized.is_some() {
+    let fd_read = inner.blocking_fd().is_some();
+    if materialized.is_some() || blocking_materialized.is_some() || fd_read {
         return Err(pyo3::exceptions::PyValueError::new_err(format!(
             "{what} must be configured before socket use"
         )));

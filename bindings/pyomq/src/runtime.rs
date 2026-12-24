@@ -719,6 +719,18 @@ pub(crate) fn send_ready(inner: &crate::socket::SocketInner) -> bool {
         .is_ok_and(|sock| sock.send_ready())
 }
 
+/// The `EVENTS` bits: what a receive and a send would find now.
+pub(crate) fn events(inner: &crate::socket::SocketInner) -> i32 {
+    let mut events = 0;
+    if recv_ready(inner) {
+        events |= POLLIN;
+    }
+    if send_ready(inner) {
+        events |= POLLOUT;
+    }
+    events
+}
+
 /// One-shot wake for when a socket may have become writable.
 enum SendWait {
     Blocking(#[allow(dead_code)] omq_tokio::blocking::SendWakerRegistration),

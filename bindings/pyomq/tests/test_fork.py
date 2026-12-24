@@ -131,3 +131,26 @@ def test_pre_materialized_socket_works_after_fork():
                 push.close()
                 pull.close()
         assert msg == b"child-msg"
+
+
+def test_child_leaves_the_fd_of_its_parent_alone():
+    ctx = zmq.Context()
+    push, pull = ctx.socket(zmq.PUSH), ctx.socket(zmq.PULL)
+    try:
+        push.bind("tcp://127.0.0.1:0")
+        pull.connect(push.last_endpoint)
+        fd = pull.getsockopt(zmq.FD)
+        push.send(b"for the parent")
+        assert select.select([fd], [], [], FORK_TIMEOUT_S)[0]
+
+        pid = os.fork()  # ty: ignore[missing-attribute, unused-ignore-comment, unused-ignore-comment]
+        if pid == 0:
+            # Both processes share the descriptor behind this number.
+            pull.getsockopt(zmq.EVENTS)
+            os._exit(0 if pull.getsockopt(zmq.FD) != fd else 1)
+        _waitpid_timeout(pid)
+        assert select.select([fd], [], [], 0)[0]
+        assert pull.recv(zmq.NOBLOCK) == b"for the parent"
+    finally:
+        push.close(linger=0)
+        pull.close(linger=0)

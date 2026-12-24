@@ -1,6 +1,7 @@
 """ZMQStream (tornado IOLoop integration) tests."""
 
 import asyncio
+import sys
 import time
 
 import pytest
@@ -128,4 +129,29 @@ def test_zmqstream_setsockopt_getsockopt():
     finally:
         stream.close()
         sock.close()
+        ctx.term()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no descriptor on Windows")
+@pytest.mark.asyncio
+async def test_zmqstream_receives_from_the_event_loop(tcp_endpoint):
+    ctx = zmq.Context()
+    push = ctx.socket(zmq.PUSH)
+    pull = ctx.socket(zmq.PULL)
+    try:
+        pull.bind(tcp_endpoint)
+        push.connect(pull.last_endpoint)
+        push.send(b"before the stream")
+        assert pull.poll(5000) == zmq.POLLIN
+
+        stream = ZMQStream(pull)
+        received = asyncio.Queue()
+        stream.on_recv(received.put_nowait)
+        for payload in [b"before the stream", b"first", b"second"]:
+            assert await asyncio.wait_for(received.get(), timeout=5) == [payload]
+            push.send(b"first" if payload != b"first" else b"second")
+    finally:
+        stream.close()
+        push.close()
+        pull.close()
         ctx.term()

@@ -21,6 +21,7 @@ use tokio::task::JoinHandle;
 use crate::conversions;
 use crate::dispatch;
 use crate::error::{map_err, timeout_err};
+use crate::fd::{self, SocketFd};
 use crate::frame::Frame;
 use crate::notify::ReadinessSignal;
 use crate::options;
@@ -114,6 +115,8 @@ pub(crate) struct SocketInner {
     pub pending_sends: Mutex<Vec<std::sync::Weak<crate::socket_async::PendingMessage>>>,
     pub materialized: std::sync::RwLock<Option<Materialized>>,
     pub blocking_materialized: std::sync::RwLock<Option<BlockingMaterialized>>,
+    /// Set when `FD` is read, under the write lock of the blocking socket.
+    fd: Mutex<Option<Arc<SocketFd>>>,
     /// Serializes `set_ip_allowlist` calls.
     ip_allowlist_setter: Mutex<()>,
     closed: AtomicBool,
@@ -134,6 +137,7 @@ impl SocketInner {
             pending_sends: Mutex::new(Vec::new()),
             materialized: std::sync::RwLock::new(None),
             blocking_materialized: std::sync::RwLock::new(None),
+            fd: Mutex::new(None),
             ip_allowlist_setter: Mutex::new(()),
             closed: AtomicBool::new(false),
         })
@@ -331,6 +335,9 @@ impl SocketInner {
         }
         let opts = self.overlay.lock().unwrap().to_options()?;
         let (id, socket) = self.ctx.materialize_blocking(self.socket_type, opts)?;
+        if let Some(fd) = self.blocking_fd() {
+            fd.attach(&socket);
+        }
         // Subscribe before the endpoints, so no peer misses a prefix.
         for prefix in self.subscriptions.lock().unwrap().clone() {
             socket.subscribe(prefix).map_err(map_err)?;
@@ -401,6 +408,39 @@ impl SocketInner {
             .unwrap()
             .socket
             .clone_shared())
+    }
+
+    /// The state behind `FD`, once the option was read. A forked child has
+    /// its own: the parent still waits on the inherited one.
+    pub fn blocking_fd(&self) -> Option<Arc<SocketFd>> {
+        let fork_gen = FORK_GEN.load(Ordering::Relaxed);
+        let fd = self.fd.lock().unwrap();
+        fd.as_ref().filter(|fd| fd.fork_gen == fork_gen).cloned()
+    }
+
+    /// The state behind `FD`, and whether this call attached it to a socket.
+    /// Does not build the socket: options set after `FD` was read still count.
+    #[expect(
+        clippy::readonly_write_lock,
+        reason = "keeps another thread from building the socket meanwhile"
+    )]
+    pub fn open_blocking_fd(&self) -> PyResult<(Arc<SocketFd>, bool)> {
+        let slot = self.blocking_materialized.write().unwrap();
+        if self.closed.load(Ordering::Relaxed) || self.ctx.is_terminated() {
+            return Err(map_err(PError::Closed));
+        }
+        if let Some(fd) = self.blocking_fd() {
+            return Ok((fd, false));
+        }
+        let fork_gen = FORK_GEN.load(Ordering::Relaxed);
+        let fd = Arc::new(SocketFd::new(fork_gen));
+        let built = slot.as_ref().filter(|m| m.fork_gen == fork_gen);
+        if let Some(state) = built {
+            fd.attach(&state.socket);
+        }
+        // Only a fork leaves one here. It belongs to the parent's runtime.
+        std::mem::forget(self.fd.lock().unwrap().replace(fd.clone()));
+        Ok((fd, built.is_some()))
     }
 
     pub fn ensure_blocking_id(&self) -> PyResult<u64> {
@@ -524,9 +564,13 @@ impl SocketInner {
     pub fn take_blocking_materialized(&self) -> Option<BlockingMaterialized> {
         self.closed.store(true, Ordering::Relaxed);
         let materialized = self.blocking_materialized.write().unwrap().take();
+        let fork_gen = FORK_GEN.load(Ordering::Relaxed);
+        let fd = self.fd.lock().unwrap().take();
+        // As the inherited socket, an inherited descriptor stays the parent's.
+        std::mem::forget(fd.filter(|fd| fd.fork_gen != fork_gen));
         if materialized
             .as_ref()
-            .is_some_and(|state| state.fork_gen != FORK_GEN.load(Ordering::Relaxed))
+            .is_some_and(|state| state.fork_gen != fork_gen)
         {
             std::mem::forget(materialized);
             return None;
@@ -1137,7 +1181,13 @@ impl Socket {
     }
 
     fn getsockopt<'py>(&self, py: Python<'py>, option: i32) -> PyResult<Bound<'py, PyAny>> {
-        options::getsockopt(self.inner.as_ref(), py, option)
+        // Both follow the blocking socket, as every other call here does.
+        let value = match option {
+            crate::constants::FD => fd::open(&self.inner)?,
+            crate::constants::EVENTS => fd::events(&self.inner),
+            _ => return options::getsockopt(self.inner.as_ref(), py, option),
+        };
+        Ok(options::int_to_bound(py, i64::from(value)))
     }
 
     #[cfg(feature = "curve")]
@@ -1234,8 +1284,8 @@ impl Socket {
         let no_block = flags & crate::constants::NOBLOCK != 0;
         let sock = self.inner.ensure_blocking_socket()?;
         let timeout = self.inner.overlay.lock().unwrap().sndtimeo;
-        match sock.try_send(msg) {
-            Ok(()) => Ok(()),
+        let result = match sock.try_send(msg) {
+            Ok(()) => return Ok(()),
             Err(TrySendError::Closed) => Err(map_err(PError::Closed)),
             Err(TrySendError::Error(e)) => Err(map_err(e)),
             Err(TrySendError::Full(_)) if no_block => Err(timeout_err()),
@@ -1243,7 +1293,11 @@ impl Socket {
                 None => sock.send(msg).map_err(map_err),
                 Some(timeout) => sock.send_timeout(msg, timeout).map_err(map_err),
             }),
+        };
+        if result.is_err() {
+            fd::send_blocked(&self.inner);
         }
+        result
     }
 
     /// The next message staged by an earlier poll, if it is still valid.
@@ -1262,11 +1316,17 @@ impl Socket {
 
     /// Receive a message, without waiting under `NOBLOCK`.
     fn recv_flagged(&self, py: Python<'_>, flags: i32) -> PyResult<omq_tokio::Message> {
-        if flags & crate::constants::NOBLOCK != 0 {
+        let mut result = if flags & crate::constants::NOBLOCK != 0 {
             self.try_recv_message()
         } else {
             self.recv_message(py)
+        };
+        if result.is_err()
+            && let Some(msg) = fd::recv_blocked(&self.inner)
+        {
+            result = Ok(msg);
         }
+        result
     }
 
     fn recv_message(&self, py: Python<'_>) -> PyResult<omq_tokio::Message> {

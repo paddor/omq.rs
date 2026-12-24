@@ -70,6 +70,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With several receives or sends waiting on one asyncio socket, a finished
   `.result()` or a blocking call on its shadow socket could leave the others
   waiting although messages or space were there, or the socket had closed.
+- Reading the `FD` option of a synchronous socket created a second, empty
+  socket. The descriptor never turned readable, and `EVENTS`, `poll()`,
+  `Poller` and `ZMQStream` saw nothing from then on, for receiving and for
+  sending. The descriptor now follows the socket, as in pyzmq.
 
 ## [0.32.0] - 2026-12-13
 

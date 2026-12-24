@@ -7,6 +7,7 @@ mod context;
 mod conversions;
 mod dispatch;
 mod error;
+mod fd;
 mod frame;
 mod notify;
 mod options;

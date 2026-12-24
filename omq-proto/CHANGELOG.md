@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Optional Iroh endpoint syntax, identity, configuration and authenticated peer metadata.
+- Experimental Iroh endpoint syntax, identity, configuration and authenticated peer metadata.
 
 ## [0.46.0] - 2026-12-13
 

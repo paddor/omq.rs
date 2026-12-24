@@ -14,8 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Optional Iroh transport with shared context nodes, service ALPNs, discovery,
+- Experimental Iroh transport with shared context nodes, service ALPNs, discovery,
   relay configuration, verified peer admission, and per-endpoint option snapshots.
+  It uses n0's public relays and publishes addresses through n0's DNS, mDNS and the
+  Mainline DHT by default.
   An Iroh bind requires `IrohOptions::authenticator` when the socket has another
   authenticator or an IP allowlist, since Iroh applies neither.
 
@@ -25,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Apply the configured handover policy to duplicate identities. The default still requires the same principal.
 - Stop retries on handshake failure when configured. Local admission pressure remains retryable.
 - ZAP receive queues now apply `recv_hwm` per peer, so total buffering grows with peer count. Receive rotates across peers instead of global arrival order. Metadata-capable inproc peers can deliver directly. Inproc still rejects authentication mechanisms.
+- `ws` no longer builds `aws-lc`, so it needs no CMake. It already used `ring`.
 - Box rare large items in the socket and peer control queues, so idle sockets
   and peers hold less memory.
 - A connecting PAIR or CHANNEL socket queues sends from `connect()` on, as in

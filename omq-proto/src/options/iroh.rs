@@ -14,7 +14,48 @@ pub enum IrohRelayMode {
     Custom,
 }
 
+/// Ways to look up a peer's addresses. Each one also publishes the addresses
+/// of this node. All are on by default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct IrohDiscovery {
+    /// n0's public DNS and Pkarr servers.
+    pub dns: bool,
+    /// Multicast DNS on the local network.
+    pub mdns: bool,
+    /// The public Mainline DHT.
+    pub dht: bool,
+}
+
+impl IrohDiscovery {
+    /// No discovery.
+    pub const NONE: Self = Self {
+        dns: false,
+        mdns: false,
+        dht: false,
+    };
+
+    /// Every discovery service.
+    pub const ALL: Self = Self {
+        dns: true,
+        mdns: true,
+        dht: true,
+    };
+}
+
+impl Default for IrohDiscovery {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
 /// Per-endpoint Iroh configuration. The secret is never included in debug output.
+///
+/// The defaults use public infrastructure: n0's relays, and address discovery
+/// through n0's DNS, mDNS and the Mainline DHT. Set `discovery` to
+/// [`IrohDiscovery::NONE`] and `relay_mode` to [`IrohRelayMode::Disabled`] to
+/// use none of it.
+///
+/// Binding and connecting both need a secret key.
 #[derive(Clone)]
 pub struct IrohOptions {
     /// Inbound admission callback using the verified Iroh node identity.
@@ -25,9 +66,9 @@ pub struct IrohOptions {
     /// socket that has either fails unless this callback is set.
     pub authenticator: Option<crate::Authenticator>,
     secret_key: Option<std::sync::Arc<iroh_base::SecretKey>>,
-    /// Discovery bitmask: DNS/Pkarr = 1, mDNS = 2, Mainline DHT = 4.
-    pub discovery: u8,
-    /// Home relay selection.
+    /// Discovery services to use. All are on by default.
+    pub discovery: IrohDiscovery,
+    /// Home relay selection. Uses n0's public relays by default.
     pub relay_mode: IrohRelayMode,
     relay_url: String,
     /// Optional direct peer address, used only for outgoing connections.
@@ -44,7 +85,7 @@ impl Default for IrohOptions {
         Self {
             authenticator: None,
             secret_key: None,
-            discovery: 7,
+            discovery: IrohDiscovery::ALL,
             relay_mode: IrohRelayMode::Default,
             relay_url: String::new(),
             connect_addr: None,
@@ -163,12 +204,9 @@ impl IrohOptions {
     /// Validate an Iroh bind/connect snapshot before starting network work.
     ///
     /// # Errors
-    /// Rejects missing keys, unknown discovery flags, and incomplete custom relays.
+    /// Rejects missing keys and incomplete custom relays.
     pub fn validate_endpoint(&self) -> Result<()> {
         self.public_key()?;
-        if self.discovery & !7 != 0 {
-            return Err(invalid("unknown discovery flags"));
-        }
         if self.relay_mode == IrohRelayMode::Custom && self.relay_url.is_empty() {
             return Err(invalid("custom relay requires a URL"));
         }

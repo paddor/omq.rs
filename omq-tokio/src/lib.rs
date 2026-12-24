@@ -86,4 +86,4 @@ compile_error!("omq-tokio requires target_has_atomic = \"64\"");
 mod test_util;
 
 #[cfg(feature = "iroh")]
-pub use omq_proto::{IrohAddress, IrohOptions, IrohRelayMode};
+pub use omq_proto::{IrohAddress, IrohDiscovery, IrohOptions, IrohRelayMode};

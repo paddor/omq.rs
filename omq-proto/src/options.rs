@@ -15,7 +15,7 @@ mod ip_allowlist;
 #[cfg(feature = "iroh")]
 mod iroh;
 #[cfg(feature = "iroh")]
-pub use iroh::{IrohOptions, IrohRelayMode};
+pub use iroh::{IrohDiscovery, IrohOptions, IrohRelayMode};
 mod queue;
 mod receive;
 #[cfg(any(feature = "plain", feature = "curve"))]

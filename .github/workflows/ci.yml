@@ -931,6 +931,36 @@ jobs:
           cargo nextest run --profile ci -p omq-libzmq --features webtransport
           --test omq_libzmq_quic --test-threads=1
 
+  iroh:
+    name: Iroh (${{ matrix.toolchain }}, ${{ matrix.os }})
+    needs: [changes, linux-gate]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.test_matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          targets: ${{ matrix.target || '' }}
+      - uses: ./.github/actions/msrv-deps
+        if: matrix.toolchain == '1.92'
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      # Loopback and local relays only. The network scenarios in
+      # scripts/test-iroh-isolated.py need containers.
+      - name: Iroh
+        run: >-
+          cargo nextest run --profile ci -p omq-proto -p omq-tokio
+          --features "omq-tokio/iroh omq-tokio/plain omq-tokio/curve"
+          --lib -E 'test(iroh) | test(endpoint)'
+          ${{ runner.os == 'macOS' && '--test-threads=1' || '' }}
+
   interop:
     name: interop (pyzmq)
     needs: [changes, linux-gate]
@@ -1357,6 +1387,7 @@ jobs:
         compression,
         dart,
         quic,
+        iroh,
         interop,
         cppzmq,
         fuzz-smoke,

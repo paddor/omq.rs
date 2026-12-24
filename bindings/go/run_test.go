@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -398,5 +399,166 @@ func TestRunReusesSendRingForLargeBodiesOfAnySize(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRunKeepsOrderOfSinglePartAndMultipartSends(t *testing.T) {
+	ctx := openTestContext(t)
+	defer closeContext(t, ctx)
+	pull := newTestSocket(t, ctx, Pull)
+	defer closeSocket(t, pull)
+	push := newTestSocket(t, ctx, Push)
+	defer closeSocket(t, push)
+	endpoint, err := pull.Bind("tcp://127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := push.Connect(endpoint); err != nil {
+		t.Fatal(err)
+	}
+
+	const count = 2000
+	sent := make(chan error, 1)
+	go func() {
+		sent <- push.Run(context.Background(), func(socket *BoundSocket) error {
+			for i := range count {
+				message := String(fmt.Sprint(i))
+				if i%2 == 1 {
+					message = NewMessage(message.Bytes(), []byte("tail"))
+				}
+				if err := socket.SendBlocking(message); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}()
+	for i := range count {
+		message, err := pull.RecvTimeout(5 * time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := string(message.Parts()[0]), fmt.Sprint(i); got != want {
+			t.Fatalf("message %s arrived in place of message %s", got, want)
+		}
+	}
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunDirectSendStaysBehindMessageOfMutedRing(t *testing.T) {
+	multipart := NewMessage([]byte("second"), []byte("tail"))
+	large := Bytes(make([]byte, defaultSendRingPayloadCapacity))
+	for name, send := range map[string]func(*BoundSocket) error{
+		"multipart": func(socket *BoundSocket) error {
+			err := socket.TrySend(multipart)
+			for errors.Is(err, ErrAgain) && socket.Context().Err() == nil {
+				runtime.Gosched()
+				err = socket.TrySend(multipart)
+			}
+			return err
+		},
+		"large": func(socket *BoundSocket) error { return socket.SendBlocking(large) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			for round := range 20 {
+				first := sendPastMutedRing(t, fmt.Sprintf("inproc://go-run-%s-%d", name, round), send)
+				if got := first.String(); got != "first" {
+					t.Fatalf("round %d: a message of %d bytes overtook the first one", round, len(got))
+				}
+			}
+		})
+	}
+}
+
+// sendPastMutedRing lets the ring worker wait for a peer with one message in
+// its hands, calls send, and returns the message that a new peer receives
+// first.
+func sendPastMutedRing(t *testing.T, endpoint string, send func(*BoundSocket) error) Message {
+	t.Helper()
+	ctx := openTestContext(t)
+	defer closeContext(t, ctx)
+	pull := newTestSocket(t, ctx, Pull)
+	defer closeSocket(t, pull)
+	push := newTestSocket(t, ctx, Push)
+	defer closeSocket(t, push)
+	if _, err := push.Bind(endpoint); err != nil {
+		t.Fatal(err)
+	}
+
+	runCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	taken := make(chan struct{})
+	sent := make(chan error, 1)
+	go func() {
+		sent <- push.Run(runCtx, func(socket *BoundSocket) error {
+			if err := socket.TrySend(String("first")); err != nil {
+				return err
+			}
+			for socket.sendRing.headAcquire() != socket.sendRing.tail {
+				runtime.Gosched()
+			}
+			close(taken)
+			return send(socket)
+		})
+	}()
+	<-taken
+	if err := pull.Connect(endpoint); err != nil {
+		t.Fatal(err)
+	}
+	first, err := pull.RecvTimeout(5 * time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	return first
+}
+
+func TestRunDirectSendNeedsNoReceiverForEarlierMessage(t *testing.T) {
+	ctx := openTestContext(t)
+	defer closeContext(t, ctx)
+	pull := newTestSocket(t, ctx, Pull)
+	defer closeSocket(t, pull)
+	push := newTestSocket(t, ctx, Push)
+	defer closeSocket(t, push)
+	endpoint, err := pull.Bind("inproc://go-run-direct-needs-no-receiver")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := push.Connect(endpoint); err != nil {
+		t.Fatal(err)
+	}
+
+	// The first body keeps its ring slot until it is received.
+	messages := []Message{
+		Bytes(make([]byte, 1000)),
+		NewMessage([]byte("a"), []byte("b")),
+		Bytes(make([]byte, defaultSendRingPayloadCapacity)),
+	}
+	err = push.Run(context.Background(), func(socket *BoundSocket) error {
+		for i, message := range messages {
+			sendCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err := socket.Send(sendCtx, message)
+			cancel()
+			if err != nil {
+				return fmt.Errorf("send of message %d: %w", i, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, message := range messages {
+		got, err := pull.RecvTimeout(5 * time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Len() != message.Len() || len(got.Parts()[0]) != len(message.Parts()[0]) {
+			t.Fatalf("message %d arrived with %d parts", i, got.Len())
+		}
 	}
 }

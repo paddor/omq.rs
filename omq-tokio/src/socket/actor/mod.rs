@@ -430,6 +430,9 @@ impl SocketDriver {
         let authenticated_sender = self.authenticated_sender();
         let authenticated_credit = reserve_authenticated(authenticated_sender.as_ref());
         tokio::pin!(authenticated_credit);
+        // Ends once every handle is gone, or after a close once every call that
+        // had a place in the inbox arrived there.
+        let mut commands_open = true;
 
         loop {
             let pending_peer = self.pending_receive.as_ref().map(|pending| pending.peer_id);
@@ -467,7 +470,8 @@ impl SocketDriver {
                     return;
                 }
                 () = self.close.progress.changed_after(close_seen.unwrap_or(0)), if close_seen.is_some() => {}
-                cmd = self.link.cmd_rx.recv(), if !self.close.started || !self.link.cmd_rx.is_empty() => {
+                cmd = self.link.cmd_rx.recv(), if commands_open => {
+                    commands_open = cmd.is_some();
                     self.handle_command_slot(cmd).await;
                 }
                 Some(evt) = self.mail.internal_rx.recv() => {

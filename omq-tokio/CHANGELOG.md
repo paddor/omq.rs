@@ -76,6 +76,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a peer that has received everything while messages for another endpoint
   wait. Before, `close` waited for that peer to leave. With the latency profile
   it still does.
+- A close no longer waits for a peer that connects after the socket asked its
+  peers to end. A closing PUB, XPUB or RADIO with unlimited linger could hang
+  when a subscriber reconnected at that moment.
+- An inproc connection whose receive queue is full notices that its partner left
+  once its socket closes. A close with unlimited linger could hang there instead
+  of delivering its messages to the next partner. This needs `probe_router`.
+- `bind`, `connect`, `close` and the other calls that wait for the socket return
+  when another handle closes it at the same time. In a narrow race they never
+  returned.
 - A close that lingers no longer hangs when it ends an inproc connection that
   was just being set up.
 - Closing an inproc socket no longer waits for the linger deadline when a

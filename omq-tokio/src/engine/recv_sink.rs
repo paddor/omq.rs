@@ -673,11 +673,7 @@ impl RecvSink {
         let returned = if let Self::Fanin(sink) = unwrapped {
             let message = sink.take_pending();
             // Register the producer's space wake before the endpoint parks.
-            let full = if message.is_some() {
-                sink.is_full()
-            } else {
-                false
-            };
+            let full = message.is_some() && sink.is_full();
 
             if message.is_some() && !full {
                 sink.space().notify_changed();

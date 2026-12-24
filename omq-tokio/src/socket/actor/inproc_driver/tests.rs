@@ -287,3 +287,118 @@ async fn close_before_activation_ends_the_peer_and_returns_its_queue() {
     sender.return_backlog();
     assert!(home.lend().is_some());
 }
+
+/// A connection that holds back a message for the full ring of its socket.
+struct Blocked {
+    recv: Arc<crate::socket::recv::SharedRecvPipe>,
+    incoming: crate::transport::inproc::RelaySender,
+    outgoing: crate::transport::inproc::RelayReceiver,
+    task: tokio::task::JoinHandle<()>,
+    _alive: Alive,
+}
+
+/// The other ends of a running connection.
+struct Alive {
+    _commands: crate::engine::control_inbox::Sender,
+    _data: crate::engine::data_inbox::Sender,
+    _events: mpsc::Receiver<(u64, PeerEvent)>,
+    _receive: [yring::Consumer<Message>; 2],
+}
+
+async fn blocked_connection() -> Blocked {
+    let (commands, inbox) = crate::engine::control_inbox::channel(1);
+    let (data, data_inbox) = crate::engine::data_inbox::channel(1);
+    let (incoming, in_rx) = crate::transport::inproc::relay_channel(2);
+    let (out, outgoing) = crate::transport::inproc::relay_channel(1);
+    let (peer_out, mut events) = mpsc::channel(4);
+    let (completion, _finished) = crate::engine::peer_completion::CompletionProgress::reserve(7);
+    let cancel = CancellationToken::new();
+    let (mut ctx, recv, consumer) = pair_ctx(
+        peer_out.clone(),
+        peer_out.into(),
+        completion,
+        cancel.clone(),
+    );
+
+    let (producer, unread) = yring::spsc(1);
+    let port = crate::transport::inproc::InprocPort::new();
+    port.open(crate::transport::inproc::OpenPort {
+        sink: crate::engine::RecvSink::Yring(crate::engine::YringSink {
+            producer,
+            signal: Box::new(|| {}),
+            space: Arc::new(crate::engine::signal::StateSignal::new()),
+        }),
+        identity: None,
+        max_message_size: None,
+        cancel,
+    });
+    while port.try_send(Message::single("unread")).is_ok() {}
+    ctx.receive.inbound = Some(port);
+
+    let task = spawn_relay(inbox, data_inbox, in_rx, out, ctx);
+    events.recv().await.unwrap();
+    commands
+        .try_send(PeerDriverCommand::ActivateDataPlane)
+        .unwrap();
+    fill(&incoming).await;
+
+    Blocked {
+        recv,
+        incoming,
+        outgoing,
+        task,
+        _alive: Alive {
+            _commands: commands,
+            _data: data,
+            _events: events,
+            _receive: [consumer, unread],
+        },
+    }
+}
+
+/// Send until the connection takes no more. Returns how many it took.
+async fn fill(incoming: &crate::transport::inproc::RelaySender) -> usize {
+    let mut sent = 0;
+    for _ in 0..16 {
+        let message = InboundFrame::Message(Message::single("held back"));
+        sent += usize::from(incoming.try_send(message).is_ok());
+        tokio::task::yield_now().await;
+    }
+    sent
+}
+
+/// During linger a closed socket keeps its receive queues, and nobody reads
+/// them. A connection that waited for space there never saw its partner leave,
+/// so the route was not dialed again and the close did not end.
+#[tokio::test]
+async fn closed_socket_ends_a_blocked_connection_once_the_partner_left() {
+    for partner_leaves_first in [true, false] {
+        let blocked = blocked_connection().await;
+        let partner = (blocked.incoming, blocked.outgoing);
+        if partner_leaves_first {
+            drop(partner);
+            tokio::task::yield_now().await;
+            blocked.recv.close();
+        } else {
+            blocked.recv.close();
+            tokio::task::yield_now().await;
+            drop(partner);
+        }
+
+        tokio::time::timeout(Duration::from_secs(5), blocked.task)
+            .await
+            .expect("the connection waits for space in a closed socket")
+            .unwrap();
+    }
+}
+
+/// The next socket at this endpoint can still take what the partner sends.
+#[tokio::test]
+async fn closed_socket_takes_nothing_more_from_a_live_partner() {
+    let blocked = blocked_connection().await;
+    blocked.recv.close();
+    tokio::task::yield_now().await;
+
+    assert_eq!(fill(&blocked.incoming).await, 0);
+    assert!(!blocked.task.is_finished());
+}

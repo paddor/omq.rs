@@ -77,6 +77,13 @@ impl SocketDriver {
         self.sends_drained() || self.finished_peer().is_some()
     }
 
+    /// Whether a new connection can still become a peer. A closing socket takes
+    /// one for its queued sends only, and none once it asked its peers to end:
+    /// nobody would ask a later one.
+    pub(super) fn takes_new_peers(&self) -> bool {
+        !self.close.started || !(self.close.peers_requested || self.sends_drained())
+    }
+
     pub(super) fn should_exit(&self) -> bool {
         if !self.close.started {
             return false;

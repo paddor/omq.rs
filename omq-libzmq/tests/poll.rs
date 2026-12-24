@@ -685,19 +685,18 @@ fn poll_both_events_counts_as_one_item() {
 
     let ep = CString::new(&ep_buf[..ep_end]).unwrap();
     assert_eq!(zmq_connect(b, ep.as_ptr()), 0);
-
-    std::thread::sleep(Duration::from_millis(50));
-
     assert_eq!(zmq_send(b, b"hi".as_ptr().cast(), 2, 0), 2);
-    std::thread::sleep(Duration::from_millis(50));
 
+    // The socket is writable once its peer is there, before the message is.
     let mut items = [PollItem {
         socket: a,
         fd: invalid_fd(),
-        events: ZMQ_POLLIN | ZMQ_POLLOUT,
+        events: ZMQ_POLLIN,
         revents: 0,
     }];
+    assert_eq!(zmq_poll(items.as_mut_ptr().cast(), 1, 5000), 1);
 
+    items[0].events = ZMQ_POLLIN | ZMQ_POLLOUT;
     let rc = zmq_poll(items.as_mut_ptr().cast(), 1, 1000);
     assert_ne!(items[0].revents & ZMQ_POLLIN, 0, "should be readable");
     assert_ne!(items[0].revents & ZMQ_POLLOUT, 0, "should be writable");

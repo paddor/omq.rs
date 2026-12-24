@@ -6,6 +6,9 @@ use omq_proto::{
     error::{Error, Result},
 };
 
+#[cfg(test)]
+mod tests;
+
 impl Socket {
     /// Send the actor the command built around a reply channel, then wait
     /// for the reply. The command is built before the future, which then
@@ -24,7 +27,18 @@ impl Socket {
                 .await
                 .map_err(|_| Error::Closed)?;
 
-            reply.await.map_err(|_| Error::Closed)
+            self.reply(reply).await
+        }
+    }
+
+    /// Wait for the actor's reply to a command. A command that arrives while
+    /// the actor ends is never read, and this handle keeps it alive, so the
+    /// end of the actor has to count as a reply too.
+    pub(super) async fn reply<T>(&self, reply: oneshot::Receiver<T>) -> Result<T> {
+        tokio::select! {
+            biased;
+            reply = reply => reply.map_err(|_| Error::Closed),
+            () = self.inner.ended.cancelled() => Err(Error::Closed),
         }
     }
 

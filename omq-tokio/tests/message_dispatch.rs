@@ -129,7 +129,7 @@ async fn sink_rejects_unready_sends_without_losing_the_pending_message() {
         sink.feed(Message::single("pending")).await.unwrap();
 
         if poll {
-            let mut flush = Box::pin(sink.flush());
+            let mut flush = std::pin::pin!(sink.flush());
             let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
             assert!(std::future::Future::poll(flush.as_mut(), &mut cx).is_pending());
         }
@@ -199,7 +199,7 @@ async fn dropping_unflushed_sink_discards_pending_and_preserves_socket() {
         sink.feed(Message::single("abandoned")).await.unwrap();
 
         if poll {
-            let mut flush = Box::pin(sink.flush());
+            let mut flush = std::pin::pin!(sink.flush());
             let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
             assert!(std::future::Future::poll(flush.as_mut(), &mut cx).is_pending());
         }

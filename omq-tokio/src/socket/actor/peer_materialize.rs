@@ -381,7 +381,7 @@ fn build_message_transforms(
 }
 
 fn allocate_peer_id(socket: &mut SocketDriver) -> Option<u64> {
-    if socket.close.started && socket.sends_drained() {
+    if !socket.takes_new_peers() {
         return None;
     }
 

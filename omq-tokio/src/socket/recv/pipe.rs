@@ -96,6 +96,13 @@ impl SharedRecvPipe {
         self.closed.load(Ordering::Acquire)
     }
 
+    /// Wait until the pipe closes.
+    pub(crate) async fn closed(&self) {
+        while !self.is_closed() {
+            self.space.wait_until(|| self.is_closed()).await;
+        }
+    }
+
     /// Try one prepared delivery without parking the socket actor.
     pub(crate) fn try_send(&self, msg: Message) -> core::result::Result<(), TrySendError> {
         let mut producer = self.producer.lock().unwrap();

@@ -138,6 +138,13 @@ impl InprocPort {
         }
     }
 
+    /// Wait until the port closes.
+    pub(crate) async fn closed(&self) {
+        while !self.is_closed() {
+            self.changed.wait_until(|| self.is_closed()).await;
+        }
+    }
+
     /// Deliver one message into the receiving socket's queue.
     pub(crate) fn try_send(&self, msg: Message) -> std::result::Result<(), SendPipeError> {
         self.try_send_inner::<false>(msg, &mut false)
@@ -481,6 +488,11 @@ impl InprocSender {
 
             space.changed_after(seen).await;
         }
+    }
+
+    /// Wait until the partner's port closes.
+    pub(crate) async fn closed(&self) {
+        self.inner.port.closed().await;
     }
 
     pub(crate) fn is_alive(&self) -> bool {

@@ -587,7 +587,7 @@ fn targeted_wait_ignores_other_sources_and_wakes_on_its_source() {
     drop(receipt);
 
     let (counter, waker) = counting_waker();
-    let mut waiting = Box::pin(PeerReceiver::recv_with_receipt(&receiver, Some(&source)));
+    let mut waiting = std::pin::pin!(PeerReceiver::recv_with_receipt(&receiver, Some(&source)));
     assert!(
         waiting
             .as_mut()
@@ -628,7 +628,7 @@ fn targeted_wait_ends_on_disconnect_or_socket_close() {
         drop(receipt);
 
         let (counter, waker) = counting_waker();
-        let mut waiting = Box::pin(PeerReceiver::recv_with_receipt(&receiver, Some(&source)));
+        let mut waiting = std::pin::pin!(PeerReceiver::recv_with_receipt(&receiver, Some(&source)));
         assert!(
             waiting
                 .as_mut()
@@ -664,7 +664,7 @@ fn held_only_queue_does_not_reschedule_fair_waiters_in_a_loop() {
     receiver.unshift(receipt, message).unwrap();
 
     let (counter, waker) = counting_waker();
-    let mut waiting = Box::pin(receiver.recv());
+    let mut waiting = std::pin::pin!(receiver.recv());
     assert!(
         waiting
             .as_mut()
@@ -773,7 +773,7 @@ fn repeated_receives_coalesce_handoffs_to_a_parked_waiter() {
     let (mut routes, receiver, _pipe) = ordinary_receive(16);
     let mut sink = register(&mut routes, "a");
     let (counter, waker) = counting_waker();
-    let mut waiting = Box::pin(receiver.recv());
+    let mut waiting = std::pin::pin!(receiver.recv());
     assert!(
         waiting
             .as_mut()

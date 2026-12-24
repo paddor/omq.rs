@@ -150,6 +150,26 @@ final class SocketTest {
     }
 
     @Test
+    void sendBytesReusesRingForLargeBodiesOfAnySize() {
+        int mib = 1024 * 1024;
+        try (Context context = OMQ.context();
+             Socket pull = context.socket(SocketType.PULL);
+             Socket push = context.socket(SocketType.PUSH)) {
+            String endpoint = pull.bind("inproc://send-large-sizes-" + UUID.randomUUID());
+            push.connect(endpoint);
+            push.waitConnected(1, Duration.ofSeconds(5));
+
+            for (int size : new int[] {9 * mib, 12 * mib, 1_000, 16 * mib, 10 * mib}) {
+                byte[] body = new byte[size];
+                body[0] = 7;
+                body[size - 1] = 9;
+                assertTimeoutPreemptively(Duration.ofSeconds(5), () -> push.send(body));
+                assertArrayEquals(body, pull.receiveBytes(Duration.ofSeconds(5)).orElseThrow());
+            }
+        }
+    }
+
+    @Test
     void sendBytesFastPathOrdersBeforeMultipartSend() {
         try (Context context = OMQ.context();
              Socket pull = context.socket(SocketType.PULL);

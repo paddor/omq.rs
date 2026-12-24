@@ -73,9 +73,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   late binder takes the last queued message at the same moment.
 - `Context::term` wakes every blocked receive. A receive on a socket that
   still had a connection could sleep forever.
-- `BlockingRecvCancel::cancel` wakes a registered receive also after another
-  cancelable call on the same thread and handle. That call ended the
-  registration, and the receive stayed blocked.
+- `BlockingRecvCancel::cancel` wakes every receive that uses the handle. A
+  cancelable call ended the registration of other receives, which then stayed
+  blocked.
 - Closing a socket or its context wakes every async receive when several
   handles receive at once. One that was about to wait could sleep forever if
   another handle saw the close first.

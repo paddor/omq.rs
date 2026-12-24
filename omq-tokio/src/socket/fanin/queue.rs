@@ -540,7 +540,7 @@ impl Queue {
     fn release_lane(lane: &mut Lane, count: usize, flush: bool) {
         if let Some(credits) = &lane.credits {
             lane.unreleased += count;
-            let lwm = credits.capacity.div_ceil(2).max(64).min(credits.capacity);
+            let lwm = credits.capacity.div_ceil(2);
 
             if flush || lane.unreleased >= lwm {
                 credits.release(std::mem::take(&mut lane.unreleased));

@@ -862,7 +862,10 @@ fn plain_zap_router_exposes_and_requires_routing_envelope() {
 #[test]
 fn malformed_zap_router_reply_fails_authentication_closed() {
     let ctx = zmq_ctx_new();
-    let zap = start_zap_handler(ctx, ZMQ_ROUTER, |request| {
+    let (sent_tx, sent) = std::sync::mpsc::channel();
+    let zap = start_zap_handler(ctx, ZMQ_ROUTER, move |request| {
+        // The refusal ends the client's route, and with it the send queue.
+        sent.recv().unwrap();
         vec![
             request[0].clone(),
             b"1.0".to_vec(),
@@ -886,6 +889,7 @@ fn malformed_zap_router_reply_fails_authentication_closed() {
     helpers::set_timeouts(push, 300);
     assert_eq!(zmq_connect(push, addr.as_ptr()), 0);
     assert_eq!(zmq_send(push, b"blocked".as_ptr().cast(), 7, 0), 7);
+    sent_tx.send(()).unwrap();
 
     zap.join().unwrap();
     let mut buf = [0; 16];

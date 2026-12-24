@@ -109,3 +109,56 @@ fn blocking_waiter_cache_retains_no_socket_or_exited_thread() {
     drop(signal);
     assert!(weak.upgrade().is_none());
 }
+
+/// The threads that `cancel` would wake.
+fn cancelable(cancel: &BlockingRecvCancel) -> Vec<std::thread::ThreadId> {
+    let threads = cancel.threads.lock().unwrap();
+    let calls = threads.calls.iter().map(|(_, thread)| thread);
+    let registered = threads.registered.iter().chain(calls);
+    registered.map(Parker::thread_id).collect()
+}
+
+/// A call that registers for its own duration must not end the registration
+/// that [`BlockingRecvCancel::register_current_thread_once`] made for later
+/// receives. `cancel` would find no thread to wake.
+#[test]
+fn a_cancelable_call_keeps_the_earlier_registration() {
+    let cancel = BlockingRecvCancel::new();
+    drop(cancel.register(&Parker::current()));
+    assert_eq!(cancelable(&cancel), []);
+
+    cancel.register_current_thread_once();
+    drop(cancel.register(&Parker::current()));
+    assert_eq!(cancelable(&cancel), [std::thread::current().id()]);
+}
+
+/// Calls of two threads can overlap without nesting. The first one's end must
+/// not hide the second, and neither may block a later registration.
+#[test]
+fn overlapping_cancelable_calls_end_in_any_order() {
+    let other = std::thread::spawn(Parker::current).join().unwrap();
+    let cancel = BlockingRecvCancel::new();
+    let first = cancel.register(&other);
+    let second = cancel.register(&Parker::current());
+    assert_eq!(cancelable(&cancel).len(), 2);
+
+    drop(first);
+    assert_eq!(cancelable(&cancel), [std::thread::current().id()]);
+    drop(second);
+    assert_eq!(cancelable(&cancel), []);
+
+    cancel.register_current_thread_once();
+    assert_eq!(cancelable(&cancel), [std::thread::current().id()]);
+}
+
+/// A handle that moves to another thread wakes that one.
+#[test]
+fn registering_from_another_thread_moves_the_registration() {
+    let cancel = std::sync::Arc::new(BlockingRecvCancel::new());
+    let earlier = cancel.clone();
+    let earlier = std::thread::spawn(move || earlier.register_current_thread_once());
+    earlier.join().unwrap();
+
+    cancel.register_current_thread_once();
+    assert_eq!(cancelable(&cancel), [std::thread::current().id()]);
+}

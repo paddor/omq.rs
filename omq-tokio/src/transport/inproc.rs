@@ -17,7 +17,7 @@
 //! `subscribe` and `join` can wait until the peer applied them. Registry
 //! requests retain their multi-producer Tokio queue.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{Ordering, fence};
 use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex as ParkingMutex;
@@ -26,7 +26,7 @@ use omq_proto::Message;
 
 use crate::engine::send_pipe::SendPreparation;
 use crate::engine::signal::{StateSignal, stable_generation};
-use crate::engine::{RecvSink, SendPipeConsumer, SendPipeError};
+use crate::engine::{RecvSink, SendPipeConsumer, SendPipeError, SendPipeLease};
 
 mod registry;
 mod relay;
@@ -130,6 +130,14 @@ impl InprocPort {
         matches!(*self.state.lock(), PortState::Closed)
     }
 
+    /// Wait until the receiving socket opened or closed the port.
+    pub(crate) async fn decided(&self) {
+        let pending = || matches!(*self.state.lock(), PortState::Pending);
+        while pending() {
+            self.changed.wait_until(|| !pending()).await;
+        }
+    }
+
     /// Deliver one message into the receiving socket's queue.
     pub(crate) fn try_send(&self, msg: Message) -> std::result::Result<(), SendPipeError> {
         self.try_send_inner::<false>(msg, &mut false)
@@ -209,16 +217,22 @@ impl InprocPort {
 
     /// What a send would run into right now, in one lock.
     pub(crate) fn admission(&self) -> Admission {
-        match &mut *self.state.lock() {
-            PortState::Pending => Admission::Full,
-            PortState::Open(open) => {
-                if open.sink.direct_has_space() {
-                    Admission::Ready
-                } else {
-                    Admission::Full
-                }
-            }
-            PortState::Closed => Admission::Closed,
+        let mut state = self.state.lock();
+        let open = match &mut *state {
+            PortState::Pending => return Admission::Full,
+            PortState::Closed => return Admission::Closed,
+            PortState::Open(open) => open,
+        };
+
+        if open.sink.direct_is_closed() {
+            // The receiving socket closes its queue before its port. Close the
+            // port now, so that nobody waits for space or sends behind it.
+            Self::close_locked(&mut state, &self.changed);
+            Admission::Closed
+        } else if open.sink.direct_has_space() {
+            Admission::Ready
+        } else {
+            Admission::Full
         }
     }
 
@@ -270,7 +284,8 @@ struct SenderInner {
 
 #[derive(Debug)]
 struct Backlog {
-    pre_ready: Option<SendPipeConsumer>,
+    /// On loan from the connect route. What the peer did not take goes back.
+    pre_ready: SendPipeLease,
     /// Message taken from `pre_ready` that the ring did not accept yet.
     stalled: Option<Message>,
     batch: Vec<Message>,
@@ -284,23 +299,29 @@ enum Flush {
 }
 
 impl InprocSender {
+    /// Watch for the end of the backlog. The caller checks for one afterward.
     pub(crate) fn watch_close(&self, progress: &Arc<StateSignal>) {
         let existing = self.inner.close_progress.get_or_init(|| progress.clone());
         debug_assert!(Arc::ptr_eq(existing, progress));
+        // With a fence on both sides, either the caller sees the backlog
+        // cleared or `notify_close_progress` sees the signal.
+        fence(Ordering::SeqCst);
     }
 
+    /// Call after clearing `backlog_pending`.
     fn notify_close_progress(&self) {
+        fence(Ordering::SeqCst);
         if let Some(progress) = self.inner.close_progress.get() {
             progress.notify_changed();
         }
     }
 
-    pub(crate) fn new(port: Arc<InprocPort>, pre_ready: Option<SendPipeConsumer>) -> Self {
+    pub(crate) fn new(port: Arc<InprocPort>, pre_ready: SendPipeLease) -> Self {
         Self {
             inner: Arc::new(SenderInner {
                 port,
                 close_progress: OnceLock::new(),
-                backlog_pending: std::sync::atomic::AtomicBool::new(pre_ready.is_some()),
+                backlog_pending: std::sync::atomic::AtomicBool::new(pre_ready.get().is_some()),
                 backlog: ParkingMutex::new(Backlog {
                     pre_ready,
                     stalled: None,
@@ -370,6 +391,12 @@ impl InprocSender {
     fn flush_backlog(&self) -> Flush {
         let mut backlog = self.inner.backlog.lock();
         loop {
+            if backlog.stalled.is_none()
+                && let Some(end) = self.take_from_backlog(&mut backlog)
+            {
+                return end;
+            }
+
             if let Some(msg) = backlog.stalled.take() {
                 match self.inner.port.try_send(msg) {
                     #[cfg(feature = "dart")]
@@ -380,34 +407,66 @@ impl InprocSender {
                         return Flush::Stalled;
                     }
                     Err(SendPipeError::Closed(_)) => {
-                        backlog.pre_ready = None;
-                        self.inner.backlog_pending.store(false, Ordering::Release);
-                        self.notify_close_progress();
-
+                        self.end_backlog(&mut backlog);
                         return Flush::Closed;
                     }
                 }
             }
+        }
+    }
 
-            let Backlog {
-                pre_ready, batch, ..
-            } = &mut *backlog;
-            let drained = pre_ready
-                .as_mut()
-                .map_or(0, |consumer| consumer.drain_into(batch, 1, usize::MAX));
+    /// Take the next message into `stalled`, or say why there is none. A
+    /// message cannot go back into the pipe, so it leaves only when the ring
+    /// is open and has space. `Some` ends the flush.
+    fn take_from_backlog(&self, backlog: &mut Backlog) -> Option<Flush> {
+        let empty = backlog
+            .pre_ready
+            .get()
+            .is_none_or(SendPipeConsumer::is_empty);
+        if empty {
+            self.end_backlog(backlog);
+            // Admission counted the backlog as full. Senders waiting on
+            // this route's space must see that it cleared.
+            self.inner.port.space().notify_changed();
 
-            if drained == 0 {
-                backlog.pre_ready = None;
-                self.inner.backlog_pending.store(false, Ordering::Release);
-                self.notify_close_progress();
-                // Admission counted the backlog as full. Senders waiting on
-                // this route's space must see that it cleared.
-                self.inner.port.space().notify_changed();
+            return Some(Flush::Done);
+        }
 
-                return Flush::Done;
+        match self.inner.port.admission() {
+            Admission::Ready => {}
+            Admission::Full => return Some(Flush::Stalled),
+            Admission::Closed => {
+                self.end_backlog(backlog);
+                return Some(Flush::Closed);
             }
+        }
 
-            backlog.stalled = backlog.batch.pop();
+        let Backlog {
+            pre_ready, batch, ..
+        } = backlog;
+        if let Some(consumer) = pre_ready.get_mut() {
+            consumer.drain_into(batch, 1, usize::MAX);
+        }
+
+        backlog.stalled = backlog.batch.pop();
+        None
+    }
+
+    /// Give the connect-side pipe back to its route.
+    fn end_backlog(&self, backlog: &mut Backlog) {
+        backlog.pre_ready = SendPipeLease::default();
+        self.inner.backlog_pending.store(false, Ordering::Release);
+        self.notify_close_progress();
+    }
+
+    /// End a lost connection's claim on the messages it did not deliver. They
+    /// go back to the connect route. The port closes first, so that no later
+    /// message can overtake them.
+    pub(crate) fn return_backlog(&self) {
+        let mut backlog = self.inner.backlog.lock();
+        if self.has_backlog() {
+            self.inner.port.close();
+            self.end_backlog(&mut backlog);
         }
     }
 
@@ -470,6 +529,9 @@ impl InprocSender {
         }
     }
 }
+
+#[cfg(test)]
+mod close_tests;
 
 #[cfg(test)]
 mod batch_tests;

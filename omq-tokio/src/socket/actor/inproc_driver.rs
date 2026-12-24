@@ -97,21 +97,36 @@ pub(super) struct SendRoutes {
     /// Direct send route. This task only delivers its connect-side backlog.
     outbound: Option<crate::transport::inproc::InprocSender>,
     /// Handle-side send pipe, when sends do not go straight to the partner.
-    send_pipe_rx: Option<crate::engine::SendPipeConsumer>,
+    send_pipe_rx: crate::engine::SendPipeLease,
+    /// The partner's receive port until it opens or closes. The partner can
+    /// still refuse the connection, so the send pipe keeps its messages.
+    unopened: Option<std::sync::Arc<crate::transport::inproc::InprocPort>>,
     send_pipe_batch: Vec<Message>,
 }
 
 impl SendRoutes {
     pub(super) fn new(
         outbound: Option<crate::transport::inproc::InprocSender>,
-        send_pipe_rx: Option<crate::engine::SendPipeConsumer>,
+        send_pipe_rx: crate::engine::SendPipeLease,
+        unopened: Option<std::sync::Arc<crate::transport::inproc::InprocPort>>,
         probe_router: bool,
     ) -> Self {
         Self {
             outbound,
             probe_router,
             send_pipe_rx,
+            unopened,
             send_pipe_batch: Vec::new(),
+        }
+    }
+}
+
+impl SendRoutes {
+    /// The partner opened its port or closed it. A closed one takes nothing
+    /// any more, so the queue goes back to its route.
+    fn on_port_decided(&mut self) {
+        if self.unopened.take().is_some_and(|port| port.is_closed()) {
+            self.send_pipe_rx = crate::engine::SendPipeLease::default();
         }
     }
 }
@@ -365,7 +380,8 @@ impl InprocRelay {
                 data = self.channels.data_inbox.recv(), if self.open.data_inbox && self.data_plane_active && self.pending.outbound.is_empty() => {
                     self.on_data(data);
                 }
-                () = send_pipe_ready(self.send.send_pipe_rx.as_ref()), if self.send.send_pipe_rx.is_some() && self.data_plane_active && self.pending.outbound.is_empty() => {
+                () = port_decided(self.send.unopened.as_deref()), if self.send.unopened.is_some() => self.send.on_port_decided(),
+                () = send_pipe_ready(self.send.send_pipe_rx.get()), if self.send.unopened.is_none() && self.send.send_pipe_rx.get().is_some() && self.data_plane_active && self.pending.outbound.is_empty() => {
                     if !self.drain_send_pipe() { return; }
                 }
                 () = deliver_backlog(self.send.outbound.as_ref()), if self.data_plane_active && self.send.outbound.as_ref().is_some_and(|sender| !sender.is_empty()) => {}
@@ -472,7 +488,7 @@ impl InprocRelay {
             && self
                 .send
                 .send_pipe_rx
-                .as_ref()
+                .get()
                 .is_none_or(crate::engine::SendPipeConsumer::is_empty)
             && self
                 .send
@@ -513,6 +529,10 @@ impl InprocRelay {
             }
             Some(PeerDriverCommand::Settle(mark)) => {
                 self.pending.command = Some(RelayControl::Settle(mark));
+            }
+            // No activation can follow. Nothing was sent, as on the wire.
+            Some(PeerDriverCommand::DrainAndClose { .. }) if !self.data_plane_active => {
+                return false;
             }
             Some(PeerDriverCommand::DrainAndClose { deadline }) => {
                 // Stop taking new sends and inbound data; queued output
@@ -666,7 +686,7 @@ impl InprocRelay {
     /// Move one batch from the send pipe to `pending_out`. False once the
     /// pipe's producers are gone.
     fn drain_send_pipe(&mut self) -> bool {
-        let send_pipe_rx = self.send.send_pipe_rx.as_mut().unwrap();
+        let send_pipe_rx = self.send.send_pipe_rx.get_mut().unwrap();
         let drained = send_pipe_rx.drain_into(
             &mut self.send.send_pipe_batch,
             crate::routing::OUTBOUND_BATCH_MAX_MSGS,
@@ -724,6 +744,11 @@ async fn next_command(
 /// Only polled when the arm is enabled, which requires a pipe.
 async fn send_pipe_ready(pipe: Option<&crate::engine::SendPipeConsumer>) {
     pipe.unwrap().ready().await;
+}
+
+/// Only polled when the arm is enabled, which requires a port.
+async fn port_decided(port: Option<&crate::transport::inproc::InprocPort>) {
+    port.unwrap().decided().await;
 }
 
 /// Only polled when the arm is enabled, which requires a sender.

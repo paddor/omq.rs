@@ -231,6 +231,23 @@ async fn wake_all_wakes_multiple() {
     }
 }
 
+/// Receives share one signal. Each arms its wait, looks at the queue again and
+/// then polls. A close in between wakes all of them once, and the first one to
+/// see it clears the signal for the others.
+#[test]
+fn wake_all_reaches_an_unpolled_wait_after_another_consumer_cleared_the_signal() {
+    use futures::FutureExt;
+
+    let signal = DataSignal::new();
+    let armed = signal.ready();
+    signal.wake_all();
+    signal.begin_drain();
+    signal.clear_after(true);
+
+    assert!(armed.now_or_never().is_some(), "the wake was lost");
+    assert!(signal.ready().now_or_never().is_none());
+}
+
 #[tokio::test]
 async fn ready_observes_pending_after_cancelled_waiter() {
     let sig = DataSignal::new();

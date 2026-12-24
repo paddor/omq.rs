@@ -3,7 +3,7 @@
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::task::{Context, Wake, Waker};
+use std::task::{Wake, Waker};
 
 use fanring::mpsc;
 use omq_proto::{
@@ -13,6 +13,7 @@ use omq_proto::{
 };
 
 use super::recv::{BlockingRecvWaker, recv_budget_bytes};
+use crate::engine::producer_ready;
 use crate::engine::receive_cell::ReceiveCell;
 use crate::engine::signal::{DataSignal, StateSignal};
 
@@ -175,6 +176,7 @@ impl Fanin {
             blocking: self.blocking.clone(),
             waker: Waker::from(space.clone()),
             space,
+            waiting: AtomicBool::new(false),
             external_ready: self.source_aware && external_ready,
             source,
         })
@@ -381,6 +383,8 @@ pub(crate) struct Producer {
     blocking: Arc<BlockingRecvWaker>,
     space: Arc<SpaceWake>,
     waker: Waker,
+    /// A full probe registered `waker` with the ring.
+    waiting: AtomicBool,
     external_ready: bool,
     // Dropped after sender, so disconnect is visible before the external wake.
     source: Option<SourceRegistration>,
@@ -556,13 +560,18 @@ impl Producer {
             }
 
             return sender
-                .poll_ready(&mut Context::from_waker(&self.waker))
+                .poll_ready(&mut std::task::Context::from_waker(&self.waker))
                 .is_pending();
         }
 
-        self.sender
-            .poll_ready(&mut Context::from_waker(&self.waker))
-            .is_pending()
+        // Handles that share this producer share its one ring waiter. A probe
+        // that finds space cancels it, so it wakes the other handles itself.
+        let space = &self.space.signal;
+        let ready = producer_ready::ready(&mut self.sender, &self.waiting, &self.waker, || {
+            space.notify_changed();
+        });
+
+        ready == Ok(false)
     }
 
     pub(crate) fn is_closed(&self) -> bool {
@@ -683,6 +692,10 @@ impl Sink {
     /// Report fullness and register the space waker when full.
     pub(crate) fn is_full(&mut self) -> bool {
         self.with_producer(Producer::is_full)
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.producer.is_closed()
     }
 
     pub(crate) fn space(&self) -> Arc<StateSignal> {

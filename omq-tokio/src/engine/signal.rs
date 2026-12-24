@@ -35,8 +35,7 @@ mod woken;
 pub use blocking::BlockingRecvCancel;
 pub use blocking::block_on;
 pub(crate) use blocking::{
-    BlockingRecvCancelGuard, BlockingSignal, WakerRegistration, enter_receive_guard,
-    leave_receive_guard,
+    BlockingSignal, WakerRegistration, enter_receive_guard, leave_receive_guard,
 };
 pub(crate) use park::Parker;
 pub(crate) use woken::{WakeGate, WokenGate};
@@ -272,25 +271,32 @@ impl DataSignal {
     ///
     /// This remains ready after a previous `Notified` future was woken
     /// and then dropped by a `select!` branch losing the race.
-    pub(crate) async fn ready(&self) {
+    ///
+    /// The wait starts with this call, not with the first poll. A
+    /// [`Self::wake_all`] in between completes it even if another consumer
+    /// has cleared the signal since.
+    pub(crate) fn ready(&self) -> impl Future<Output = ()> + Send + '_ {
         let notified = self.notify.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
 
-        if !self.is_idle() {
-            return;
+        async move {
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            if !self.is_idle() {
+                return;
+            }
+
+            // Count this waiter before the final check. A consumer that later
+            // sees pending data in `hand_off` then also sees this waiter.
+            self.waiters.fetch_add(1, Ordering::SeqCst);
+            let _parked = ParkedWaiter(&self.waiters);
+
+            if self.state.load(Ordering::SeqCst) != IDLE {
+                return;
+            }
+
+            notified.await;
         }
-
-        // Count this waiter before the final check. A consumer that later
-        // sees pending data in `hand_off` then also sees this waiter.
-        self.waiters.fetch_add(1, Ordering::SeqCst);
-        let _parked = ParkedWaiter(&self.waiters);
-
-        if self.state.load(Ordering::SeqCst) != IDLE {
-            return;
-        }
-
-        notified.await;
     }
 
     /// Consumer: call after a wake from [`Self::ready`] led to taking data.

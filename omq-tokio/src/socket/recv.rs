@@ -610,7 +610,6 @@ impl SpscAwareRecv {
         self.release_partial_batches(state);
 
         let pipe_disconnected = state.recv_consumer.is_disconnected();
-        let has_peers = !state.tcp.is_empty();
         let all_empty = Self::state_is_empty(state) && self.conflate_slot_empty();
 
         if out.len() == start_len
@@ -632,7 +631,7 @@ impl SpscAwareRecv {
         let drained = out.len() - start_len;
         if drained != 0 {
             Ok(drained)
-        } else if pipe_disconnected && !has_peers {
+        } else if pipe_disconnected && all_empty {
             Err(Error::Closed)
         } else {
             Err(Error::WouldBlock)

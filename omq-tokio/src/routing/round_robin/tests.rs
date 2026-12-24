@@ -257,7 +257,7 @@ fn connection_added_reuses_connect_pipe() {
         },
     };
 
-    send.connection_added(7, &handle, false);
+    send.connection_added(7, &handle);
 
     submitter.try_send(Message::single("post")).unwrap();
 
@@ -293,5 +293,105 @@ fn taken_connect_pipe_keeps_its_queue_and_routes_again_under_a_new_route() {
             Message::from_slice(b"queued"),
             Message::from_slice(b"after")
         ]
+    );
+}
+
+/// The drain that frees a full pipe wakes parked senders only while the pipe
+/// is armed. A send of another handle that puts the pipe back into rotation
+/// between the drain's release and its wake must pass that wake on.
+#[test]
+fn reactivating_send_never_swallows_the_wake_of_another_sender() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const ROUNDS: usize = 200_000;
+    const SWEEP: usize = 256;
+    let mut send = RoundRobinSend::new(&Options::default().send_hwm(1));
+    let mut rx = connect_pipe(&mut send, 7);
+    let submitter = send.submitter();
+    // Both threads spin on these, so they meet within nanoseconds.
+    let started = std::sync::Arc::new(AtomicUsize::new(0));
+    let finished = std::sync::Arc::new(AtomicUsize::new(0));
+    let drainer = std::thread::spawn({
+        let (started, finished) = (started.clone(), finished.clone());
+        move || {
+            let mut messages = Vec::new();
+            for round in 1..=ROUNDS {
+                while started.load(Ordering::Acquire) != round {
+                    std::hint::spin_loop();
+                }
+                assert_eq!(rx.drain_into(&mut messages, 1, usize::MAX), 1);
+                finished.store(round, Ordering::Release);
+                // Empty the pipe for the next round.
+                while started.load(Ordering::Acquire) != 0 {
+                    std::hint::spin_loop();
+                }
+                rx.drain_into(&mut messages, 1, usize::MAX);
+                messages.clear();
+                finished.store(0, Ordering::Release);
+            }
+        }
+    });
+    let space = {
+        let pipes = submitter.active.lock();
+        pipes.active[0].tx.space_available()
+    };
+    for round in 1..=ROUNDS {
+        submitter.try_send(Message::single("a")).unwrap();
+        // The handle that waits for space finds the pipe full and parks.
+        assert!(submitter.try_send(Message::single("parked")).is_err());
+        assert!(!submitter.send_ready());
+        let seen = space.generation();
+        started.store(round, Ordering::Release);
+        // Sweep the send across the drain.
+        for _ in 0..round % SWEEP {
+            std::hint::spin_loop();
+        }
+        let _ = submitter.try_send(Message::single("b"));
+        while finished.load(Ordering::Acquire) != round {
+            std::hint::spin_loop();
+        }
+        started.store(0, Ordering::Release);
+        while finished.load(Ordering::Acquire) != 0 {
+            std::hint::spin_loop();
+        }
+        assert_ne!(
+            space.generation(),
+            seen,
+            "round {round}: the pipe is empty, and the parked sender got no wake"
+        );
+    }
+    drainer.join().unwrap();
+}
+
+/// `try_send` finds the pipe with space that `send_ready` saw, whichever
+/// inactive pipe the reactivation cursor points at.
+#[test]
+fn try_send_reaches_the_drained_pipe_that_send_ready_found() {
+    let mut send = RoundRobinSend::new(&Options::default().send_hwm(1));
+    let mut receivers: Vec<_> = (0..3).map(|id| connect_pipe(&mut send, id)).collect();
+    let submitter = send.submitter();
+    let mut drain = |peer: u64| {
+        let receiver = &mut receivers[usize::try_from(peer).unwrap()];
+        assert_eq!(receiver.drain_into(&mut Vec::new(), 1, usize::MAX), 1);
+    };
+
+    while submitter.try_send(Message::single("fill")).is_ok() {}
+    assert!(submitter.active.lock().active.is_empty());
+    // One active pipe that nobody found full yet, and two inactive ones.
+    drain(0);
+    submitter.try_send(Message::single("active")).unwrap();
+    let drained = {
+        let pipes = submitter.active.lock();
+        assert_eq!(pipes.active[0].peer_id, 0);
+        pipes.inactive[(pipes.inactive_cursor + 1) % 2].peer_id
+    };
+    drain(drained);
+
+    assert!(submitter.send_ready());
+    assert_eq!(
+        submitter
+            .try_send_routed(Message::single("space"))
+            .expect("send_ready saw a pipe with space"),
+        drained
     );
 }

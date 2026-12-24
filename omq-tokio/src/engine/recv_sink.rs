@@ -756,6 +756,17 @@ impl RecvSink {
         }
     }
 
+    /// Whether the receiving socket has closed the queue behind this sink.
+    pub(crate) fn direct_is_closed(&mut self) -> bool {
+        match self.direct_inner() {
+            Self::Channel(pipe) => pipe.is_closed(),
+            Self::Yring(sink) => sink.producer.is_consumer_dropped(),
+            Self::Fanin(sink) => sink.is_closed(),
+            Self::Authenticated(sink) => sink.sender.is_closed(),
+            _ => false,
+        }
+    }
+
     pub(crate) async fn receive_space_ready(&mut self) {
         match self.direct_inner() {
             Self::Channel(pipe) => pipe.space_ready().await,

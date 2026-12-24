@@ -542,9 +542,19 @@ async fn failed_handshake_keeps_the_queued_request() {
 /// for the redial. Only what the connection already took out is lost.
 #[tokio::test]
 async fn lost_connection_keeps_the_messages_it_did_not_take() {
-    let pull = Socket::new(SocketType::Pull, Options::default().recv_hwm(1));
+    for (sender, receiver) in [
+        (SocketType::Push, SocketType::Pull),
+        (SocketType::Pair, SocketType::Pair),
+        (SocketType::Channel, SocketType::Channel),
+    ] {
+        check_queue_after_a_lost_connection(sender, receiver).await;
+    }
+}
+
+async fn check_queue_after_a_lost_connection(sender: SocketType, receiver: SocketType) {
+    let pull = Socket::new(receiver, Options::default().recv_hwm(1));
     let ep = pull.bind(tcp_ep(0)).await.unwrap();
-    let push = Socket::new(SocketType::Push, fast_reconnect().send_hwm(8));
+    let push = Socket::new(sender, fast_reconnect().send_hwm(8));
     push.connect(ep.clone()).await.unwrap();
     push.wait_connected(1, Duration::from_secs(5))
         .await
@@ -576,13 +586,13 @@ async fn lost_connection_keeps_the_messages_it_did_not_take() {
     // Lose the connection right after the last full send. TCP can reopen a
     // zero window later, and the connection would then take the queue.
     pull.close().await.unwrap();
-    let pull = Socket::new(SocketType::Pull, Options::default());
+    let pull = Socket::new(receiver, Options::default());
     rebind(&pull, &ep).await;
     let mut previous = None;
     loop {
         let message = tokio::time::timeout(Duration::from_secs(5), pull.recv())
             .await
-            .expect("the messages queued at the loss were dropped")
+            .unwrap_or_else(|_| panic!("{sender:?} dropped the messages queued at the loss"))
             .unwrap();
         let bytes = message.part_bytes(0).unwrap();
         let sequence = u32::from_le_bytes(bytes[..4].try_into().unwrap());
@@ -592,4 +602,372 @@ async fn lost_connection_keeps_the_messages_it_did_not_take() {
             break;
         }
     }
+}
+
+/// A connecting PAIR queues sends before its first connection and while it is
+/// disconnected, as in libzmq. A bound PAIR has no queue without a peer.
+#[tokio::test]
+async fn connecting_pair_queues_while_it_has_no_peer() {
+    for kind in [SocketType::Pair, SocketType::Channel] {
+        let bound = Socket::new(kind, Options::default());
+        let ep = bound.bind(tcp_ep(0)).await.unwrap();
+        assert!(bound.try_send(Message::single("nobody")).is_err());
+        bound.close().await.unwrap();
+
+        let connecting = Socket::new(kind, fast_reconnect());
+        connecting.connect(ep.clone()).await.unwrap();
+        for text in ["before the first connection", "while disconnected"] {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                connecting.send(Message::single(text)),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("{kind:?} took no message {text}"))
+            .unwrap();
+            let mut monitor = connecting.monitor();
+            let bound = Socket::new(kind, Options::default());
+            rebind(&bound, &ep).await;
+            let message = tokio::time::timeout(Duration::from_secs(5), bound.recv())
+                .await
+                .unwrap_or_else(|_| panic!("{kind:?} lost the message sent {text}"))
+                .unwrap();
+            assert_eq!(message.part_bytes(0).unwrap().as_ref(), text.as_bytes());
+
+            bound.close().await.unwrap();
+            while !matches!(
+                monitor.recv().await.unwrap(),
+                MonitorEvent::Disconnected { .. }
+            ) {}
+        }
+    }
+}
+
+/// A bound PAIR takes one peer. Over inproc, the queue of a refused connector
+/// waits until the bound socket has room for it.
+#[tokio::test]
+async fn refused_inproc_connection_keeps_the_queued_messages() {
+    let ep = test_support::inproc("refused-pair");
+    let bound = Socket::new(SocketType::Pair, Options::default());
+    let mut events = bound.monitor();
+    bound.bind(ep.clone()).await.unwrap();
+    let first = Socket::new(SocketType::Pair, fast_reconnect());
+    first.connect(ep.clone()).await.unwrap();
+    bound
+        .wait_connected(1, Duration::from_secs(5))
+        .await
+        .unwrap();
+
+    let second = Socket::new(SocketType::Pair, fast_reconnect());
+    second.connect(ep).await.unwrap();
+    for sequence in 0..8_u32 {
+        second
+            .send(Message::single(sequence.to_le_bytes().to_vec()))
+            .await
+            .unwrap();
+    }
+    // The first of these refusals can be older than the sends.
+    while events.try_recv().is_ok() {}
+    for _ in 0..2 {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !matches!(
+                events.recv().await,
+                Ok(MonitorEvent::HandshakeFailed { .. })
+            ) {}
+        })
+        .await
+        .expect("the bound PAIR stopped refusing the second peer");
+    }
+    first.close().await.unwrap();
+
+    for sequence in 0..8_u32 {
+        let message = tokio::time::timeout(Duration::from_secs(5), bound.recv())
+            .await
+            .unwrap_or_else(|_| panic!("message {sequence} was lost"))
+            .unwrap();
+        assert_eq!(
+            message.part_bytes(0).unwrap().as_ref(),
+            sequence.to_le_bytes()
+        );
+    }
+}
+
+/// Connectors that queued messages before the bind lose none of them when
+/// more of them arrive at once than the bound socket's setup mailbox takes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn crowded_inproc_bind_keeps_the_queued_messages() {
+    check_crowded_bind("crowded-bind", fast_reconnect()).await;
+}
+
+/// The same for messages that pass through the peer task.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn crowded_inproc_bind_keeps_the_conflated_message() {
+    check_crowded_bind("crowded-conflate", fast_reconnect().conflate(true)).await;
+}
+
+async fn check_crowded_bind(name: &str, options: Options) {
+    const CONNECTORS: u32 = 1000;
+    let ep = test_support::inproc(name);
+    let mut pushes = Vec::new();
+    for id in 0..CONNECTORS {
+        let push = Socket::new(SocketType::Push, options.clone());
+        push.connect(ep.clone()).await.unwrap();
+        push.send(Message::single(id.to_le_bytes().to_vec()))
+            .await
+            .unwrap();
+        pushes.push(push);
+    }
+
+    let pull = Socket::new(SocketType::Pull, Options::default());
+    pull.bind(ep).await.unwrap();
+    let mut missing: std::collections::BTreeSet<_> = (0..CONNECTORS).collect();
+    while !missing.is_empty() {
+        let message = tokio::time::timeout(Duration::from_secs(5), pull.recv())
+            .await
+            .unwrap_or_else(|_| panic!("{name}: {} messages were lost", missing.len()))
+            .unwrap();
+        let id = u32::from_le_bytes(message.part_bytes(0).unwrap()[..].try_into().unwrap());
+        assert!(missing.remove(&id), "message {id} arrived twice");
+    }
+}
+
+/// A bound socket that goes away before it takes the request leaves it
+/// queued. REQ waits for the reply of the next one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn inproc_request_outlives_a_bound_socket_that_never_took_it() {
+    let ep = test_support::inproc("early-close-rep");
+    for round in 0..200_u32 {
+        let req = Socket::new(
+            SocketType::Req,
+            Options::default().reconnect(ReconnectPolicy::Fixed(Duration::from_millis(1))),
+        );
+        req.connect(ep.clone()).await.unwrap();
+        req.send(Message::single(round.to_le_bytes().to_vec()))
+            .await
+            .unwrap();
+
+        // It may take the request before it closes. REQ then sends again.
+        let first = Socket::new(SocketType::Rep, Options::default());
+        rebind(&first, &ep).await;
+        first.close().await.unwrap();
+
+        let rep = Socket::new(SocketType::Rep, Options::default());
+        rebind(&rep, &ep).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let request = loop {
+                tokio::select! {
+                    request = rep.recv() => break request.unwrap(),
+                    result = req.send(Message::single(round.to_le_bytes().to_vec())) => {
+                        // A refused send means that the request still waits.
+                        if result.is_err() {
+                            tokio::time::sleep(Duration::from_millis(1)).await;
+                        }
+                    }
+                }
+            };
+            assert_eq!(request.part_bytes(0).unwrap()[..], round.to_le_bytes());
+            rep.send(Message::single("reply")).await.unwrap();
+            req.recv().await.unwrap();
+        })
+        .await
+        .unwrap_or_else(|_| panic!("round {round}: no reply"));
+        assert!(rep.try_recv().is_err(), "round {round}: a second request");
+    }
+}
+
+/// Close `bound`, whose one peer is `connecting`, and wait until the
+/// connecting side has seen it.
+async fn restart_peer(connecting: &Socket, bound: Socket) {
+    let mut monitor = connecting.monitor();
+    bound.close().await.unwrap();
+    while !matches!(
+        monitor.recv().await.unwrap(),
+        MonitorEvent::Disconnected { .. }
+    ) {}
+}
+
+async fn send_within(socket: &Socket, text: &'static str) {
+    tokio::time::timeout(Duration::from_secs(5), socket.send(Message::single(text)))
+        .await
+        .unwrap_or_else(|_| panic!("no route took {text}"))
+        .unwrap();
+}
+
+async fn recv_within(socket: &Socket, text: &str) {
+    let message = tokio::time::timeout(Duration::from_secs(5), socket.recv())
+        .await
+        .unwrap_or_else(|_| panic!("{text} did not arrive"))
+        .unwrap();
+    assert_eq!(message.part_bytes(0).unwrap().as_ref(), text.as_bytes());
+}
+
+/// An endpoint that nobody is bound to.
+fn unbound(transport: &str) -> Endpoint {
+    if transport == "inproc" {
+        return test_support::inproc("exclusive-unbound");
+    }
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    tcp_ep(listener.local_addr().unwrap().port())
+}
+
+fn bindable(transport: &str) -> Endpoint {
+    if transport == "inproc" {
+        return test_support::inproc("exclusive-bound");
+    }
+    tcp_ep(0)
+}
+
+/// An exclusive socket with two connect routes can get its next peer on either.
+/// What it sends without a peer must not go to an endpoint that stays down.
+#[tokio::test]
+async fn restarted_peer_keeps_the_sends_of_a_socket_with_two_connects() {
+    for (kind, transport) in [
+        (SocketType::Pair, "tcp"),
+        (SocketType::Pair, "inproc"),
+        (SocketType::Channel, "tcp"),
+    ] {
+        let first = Socket::new(kind, Options::default());
+        let ep = first.bind(bindable(transport)).await.unwrap();
+        let connecting = Socket::new(kind, fast_reconnect());
+        connecting.connect(ep.clone()).await.unwrap();
+        connecting.connect(unbound(transport)).await.unwrap();
+        send_within(&connecting, "one").await;
+        recv_within(&first, "one").await;
+
+        restart_peer(&connecting, first).await;
+        let second = Socket::new(kind, Options::default());
+        let send = async {
+            for text in ["two", "three", "four"] {
+                send_within(&connecting, text).await;
+            }
+        };
+        let receive = async {
+            rebind(&second, &ep).await;
+            for text in ["two", "three", "four"] {
+                recv_within(&second, text).await;
+            }
+        };
+        tokio::join!(send, receive);
+    }
+}
+
+/// While one connect route is the peer, another can hold messages from before
+/// it connected. A lingering close lets the peer go once it has everything,
+/// so that the other route gets its turn.
+#[tokio::test]
+async fn lingering_close_delivers_what_waits_behind_the_connected_peer() {
+    for (kind, transport) in [
+        (SocketType::Pair, "tcp"),
+        (SocketType::Pair, "inproc"),
+        (SocketType::Channel, "tcp"),
+    ] {
+        let late_ep = unbound(transport);
+        let peer = Socket::new(kind, Options::default());
+        let ep = peer.bind(bindable(transport)).await.unwrap();
+        let connecting = Socket::new(kind, fast_reconnect().linger_forever());
+        connecting.connect(late_ep.clone()).await.unwrap();
+        send_within(&connecting, "early").await;
+        let mut monitor = connecting.monitor();
+        connecting.connect(ep).await.unwrap();
+        test_support::wait_for_handshake_on(&mut monitor).await;
+        send_within(&connecting, "live").await;
+        recv_within(&peer, "live").await;
+
+        let closing = tokio::spawn(connecting.close());
+        let late = Socket::new(kind, Options::default());
+        rebind(&late, &late_ep).await;
+        recv_within(&late, "early").await;
+        tokio::time::timeout(Duration::from_secs(5), closing)
+            .await
+            .expect("close hung behind the connected peer")
+            .unwrap()
+            .unwrap();
+    }
+}
+
+/// Forwards one connection to `to`. After the first 64 KiB it waits for
+/// `resume`, so what was sent stays in the socket's connection.
+async fn stalling_link(to: Endpoint, resume: tokio::sync::oneshot::Receiver<()>) -> Endpoint {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let ep = tcp_ep(listener.local_addr().unwrap().port());
+    let Endpoint::Tcp { port, .. } = to else {
+        unreachable!()
+    };
+    tokio::spawn(async move {
+        let (near, _) = listener.accept().await.unwrap();
+        let far = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        let (mut near_rx, mut near_tx) = near.into_split();
+        let (mut far_rx, mut far_tx) = far.into_split();
+        tokio::spawn(async move { tokio::io::copy(&mut far_rx, &mut near_tx).await });
+
+        let mut head = vec![0; 64 * 1024];
+        let mut forwarded = 0;
+        while forwarded < head.len() {
+            let count = near_rx.read(&mut head).await.unwrap();
+            far_tx.write_all(&head[..count]).await.unwrap();
+            forwarded += count;
+        }
+        resume.await.unwrap();
+        let _ = tokio::io::copy(&mut near_rx, &mut far_tx).await;
+    });
+
+    ep
+}
+
+/// A lingering close asked the connected peer to finish, because another route
+/// held messages. That route then ends. The peer still gets what `send` took.
+#[tokio::test]
+async fn peer_that_a_close_released_gets_its_accepted_messages() {
+    let late_ep = unbound("tcp");
+    let peer = Socket::new(SocketType::Pair, Options::default());
+    let (resume_tx, resume) = tokio::sync::oneshot::channel();
+    let ep = stalling_link(peer.bind(tcp_ep(0)).await.unwrap(), resume).await;
+    let connecting = Socket::new(
+        SocketType::Pair,
+        fast_reconnect()
+            .reconnect_stop_handshake_failed(true)
+            .linger_forever(),
+    );
+    connecting.connect(late_ep.clone()).await.unwrap();
+    send_within(&connecting, "early").await;
+    let mut monitor = connecting.monitor();
+    connecting.connect(ep).await.unwrap();
+    test_support::wait_for_handshake_on(&mut monitor).await;
+    // More than the kernel buffers.
+    let large = Message::single(vec![1; 24 * 1024 * 1024]);
+    connecting.send(large.clone()).await.unwrap();
+    let closing = tokio::spawn(connecting.close());
+
+    // Something that is no OMQ peer answers at the other endpoint.
+    let Endpoint::Tcp { port, .. } = late_ep else {
+        unreachable!()
+    };
+    let stranger = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap();
+    drop(stranger.accept().await.unwrap());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !matches!(
+            monitor.recv().await.unwrap(),
+            MonitorEvent::ConnectStopped { .. }
+        ) {}
+    })
+    .await
+    .expect("the other route did not end");
+
+    resume_tx.send(()).unwrap();
+    let received = tokio::time::timeout(Duration::from_secs(10), peer.recv())
+        .await
+        .expect("an accepted message was dropped")
+        .unwrap();
+    assert_eq!(received, large);
+    tokio::time::timeout(Duration::from_secs(5), closing)
+        .await
+        .expect("close hung")
+        .unwrap()
+        .unwrap();
 }

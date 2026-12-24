@@ -205,6 +205,36 @@ fn registered_cancelable_recv_returns_none_when_pre_canceled() {
 }
 
 #[test]
+fn registered_receive_stays_cancelable_after_another_cancelable_call() {
+    let ctx = Context::new();
+    let endpoint = endpoint("blocking-cancel-mixed");
+    let pull = blocking_pull(&ctx, &endpoint);
+    let push = ctx.blocking_socket(SocketType::Push, Options::default());
+    push.connect(endpoint).unwrap();
+    push.send(Message::single("first")).unwrap();
+    let cancel = Arc::new(BlockingRecvCancel::new());
+    let worker_cancel = cancel.clone();
+    let (started_tx, started_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+
+    std::thread::spawn(move || {
+        let mut messages = Vec::new();
+        worker_cancel.register_current_thread_once();
+        let first = pull.recv_many_cancelable_into(1, &worker_cancel, &mut messages);
+        started_tx.send(first.unwrap()).unwrap();
+        let second = pull.recv_many_registered_cancelable_into(1, &worker_cancel, &mut messages);
+        done_tx.send(second).unwrap();
+    });
+
+    let first = started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(first, Some(1));
+    std::thread::sleep(Duration::from_millis(20));
+    cancel.cancel();
+    let second = done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(second.unwrap(), None);
+}
+
+#[test]
 fn cancelable_recv_wakes_parked_receiver() {
     let ctx = Context::new();
     let endpoint = endpoint("blocking-cancel-parked");

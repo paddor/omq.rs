@@ -2,8 +2,8 @@ use std::collections::VecDeque;
 use std::sync::atomic::AtomicUsize;
 
 use super::*;
-use crate::engine::YringSink;
 use crate::engine::send_pipe::{inproc_send_pipe, send_pipe};
+use crate::engine::{SendPipeLease, YringSink};
 
 struct Receiver {
     port: Arc<InprocPort>,
@@ -42,7 +42,10 @@ impl Receiver {
     }
 
     fn sender(&self) -> crate::engine::SendPipeProducer {
-        inproc_send_pipe(InprocSender::new(self.port.clone(), None))
+        inproc_send_pipe(InprocSender::new(
+            self.port.clone(),
+            SendPipeLease::default(),
+        ))
     }
 
     fn drain(&mut self) -> Vec<Message> {
@@ -152,11 +155,55 @@ fn connect_backlog_precedes_deferred_batch() {
     let (mut early, backlog) = send_pipe(4);
     early.try_send(Message::single("early")).unwrap();
     drop(early);
-    let mut sender = inproc_send_pipe(InprocSender::new(receiver.port.clone(), Some(backlog)));
+    let mut sender = inproc_send_pipe(InprocSender::new(
+        receiver.port.clone(),
+        SendPipeLease::owned(backlog),
+    ));
     let mut batch = [Message::single("later")].into();
     assert_eq!(sender.try_send_many(&mut batch, 1).unwrap(), 1);
     assert_eq!(
         receiver.drain(),
         [Message::single("early"), Message::single("later")]
     );
+}
+
+/// A bound socket closes its receive queue first and its port later. What the
+/// queue did not take stays with the connect route. The first send that finds
+/// the queue closed ends the connection, so later messages are not lost and no
+/// sender waits for space on it.
+#[test]
+fn closed_receive_queue_takes_nothing_from_the_backlog() {
+    let queue = crate::socket::fanin::Fanin::new(
+        8,
+        Arc::new(crate::engine::signal::DataSignal::new()),
+        crate::engine::signal::BlockingSignal::new(),
+    );
+    let sink = crate::socket::fanin::Sink::owned(queue.register().unwrap());
+    let port = InprocPort::new();
+    port.open(OpenPort {
+        sink: RecvSink::Fanin(sink),
+        identity: None,
+        max_message_size: None,
+        cancel: tokio_util::sync::CancellationToken::new(),
+    });
+    let (mut early, backlog) = send_pipe(4);
+    let expected: Vec<_> = messages(4).into();
+    for message in &expected {
+        early.try_send(message.clone()).unwrap();
+    }
+    let home = crate::engine::SendPipeHome::new(backlog);
+    let sender = InprocSender::new(port, home.lend().unwrap());
+
+    queue.close();
+    assert_eq!(sender.flush_backlog(), Flush::Closed);
+    assert!(!sender.is_alive());
+    let later = Message::single("later");
+    let refused = sender.try_send_prepared(later, SendPreparation::Plain);
+    assert!(matches!(refused, Err(SendPipeError::Closed(_))));
+
+    let mut returned = Vec::new();
+    home.take()
+        .unwrap()
+        .drain_into(&mut returned, 8, usize::MAX);
+    assert_eq!(returned, expected);
 }

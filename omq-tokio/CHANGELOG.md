@@ -30,12 +30,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ws` no longer builds `aws-lc`, so it needs no CMake. It already used `ring`.
 - Box rare large items in the socket and peer control queues, so idle sockets
   and peers hold less memory.
+- A PAIR or CHANNEL socket with one `connect()` queues sends from then on, as
+  in libzmq. Before, sends waited and `try_send` returned `Full` until a peer
+  was connected. With several `connect()` calls they still do, except with the
+  latency profile, which queues them on all routes in turn as before.
+- A sender over shared memory continues once the receiver has taken half of a
+  queue below 128 messages, as for larger queues. It waited until the queue
+  was empty, or for 64 messages.
 
 ### Fixed
 
 - `RecvSinkConfig` sizes an inproc peer's ring for the peer's send HWM plus the
   receive HWM. It held only the receive HWM.
 - Wait for Iroh node shutdown before terminating owned context runtimes.
+- A send that waits for space on a direct inproc route no longer hangs when
+  another handle of the socket sends or checks readiness while the receiver
+  frees the queue.
+- A PUSH, DEALER, REQ, CLIENT or SCATTER send that waits for space no longer
+  hangs when another handle of the socket sends while the connection drains a
+  full send queue.
+- `Socket::try_send` on a round-robin socket no longer returns `Full` while
+  another connection has space, as `send_ready` reports it.
+- A PUSH, DEALER, REQ, CLIENT, SCATTER, PAIR, CHANNEL or PEER send that
+  races with a close from another handle no longer reports success for a
+  message that the close then drops despite its linger.
+- A latency-profile or REQ send that waits for space returns `Closed` when
+  another handle closes the socket right before the wait starts. It stayed
+  blocked until the linger deadline, forever with unlimited linger.
+- A closing PUSH, DEALER, CLIENT, SCATTER or unsent REQ keeps its queue when
+  the connection ends during linger, and dials again to deliver it. Before,
+  `close` returned at once and dropped the queue.
+- A closing socket with 1024 unread queues of departed peers delivers its
+  remaining messages. It refused its own connections, so `close` lasted until
+  the linger deadline and then dropped them.
+- Messages queued on a connecting inproc socket are no longer lost when the
+  bound socket refuses the connection, has a full setup mailbox, or closes
+  before it takes them. They wait for the next connection, as on other
+  transports.
+- A closing socket dials again when a new connection turns out unusable, for
+  example because the peer has an incompatible type. Before, a close with
+  unlimited linger never ended.
+- A closing PAIR or CHANNEL socket with several `connect()` calls disconnects
+  a peer that has received everything while messages for another endpoint
+  wait. Before, `close` waited for that peer to leave. With the latency profile
+  it still does.
+- A close that lingers no longer hangs when it ends an inproc connection that
+  was just being set up.
+- Closing an inproc socket no longer waits for the linger deadline when a
+  late binder takes the last queued message at the same moment.
+- `Context::term` wakes every blocked receive. A receive on a socket that
+  still had a connection could sleep forever.
+- `BlockingRecvCancel::cancel` wakes every receive that uses the handle. A
+  cancelable call ended the registration of other receives, which then stayed
+  blocked.
+- Closing a socket or its context wakes every async receive when several
+  handles receive at once. One that was about to wait could sleep forever if
+  another handle saw the close first.
+- A connecting PAIR or CHANNEL socket keeps its send queue when the connection
+  ends and sends it after the reconnect. Before, the queue was dropped.
 - A QUIC port can be bound again in the same context while closed connections
   of its last socket still drain. Before, `bind` failed with `AddrInUse`,
   often for more than 100 ms.

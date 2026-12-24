@@ -166,3 +166,41 @@ async fn pull_bounds_the_unread_queues_of_departed_peers() {
 async fn dealer_bounds_the_unread_queues_of_departed_peers() {
     departed_queues_are_bounded(SocketType::Dealer, SocketType::Dealer).await;
 }
+
+/// Nobody can read the departed queues once the socket closes. They must not
+/// keep a lingering close from dialing the peer that takes its last message.
+#[tokio::test]
+async fn unread_departed_queues_do_not_block_a_lingering_close() {
+    const TIMEOUT: Duration = Duration::from_secs(5);
+    let dealer = Socket::new(
+        SocketType::Dealer,
+        Options::default()
+            .linger(2 * TIMEOUT)
+            .reconnect(ReconnectPolicy::Fixed(Duration::from_millis(20))),
+    );
+    let inbound = dealer.bind(test_support::tcp_loopback(0)).await.unwrap();
+    leave_departed_peers(&inbound, SocketType::Dealer, 1024).await;
+    test_support::wait_for_connection_count(&dealer, 0, Duration::from_secs(10), "departures")
+        .await;
+
+    let ep = test_support::ipc_endpoint("late-binder");
+    dealer.connect(ep.clone()).await.unwrap();
+    dealer.send(Message::single("queued")).await.unwrap();
+    let close = tokio::spawn(dealer.close());
+    let binder = Socket::new(SocketType::Dealer, Options::default());
+    binder.bind(ep).await.unwrap();
+
+    let message = tokio::time::timeout(TIMEOUT, binder.recv())
+        .await
+        .expect("the closing socket refused its own connection")
+        .unwrap();
+    assert_eq!(message, Message::single("queued"));
+    // A Windows named pipe has no half-close, so the connection also waits for
+    // the binder's end.
+    binder.close().await.unwrap();
+    tokio::time::timeout(TIMEOUT, close)
+        .await
+        .expect("close ends once the queue drained")
+        .unwrap()
+        .unwrap();
+}

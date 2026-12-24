@@ -24,6 +24,9 @@ pub(super) struct CloseState {
     pub(super) started: bool,
     /// Every peer was asked to drain and close.
     pub(super) peers_requested: bool,
+    /// The peer asked to close ahead of the others, so that another route of
+    /// an exclusive socket can connect and deliver.
+    released_peer: Option<u64>,
     /// Signaled as send queues drain, so the actor can wait without polling.
     pub(super) progress: Arc<crate::engine::signal::StateSignal>,
     /// Linger deadline. `None` waits for the drain without limit.
@@ -36,10 +39,20 @@ impl CloseState {
         Self {
             started: false,
             peers_requested: false,
+            released_peer: None,
             progress: Arc::new(crate::engine::signal::StateSignal::new()),
             deadline: None,
             ack: None,
         }
+    }
+
+    /// Whether a close still waits for queued sends to drain.
+    pub(super) fn lingers(&self) -> bool {
+        self.started
+            && !self.peers_requested
+            && self
+                .deadline
+                .is_none_or(|deadline| Instant::now() < deadline)
     }
 }
 
@@ -55,8 +68,13 @@ impl SocketDriver {
             return None;
         }
 
-        self.routing.send_strategy.watch_close(&self.close.progress);
+        self.watch_send_queues();
         Some(self.close.progress.generation())
+    }
+
+    /// Whether [`Self::request_peer_close_if_drained`] has something to do.
+    pub(super) fn close_can_advance(&self) -> bool {
+        self.sends_drained() || self.finished_peer().is_some()
     }
 
     pub(super) fn should_exit(&self) -> bool {
@@ -112,29 +130,70 @@ impl SocketDriver {
         }
     }
 
+    /// Ask the peers to drain and close once no send waits in a queue. Returns
+    /// whether the linger time or the socket ended meanwhile.
     pub(super) async fn request_peer_close_if_drained(&mut self) -> bool {
-        if !self.close.started
-            || self.close.peers_requested
-            || !self.routing.send_strategy.is_drained()
-        {
+        if !self.close.started || self.close.peers_requested {
             return false;
         }
 
-        let targets: Vec<_> = self
-            .peers
+        if !self.sends_drained() {
+            self.release_finished_peer();
+            return false;
+        }
+
+        // The released peer has its request, and may still write its output.
+        let released = self.close.released_peer;
+        let peers = self.peers.keys().copied();
+        let peers = peers.filter(|&peer| Some(peer) != released).collect();
+        if self.request_peer_close(peers).await {
+            return true;
+        }
+
+        self.close.peers_requested = true;
+        false
+    }
+
+    /// Ask the peer of an exclusive socket to close if it has everything while
+    /// another connect route still holds messages.
+    fn release_finished_peer(&mut self) {
+        let Some(peer_id) = self.finished_peer() else {
+            return;
+        };
+
+        self.close.released_peer = Some(peer_id);
+        // This fails if the connection has just ended. Its completion removes
+        // the peer, and redials the route if that got messages back.
+        let _ = self.peers[&peer_id]
+            .handle
+            .inbox
+            .try_send(PeerDriverCommand::DrainAndClose {
+                deadline: self.close.deadline,
+            });
+    }
+
+    /// The peer to release, unless it was asked to close already.
+    fn finished_peer(&self) -> Option<u64> {
+        let route_id = self.routing.send_strategy.finished_route()?;
+        self.peers
             .iter()
-            .map(|(&peer_id, peer)| (peer_id, peer.handle.inbox.clone()))
-            .collect();
+            .find(|(_, peer)| peer.origin.route_id == route_id)
+            .map(|(&peer_id, _)| peer_id)
+            .filter(|&peer_id| self.close.released_peer != Some(peer_id))
+    }
 
-        if targets.is_empty() {
-            self.close.peers_requested = true;
-            return false;
-        }
-
+    async fn request_peer_close(&mut self, peer_ids: Vec<u64>) -> bool {
         let cancel = self.link.cancel.clone();
         let mut disconnected = Vec::new();
 
-        for (peer_id, inbox) in targets {
+        for peer_id in peer_ids {
+            let Some(inbox) = self
+                .peers
+                .get(&peer_id)
+                .map(|peer| peer.handle.inbox.clone())
+            else {
+                continue;
+            };
             let send = inbox.send(PeerDriverCommand::DrainAndClose {
                 deadline: self.close.deadline,
             });
@@ -169,7 +228,6 @@ impl SocketDriver {
                 .await;
         }
 
-        self.close.peers_requested = true;
         false
     }
 

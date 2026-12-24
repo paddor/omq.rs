@@ -113,14 +113,16 @@ a nonblocking vectored write; the driver owns any unfinished output.
 | Identity or reply route | ROUTER, REP, SERVER, PEER | Selected peer or saved request route |
 | Exclusive | PAIR, CHANNEL | One peer |
 
-Round-robin peers have bounded send pipes. A connect-side pipe belongs to its
-`connect()` route and exists before the peer binds, so early sends keep their
-order. Each connection borrows the pipe and gives it back when it ends, so the
-redial sends what is still queued; a lost connection loses only what it took
-out. REQ drops a request that a ready connection may have sent. A bind-side
-socket without a ready pipe is mute. HWM bounds each pipe, not total socket
-memory. Queue rings start small, grow toward the HWM as a backlog builds, and
-keep their peak size until dropped.
+Round-robin and exclusive peers have bounded send pipes. A connect-side pipe
+belongs to its `connect()` route and exists before the peer binds, so early
+sends keep their order. Each connection borrows the pipe and gives it back when
+it ends, so the redial sends what is still queued; a lost connection loses only
+what it took out. REQ drops a request that a ready connection may have sent. An
+exclusive socket sends to its connected peer. Without one, it queues sends on
+its only connect route; with several, sends wait for the first peer. A
+bind-side socket without a ready pipe is mute. HWM bounds each pipe,
+not total socket memory. Queue rings start small, grow toward the HWM as a
+backlog builds, and keep their peak size until dropped.
 
 A PUSH socket on one I/O thread picks one ready peer per message:
 

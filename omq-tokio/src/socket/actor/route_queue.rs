@@ -13,7 +13,8 @@ use crate::engine::{SendPipeConsumer, SendPipeHome, SendPipeLease, SendPipeProdu
 pub(super) struct RouteQueue {
     /// The read end while no connection holds it.
     home: SendPipeHome,
-    /// The write end of a lost connection, out of routing until the redial.
+    /// The write end while it is out of routing: until the redial of a lost
+    /// connection, and while a direct inproc connection takes sends itself.
     parked: Option<SendPipeProducer>,
 }
 
@@ -39,30 +40,112 @@ impl SocketDriver {
         self.endpoints.dialer(route_id)?.queue.home.lend()
     }
 
-    /// Whether a removed peer's route keeps its queue for the redial. Inproc
-    /// peers hand their queue to the bound socket and give nothing back. A
-    /// ready REQ peer may have sent the request, and its loss ends the wait
-    /// for the reply; a kept copy would arrive as a second request.
-    pub(super) fn keeps_route_queue(peer: &PeerEntry, socket_type: SocketType) -> bool {
-        peer.origin.side.is_connect()
-            && !(peer.handshake.ready && socket_type == SocketType::Req)
-            && !matches!(peer.origin.endpoint, Endpoint::Inproc { .. })
+    /// Whether a lost peer's route keeps its queue for the redial. A ready
+    /// REQ peer may have sent the request, and its loss ends the wait for the
+    /// reply; a kept copy would arrive as a second request.
+    pub(super) fn keeps_route_queue(&self, peer: &PeerEntry) -> bool {
+        let may_have_sent_request = self.socket_type == SocketType::Req
+            && peer.handshake.ready
+            && !self.returned_request(peer);
+
+        peer.origin.side.is_connect() && !may_have_sent_request
+    }
+
+    /// Whether a lost inproc connection left the request in its route's
+    /// queue. The bound socket can go away before it takes the request.
+    fn returned_request(&self, peer: &PeerEntry) -> bool {
+        matches!(peer.origin.endpoint, Endpoint::Inproc { .. })
+            && self
+                .endpoints
+                .dialer(peer.origin.route_id)
+                .is_some_and(|dialer| dialer.queue.home.holds_messages())
+    }
+
+    /// Take back what a lost inproc connection did not deliver. A REQ then
+    /// still waits for its request's reply, from the next connection.
+    pub(super) fn reclaim_route_queue(&self, peer_id: u64, peer: &PeerEntry) {
+        if let Some(sender) = &peer.handle.routes.inproc {
+            sender.return_backlog();
+        }
+
+        if self.socket_type == SocketType::Req && self.returned_request(peer) {
+            self.link
+                .shared
+                .req_awaiting_reply
+                .request_returned(peer.origin.route_id, peer_id);
+        }
+    }
+
+    /// Keep the producer that a direct inproc connection replaced, for the
+    /// route's next connection.
+    pub(super) fn park_replaced_producer(&mut self, route_id: u64, tx: SendPipeProducer) {
+        if let Some(dialer) = self.endpoints.dialer_mut(route_id) {
+            dialer.queue.parked = Some(tx);
+        }
     }
 
     /// Keep the producer of a removed peer's route until the redial. A route
     /// that cannot keep it drops it, and a REQ request queued there is lost.
     pub(super) fn park_route_producer(&mut self, peer: &PeerEntry, tx: SendPipeProducer) {
         let route_id = peer.origin.route_id;
-        if Self::keeps_route_queue(peer, self.socket_type)
+        if self.keeps_route_queue(peer)
             && let Some(dialer) = self.endpoints.dialer_mut(route_id)
-            && dialer.queue.parked.is_none()
         {
-            dialer.queue.parked = Some(tx);
+            // Behind a ready inproc connection the route's own producer is
+            // parked already, and `tx` ends with the connection.
+            dialer.queue.parked.get_or_insert(tx);
             return;
         }
 
         drop(tx);
         self.link.shared.req_awaiting_reply.route_removed(route_id);
+    }
+
+    /// Whether no accepted message waits in a send queue. A queue that a lost
+    /// connection gave back is out of routing until the redial.
+    pub(super) fn sends_drained(&self) -> bool {
+        self.routing.send_strategy.is_drained()
+            && self.parked_producers().all(SendPipeProducer::is_empty)
+    }
+
+    /// Signal `close.progress` when a send queue drains.
+    pub(super) fn watch_send_queues(&self) {
+        self.routing.send_strategy.watch_close(&self.close.progress);
+        for tx in self.parked_producers() {
+            tx.watch_close(&self.close.progress);
+        }
+    }
+
+    fn parked_producers(&self) -> impl Iterator<Item = &SendPipeProducer> {
+        self.endpoints
+            .dialers
+            .iter()
+            .filter_map(|dialer| dialer.queue.parked.as_ref())
+    }
+
+    /// Whether a dial route without a connection dials again. A close that
+    /// still lingers redials while the route holds messages, so that the next
+    /// connection takes them.
+    pub(super) fn redials_route(&self, route_id: u64) -> bool {
+        if !self.close.started {
+            return true;
+        }
+
+        self.close.lingers() && self.route_holds_messages(route_id)
+    }
+
+    fn route_holds_messages(&self, route_id: u64) -> bool {
+        let parked = self
+            .endpoints
+            .dialer(route_id)
+            .and_then(|dialer| dialer.queue.parked.as_ref());
+
+        match parked {
+            Some(tx) => !tx.is_empty(),
+            // The queue of a connection that never became a peer is still in
+            // routing.
+            None => !self.routing.send_strategy.is_drained(),
+        }
     }
 
     /// Take a route's queue out of routing for the dial loop that replaces
@@ -75,7 +158,9 @@ impl SocketDriver {
             .map_or((None, None), |dialer| {
                 (dialer.queue.parked.take(), dialer.queue.home.take())
             });
-        let tx = parked.or_else(|| self.routing.send_strategy.take_connect_pipe(route_id));
+        // An ended inproc peer can still have its own producer in routing.
+        let routed = self.routing.send_strategy.take_connect_pipe(route_id, keep);
+        let tx = parked.or(routed);
 
         if keep && let (Some(tx), Some(rx)) = (tx, rx) {
             return Some(CarriedQueue {
@@ -97,7 +182,7 @@ impl SocketDriver {
     ) -> SendPipeConsumer {
         self.routing
             .send_strategy
-            .insert_connect_pipe(route_id, queue.tx);
+            .redial_connect_pipe(queue.from_route, route_id, queue.tx);
         self.link
             .shared
             .req_awaiting_reply

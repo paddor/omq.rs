@@ -381,7 +381,7 @@ fn build_message_transforms(
 }
 
 fn allocate_peer_id(socket: &mut SocketDriver) -> Option<u64> {
-    if socket.close.started && socket.routing.send_strategy.is_drained() {
+    if socket.close.started && socket.sends_drained() {
         return None;
     }
 
@@ -591,7 +591,7 @@ fn attach_send_pipe(
         return (None, peer_driver.with_send_pipe_lease(lease));
     }
 
-    let (send_pipe, Some(send_pipe_rx)) = make_send_pipe(socket, None) else {
+    let (send_pipe, Some(send_pipe_rx)) = make_send_pipe(socket) else {
         return (None, peer_driver);
     };
 
@@ -600,15 +600,10 @@ fn attach_send_pipe(
 
 fn make_send_pipe(
     socket: &SocketDriver,
-    pre_ready_send_pipe_rx: Option<SendPipeConsumer>,
 ) -> (
     Option<SendPipeProducerHandle>,
     Option<crate::engine::SendPipeConsumer>,
 ) {
-    if let Some(rx) = pre_ready_send_pipe_rx {
-        return (None, Some(rx));
-    }
-
     if !socket.routing.send_strategy.needs_peer_send_pipe() {
         return (None, None);
     }

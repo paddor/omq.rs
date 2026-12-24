@@ -254,7 +254,6 @@ impl SpscAwareRecv {
 
         let (result, has_disconnected) = self.drain_fenced(state);
         let pipe_disconnected = state.recv_consumer.is_disconnected();
-        let has_peers = !state.tcp.is_empty();
         let all_empty = Self::state_is_empty(state) && self.conflate_slot_empty();
 
         if result.is_none() {
@@ -279,7 +278,9 @@ impl SpscAwareRecv {
 
         match result {
             Some(msg) => DrainResult::Message(msg),
-            None if pipe_disconnected && !has_peers => DrainResult::Closed,
+            // The pipe closes with the socket. Connections still holding a
+            // ring drop it later without a wake, so do not wait for them.
+            None if pipe_disconnected && all_empty => DrainResult::Closed,
             None => DrainResult::Empty,
         }
     }
@@ -447,14 +448,12 @@ impl SpscAwareRecv {
         SourceDrain::default()
     }
 
+    /// Waits for a ring that another handle or the actor holds, which they do
+    /// only to look at it. A guess would let a receive sleep through a close.
     pub(super) fn state_is_empty(state: &DrainState) -> bool {
         state.batch.is_empty()
             && state.recv_consumer.is_empty()
-            && state.tcp.iter().all(|tc| {
-                tc.consumer
-                    .try_lock()
-                    .is_some_and(|consumer| consumer.is_empty())
-            })
+            && state.tcp.iter().all(|tc| tc.consumer.lock().is_empty())
     }
 
     /// A fair round can leave a prefetched window partly consumed. Publish

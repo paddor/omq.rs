@@ -27,7 +27,9 @@ Terms:
 | Connected socket lost peer | `ZMQ_IMMEDIATE=0` queues to the reconnecting pipe. `ZMQ_IMMEDIATE=1` mutes until reconnect completes. | Queue to connect-side pre-ready pipe while reconnecting. Messages already accepted by a failed transport have no delivery guarantee. |
 | `PUB`/`XPUB`/`RADIO` no matching ready subscriber | Lossy. Send succeeds and drops, unless `XPUB_NODROP` exposes mute. | Lossy default. `xpub_nodrop` exposes backpressure. |
 | `ROUTER` unknown identity | Drop by default. `ROUTER_MANDATORY` returns `EHOSTUNREACH`. | Drop by default. `router_mandatory` returns `Error::Unroutable`. |
-| `PAIR`/`CHANNEL` no ready peer | Mute. Nonblocking send returns `EAGAIN`. No connect-side pre-ready queue. | `send().await` waits. `try_send()` returns `Full`. |
+| `PAIR`/`CHANNEL` bound, no ready peer | Mute. Nonblocking send returns `EAGAIN`. | `send().await` waits. `try_send()` returns `Full`. |
+| `PAIR`/`CHANNEL` with one `connect()`, no ready peer | Queue to incomplete or reconnecting pipe, bounded by HWM. | Queue to connect-side pre-ready pipe, bounded by `send_hwm`. |
+| `PAIR`/`CHANNEL` with several `connect()` calls | libzmq keeps the first pipe and rejects the others. `omq-libzmq` behaves as `omq-tokio`. | The first route to connect gets the peer. Without a peer, `send().await` waits and `try_send()` returns `Full`. With `WorkloadProfile::Latency`, the routes queue such sends in turn, and each delivers its own once it gets the peer. |
 
 Bound no-peer `PUSH` is not lossy. It waits or returns `EAGAIN`; it does not
 accept and drop the message.

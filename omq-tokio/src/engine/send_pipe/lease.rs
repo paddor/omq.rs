@@ -26,6 +26,15 @@ impl SendPipeHome {
         })
     }
 
+    /// Whether messages wait here for the next connection. False while a
+    /// connection holds the consumer.
+    pub(crate) fn holds_messages(&self) -> bool {
+        let consumer = self.0.lock();
+        consumer
+            .as_ref()
+            .is_some_and(|consumer| !consumer.is_empty())
+    }
+
     /// Take the consumer back for good. `None` while a connection holds it.
     pub(crate) fn take(&self) -> Option<SendPipeConsumer> {
         self.0.lock().take()

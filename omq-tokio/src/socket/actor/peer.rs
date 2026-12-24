@@ -124,13 +124,16 @@ impl SocketDriver {
             return;
         }
 
-        if peer.origin.side.is_connect() && !self.close.started && !peer.progress.redialed {
+        if peer.origin.side.is_connect()
+            && !peer.progress.redialed
+            && self.redials_route(peer.origin.route_id)
+        {
             if matches!(peer.origin.options.reconnect, ReconnectPolicy::Disabled) {
                 // No redial: end the route, so a later connect() dials again.
                 self.drop_dial_route(peer.origin.route_id);
             } else {
                 // Removing the peer parked its queue if the route keeps it.
-                self.redial_closed_peer(LostRoute::of(&peer, self.socket_type));
+                self.redial_closed_peer(self.lost_route(&peer));
             }
         }
     }
@@ -163,18 +166,19 @@ impl SocketDriver {
         }
         peer.progress.redialed = true;
         // Its route still holds the queue: the peer is removed later.
-        let lost = LostRoute::of(peer, self.socket_type);
-        self.redial_closed_peer(lost);
+        let peer = &self.peers[&peer_id];
+        self.reclaim_route_queue(peer_id, peer);
+        self.redial_closed_peer(self.lost_route(peer));
     }
 
     /// Redial a route whose connected transport produced no peer. Its dial
     /// task has ended, so nothing else would retry it.
     fn redial_unmaterialized_route(&mut self, route_id: u64) {
-        if self.close.started
-            || self
-                .peers
-                .values()
-                .any(|peer| peer.origin.route_id == route_id)
+        if self
+            .peers
+            .values()
+            .any(|peer| peer.origin.route_id == route_id)
+            || !self.redials_route(route_id)
         {
             return;
         }
@@ -351,7 +355,7 @@ impl SocketDriver {
         // During linger, the handshake may complete after begin_close().
         // Spawn anyway so queued messages can drain; teardown cancels once
         // the queue empties or linger expires.
-        if self.close.started && self.routing.send_strategy.is_drained() {
+        if self.close.started && self.sends_drained() {
             return;
         }
 
@@ -385,7 +389,10 @@ impl SocketDriver {
             return false;
         }
 
-        if self.departed_rings() >= MAX_DEPARTED_RINGS {
+        // A closing socket dials only to deliver its queue. Nobody reads the
+        // departed queues any more, so waiting for that would not end.
+        let delivers_queue = self.close.started && peer.side.is_connect();
+        if !delivers_queue && self.departed_rings() >= MAX_DEPARTED_RINGS {
             let reason =
                 format!("socket holds {MAX_DEPARTED_RINGS} unread queues of departed peers");
             self.link.monitor.publish(peer.handshake_failed(reason));
@@ -598,14 +605,14 @@ struct LostRoute {
     keep_queue: bool,
 }
 
-impl LostRoute {
-    fn of(peer: &PeerEntry, socket_type: SocketType) -> Self {
-        Self {
+impl SocketDriver {
+    fn lost_route(&self, peer: &PeerEntry) -> LostRoute {
+        LostRoute {
             route_id: peer.origin.route_id,
             endpoint: peer.origin.endpoint.clone(),
             options: peer.origin.options.clone(),
             was_ready: peer.handshake.ready,
-            keep_queue: SocketDriver::keeps_route_queue(peer, socket_type),
+            keep_queue: self.keeps_route_queue(peer),
         }
     }
 }

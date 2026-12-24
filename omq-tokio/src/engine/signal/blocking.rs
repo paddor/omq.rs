@@ -2,7 +2,7 @@
 //! and receive cancellation.
 
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering, fence};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Mutex, Weak};
 
 use smallvec::SmallVec;
@@ -335,8 +335,30 @@ impl Drop for WakerRegistration {
 #[derive(Debug)]
 pub struct BlockingRecvCancel {
     canceled: AtomicBool,
-    registered: AtomicBool,
-    thread: Mutex<Option<Parker>>,
+    /// [`current_thread_token`] of the thread that
+    /// [`Self::register_current_thread_once`] registered, or 0.
+    registered: AtomicU64,
+    threads: Mutex<CancelThreads>,
+}
+
+/// A number that no other thread of the process ever has, and never 0. Reading
+/// it is cheaper than a [`Parker`].
+#[inline]
+fn current_thread_token() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    thread_local!(static TOKEN: u64 = NEXT.fetch_add(1, Ordering::Relaxed));
+    TOKEN.with(|token| *token)
+}
+
+/// The threads that `cancel` wakes.
+#[derive(Debug, Default)]
+struct CancelThreads {
+    /// Registered until another thread registers.
+    registered: Option<Parker>,
+    /// Registered for the duration of a call. Calls of several threads can
+    /// overlap and end in any order.
+    calls: Vec<(u64, Parker)>,
+    next_call: u64,
 }
 
 impl BlockingRecvCancel {
@@ -346,8 +368,8 @@ impl BlockingRecvCancel {
     pub fn new() -> Self {
         Self {
             canceled: AtomicBool::new(false),
-            registered: AtomicBool::new(false),
-            thread: Mutex::new(None),
+            registered: AtomicU64::new(0),
+            threads: Mutex::default(),
         }
     }
 
@@ -355,7 +377,9 @@ impl BlockingRecvCancel {
     #[inline]
     pub fn cancel(&self) {
         self.canceled.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.lock().unwrap().clone() {
+        let threads = self.threads.lock().unwrap();
+        let calls = threads.calls.iter().map(|(_, thread)| thread);
+        for thread in threads.registered.iter().chain(calls) {
             thread.unpark();
         }
     }
@@ -367,31 +391,38 @@ impl BlockingRecvCancel {
         self.canceled.load(Ordering::Acquire)
     }
 
+    /// Let `cancel` wake `thread` until the guard drops.
     #[inline]
-    pub(crate) fn register(&self, thread: &Parker) {
-        *self.thread.lock().unwrap() = Some(thread.clone());
-        self.registered.store(true, Ordering::Release);
+    pub(crate) fn register(&self, thread: &Parker) -> BlockingRecvCancelGuard<'_> {
+        let mut threads = self.threads.lock().unwrap();
+        let call = threads.next_call;
+        threads.next_call += 1;
+        threads.calls.push((call, thread.clone()));
+        drop(threads);
 
         if self.is_canceled() {
             thread.unpark();
         }
+
+        BlockingRecvCancelGuard { cancel: self, call }
     }
 
     /// Register the current OS thread once for repeated cancelable receives.
     ///
     /// This avoids per-call registration when a foreign binding owns the
-    /// blocking socket thread.
+    /// blocking socket thread. A call from another thread moves the
+    /// registration to that one.
     pub fn register_current_thread_once(&self) {
-        if self
-            .registered
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
+        let token = current_thread_token();
+        if self.registered.load(Ordering::Acquire) == token {
             return;
         }
 
         let thread = Parker::current();
-        *self.thread.lock().unwrap() = Some(thread.clone());
+        let mut threads = self.threads.lock().unwrap();
+        threads.registered = Some(thread.clone());
+        self.registered.store(token, Ordering::Release);
+        drop(threads);
 
         if self.is_canceled() {
             thread.unpark();
@@ -399,9 +430,9 @@ impl BlockingRecvCancel {
     }
 
     #[inline]
-    fn unregister(&self) {
-        *self.thread.lock().unwrap() = None;
-        self.registered.store(false, Ordering::Release);
+    fn end_call(&self, call: u64) {
+        let mut threads = self.threads.lock().unwrap();
+        threads.calls.retain(|(id, _)| *id != call);
     }
 }
 
@@ -412,12 +443,13 @@ impl Default for BlockingRecvCancel {
 }
 
 pub(crate) struct BlockingRecvCancelGuard<'a> {
-    pub(crate) cancel: &'a BlockingRecvCancel,
+    cancel: &'a BlockingRecvCancel,
+    call: u64,
 }
 
 impl Drop for BlockingRecvCancelGuard<'_> {
     fn drop(&mut self) {
-        self.cancel.unregister();
+        self.cancel.end_call(self.call);
     }
 }
 

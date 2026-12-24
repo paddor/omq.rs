@@ -144,6 +144,26 @@ fn scalar_batches_rotate_with_other_peers_and_publish_lwm_credits() {
 }
 
 #[test]
+fn small_batch_lane_returns_credits_once_half_is_consumed() {
+    for capacity in [2_usize, 16, 64] {
+        let queue = queue(capacity, false);
+        let mut sink = Sink::owned(queue.register().unwrap());
+        assert!(sink.enable_batches());
+        assert!(sink.push_batch(batch(capacity)));
+        let seen = sink.space.generation();
+
+        for consumed in 1..=capacity.div_ceil(2) {
+            assert_eq!(sink.space.generation(), seen, "capacity {capacity}");
+            queue.try_recv().unwrap();
+
+            if consumed == capacity.div_ceil(2) {
+                assert_ne!(sink.space.generation(), seen, "capacity {capacity}");
+            }
+        }
+    }
+}
+
+#[test]
 fn batch_scheduler_discovers_a_new_active_peer_among_idle_lanes() {
     const IDLE: usize = 64;
     let queue = queue(256, false);

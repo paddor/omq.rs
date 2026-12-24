@@ -11,7 +11,9 @@ fn queue(capacity: usize) -> Arc<Fanin> {
 #[test]
 fn single_receives_coalesce_space_wakes_until_release_boundary() {
     for capacity in [1_usize, 2, 4, 16, 32, 256] {
-        let release_batch = capacity.div_ceil(2).max(64).min(capacity);
+        // The queue may return the slots of a small lane later than at half.
+        let half = capacity.div_ceil(2);
+        let latest = half.max(64).min(capacity);
         let queue = queue(capacity);
         let mut sender = queue.register().unwrap();
 
@@ -29,9 +31,9 @@ fn single_receives_coalesce_space_wakes_until_release_boundary() {
                 &[seq as u8]
             );
 
-            if seq + 1 < release_batch {
+            if seq + 1 < half {
                 assert_eq!(space.generation(), seen, "no per-message space wake");
-            } else if seq + 1 == release_batch {
+            } else if seq + 1 == latest {
                 assert_ne!(space.generation(), seen, "LWM must wake the sender");
             }
         }
@@ -449,7 +451,7 @@ async fn pending_sink_wakes_on_partial_release_and_close() {
     {
         let ready = sink.ready();
         tokio::pin!(ready);
-        let mut task = Context::from_waker(Waker::noop());
+        let mut task = std::task::Context::from_waker(Waker::noop());
         assert!(std::future::Future::poll(ready.as_mut(), &mut task).is_pending());
         queue
             .recv_into(&mut out, DrainBudget::new(1, 1024), true)
@@ -484,4 +486,53 @@ fn departed_lanes_count_dropped_producers_until_a_receive_retires_them() {
     while queue.try_recv().is_ok() {}
     assert_eq!(queue.departed_lanes(), 0);
     drop(live);
+}
+
+/// Handles that share a producer share its one ring waiter. A probe that
+/// finds space between the receiver's release and its wake cancels that
+/// waiter, and must wake the other handles instead.
+#[test]
+fn capacity_probe_never_swallows_the_wake_of_another_sender() {
+    use std::sync::atomic::AtomicUsize;
+
+    const ROUNDS: usize = 200_000;
+    let queue = queue(1);
+    let mut sender = queue.register().unwrap();
+    // Both threads spin on these, so they meet within nanoseconds.
+    let started = Arc::new(AtomicUsize::new(0));
+    let finished = Arc::new(AtomicUsize::new(0));
+    let receiver = std::thread::spawn({
+        let (started, finished) = (started.clone(), finished.clone());
+        move || {
+            for round in 1..=ROUNDS {
+                while started.load(Ordering::Acquire) != round {
+                    std::hint::spin_loop();
+                }
+                queue.try_recv().unwrap();
+                finished.store(round, Ordering::Release);
+            }
+        }
+    });
+    let space = sender.space();
+    for round in 1..=ROUNDS {
+        sender.try_send(Message::single("full")).unwrap();
+        // The handle that waits for space registers and parks.
+        assert!(sender.is_full());
+        let seen = space.generation();
+        started.store(round, Ordering::Release);
+        // Sweep the probe across the receive.
+        for _ in 0..round % 64 {
+            std::hint::spin_loop();
+        }
+        let _ = sender.is_full();
+        while finished.load(Ordering::Acquire) != round {
+            std::hint::spin_loop();
+        }
+        assert_ne!(
+            space.generation(),
+            seen,
+            "round {round}: the queue is empty, and the parked sender got no wake"
+        );
+    }
+    receiver.join().unwrap();
 }

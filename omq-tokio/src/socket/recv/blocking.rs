@@ -3,7 +3,6 @@
 use super::{
     BlockingRecvCancel, DrainLimit, DrainResult, RECV_BATCH_BYTES, SpscAwareRecv, drain_peer_source,
 };
-use crate::engine::signal::BlockingRecvCancelGuard;
 use omq_proto::error::{Error, Result};
 use omq_proto::flow::DrainBudget;
 use omq_proto::message::Message;
@@ -68,8 +67,7 @@ impl SpscAwareRecv {
         &self,
         cancel: &BlockingRecvCancel,
     ) -> Result<Option<Message>> {
-        cancel.register(&crate::engine::signal::Parker::current());
-        let _guard = BlockingRecvCancelGuard { cancel };
+        let _guard = cancel.register(&crate::engine::signal::Parker::current());
 
         if cancel.is_canceled() {
             return Ok(None);

@@ -1,8 +1,10 @@
 package omq
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -355,5 +357,46 @@ func TestRunSendRingCloseDoesNotHangWithoutPeer(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("Run did not return after send ring close")
+	}
+}
+
+func TestRunReusesSendRingForLargeBodiesOfAnySize(t *testing.T) {
+	ctx := openTestContext(t)
+	defer closeContext(t, ctx)
+	pull := newTestSocket(t, ctx, Pull)
+	defer closeSocket(t, pull)
+	push := newTestSocket(t, ctx, Push)
+	defer closeSocket(t, push)
+	endpoint, err := pull.Bind("inproc://go-run-large-bodies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := push.Connect(endpoint); err != nil {
+		t.Fatal(err)
+	}
+
+	const mib = 1 << 20
+	err = push.Run(context.Background(), func(socket *BoundSocket) error {
+		for i, size := range []int{9 * mib, 12 * mib, 1000, 16*mib - 1, 10 * mib} {
+			body := make([]byte, size)
+			body[0], body[size-1] = byte(i), byte(i+100)
+			sendCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err := socket.Send(sendCtx, Bytes(body))
+			cancel()
+			if err != nil {
+				return fmt.Errorf("send of %d bytes: %w", size, err)
+			}
+			message, err := pull.RecvTimeout(5 * time.Second)
+			if err != nil {
+				return fmt.Errorf("receive of %d bytes: %w", size, err)
+			}
+			if got := message.Parts()[0]; !bytes.Equal(got, body) {
+				return fmt.Errorf("body %d of %d bytes arrived changed", i, size)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

@@ -6,6 +6,8 @@
 
 - After a `Socket.Run` that left messages no peer had taken yet, a later
   send or `Close` could wait on after its context or linger had ended.
+- In `Socket.Run`, a PUSH or SCATTER send of 8 to 16 MiB could wait forever
+  after a send of another size, although all earlier messages were gone.
 
 ## [0.2.8] - 2026-12-06
 

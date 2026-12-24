@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `Socket.send(byte[])` on PUSH and SCATTER could wait forever with a body of
+  8 to 16 MiB after a body of another size, although all earlier messages
+  were gone.
+
 ## [0.6.6] - 2026-12-06
 
 ### Added

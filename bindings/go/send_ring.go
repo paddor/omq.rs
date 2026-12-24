@@ -262,6 +262,12 @@ func (r *sendRing) reclaimConsumed() {
 		r.reclaimedHead++
 	}
 	r.cachedHead = head
+	if head == r.tail {
+		// The ring is empty. Start over at offset 0, so that a body fits that
+		// is larger than the space before and after the current offset.
+		r.payloadTail = 0
+		r.payloadHead = 0
+	}
 }
 
 func (r *sendRing) headAcquire() uint64 {

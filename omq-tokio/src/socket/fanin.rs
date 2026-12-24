@@ -694,6 +694,10 @@ impl Sink {
         self.with_producer(Producer::is_full)
     }
 
+    pub(crate) fn is_closed(&self) -> bool {
+        self.producer.is_closed()
+    }
+
     pub(crate) fn space(&self) -> Arc<StateSignal> {
         self.space.clone()
     }

@@ -220,7 +220,10 @@ impl InprocPort {
         match &mut *self.state.lock() {
             PortState::Pending => Admission::Full,
             PortState::Open(open) => {
-                if open.sink.direct_has_space() {
+                // The receiving socket closes its queue before its port.
+                if open.sink.direct_is_closed() {
+                    Admission::Closed
+                } else if open.sink.direct_has_space() {
                     Admission::Ready
                 } else {
                     Admission::Full

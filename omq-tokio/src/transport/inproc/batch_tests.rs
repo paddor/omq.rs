@@ -166,3 +166,37 @@ fn connect_backlog_precedes_deferred_batch() {
         [Message::single("early"), Message::single("later")]
     );
 }
+
+/// A bound socket closes its receive queue first and its port later. What the
+/// queue did not take stays with the connect route.
+#[test]
+fn closed_receive_queue_takes_nothing_from_the_backlog() {
+    let queue = crate::socket::fanin::Fanin::new(
+        8,
+        Arc::new(crate::engine::signal::DataSignal::new()),
+        crate::engine::signal::BlockingSignal::new(),
+    );
+    let sink = crate::socket::fanin::Sink::owned(queue.register().unwrap());
+    let port = InprocPort::new();
+    port.open(OpenPort {
+        sink: RecvSink::Fanin(sink),
+        identity: None,
+        max_message_size: None,
+        cancel: tokio_util::sync::CancellationToken::new(),
+    });
+    let (mut early, backlog) = send_pipe(4);
+    let expected: Vec<_> = messages(4).into();
+    for message in &expected {
+        early.try_send(message.clone()).unwrap();
+    }
+    let home = crate::engine::SendPipeHome::new(backlog);
+    let sender = InprocSender::new(port, home.lend().unwrap());
+
+    queue.close();
+    assert_eq!(sender.flush_backlog(), Flush::Closed);
+    let mut returned = Vec::new();
+    home.take()
+        .unwrap()
+        .drain_into(&mut returned, 8, usize::MAX);
+    assert_eq!(returned, expected);
+}

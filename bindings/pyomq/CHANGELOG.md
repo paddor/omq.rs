@@ -15,10 +15,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A SUB that subscribed to a topic several times keeps it until its last
-  unsubscribe, also with a libzmq publisher, which lost it with the first one.
-  An XPUB now reports the unsubscribe of a libzmq SUB that had subscribed
-  several times.
 - PAIR and CHANNEL sockets of `pyomq.asyncio` return the messages of successive
   connections in order. When the application read late, the messages of the
   third and later connections came mixed with those of earlier ones.
@@ -26,9 +22,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each other for ever when both have a full receive queue. A closing socket now
   drops what it still receives. Other sockets do so once the peer has taken
   nothing for 10 seconds.
-- With heartbeats and unlimited linger, a socket that closes while output waits no
-  longer waits for ever for a peer that hangs. It drops one that takes no output
-  and sends nothing for the heartbeat timeout, but at least 10 seconds.
 - A PUB, XPUB or RADIO that closes no longer takes the whole linger time while
   several peers go on sending subscriptions or joins without a pause.
 - A closing STREAM reads no more input while its output waits. After the output,
@@ -43,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Until then its output waits, so go on receiving also where only the output
   matters. `pyomq.asyncio` sockets wait without limit. Any other socket that has
   never received gives up its unread messages once output has waited a minute.
+- A SUB that subscribed to a topic several times keeps it until its last
+  unsubscribe, also with a libzmq publisher, which lost it with the first one.
+  An XPUB now reports the unsubscribe of a libzmq SUB that had subscribed
+  several times.
 - A SUB, XSUB or DISH that subscribes or joins over `ws://` or `wss://` while the
   publisher closes receives the last messages. They were lost.
 - `CONFLATE` has an effect only on DEALER, PULL, PUSH, PUB and SUB, as in pyzmq,
@@ -54,14 +51,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   made the last message of a quiet one vanish.
 - A receiving socket with `CONFLATE` returns the last message after a `poll()`
   too, and no longer the one that the poll saw.
-- A socket no longer hangs the process when it frees a message that was sent from
-  a Python buffer with `copy=False`. It could happen when `CONFLATE` on either
-  side replaced such a message, and when a peer closed. `getsockopt(EVENTS)`
-  releases the GIL while it looks at the socket.
 - Inproc sockets that connect before the other side binds are connected once
   `bind()` returns, as in pyzmq. A `send()` with `NOBLOCK` right after raised
   `Again`, a PUB sent its first messages to nobody, and with `RECONNECT_IVL` -1 no
   connection came at all.
+- With heartbeats and unlimited linger, a socket that closes while output waits no
+  longer waits for ever for a peer that hangs. It drops one that takes no output
+  and sends nothing for the heartbeat timeout, but at least 10 seconds.
+- A socket no longer hangs the process when it frees a message that was sent from
+  a Python buffer with `copy=False`. It could happen when `CONFLATE` on either
+  side replaced such a message, and when a peer closed. `getsockopt(EVENTS)`
+  releases the GIL while it looks at the socket.
+- The first `recv()` on an asyncio socket, `poll()` with asyncio sockets and
+  the `FD` option could miss a message that arrived at the same moment, and
+  then wait until a later message or forever.
 
 ## [0.32.0] - 2026-12-13
 

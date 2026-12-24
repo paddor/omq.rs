@@ -165,8 +165,8 @@ targets, including macOS, it uses a nonblocking close-on-exec pipe. The shared
 `ReadinessSignal` owns the `AtomicBool parking` flag.
 
 - `signal()`: writes to the backend fd only if `parking` is true. On the
-  hot path (consumer not parked), this is a single atomic load with no
-  syscall.
+  hot path (consumer not parked), this is a fence and an atomic load with
+  no syscall.
 - `park_begin()` / `park_end()`: arm/disarm the parking flag.
 - `wait_timeout(dur)`: `poll(2)` on the backend fd with a timeout.
 - `force_wake()`: unconditional write. Used on socket close to unblock
@@ -175,7 +175,8 @@ targets, including macOS, it uses a nonblocking close-on-exec pipe. The shared
 
 The parking flag is set before re-checking the consumer. This closes
 the race where a notification arrives between the consumer check and
-the park.
+the park. A sequentially consistent fence follows the flag write, and one
+precedes the flag read in `signal()`.
 
 **Async integration:** Python's `asyncio.py` calls `_recv_fd()` to get
 a dup'd backend fd, then registers it with `loop.add_reader(callback)`.

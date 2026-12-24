@@ -52,6 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A closing socket dials again when a new connection turns out unusable, for
   example because the peer has an incompatible type. Before, a close with
   unlimited linger never ended.
+- Closing an inproc socket no longer waits for the linger deadline when a
+  late binder takes the last queued message at the same moment.
 
 ## [0.44.0] - 2026-12-13
 

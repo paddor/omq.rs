@@ -17,7 +17,7 @@
 //! `subscribe` and `join` can wait until the peer applied them. Registry
 //! requests retain their multi-producer Tokio queue.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{Ordering, fence};
 use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex as ParkingMutex;
@@ -284,12 +284,18 @@ enum Flush {
 }
 
 impl InprocSender {
+    /// Watch for the end of the backlog. The caller checks for one afterward.
     pub(crate) fn watch_close(&self, progress: &Arc<StateSignal>) {
         let existing = self.inner.close_progress.get_or_init(|| progress.clone());
         debug_assert!(Arc::ptr_eq(existing, progress));
+        // With a fence on both sides, either the caller sees the backlog
+        // cleared or `notify_close_progress` sees the signal.
+        fence(Ordering::SeqCst);
     }
 
+    /// Call after clearing `backlog_pending`.
     fn notify_close_progress(&self) {
+        fence(Ordering::SeqCst);
         if let Some(progress) = self.inner.close_progress.get() {
             progress.notify_changed();
         }
@@ -470,6 +476,9 @@ impl InprocSender {
         }
     }
 }
+
+#[cfg(test)]
+mod close_tests;
 
 #[cfg(test)]
 mod batch_tests;

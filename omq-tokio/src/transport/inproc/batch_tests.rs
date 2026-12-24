@@ -168,7 +168,9 @@ fn connect_backlog_precedes_deferred_batch() {
 }
 
 /// A bound socket closes its receive queue first and its port later. What the
-/// queue did not take stays with the connect route.
+/// queue did not take stays with the connect route. The first send that finds
+/// the queue closed ends the connection, so later messages are not lost and no
+/// sender waits for space on it.
 #[test]
 fn closed_receive_queue_takes_nothing_from_the_backlog() {
     let queue = crate::socket::fanin::Fanin::new(
@@ -194,6 +196,11 @@ fn closed_receive_queue_takes_nothing_from_the_backlog() {
 
     queue.close();
     assert_eq!(sender.flush_backlog(), Flush::Closed);
+    assert!(!sender.is_alive());
+    let later = Message::single("later");
+    let refused = sender.try_send_prepared(later, SendPreparation::Plain);
+    assert!(matches!(refused, Err(SendPipeError::Closed(_))));
+
     let mut returned = Vec::new();
     home.take()
         .unwrap()

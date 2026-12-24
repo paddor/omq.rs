@@ -207,6 +207,40 @@ fn req_and_rep_follow_alternation() {
     }
 }
 
+/// A dropped inproc receiver closes its queue at once and its port only when
+/// its actor runs. A readiness wait in between must let the actor run.
+#[test]
+fn readiness_wait_survives_a_dropped_inproc_receiver() {
+    let (done, finished) = std::sync::mpsc::channel();
+    let _waiter = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(wait_after_the_requester_is_gone());
+        done.send(()).unwrap();
+    });
+
+    finished
+        .recv_timeout(TIMEOUT)
+        .expect("the wait blocked its runtime");
+}
+
+async fn wait_after_the_requester_is_gone() {
+    let context = Context::current();
+    let endpoint: Endpoint = "inproc://dropped-receiver".parse().unwrap();
+    let rep = context.socket(SocketType::Rep, Options::default());
+    rep.bind(endpoint.clone()).await.unwrap();
+    let req = context.socket(SocketType::Req, Options::default());
+    req.connect(endpoint).await.unwrap();
+    req.send(Message::single("request")).await.unwrap();
+    rep.recv().await.unwrap();
+
+    drop(req);
+    // The reply has nobody left to go to, so either outcome is fine.
+    let _ = tokio::time::timeout(Duration::from_secs(1), rep.wait_send_ready()).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn async_wait_send_ready_tracks_peer_queues() {
     let ctx = Context::current();

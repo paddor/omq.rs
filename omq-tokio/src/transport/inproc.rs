@@ -217,19 +217,22 @@ impl InprocPort {
 
     /// What a send would run into right now, in one lock.
     pub(crate) fn admission(&self) -> Admission {
-        match &mut *self.state.lock() {
-            PortState::Pending => Admission::Full,
-            PortState::Open(open) => {
-                // The receiving socket closes its queue before its port.
-                if open.sink.direct_is_closed() {
-                    Admission::Closed
-                } else if open.sink.direct_has_space() {
-                    Admission::Ready
-                } else {
-                    Admission::Full
-                }
-            }
-            PortState::Closed => Admission::Closed,
+        let mut state = self.state.lock();
+        let open = match &mut *state {
+            PortState::Pending => return Admission::Full,
+            PortState::Closed => return Admission::Closed,
+            PortState::Open(open) => open,
+        };
+
+        if open.sink.direct_is_closed() {
+            // The receiving socket closes its queue before its port. Close the
+            // port now, so that nobody waits for space or sends behind it.
+            Self::close_locked(&mut state, &self.changed);
+            Admission::Closed
+        } else if open.sink.direct_has_space() {
+            Admission::Ready
+        } else {
+            Admission::Full
         }
     }
 

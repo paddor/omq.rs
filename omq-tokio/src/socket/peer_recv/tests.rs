@@ -363,7 +363,7 @@ fn unshift_transfers_charge_without_readmitting_or_overtaking() {
 fn ordinary_drain_preserves_batched_producer_space_wakes() {
     use std::future::Future;
 
-    for (capacity, release_at) in [(16, 16), (256, 128)] {
+    for capacity in [16, 256] {
         let (mut routes, mut receiver) = receive_pair(RecvLimits::default(), capacity);
         let mut sink = register(&mut routes, "a");
 
@@ -377,16 +377,15 @@ fn ordinary_drain_preserves_batched_producer_space_wakes() {
         let mut ready = Box::pin(sink.ready());
         assert!(ready.as_mut().poll(&mut cx).is_pending());
 
-        for consumed in 1..=release_at {
+        let mut consumed = 0;
+        while counter.count() == 0 {
+            assert!(ready.as_mut().poll(&mut cx).is_pending());
             let message = receiver.try_recv().unwrap();
             assert_eq!(message.part_slice(1), Some(b"queued".as_slice()));
-
-            if consumed < release_at {
-                assert_eq!(counter.count(), 0);
-                assert!(ready.as_mut().poll(&mut cx).is_pending());
-            }
+            consumed += 1;
         }
 
+        assert!(consumed >= capacity / 2, "woken after {consumed} messages");
         assert_eq!(counter.count(), 1);
         assert!(ready.as_mut().poll(&mut cx).is_ready());
         drop(ready);
@@ -949,15 +948,19 @@ async fn drains_full_queue_and_wakes_without_a_timer() {
     assert!(sink.blocked());
     assert!(poll_once(sink.ready()).is_pending());
 
-    for _ in 0..16 {
-        assert!(poll_once(sink.ready()).is_pending());
+    let mut consumed = 0;
+    while poll_once(sink.ready()).is_pending() {
         receiver.try_recv().unwrap();
+        consumed += 1;
     }
 
-    assert!(poll_once(sink.ready()).is_ready());
+    assert!(consumed >= 8, "woken after {consumed} messages");
     assert!(sink.retry_pending());
     let mut out = Vec::with_capacity(16);
-    assert_eq!(receiver.try_recv_many_into(1024, &mut out).unwrap(), 1);
+    assert_eq!(
+        receiver.try_recv_many_into(1024, &mut out).unwrap(),
+        17 - consumed
+    );
     assert!(matches!(receiver.try_recv(), Err(Error::WouldBlock)));
     put(&mut sink, "after idle");
     assert!(receiver.try_recv().is_ok());

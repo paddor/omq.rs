@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A send that waits for space on a direct inproc route no longer hangs when
   another handle of the socket sends or checks readiness while the receiver
   frees the queue.
+- A PUSH, DEALER, REQ, CLIENT or SCATTER send that waits for space no longer
+  hangs when another handle of the socket sends while the connection drains a
+  full send queue.
 
 ## [0.44.0] - 2026-12-13
 

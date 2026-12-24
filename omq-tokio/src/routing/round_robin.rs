@@ -221,16 +221,10 @@ impl ActivePipes {
         let i = self.inactive_cursor % len;
         self.inactive_cursor = (i + 1) % len;
 
-        if self.inactive[i].tx.above_lwm.load(Ordering::Acquire)
-            && !self.inactive[i].tx.is_below_lwm()
-        {
+        if !self.inactive[i].tx.reactivate() {
             return;
         }
 
-        self.inactive[i]
-            .tx
-            .above_lwm
-            .store(false, Ordering::Release);
         let pipe = self.inactive.remove(i);
         self.active.push(pipe);
 

@@ -516,6 +516,24 @@ impl SendPipeProducer {
         !self.above_lwm.load(Ordering::Acquire) || self.is_below_lwm()
     }
 
+    /// Put a full pipe back into rotation if [`Self::can_reactivate`] allows.
+    /// The drain of a queue wakes parked senders only while the flag is set.
+    /// Clearing it between the drain's release and its wake takes that wake
+    /// over.
+    pub(crate) fn reactivate(&self) -> bool {
+        if !self.can_reactivate() {
+            return false;
+        }
+
+        if self.above_lwm.swap(false, Ordering::AcqRel)
+            && matches!(self.inner, SendPipeProducerInner::Queue(_))
+        {
+            self.space_available.notify_changed();
+        }
+
+        true
+    }
+
     pub(crate) fn space_available(&self) -> Arc<StateSignal> {
         #[cfg(feature = "dart")]
         if self.dart.is_some() {

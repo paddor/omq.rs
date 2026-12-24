@@ -98,31 +98,43 @@ impl Submitter {
     }
 }
 
-/// Routes to one peer. As in libzmq, each `connect()` has a queue from the
-/// start, which its connections borrow. A bound peer's queue ends with it.
+/// Routes to one peer. A connect route has a queue from the start, which its
+/// connections borrow. As in libzmq, sends without a peer go there. With
+/// several connect routes they wait, since any of them can yield the peer. A
+/// bound peer's queue ends with it.
 #[derive(Debug)]
 pub(crate) struct ExclusiveSend {
-    /// The route whose pipe takes sends.
-    route_id: Option<u64>,
+    /// The route of the connected peer.
+    peer: Option<u64>,
+    /// The route that takes sends: the peer's, or the only connect route. Its
+    /// pipe is with the submitter, or out of routing until the redial of a
+    /// lost connection.
+    current: Option<u64>,
     submitter: Submitter,
-    /// Pipes of further connect routes, oldest first. One takes sends when
-    /// its connection becomes the peer, or when the current route ends.
-    waiting: Vec<(u64, SendPipeProducer)>,
+    connects: Vec<ConnectRoute>,
     pipe_cap: usize,
     pipe_mode: SendPipeMode,
+}
+
+#[derive(Debug)]
+struct ConnectRoute {
+    route_id: u64,
+    /// The route's pipe while another route takes sends.
+    waiting: Option<SendPipeProducer>,
 }
 
 impl ExclusiveSend {
     pub(crate) fn new(options: &Options) -> Self {
         let (pipe_cap, pipe_mode) = super::connect_pipe_shape(options);
         Self {
-            route_id: None,
+            peer: None,
+            current: None,
             submitter: Submitter {
                 pipe: Arc::new(Mutex::new(None)),
                 peer_ready: Arc::new(StateSignal::new()),
                 closed: Arc::new(AtomicBool::new(false)),
             },
-            waiting: Vec::new(),
+            connects: Vec::new(),
             pipe_cap,
             pipe_mode,
         }
@@ -142,34 +154,56 @@ impl ExclusiveSend {
         let (tx, rx) = crate::engine::send_pipe_with_mode(self.pipe_cap, self.pipe_mode);
         #[cfg(feature = "dart")]
         let tx = super::with_dart(tx, dart);
-        self.insert_connect_pipe(route_id, tx);
+        self.connects.push(ConnectRoute {
+            route_id,
+            waiting: Some(tx),
+        });
+        self.route_without_peer();
 
         rx
     }
 
-    /// Route sends into a connect route's pipe, unless another route has them.
-    pub(crate) fn insert_connect_pipe(&mut self, route_id: u64, tx: SendPipeProducer) {
-        if self.route_id.is_some() {
-            self.waiting.push((route_id, tx));
+    /// Give a redialed route its pipe back, under its new ID.
+    pub(crate) fn redial_connect_pipe(&mut self, from: u64, route_id: u64, tx: SendPipeProducer) {
+        if let Some(route) = self.connect_route(from) {
+            route.route_id = route_id;
+            route.waiting = Some(tx);
         } else {
-            self.route_to(route_id, Some(tx));
+            self.connects.push(ConnectRoute {
+                route_id,
+                waiting: Some(tx),
+            });
         }
+
+        self.route_without_peer();
     }
 
-    /// Stop routing into a route's pipe and hand back its producer.
-    pub(crate) fn take_connect_pipe(&mut self, route_id: u64) -> Option<SendPipeProducer> {
+    /// Stop routing into a route's pipe and hand back its producer. With
+    /// `redials`, a connect route stays and gets it back.
+    pub(crate) fn take_connect_pipe(
+        &mut self,
+        route_id: u64,
+        redials: bool,
+    ) -> Option<SendPipeProducer> {
+        let pipe = if self.current == Some(route_id) {
+            self.current = None;
+            self.replace_pipe(None)
+        } else {
+            self.connect_route(route_id)
+                .and_then(|route| route.waiting.take())
+        };
+
+        if !redials {
+            self.connects.retain(|route| route.route_id != route_id);
+        }
+
         // A rejected handshake can close while the admitted peer stays live.
-        if self.route_id != Some(route_id) {
-            return self.take_waiting(route_id);
+        if self.peer == Some(route_id) {
+            self.peer = None;
         }
 
-        if self.waiting.is_empty() {
-            self.route_id = None;
-            return self.replace_pipe(None);
-        }
-
-        let (next, tx) = self.waiting.remove(0);
-        self.route_to(next, Some(tx))
+        self.route_without_peer();
+        pipe
     }
 
     /// Route sends to a ready connection. Returns the producer of a connect
@@ -179,15 +213,8 @@ impl ExclusiveSend {
         route_id: u64,
         handle: &ActorPeerDriverHandle,
     ) -> Option<SendPipeProducer> {
-        if self.route_id != Some(route_id) {
-            // Another connect route holds messages for its own peer.
-            let tx = self.take_waiting(route_id);
-            let previous = self.route_id;
-            let replaced = self.route_to(route_id, tx);
-            if let (Some(previous), Some(tx)) = (previous, replaced) {
-                self.waiting.insert(0, (previous, tx));
-            }
-        }
+        self.peer = Some(route_id);
+        self.route_to(Some(route_id));
 
         // The connection borrows a connect route's pipe. A direct inproc
         // route replaces it, and delivers what it still holds first.
@@ -202,18 +229,18 @@ impl ExclusiveSend {
             .as_ref()
             .and_then(|pipe| pipe.lock().expect("exclusive send pipe").take());
         if send_pipe.is_some() {
-            return self.route_to(route_id, send_pipe);
+            return self.replace_pipe(send_pipe);
         }
 
         None
     }
 
     pub(crate) fn connection_removed(&mut self, route_id: u64) {
-        drop(self.take_connect_pipe(route_id));
+        drop(self.take_connect_pipe(route_id, false));
     }
 
     pub(crate) fn shutdown(&mut self) {
-        self.waiting.clear();
+        self.connects.clear();
         self.submitter.shutdown();
     }
 
@@ -227,16 +254,11 @@ impl ExclusiveSend {
     }
 
     pub(crate) fn is_drained(&self) -> bool {
-        self.waiting.iter().all(|(_, pipe)| pipe.is_empty())
-            && self
-                .submitter
-                .lock_pipe()
-                .as_ref()
-                .is_none_or(SendPipeProducer::is_empty)
+        self.current_is_drained() && !self.waiting_pipes().any(|pipe| !pipe.is_empty())
     }
 
     pub(crate) fn watch_close(&self, progress: &Arc<StateSignal>) {
-        for (_, pipe) in &self.waiting {
+        for pipe in self.waiting_pipes() {
             pipe.watch_close(progress);
         }
 
@@ -245,25 +267,59 @@ impl ExclusiveSend {
         }
     }
 
-    /// Give sends to `route_id`'s pipe. Returns the pipe that had them.
-    fn route_to(
-        &mut self,
-        route_id: u64,
-        tx: Option<SendPipeProducer>,
-    ) -> Option<SendPipeProducer> {
-        self.route_id = Some(route_id);
-        self.replace_pipe(tx)
+    fn current_is_drained(&self) -> bool {
+        self.submitter
+            .lock_pipe()
+            .as_ref()
+            .is_none_or(SendPipeProducer::is_empty)
+    }
+
+    fn waiting_pipes(&self) -> impl Iterator<Item = &SendPipeProducer> {
+        self.connects
+            .iter()
+            .filter_map(|route| route.waiting.as_ref())
+    }
+
+    fn connect_route(&mut self, route_id: u64) -> Option<&mut ConnectRoute> {
+        self.connects
+            .iter_mut()
+            .find(|route| route.route_id == route_id)
+    }
+
+    /// Without a peer, sends go to the only connect route, if there is one.
+    fn route_without_peer(&mut self) {
+        if self.peer.is_none() {
+            let only = match self.connects.as_slice() {
+                [route] => Some(route.route_id),
+                _ => None,
+            };
+            self.route_to(only);
+        }
+    }
+
+    /// Give sends to a route, with its pipe if it has one. A connect route
+    /// that had them keeps its pipe for its own peer.
+    fn route_to(&mut self, route_id: Option<u64>) {
+        if self.current != route_id {
+            let replaced = self.replace_pipe(None);
+            let previous = std::mem::replace(&mut self.current, route_id);
+            if let Some(route) = previous.and_then(|previous| self.connect_route(previous)) {
+                route.waiting = replaced;
+            }
+        }
+
+        let pipe = route_id
+            .and_then(|route_id| self.connect_route(route_id))
+            .and_then(|route| route.waiting.take());
+        if pipe.is_some() {
+            self.replace_pipe(pipe);
+        }
     }
 
     fn replace_pipe(&self, tx: Option<SendPipeProducer>) -> Option<SendPipeProducer> {
         let previous = std::mem::replace(&mut *self.submitter.lock_pipe(), tx);
         self.submitter.peer_ready.notify_changed();
         previous
-    }
-
-    fn take_waiting(&mut self, route_id: u64) -> Option<SendPipeProducer> {
-        let index = self.waiting.iter().position(|(id, _)| *id == route_id)?;
-        Some(self.waiting.remove(index).1)
     }
 }
 

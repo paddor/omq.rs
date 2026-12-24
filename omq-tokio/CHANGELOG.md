@@ -30,9 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ws` no longer builds `aws-lc`, so it needs no CMake. It already used `ring`.
 - Box rare large items in the socket and peer control queues, so idle sockets
   and peers hold less memory.
-- A connecting PAIR or CHANNEL socket queues sends from `connect()` on, as in
-  libzmq. Before, sends waited and `try_send` returned `Full` until a peer was
-  connected. The latency profile already worked that way.
+- A PAIR or CHANNEL socket with one `connect()` queues sends from then on, as
+  in libzmq. Before, sends waited and `try_send` returned `Full` until a peer
+  was connected. With several `connect()` calls they still do.
 - A sender over shared memory continues once the receiver has taken half of a
   queue below 128 messages, as for larger queues. It waited until the queue
   was empty, or for 64 messages.

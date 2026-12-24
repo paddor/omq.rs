@@ -137,7 +137,7 @@ impl SocketDriver {
                 (dialer.queue.parked.take(), dialer.queue.home.take())
             });
         // An ended inproc peer can still have its own producer in routing.
-        let routed = self.routing.send_strategy.take_connect_pipe(route_id);
+        let routed = self.routing.send_strategy.take_connect_pipe(route_id, keep);
         let tx = parked.or(routed);
 
         if keep && let (Some(tx), Some(rx)) = (tx, rx) {
@@ -160,7 +160,7 @@ impl SocketDriver {
     ) -> SendPipeConsumer {
         self.routing
             .send_strategy
-            .insert_connect_pipe(route_id, queue.tx);
+            .redial_connect_pipe(queue.from_route, route_id, queue.tx);
         self.link
             .shared
             .req_awaiting_reply

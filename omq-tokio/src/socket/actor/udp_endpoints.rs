@@ -21,7 +21,9 @@ impl SocketDriver {
         let removed = removed_peers.len();
         for pid in removed_peers {
             // UDP dialers use their peer id as route id.
-            self.routing.send_strategy.connection_removed(pid, pid);
+            self.routing
+                .send_strategy
+                .connection_removed(pid, pid, false);
         }
 
         removed

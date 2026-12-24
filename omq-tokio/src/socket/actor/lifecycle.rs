@@ -37,11 +37,12 @@ impl<'a> PeerLifecycle<'a> {
         self.driver.routing.xpub_reports.forget_peer(peer_id);
 
         if let Some(ref p) = peer {
-            let tx = self
-                .driver
-                .routing
-                .send_strategy
-                .connection_removed(peer_id, p.origin.route_id);
+            let redials = self.driver.endpoints.dialer(p.origin.route_id).is_some();
+            let tx = self.driver.routing.send_strategy.connection_removed(
+                peer_id,
+                p.origin.route_id,
+                redials,
+            );
             self.driver.reclaim_route_queue(peer_id, p);
             if let Some(tx) = tx {
                 self.driver.park_route_producer(p, tx);

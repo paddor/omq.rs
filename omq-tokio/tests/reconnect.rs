@@ -773,3 +773,79 @@ async fn inproc_request_outlives_a_bound_socket_that_never_took_it() {
         assert!(rep.try_recv().is_err(), "round {round}: a second request");
     }
 }
+
+/// Close `bound`, whose one peer is `connecting`, and wait until the
+/// connecting side has seen it.
+async fn restart_peer(connecting: &Socket, bound: Socket) {
+    let mut monitor = connecting.monitor();
+    bound.close().await.unwrap();
+    while !matches!(
+        monitor.recv().await.unwrap(),
+        MonitorEvent::Disconnected { .. }
+    ) {}
+}
+
+async fn send_within(socket: &Socket, text: &'static str) {
+    tokio::time::timeout(Duration::from_secs(5), socket.send(Message::single(text)))
+        .await
+        .unwrap_or_else(|_| panic!("no route took {text}"))
+        .unwrap();
+}
+
+async fn recv_within(socket: &Socket, text: &str) {
+    let message = tokio::time::timeout(Duration::from_secs(5), socket.recv())
+        .await
+        .unwrap_or_else(|_| panic!("{text} did not arrive"))
+        .unwrap();
+    assert_eq!(message.part_bytes(0).unwrap().as_ref(), text.as_bytes());
+}
+
+/// An endpoint that nobody is bound to.
+fn unbound(transport: &str) -> Endpoint {
+    if transport == "inproc" {
+        return test_support::inproc("exclusive-unbound");
+    }
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    tcp_ep(listener.local_addr().unwrap().port())
+}
+
+fn bindable(transport: &str) -> Endpoint {
+    if transport == "inproc" {
+        return test_support::inproc("exclusive-bound");
+    }
+    tcp_ep(0)
+}
+
+/// An exclusive socket with two connect routes can get its next peer on either.
+/// What it sends without a peer must not go to an endpoint that stays down.
+#[tokio::test]
+async fn restarted_peer_keeps_the_sends_of_a_socket_with_two_connects() {
+    for (kind, transport) in [
+        (SocketType::Pair, "tcp"),
+        (SocketType::Pair, "inproc"),
+        (SocketType::Channel, "tcp"),
+    ] {
+        let first = Socket::new(kind, Options::default());
+        let ep = first.bind(bindable(transport)).await.unwrap();
+        let connecting = Socket::new(kind, fast_reconnect());
+        connecting.connect(ep.clone()).await.unwrap();
+        connecting.connect(unbound(transport)).await.unwrap();
+        send_within(&connecting, "one").await;
+        recv_within(&first, "one").await;
+
+        restart_peer(&connecting, first).await;
+        let second = Socket::new(kind, Options::default());
+        let send = async {
+            for text in ["two", "three", "four"] {
+                send_within(&connecting, text).await;
+            }
+        };
+        let receive = async {
+            rebind(&second, &ep).await;
+            for text in ["two", "three", "four"] {
+                recv_within(&second, text).await;
+            }
+        };
+        tokio::join!(send, receive);
+    }
+}

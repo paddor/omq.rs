@@ -483,16 +483,18 @@ impl SendStrategy {
 
     /// Stop routing to a peer. Round-robin and exclusive routes hand back the
     /// producer of their connect pipe, so a redial can keep what it queues.
+    /// `redials` says that the route of the peer stays.
     pub(crate) fn connection_removed(
         &mut self,
         peer_id: u64,
         route_id: u64,
+        redials: bool,
     ) -> Option<SendPipeProducer> {
         match self {
             Self::None => {}
             Self::RoundRobin(s) => return s.take_connect_pipe(route_id),
             Self::Latency(s) => return s.take_connect_pipe(route_id),
-            Self::Exclusive(s) => return s.take_connect_pipe(route_id),
+            Self::Exclusive(s) => return s.take_connect_pipe(route_id, redials),
             Self::FanOut(s) => s.connection_removed(peer_id),
             Self::Identity(s) => s.connection_removed(peer_id),
         }
@@ -501,21 +503,27 @@ impl SendStrategy {
     }
 
     /// Stop routing into a connect route's pipe and hand back its producer.
-    pub(crate) fn take_connect_pipe(&mut self, route_id: u64) -> Option<SendPipeProducer> {
+    /// With `redials`, [`Self::redial_connect_pipe`] follows.
+    pub(crate) fn take_connect_pipe(
+        &mut self,
+        route_id: u64,
+        redials: bool,
+    ) -> Option<SendPipeProducer> {
         match self {
             Self::RoundRobin(s) => s.take_connect_pipe(route_id),
             Self::Latency(s) => s.take_connect_pipe(route_id),
-            Self::Exclusive(s) => s.take_connect_pipe(route_id),
+            Self::Exclusive(s) => s.take_connect_pipe(route_id, redials),
             Self::None | Self::FanOut(_) | Self::Identity(_) => None,
         }
     }
 
-    /// Route sends into a connect pipe taken by [`Self::take_connect_pipe`].
-    pub(crate) fn insert_connect_pipe(&mut self, route_id: u64, tx: SendPipeProducer) {
+    /// Route sends into the connect pipe taken from route `from`, which dials
+    /// again as `route_id`.
+    pub(crate) fn redial_connect_pipe(&mut self, from: u64, route_id: u64, tx: SendPipeProducer) {
         match self {
             Self::RoundRobin(s) => s.insert_connect_pipe(route_id, tx),
             Self::Latency(s) => s.insert_connect_pipe(route_id, tx),
-            Self::Exclusive(s) => s.insert_connect_pipe(route_id, tx),
+            Self::Exclusive(s) => s.redial_connect_pipe(from, route_id, tx),
             Self::None | Self::FanOut(_) | Self::Identity(_) => {}
         }
     }

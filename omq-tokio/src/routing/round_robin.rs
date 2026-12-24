@@ -59,7 +59,7 @@ impl ActivePipes {
     #[inline]
     fn try_send<const DEFERRED: bool>(
         &mut self,
-        mut message: Message,
+        message: Message,
     ) -> core::result::Result<u64, omq_proto::TrySendError> {
         if self.active.len() == 1 && self.inactive.is_empty() {
             return self
@@ -72,12 +72,30 @@ impl ActivePipes {
             return Err(omq_proto::TrySendError::Full(message));
         }
 
-        if self.active.is_empty() {
+        let probed_all = self.active.is_empty();
+        if probed_all {
             self.try_reactivate_when_empty();
         } else if !self.inactive.is_empty() {
             self.try_reactivate_one();
         }
 
+        match self.scan_active::<DEFERRED>(message) {
+            // Only one inactive pipe was probed. Another may have drained.
+            Err(omq_proto::TrySendError::Full(returned)) if !probed_all => {
+                self.try_reactivate_when_empty();
+                self.scan_active::<DEFERRED>(returned)
+            }
+            result => result,
+        }
+    }
+
+    /// Send to the first active pipe with space, from the cursor on. Pipes
+    /// found full leave the rotation.
+    #[inline]
+    fn scan_active<const DEFERRED: bool>(
+        &mut self,
+        mut message: Message,
+    ) -> core::result::Result<u64, omq_proto::TrySendError> {
         let mut scanned = 0;
         while scanned < self.active.len() {
             let index = self.cursor;

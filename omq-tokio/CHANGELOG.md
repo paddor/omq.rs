@@ -39,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A PUSH, DEALER, REQ, CLIENT or SCATTER send that waits for space no longer
   hangs when another handle of the socket sends while the connection drains a
   full send queue.
+- `Socket::try_send` on a round-robin socket no longer returns `Full` while
+  another connection has space, as `send_ready` reports it.
 
 ## [0.44.0] - 2026-12-13
 

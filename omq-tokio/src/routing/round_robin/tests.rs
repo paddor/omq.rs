@@ -362,3 +362,36 @@ fn reactivating_send_never_swallows_the_wake_of_another_sender() {
     }
     drainer.join().unwrap();
 }
+
+/// `try_send` finds the pipe with space that `send_ready` saw, whichever
+/// inactive pipe the reactivation cursor points at.
+#[test]
+fn try_send_reaches_the_drained_pipe_that_send_ready_found() {
+    let mut send = RoundRobinSend::new(&Options::default().send_hwm(1));
+    let mut receivers: Vec<_> = (0..3).map(|id| connect_pipe(&mut send, id)).collect();
+    let submitter = send.submitter();
+    let mut drain = |peer: u64| {
+        let receiver = &mut receivers[usize::try_from(peer).unwrap()];
+        assert_eq!(receiver.drain_into(&mut Vec::new(), 1, usize::MAX), 1);
+    };
+
+    while submitter.try_send(Message::single("fill")).is_ok() {}
+    assert!(submitter.active.lock().active.is_empty());
+    // One active pipe that nobody found full yet, and two inactive ones.
+    drain(0);
+    submitter.try_send(Message::single("active")).unwrap();
+    let drained = {
+        let pipes = submitter.active.lock();
+        assert_eq!(pipes.active[0].peer_id, 0);
+        pipes.inactive[(pipes.inactive_cursor + 1) % 2].peer_id
+    };
+    drain(drained);
+
+    assert!(submitter.send_ready());
+    assert_eq!(
+        submitter
+            .try_send_routed(Message::single("space"))
+            .expect("send_ready saw a pipe with space"),
+        drained
+    );
+}

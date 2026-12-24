@@ -109,3 +109,21 @@ fn blocking_waiter_cache_retains_no_socket_or_exited_thread() {
     drop(signal);
     assert!(weak.upgrade().is_none());
 }
+
+/// A call that registers for its own duration must not end the registration
+/// that [`BlockingRecvCancel::register_current_thread_once`] made for later
+/// receives. `cancel` would find no thread to wake.
+#[test]
+fn a_cancelable_call_restores_the_earlier_registration() {
+    let cancel = BlockingRecvCancel::new();
+    let registered = || {
+        let thread = cancel.thread.lock().unwrap();
+        thread.as_ref().map(Parker::thread_id)
+    };
+    drop(cancel.register(&Parker::current()));
+    assert_eq!(registered(), None);
+
+    cancel.register_current_thread_once();
+    drop(cancel.register(&Parker::current()));
+    assert_eq!(registered(), Some(std::thread::current().id()));
+}

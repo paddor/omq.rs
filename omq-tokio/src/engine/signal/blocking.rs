@@ -367,13 +367,20 @@ impl BlockingRecvCancel {
         self.canceled.load(Ordering::Acquire)
     }
 
+    /// Let `cancel` wake `thread` until the guard drops. The guard then
+    /// restores the registration it replaced.
     #[inline]
-    pub(crate) fn register(&self, thread: &Parker) {
-        *self.thread.lock().unwrap() = Some(thread.clone());
+    pub(crate) fn register(&self, thread: &Parker) -> BlockingRecvCancelGuard<'_> {
+        let previous = self.thread.lock().unwrap().replace(thread.clone());
         self.registered.store(true, Ordering::Release);
 
         if self.is_canceled() {
             thread.unpark();
+        }
+
+        BlockingRecvCancelGuard {
+            cancel: self,
+            previous,
         }
     }
 
@@ -399,9 +406,10 @@ impl BlockingRecvCancel {
     }
 
     #[inline]
-    fn unregister(&self) {
-        *self.thread.lock().unwrap() = None;
-        self.registered.store(false, Ordering::Release);
+    fn restore(&self, previous: Option<Parker>) {
+        let mut thread = self.thread.lock().unwrap();
+        self.registered.store(previous.is_some(), Ordering::Release);
+        *thread = previous;
     }
 }
 
@@ -412,12 +420,13 @@ impl Default for BlockingRecvCancel {
 }
 
 pub(crate) struct BlockingRecvCancelGuard<'a> {
-    pub(crate) cancel: &'a BlockingRecvCancel,
+    cancel: &'a BlockingRecvCancel,
+    previous: Option<Parker>,
 }
 
 impl Drop for BlockingRecvCancelGuard<'_> {
     fn drop(&mut self) {
-        self.cancel.unregister();
+        self.cancel.restore(self.previous.take());
     }
 }
 

@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -179,6 +181,66 @@ func TestMutedSendHonorsContext(t *testing.T) {
 	}
 	if elapsed := time.Since(started); elapsed > time.Second {
 		t.Fatalf("canceled send returned after %v", elapsed)
+	}
+}
+
+// endingContext ends right after an Err call that still returned nil.
+type endingContext struct {
+	context.Context
+	end func()
+}
+
+func (c endingContext) Err() error {
+	err := c.Context.Err()
+	if err == nil {
+		c.end()
+	}
+	return err
+}
+
+func TestFinishingSendRingWaitSeesContextEnd(t *testing.T) {
+	ctx := openTestContext(t)
+	defer closeContext(t, ctx)
+	push := newTestSocket(t, ctx, Push)
+	defer closeSocket(t, push)
+	// Without a peer, the ring worker cannot hand over its message.
+	if _, err := push.Bind("inproc://go-wakeup-finishing-ring"); err != nil {
+		t.Fatal(err)
+	}
+	err := push.Run(context.Background(), func(bound *BoundSocket) error {
+		return bound.TrySend(String("x"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ring := push.state.pendingSendRing
+	for deadline := time.Now().Add(wakeupTimeout); ring.headAcquire() != ring.tail; {
+		if time.Now().After(deadline) {
+			t.Fatal("ring worker did not take the message")
+		}
+		runtime.Gosched()
+	}
+
+	canceled, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	epoch := atomic.LoadUint64(ring.wakeEpochPtr())
+	ending := endingContext{Context: canceled, end: func() {
+		cancel()
+		for atomic.LoadUint64(ring.wakeEpochPtr()) == epoch {
+			runtime.Gosched()
+		}
+	}}
+	done := make(chan error, 1)
+	go func() { done <- ring.waitFinished(ending) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrCanceled) {
+			t.Fatalf("waitFinished err = %v, want ErrCanceled", err)
+		}
+	case <-time.After(wakeupTimeout):
+		sendRingWakeNative(ring.handle)
+		<-done
+		t.Fatal("waitFinished slept on after its context ended")
 	}
 }
 

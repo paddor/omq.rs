@@ -1120,6 +1120,35 @@ class Socket(_BaseSocket[_native.Socket, "Context[Socket]"], metaclass=_SocketMe
 # ── Shadow socket (sync recv bridge over async handle) ──────────────
 
 
+def _retry_after_wake[T](fd: int, try_fn: Callable[[], T | None]) -> T | None:
+    """Retry once the readiness fd of an async socket turned readable.
+
+    All waiters on one socket share this wake, and one wake can stand for
+    several messages or free slots. Leave the fd readable while there is
+    something to take, so the other waiters look too.
+    """
+    result = try_fn()
+    if result is not None:
+        return result
+    try:
+        os.read(fd, 8)
+    except OSError:
+        pass
+    # The read can also remove a wake that came after the retry above, or the
+    # only one that close() sends. Put it back, also when the retry raises.
+    nothing_left = False
+    try:
+        result = try_fn()
+        nothing_left = result is None
+        return result
+    finally:
+        if not nothing_left:
+            try:
+                os.write(fd, b"\x01\x00\x00\x00\x00\x00\x00\x00")
+            except OSError:
+                pass
+
+
 class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
     """Blocking recv bridge over an async socket's native handle.
 
@@ -1285,11 +1314,7 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
                 while True:
                     _select.select([fd], [], [])
                     try:
-                        os.read(fd, 8)
-                    except OSError:
-                        pass
-                    try:
-                        result = try_fn()
+                        result = _retry_after_wake(fd, try_fn)
                     except _native.ZMQError as e:
                         raise error.from_native(e) from None
                     if result is not None:
@@ -1501,29 +1526,29 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
                 if hasattr(e, "_pending_send"):
                     send_fn = e._pending_send.retry
 
-            fd = self._native._send_fd()
-            try:
+            return self._wait_send(send_fn)
+
+        def _wait_send(
+            self, send_fn: Callable[[], MessageTracker | None]
+        ) -> MessageTracker | None:
+            def try_send() -> tuple[MessageTracker | None] | None:
+                nonlocal send_fn
                 try:
-                    return send_fn()
+                    return (send_fn(),)
                 except _native.ZMQError as e:
                     if getattr(e, "errno", None) != _errno.EAGAIN:
                         raise error.from_native(e) from None
                     if hasattr(e, "_pending_send"):
                         send_fn = e._pending_send.retry
+                    return None
 
-                while True:
+            fd = self._native._send_fd()
+            try:
+                sent = try_send()
+                while sent is None:
                     _select.select([fd], [], [])
-                    try:
-                        os.read(fd, 8)
-                    except OSError:
-                        pass
-                    try:
-                        return send_fn()
-                    except _native.ZMQError as e:
-                        if getattr(e, "errno", None) != _errno.EAGAIN:
-                            raise error.from_native(e) from None
-                        if hasattr(e, "_pending_send"):
-                            send_fn = e._pending_send.retry
+                    sent = _retry_after_wake(fd, try_send)
+                return sent[0]
             finally:
                 os.close(fd)
 

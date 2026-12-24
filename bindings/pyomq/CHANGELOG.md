@@ -65,6 +65,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The first `recv()` on an asyncio socket, `poll()` with asyncio sockets and
   the `FD` option could miss a message that arrived at the same moment, and
   then wait until a later message or forever.
+- `.result()` of an asyncio send could block forever when the queue got space
+  between the full send and the wait.
+- With several receives or sends waiting on one asyncio socket, a finished
+  `.result()` or a blocking call on its shadow socket could leave the others
+  waiting although messages or space were there, or the socket had closed.
 
 ## [0.32.0] - 2026-12-13
 

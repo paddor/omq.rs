@@ -32,10 +32,19 @@ struct SendRingControl {
     /// Set by the worker before it parks on an empty ring.
     worker_parked: AtomicUsize,
     _pad3: [u8; 120],
-    /// Set by the producer while it waits for ring space.
+    /// What the producer waits for: `WAITS_FOR_SPACE`, `WAITS_FOR_SUBMISSION`,
+    /// or 0.
     producer_waiting: AtomicUsize,
     _pad4: [u8; 120],
+    /// The socket has taken every message before this cursor. The worker moves
+    /// it when it finds the ring empty. `head` says less: it passes a large
+    /// message only after its delivery.
+    submitted: AtomicUsize,
+    _pad5: [u8; 120],
 }
+
+const WAITS_FOR_SPACE: usize = 1;
+const WAITS_FOR_SUBMISSION: usize = 2;
 
 impl SendRingControl {
     fn new() -> Self {
@@ -50,6 +59,8 @@ impl SendRingControl {
             _pad3: [0; 120],
             producer_waiting: AtomicUsize::new(0),
             _pad4: [0; 120],
+            submitted: AtomicUsize::new(0),
+            _pad5: [0; 120],
         }
     }
 }
@@ -216,13 +227,38 @@ impl JavaSendRingShared {
     /// Park the producer until the head moves past `seen`, the ring closes,
     /// or `timeout` elapses. Returns false on timeout.
     fn wait_space(&self, seen: usize, timeout: Option<Duration>) -> bool {
+        self.wait_until(WAITS_FOR_SPACE, timeout, || {
+            self.control.head.load(Ordering::SeqCst) != seen
+        })
+    }
+
+    /// Park the producer until the socket has taken every message before
+    /// `cursor`, the ring closes, or `timeout` elapses. Returns false on
+    /// timeout.
+    fn wait_submitted(&self, cursor: usize, timeout: Option<Duration>) -> bool {
+        self.wait_until(WAITS_FOR_SUBMISSION, timeout, || {
+            self.control.submitted.load(Ordering::SeqCst) == cursor
+        })
+    }
+
+    /// Park the producer until `ready`, the ring closes, or `timeout` elapses.
+    /// The change that makes `ready` true is followed by
+    /// `notify_producer(waits_for)`. Returns false on timeout.
+    fn wait_until(
+        &self,
+        waits_for: usize,
+        timeout: Option<Duration>,
+        ready: impl Fn() -> bool,
+    ) -> bool {
         let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
         let Ok(mut space) = self.space.lock() else {
             return true;
         };
-        self.control.producer_waiting.store(1, Ordering::SeqCst);
+        self.control
+            .producer_waiting
+            .store(waits_for, Ordering::SeqCst);
         let moved = loop {
-            if self.control.head.load(Ordering::SeqCst) != seen || self.closed() {
+            if ready() || self.closed() {
                 break true;
             }
             let wait = match deadline {
@@ -245,6 +281,21 @@ impl JavaSendRingShared {
         };
         self.control.producer_waiting.store(0, Ordering::Relaxed);
         moved
+    }
+
+    /// Wake a producer that waits for what has just changed.
+    fn notify_producer(&self, waits_for: usize) {
+        if self.control.producer_waiting.load(Ordering::SeqCst) == waits_for {
+            let _space = self.space.lock();
+            self.space_changed.notify_all();
+        }
+    }
+
+    /// Tell the producer that the socket has taken every message before
+    /// `cursor`.
+    fn publish_submitted(&self, cursor: usize) {
+        self.control.submitted.store(cursor, Ordering::SeqCst);
+        self.notify_producer(WAITS_FOR_SUBMISSION);
     }
 
     fn message_at(
@@ -302,10 +353,7 @@ impl JavaSendRingShared {
         }
         self.control.head.store(reclaim.cursor, Ordering::SeqCst);
         drop(reclaim);
-        if self.control.producer_waiting.load(Ordering::SeqCst) != 0 {
-            let _space = self.space.lock();
-            self.space_changed.notify_all();
-        }
+        self.notify_producer(WAITS_FOR_SPACE);
     }
 }
 
@@ -344,6 +392,9 @@ fn send_ring_worker(shared: Arc<JavaSendRingShared>) {
         }
 
         if batch.is_empty() {
+            if spins == 0 {
+                shared.publish_submitted(head);
+            }
             if shared.closed() {
                 break;
             }
@@ -400,8 +451,6 @@ fn finish_send_batch(
     head: &mut usize,
     sent: usize,
 ) {
-    // Publish copied slots only after submission, so draining the Java ring
-    // orders these messages before subsequent JNI sends.
     shared.release_slots(
         copied
             .drain(..sent)
@@ -496,6 +545,24 @@ pub extern "C" fn omq_java_send_ring_wait(handle: i64, seen_head: i64, timeout_m
         .ok()
         .map(Duration::from_millis);
     i32::from(!ring.shared.wait_space(seen_head as usize, timeout))
+}
+
+/// Park until the socket has taken every message before `cursor`, the ring
+/// closes, or `timeout_millis` elapses (negative waits forever). Returns 1 on
+/// timeout.
+#[unsafe(no_mangle)]
+pub extern "C" fn omq_java_send_ring_wait_submitted(
+    handle: i64,
+    cursor: i64,
+    timeout_millis: i64,
+) -> i32 {
+    let Ok(ring) = send_ring_from_handle(handle) else {
+        return 0;
+    };
+    let timeout = u64::try_from(timeout_millis)
+        .ok()
+        .map(Duration::from_millis);
+    i32::from(!ring.shared.wait_submitted(cursor as usize, timeout))
 }
 
 #[unsafe(no_mangle)]

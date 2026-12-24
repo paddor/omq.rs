@@ -75,7 +75,8 @@ ring path and use native owned storage or JNI fallback.
 - Small single-part `PUSH` and `SCATTER` sends copy bytes into an off-heap SPSC send ring.
 - A native worker drains descriptors and submits OMQ messages on the same Rust path as JNI sends.
 - Multipart, large, timeout, async, and non-`PUSH`/`SCATTER` sends use JNI.
-- JNI sends drain queued FFM sends first, so mixed APIs preserve call order.
+- JNI sends first wait until the socket has taken queued FFM sends, so blocking, timed and try sends preserve call order.
+- `sendAsync` has its place in that order only once its future has completed. Until then, a later send can overtake it.
 
 ## Async Path
 

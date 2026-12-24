@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ZAP receive queues now apply `recv_hwm` per peer, so total buffering grows with peer count. Receive rotates across peers instead of global arrival order. Metadata-capable inproc peers can deliver directly. Inproc still rejects authentication mechanisms.
 - Box rare large items in the socket and peer control queues, so idle sockets
   and peers hold less memory.
+- A connecting PAIR or CHANNEL socket queues sends from `connect()` on, as in
+  libzmq. Before, sends waited and `try_send` returned `Full` until a peer was
+  connected. The latency profile already worked that way.
 
 ### Fixed
 
@@ -57,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   late binder takes the last queued message at the same moment.
 - `Context::term` wakes every blocked receive. A receive on a socket that
   still had a connection could sleep forever.
+- A connecting PAIR or CHANNEL socket keeps its send queue when the connection
+  ends and sends it after the reconnect. Before, the queue was dropped.
 
 ## [0.44.0] - 2026-12-13
 

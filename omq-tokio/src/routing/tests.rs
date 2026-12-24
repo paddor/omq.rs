@@ -106,7 +106,7 @@ fn connected_route(
                 ..Default::default()
             },
         };
-        exclusive.connection_added(1, handle);
+        exclusive.connection_added(1, &handle);
         return (send, rx);
     }
 

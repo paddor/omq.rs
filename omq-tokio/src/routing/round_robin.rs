@@ -453,22 +453,15 @@ pub(crate) struct RoundRobinSend {
 
 impl RoundRobinSend {
     pub(crate) fn new(options: &Options) -> Self {
+        let (pipe_cap, pipe_mode) = super::connect_pipe_shape(options);
         Self {
             submitter: Submitter {
                 active: Arc::new(Mutex::new(ActivePipes::default())),
                 active_changed: Arc::new(StateSignal::new()),
                 closed: Arc::new(AtomicBool::new(false)),
             },
-            pipe_cap: if options.conflate {
-                1
-            } else {
-                options.send_queue_capacity()
-            },
-            pipe_mode: if options.conflate {
-                SendPipeMode::Conflate
-            } else {
-                SendPipeMode::Queue
-            },
+            pipe_cap,
+            pipe_mode,
         }
     }
 

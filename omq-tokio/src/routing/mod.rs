@@ -420,7 +420,7 @@ impl SendStrategy {
                 Self::Identity(IdentitySend::new(t, options))
             }
             SendCategory::RoundRobin => Self::RoundRobin(RoundRobinSend::new(options)),
-            SendCategory::Exclusive => Self::Exclusive(ExclusiveSend::new()),
+            SendCategory::Exclusive => Self::Exclusive(ExclusiveSend::new(options)),
         }
     }
 
@@ -457,7 +457,7 @@ impl SendStrategy {
             Self::None => {}
             Self::RoundRobin(s) => s.connection_added(route_id, &handle, is_inproc),
             Self::Latency(s) => s.connection_added(route_id, &handle),
-            Self::Exclusive(s) => s.connection_added(peer_id, handle),
+            Self::Exclusive(s) => s.connection_added(route_id, &handle),
             Self::FanOut(s) => s.connection_added(peer_id, handle, io_thread),
             Self::Identity(s) => s.connection_added(peer_id, handle, peer_identity, is_inproc),
         }
@@ -477,8 +477,8 @@ impl SendStrategy {
         }
     }
 
-    /// Stop routing to a peer. Round-robin routes hand back the producer of
-    /// their connect pipe, so a redial can keep what it still queues.
+    /// Stop routing to a peer. Round-robin and exclusive routes hand back the
+    /// producer of their connect pipe, so a redial can keep what it queues.
     pub(crate) fn connection_removed(
         &mut self,
         peer_id: u64,
@@ -488,7 +488,7 @@ impl SendStrategy {
             Self::None => {}
             Self::RoundRobin(s) => return s.take_connect_pipe(route_id),
             Self::Latency(s) => return s.take_connect_pipe(route_id),
-            Self::Exclusive(s) => s.connection_removed(peer_id),
+            Self::Exclusive(s) => return s.take_connect_pipe(route_id),
             Self::FanOut(s) => s.connection_removed(peer_id),
             Self::Identity(s) => s.connection_removed(peer_id),
         }
@@ -501,7 +501,8 @@ impl SendStrategy {
         match self {
             Self::RoundRobin(s) => s.take_connect_pipe(route_id),
             Self::Latency(s) => s.take_connect_pipe(route_id),
-            Self::None | Self::Exclusive(_) | Self::FanOut(_) | Self::Identity(_) => None,
+            Self::Exclusive(s) => s.take_connect_pipe(route_id),
+            Self::None | Self::FanOut(_) | Self::Identity(_) => None,
         }
     }
 
@@ -510,7 +511,8 @@ impl SendStrategy {
         match self {
             Self::RoundRobin(s) => s.insert_connect_pipe(route_id, tx),
             Self::Latency(s) => s.insert_connect_pipe(route_id, tx),
-            Self::None | Self::Exclusive(_) | Self::FanOut(_) | Self::Identity(_) => {}
+            Self::Exclusive(s) => s.insert_connect_pipe(route_id, tx),
+            Self::None | Self::FanOut(_) | Self::Identity(_) => {}
         }
     }
 
@@ -519,7 +521,8 @@ impl SendStrategy {
             Self::RoundRobin(s) => s.connection_removed(route_id),
             Self::Latency(s) => s.connection_removed(route_id),
             Self::Identity(s) => s.connection_removed(route_id),
-            Self::None | Self::Exclusive(_) | Self::FanOut(_) => {}
+            Self::Exclusive(s) => s.connection_removed(route_id),
+            Self::None | Self::FanOut(_) => {}
         }
     }
 
@@ -605,6 +608,11 @@ impl SendStrategy {
                 #[cfg(feature = "dart")]
                 dart,
             )),
+            Self::Exclusive(s) => Some(s.make_connect_pipe(
+                route_id,
+                #[cfg(feature = "dart")]
+                dart,
+            )),
             _ => None,
         }
     }
@@ -650,7 +658,7 @@ impl SendStrategy {
         each_route!(self, none => {}, s => s.stop_admission());
     }
 
-    pub(crate) fn shutdown(&self) {
+    pub(crate) fn shutdown(&mut self) {
         each_route!(self, none => {}, s => s.shutdown());
     }
 
@@ -680,6 +688,18 @@ fn uses_latency_exclusive(t: SocketType, options: &Options) -> bool {
     !options.mechanism.has_frame_transform()
         && matches!(t, SocketType::Pair | SocketType::Channel)
         && options.workload_profile == Some(omq_proto::WorkloadProfile::Latency)
+}
+
+/// Capacity and mode of a connect route's pipe.
+fn connect_pipe_shape(options: &Options) -> (usize, crate::engine::SendPipeMode) {
+    if options.conflate {
+        (1, crate::engine::SendPipeMode::Conflate)
+    } else {
+        (
+            options.send_queue_capacity(),
+            crate::engine::SendPipeMode::Queue,
+        )
+    }
 }
 
 /// Connect-side pipes of DART sockets validate messages for their type.

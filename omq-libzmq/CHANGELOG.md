@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An inproc pipe holds `ZMQ_SNDHWM` plus `ZMQ_RCVHWM` messages, as in libzmq,
   rounded up to a power of two. It ignored the sender's HWM, so a sender with
   HWM 100 got `EAGAIN` after 16 messages to a receiver with HWM 1.
+- A connecting `ZMQ_PAIR` or `ZMQ_CHANNEL` socket queues messages from
+  `zmq_connect` on and keeps its queue when the connection ends, as in libzmq.
+  Before, `zmq_send` returned `EAGAIN` without a peer, and a reconnect lost
+  the queue.
 - `ZMQ_RCVHWM` below 16 bounds the receive queue. The C sockets still held at
   least 16 messages.
 - `ZMQ_FD` stays readable when a message arrives on a new peer's receive ring

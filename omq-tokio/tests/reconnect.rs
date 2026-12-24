@@ -542,9 +542,19 @@ async fn failed_handshake_keeps_the_queued_request() {
 /// for the redial. Only what the connection already took out is lost.
 #[tokio::test]
 async fn lost_connection_keeps_the_messages_it_did_not_take() {
-    let pull = Socket::new(SocketType::Pull, Options::default().recv_hwm(1));
+    for (sender, receiver) in [
+        (SocketType::Push, SocketType::Pull),
+        (SocketType::Pair, SocketType::Pair),
+        (SocketType::Channel, SocketType::Channel),
+    ] {
+        check_queue_after_a_lost_connection(sender, receiver).await;
+    }
+}
+
+async fn check_queue_after_a_lost_connection(sender: SocketType, receiver: SocketType) {
+    let pull = Socket::new(receiver, Options::default().recv_hwm(1));
     let ep = pull.bind(tcp_ep(0)).await.unwrap();
-    let push = Socket::new(SocketType::Push, fast_reconnect().send_hwm(8));
+    let push = Socket::new(sender, fast_reconnect().send_hwm(8));
     push.connect(ep.clone()).await.unwrap();
     push.wait_connected(1, Duration::from_secs(5))
         .await
@@ -576,13 +586,13 @@ async fn lost_connection_keeps_the_messages_it_did_not_take() {
     // Lose the connection right after the last full send. TCP can reopen a
     // zero window later, and the connection would then take the queue.
     pull.close().await.unwrap();
-    let pull = Socket::new(SocketType::Pull, Options::default());
+    let pull = Socket::new(receiver, Options::default());
     rebind(&pull, &ep).await;
     let mut previous = None;
     loop {
         let message = tokio::time::timeout(Duration::from_secs(5), pull.recv())
             .await
-            .expect("the messages queued at the loss were dropped")
+            .unwrap_or_else(|_| panic!("{sender:?} dropped the messages queued at the loss"))
             .unwrap();
         let bytes = message.part_bytes(0).unwrap();
         let sequence = u32::from_le_bytes(bytes[..4].try_into().unwrap());
@@ -590,6 +600,44 @@ async fn lost_connection_keeps_the_messages_it_did_not_take() {
         previous = Some(sequence);
         if sequence == sent - 1 {
             break;
+        }
+    }
+}
+
+/// A connecting PAIR queues sends before its first connection and while it is
+/// disconnected, as in libzmq. A bound PAIR has no queue without a peer.
+#[tokio::test]
+async fn connecting_pair_queues_while_it_has_no_peer() {
+    for kind in [SocketType::Pair, SocketType::Channel] {
+        let bound = Socket::new(kind, Options::default());
+        let ep = bound.bind(tcp_ep(0)).await.unwrap();
+        assert!(bound.try_send(Message::single("nobody")).is_err());
+        bound.close().await.unwrap();
+
+        let connecting = Socket::new(kind, fast_reconnect());
+        connecting.connect(ep.clone()).await.unwrap();
+        for text in ["before the first connection", "while disconnected"] {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                connecting.send(Message::single(text)),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("{kind:?} took no message {text}"))
+            .unwrap();
+            let mut monitor = connecting.monitor();
+            let bound = Socket::new(kind, Options::default());
+            rebind(&bound, &ep).await;
+            let message = tokio::time::timeout(Duration::from_secs(5), bound.recv())
+                .await
+                .unwrap_or_else(|_| panic!("{kind:?} lost the message sent {text}"))
+                .unwrap();
+            assert_eq!(message.part_bytes(0).unwrap().as_ref(), text.as_bytes());
+
+            bound.close().await.unwrap();
+            while !matches!(
+                monitor.recv().await.unwrap(),
+                MonitorEvent::Disconnected { .. }
+            ) {}
         }
     }
 }

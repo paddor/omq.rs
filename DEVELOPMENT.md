@@ -8,7 +8,7 @@ Fuzz tests, soak tests, and releases: [RELEASING.md](RELEASING.md).
 Iroh builds use crates.io releases with compatible version requirements.
 Per-connection receive windows are configurable; network send windows keep
 Iroh's endpoint default until its public API exposes a connection-level setter.
-The Iroh TLS provider requires a native C toolchain.
+The `iroh`, `quic` and `ws` features use `ring`, which needs a C compiler.
 
 ```sh
 cargo build --workspace

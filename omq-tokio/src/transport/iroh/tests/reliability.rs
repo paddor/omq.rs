@@ -118,7 +118,7 @@ async fn shutdown_interrupts_unresolved_discovery_and_pending_send() {
             iroh: options(113),
             ..Options::default().send_hwm(1)
         };
-        opts.iroh.discovery = 2;
+        opts.iroh.discovery = MDNS_ONLY;
         let node = registry.acquire(&opts.iroh).unwrap();
         node.endpoint().await.unwrap();
         let client = typed_socket(registry.clone(), opts, SocketType::Push);

@@ -821,6 +821,59 @@ async fn linger_redials_a_connection_lost_while_closing() {
     }
 }
 
+/// A connection that never becomes a peer took nothing. Its route dials
+/// again during linger too.
+#[tokio::test]
+async fn linger_redials_after_an_unusable_connection() {
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    let ep = inproc_ep("linger-unusable-connection");
+    let push = Socket::new(SocketType::Push, Options::default().linger(TIMEOUT));
+    let mut monitor = push.monitor();
+    push.connect(ep.clone()).await.unwrap();
+    push.send(Message::single("queued")).await.unwrap();
+    let probe = push.clone();
+    let close = tokio::spawn(push.close());
+    tokio::time::timeout(TIMEOUT, async {
+        while !matches!(
+            probe.try_send(Message::single("late")),
+            Err(omq_tokio::TrySendError::Closed)
+        ) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the close stops new sends");
+
+    // A SUB cannot take messages from a PUSH.
+    let unusable = Socket::new(SocketType::Sub, Options::default());
+    unusable.bind(ep.clone()).await.unwrap();
+    tokio::time::timeout(TIMEOUT, async {
+        while !matches!(
+            monitor.recv().await.unwrap(),
+            omq_tokio::MonitorEvent::HandshakeFailed { .. }
+        ) {}
+    })
+    .await
+    .expect("the incompatible binder is refused");
+    unusable.close().await.unwrap();
+
+    let pull = Socket::new(SocketType::Pull, Options::default());
+    while pull.bind(ep.clone()).await.is_err() {
+        tokio::task::yield_now().await;
+    }
+    let message = tokio::time::timeout(TIMEOUT, pull.recv())
+        .await
+        .expect("the closing socket stopped dialing")
+        .unwrap();
+    assert_eq!(message, Message::single("queued"));
+    tokio::time::timeout(TIMEOUT, close)
+        .await
+        .expect("close ends once the queue drained")
+        .unwrap()
+        .unwrap();
+    pull.close().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn finite_linger_interrupts_a_saturated_inproc_subscription_handler() {
     use std::sync::Arc;

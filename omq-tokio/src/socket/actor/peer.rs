@@ -177,7 +177,7 @@ impl SocketDriver {
             .peers
             .values()
             .any(|peer| peer.origin.route_id == route_id)
-            || self.close.started
+            || !self.redials_route(route_id)
         {
             return;
         }

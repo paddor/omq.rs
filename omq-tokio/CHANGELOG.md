@@ -49,6 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A closing PUSH, DEALER, CLIENT, SCATTER or unsent REQ keeps its queue when
   the connection ends during linger, and dials again to deliver it. Before,
   `close` returned at once and dropped the queue.
+- A closing socket dials again when a new connection turns out unusable, for
+  example because the peer has an incompatible type. Before, a close with
+  unlimited linger never ended.
 
 ## [0.44.0] - 2026-12-13
 

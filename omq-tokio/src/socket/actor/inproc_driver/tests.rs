@@ -244,3 +244,46 @@ async fn inproc_control_progresses_while_actor_data_is_full() {
         assert_eq!(finished.await.unwrap().admitted_events, 2);
     }
 }
+
+/// A closing socket can ask a connection to end before it handled the
+/// handshake. The connection is never activated then, and the route's queue
+/// that it borrowed never drains.
+#[tokio::test]
+async fn close_before_activation_ends_the_peer_and_returns_its_queue() {
+    let (commands, inbox) = crate::engine::control_inbox::channel(1);
+    let (_data, data_inbox) = crate::engine::data_inbox::channel(1);
+    let (_incoming, in_rx) = crate::transport::inproc::relay_channel(1);
+    let (out, _outgoing) = crate::transport::inproc::relay_channel(1);
+    let (peer_out, mut events) = mpsc::channel(2);
+    let (completion, finished) = crate::engine::peer_completion::CompletionProgress::reserve(7);
+    let (mut ctx, _recv, _consumer) = pair_ctx(
+        peer_out.clone(),
+        peer_out.into(),
+        completion,
+        CancellationToken::new(),
+    );
+    let (_queue, rx) = crate::engine::send_pipe(4);
+    let home = crate::engine::SendPipeHome::new(rx);
+    let port = crate::transport::inproc::InprocPort::new();
+    let sender = crate::transport::inproc::InprocSender::new(port, home.lend().unwrap());
+    ctx.send.outbound = Some(sender.clone());
+
+    let task = spawn_relay(inbox, data_inbox, in_rx, out, ctx);
+    assert!(matches!(
+        events.recv().await.unwrap().1,
+        PeerEvent::Event(ZmtpEvent::HandshakeSucceeded { .. })
+    ));
+    commands
+        .try_send(PeerDriverCommand::DrainAndClose { deadline: None })
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("the peer waited for an activation")
+        .unwrap();
+    assert_eq!(
+        finished.await.unwrap().reason,
+        omq_proto::DisconnectReason::PeerClosed
+    );
+    sender.return_backlog();
+    assert!(home.lend().is_some());
+}

@@ -74,6 +74,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a peer that has received everything while messages for another endpoint
   wait. Before, `close` waited for that peer to leave. With the latency profile
   it still does.
+- A close that lingers no longer hangs when it ends an inproc connection that
+  was just being set up.
 - Closing an inproc socket no longer waits for the linger deadline when a
   late binder takes the last queued message at the same moment.
 - `Context::term` wakes every blocked receive. A receive on a socket that

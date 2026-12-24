@@ -530,6 +530,10 @@ impl InprocRelay {
             Some(PeerDriverCommand::Settle(mark)) => {
                 self.pending.command = Some(RelayControl::Settle(mark));
             }
+            // No activation can follow. Nothing was sent, as on the wire.
+            Some(PeerDriverCommand::DrainAndClose { .. }) if !self.data_plane_active => {
+                return false;
+            }
             Some(PeerDriverCommand::DrainAndClose { deadline }) => {
                 // Stop taking new sends and inbound data; queued output
                 // still drains until `finished` or the deadline.

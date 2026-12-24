@@ -4,6 +4,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub struct PipeNotify {
     read_fd: RawFd,
     write_fd: RawFd,
+    /// Whether a waiter wants a byte. Every write is an `AcqRel` swap: either
+    /// `notify` sees the flag, or the check after `park_begin` sees the queue
+    /// change that came before `notify`. With a plain store, the CPU may run
+    /// that check first and lose the wake-up.
     parking: AtomicBool,
 }
 
@@ -40,12 +44,14 @@ impl PipeNotify {
         self.read_fd
     }
 
+    /// Ask for a byte on the next [`notify`](Self::notify). Check the queue
+    /// again after this call and before waiting.
     pub fn park_begin(&self) {
-        self.parking.store(true, Ordering::Release);
+        self.parking.swap(true, Ordering::AcqRel);
     }
 
     pub fn cancel_park(&self) {
-        self.parking.store(false, Ordering::Release);
+        self.parking.swap(false, Ordering::AcqRel);
     }
 
     pub fn clear(&self) {

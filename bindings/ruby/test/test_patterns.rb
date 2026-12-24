@@ -269,16 +269,18 @@ class PatternsTest < Minitest::Spec
       end
     end
 
-    it "rearms send readiness with a low HWM" do
-      pull = socket(:pull, recv_timeout: 2, recv_hwm: 2)
-      endpoint = tcp_endpoint(pull)
-      push = socket(:push, send_timeout: 2, send_hwm: 2)
-      push.connect(endpoint).wait_for_peer(timeout: 2)
+    [1, 2].each do |hwm|
+      it "rearms send readiness with a HWM of #{hwm}" do
+        pull = socket(:pull, recv_timeout: 2, recv_hwm: hwm)
+        endpoint = tcp_endpoint(pull)
+        push = socket(:push, send_timeout: 2, send_hwm: hwm)
+        push.connect(endpoint).wait_for_peer(timeout: 2)
 
-      sender = Thread.new { 2_000.times { push << "message" } }
-      2_000.times { assert_equal ["message"], pull.recv }
+        sender = Thread.new { 2_000.times { push << "message" } }
+        2_000.times { assert_equal ["message"], pull.recv }
 
-      assert sender.join(2), "sender did not finish"
+        assert sender.join(2), "sender did not finish"
+      end
     end
 
     it "times out a receive" do

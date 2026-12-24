@@ -77,9 +77,9 @@ async fn mdns_discovers_a_peer_without_connect_hints_or_relays() {
     tokio::time::timeout(Duration::from_secs(30), async {
         let registry = Arc::new(Registry::default());
         let mut server_options = options(73);
-        server_options.discovery = 2;
+        server_options.discovery = MDNS_ONLY;
         let mut client_options = options(74);
-        client_options.discovery = 2;
+        client_options.discovery = MDNS_ONLY;
         let server = typed_socket(
             registry.clone(),
             Options {

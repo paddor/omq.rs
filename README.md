@@ -148,7 +148,7 @@ It needs no libzmq, libsodium, or C compiler. Optional features:
 | `lz4` | `lz4+tcp://` compression ([RFC](doc/lz4-rfc.md)) |
 | `zstd` | `zstd+tcp://` compression with a level that adapts to the sender bottleneck ([RFC](doc/zstd-rfc.md)) |
 | `ws` | WebSocket (`ws://`) and verified TLS (`wss://`) |
-| `iroh` | Authenticated peer-to-peer QUIC (`iroh://`) addressed by Ed25519 public key, with discovery and relay fallback |
+| `iroh` | Experimental: authenticated peer-to-peer QUIC (`iroh://`) addressed by Ed25519 public key, with discovery and relay fallback. Uses [public infrastructure by default](omq-tokio/README.md#iroh) |
 | `quic` | TLS-encrypted QUIC (`quic://`): [overview](doc/udp_transports.md#quic), [example](examples/quic.rs) |
 | `webtransport` | Browser WebTransport over HTTP/3 on `quic://` listeners ([RFC](doc/quic-rfc.md#11-webtransport-profile)) |
 | `dart` | Reliable ordered UDP (`dart://`) for low latency: [overview](doc/udp_transports.md#dart), [RFC](doc/dart-rfc.md) |

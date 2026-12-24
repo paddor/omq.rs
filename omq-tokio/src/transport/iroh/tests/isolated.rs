@@ -26,7 +26,7 @@ fn configuration(seed: u8, mode: &str) -> Options {
         ..Options::default().send_hwm(2).recv_hwm(2)
     };
     if mode == "mdns" || mode == "migration" {
-        opts.iroh.discovery = 2;
+        opts.iroh.discovery = MDNS_ONLY;
     }
     if mode == "relay" || mode == "migration" {
         let url = std::env::var("OMQ_IROH_RELAY").unwrap();

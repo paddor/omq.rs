@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Honor `ZMQ_PROBE_ROUTER`, including on compressed and shared-memory transports.
 - Honor `ZMQ_ROUTER_HANDOVER`. Zero rejects duplicate identities. Positive values and the default allow handover only for the same principal.
 - Honor the handshake failure flag in `ZMQ_RECONNECT_STOP` and report terminal stops.
+- The build no longer includes `aws-lc` and needs no CMake.
 - ZAP sockets now apply `ZMQ_RCVHWM` per peer, so total buffering grows with peer count. Receive rotates across peers instead of global arrival order. Metadata-capable inproc peers can deliver directly. Inproc still rejects authentication mechanisms.
 
 ### Fixed

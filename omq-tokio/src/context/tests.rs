@@ -273,7 +273,7 @@ fn termination_closes_iroh_before_stopping_owned_runtime() {
         let (node, endpoint) = context.block_on(async move {
             let mut options = omq_proto::IrohOptions::default();
             options.set_secret_key(&[81; 32]).unwrap();
-            options.discovery = 0;
+            options.discovery = omq_proto::IrohDiscovery::NONE;
             options.relay_mode = omq_proto::IrohRelayMode::Disabled;
             let node = registry.acquire(&options).unwrap();
             let endpoint = node.endpoint().await.unwrap().clone();
@@ -330,7 +330,7 @@ fn termination_from_an_owned_io_thread_does_not_wait_on_itself() {
             let (node, endpoint) = context.block_on(async move {
                 let mut options = omq_proto::IrohOptions::default();
                 options.set_secret_key(&[83; 32]).unwrap();
-                options.discovery = 0;
+                options.discovery = omq_proto::IrohDiscovery::NONE;
                 options.relay_mode = omq_proto::IrohRelayMode::Disabled;
                 let node = registry.acquire(&options).unwrap();
                 let endpoint = node.endpoint().await.unwrap().clone();

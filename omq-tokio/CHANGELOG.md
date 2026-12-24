@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `RecvSinkConfig` sizes an inproc peer's ring for the peer's send HWM plus the
   receive HWM. It held only the receive HWM.
 - Wait for Iroh node shutdown before terminating owned context runtimes.
+- A QUIC port can be bound again in the same context right after its socket
+  closed. Before, `bind` failed with `AddrInUse` while the closed connections
+  drained, often for more than 100 ms.
 
 ## [0.44.0] - 2026-12-13
 

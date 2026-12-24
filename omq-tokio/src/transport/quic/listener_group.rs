@@ -116,6 +116,23 @@ impl ListenerGroup {
             state.cancel = None;
         }
     }
+
+    /// Keep the group registered until its connections have ended. Quinn
+    /// answers late packets of a closed connection for a while and holds the
+    /// UDP socket that long. A new listener on the port then reuses the group;
+    /// a new socket could not be bound yet.
+    pub(super) fn keep_until_idle(group: &Arc<Self>) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+
+        let group = group.clone();
+        runtime.spawn(async move {
+            for endpoint in &group.endpoints {
+                endpoint.udp.wait_idle().await;
+            }
+        });
+    }
 }
 
 impl std::ops::Deref for ListenerGroup {

@@ -16,8 +16,11 @@ const (
 	sendRingControlClosed       = 256
 	sendRingControlWorkerParked = 384
 	sendRingControlWakeEpoch    = 512
+	sendRingControlSubmitted    = 768
 
 	sendRingSpinLimit = 512
+	// This many checks take about as long as parking once.
+	sendRingSubmitSpins = 8192
 )
 
 type sendRingDesc struct {
@@ -71,31 +74,25 @@ func newSendRing(socket *nativeSocket, ringSize int) (*sendRing, error) {
 	}, nil
 }
 
-func (r *sendRing) trySend(body []byte) (bool, error) {
-	if r == nil || r.handle == nil {
-		return false, nil
-	}
+// fitsSendRing reports whether a message with these parts goes through the send
+// ring. Other messages go to the socket directly.
+func fitsSendRing(parts [][]byte) bool {
+	return len(parts) == 1 && len(parts[0]) < defaultSendRingPayloadCapacity
+}
+
+func (r *sendRing) trySend(body []byte) error {
 	if r.closedAcquire() {
-		return true, r.error()
-	}
-	if len(body) >= len(r.payload) {
-		// The body doesn't fit into the ring. The caller sends it directly
-		// once the ring is empty.
-		r.reclaimConsumed()
-		if r.cachedHead != r.tail {
-			return true, ErrAgain
-		}
-		return false, nil
+		return r.error()
 	}
 	if r.descIsFull() {
-		return true, ErrAgain
+		return ErrAgain
 	}
 	reservation, ok := r.reservePayload(len(body))
 	if !ok {
 		r.reclaimConsumed()
 		reservation, ok = r.reservePayload(len(body))
 		if !ok {
-			return true, ErrAgain
+			return ErrAgain
 		}
 	}
 
@@ -114,7 +111,22 @@ func (r *sendRing) trySend(body []byte) (bool, error) {
 		sendRingWakeNative(r.handle)
 	}
 	runtime.KeepAlive(body)
-	return true, nil
+	return nil
+}
+
+// trySubmitted returns nil once the socket has taken every message sent through
+// the ring, so that a message sent directly can't overtake them, and ErrAgain
+// before that. An awake worker is done within the few microseconds this spins.
+func (r *sendRing) trySubmitted() error {
+	for range sendRingSpinLimit {
+		if r.submittedAcquire() == r.tail {
+			return nil
+		}
+	}
+	if r.closedAcquire() {
+		return r.error()
+	}
+	return ErrAgain
 }
 
 // waitSpace parks until the ring head moves past seenHead, the ring closes,
@@ -124,13 +136,35 @@ func (r *sendRing) waitSpace(ctx context.Context, seenHead uint64) error {
 	if r.headAcquire() != seenHead || r.closedAcquire() {
 		return nil
 	}
+	return r.park(ctx, func() { sendRingWaitNative(r.handle, seenHead, epoch, -1) })
+}
+
+// waitSubmitted waits until the socket has taken every message sent through the
+// ring, the ring closes, or ctx ends. It spins before it parks. It doesn't
+// yield: the owner goroutine is locked to its thread, so that is slower than
+// parking.
+func (r *sendRing) waitSubmitted(ctx context.Context) error {
+	for range sendRingSubmitSpins {
+		if r.submittedAcquire() == r.tail {
+			return nil
+		}
+	}
+	epoch := atomic.LoadUint64(r.wakeEpochPtr())
+	if r.submittedAcquire() == r.tail || r.closedAcquire() {
+		return nil
+	}
+	return r.park(ctx, func() { sendRingWaitSubmittedNative(r.handle, r.tail, epoch, -1) })
+}
+
+// park calls wait and makes it return when ctx ends.
+func (r *sendRing) park(ctx context.Context, wait func()) error {
 	woken := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		sendRingWakeNative(r.handle)
 		close(woken)
 	})
 	if errFromContext(ctx) == nil {
-		sendRingWaitNative(r.handle, seenHead, epoch, -1)
+		wait()
 	}
 	if !stop() {
 		<-woken
@@ -238,6 +272,10 @@ func (r *sendRing) headAcquire() uint64 {
 	return atomic.LoadUint64(r.headPtr())
 }
 
+func (r *sendRing) submittedAcquire() uint64 {
+	return atomic.LoadUint64(r.submittedPtr())
+}
+
 func (r *sendRing) closedAcquire() bool {
 	return atomic.LoadUint64(r.closedPtr()) != 0
 }
@@ -263,6 +301,10 @@ func (r *sendRing) workerParkedPtr() *uint64 {
 
 func (r *sendRing) wakeEpochPtr() *uint64 {
 	return (*uint64)(unsafe.Add(r.control, sendRingControlWakeEpoch))
+}
+
+func (r *sendRing) submittedPtr() *uint64 {
+	return (*uint64)(unsafe.Add(r.control, sendRingControlSubmitted))
 }
 
 func (r *sendRing) closedPtr() *uint64 {

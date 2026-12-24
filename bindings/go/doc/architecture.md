@@ -60,6 +60,8 @@ payload into a native SPSC send ring. A native worker drains descriptors in
 batches and submits them with OMQ's private `try_send_many` path. Native
 keeps each ring slot alive until the OMQ `Message` drops, so Go buffers are
 never retained by Rust.
+Multipart messages and bodies of 16 MiB or more go to the socket directly,
+once it has taken every message sent through the ring before them.
 When `Run` returns, the worker hands the messages left in the ring to the
 socket in the background. Later sends wait for it, so they keep their
 order, and close waits for it up to the linger.

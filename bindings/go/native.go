@@ -557,6 +557,18 @@ func sendRingWaitNative(ring *nativeSendRing, seenHead, seenEpoch uint64, timeou
 	)
 }
 
+// sendRingWaitSubmittedNative parks until the socket has taken every message
+// before cursor, the wake epoch moves, the ring closes, or the timeout elapses.
+// Callers recheck their condition.
+func sendRingWaitSubmittedNative(ring *nativeSendRing, cursor, seenEpoch uint64, timeoutMillis int64) {
+	C.omq_go_send_ring_wait_submitted(
+		(*C.OmqGoSendRing)(ring),
+		C.uint64_t(cursor),
+		C.uint64_t(seenEpoch),
+		C.int64_t(timeoutMillis),
+	)
+}
+
 func recvRingCreateNative(socket *nativeSocket, descCapacity, payloadCapacity int) (*nativeRecvRing, recvRingMemory, error) {
 	var out *C.OmqGoRecvRing
 	err := statusErr(C.omq_go_recv_ring_create(

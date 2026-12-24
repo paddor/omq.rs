@@ -1186,14 +1186,19 @@ func (s *BoundSocket) Send(ctx context.Context, msg Message) error {
 		if !errors.Is(err, ErrAgain) {
 			return err
 		}
-		if err := s.waitSendRing(ctx, i); err != nil {
+		if err := s.waitSendRing(ctx, i, msg); err != nil {
 			return err
 		}
 	}
 }
 
-// waitSendRing spins briefly, then parks until the send ring has space.
-func (s *BoundSocket) waitSendRing(ctx context.Context, iteration int) error {
+// waitSendRing waits until trySendRing may succeed. A message that goes to the
+// socket directly waits until the socket has taken every earlier one. Others
+// yield a few times, then park until the send ring has space.
+func (s *BoundSocket) waitSendRing(ctx context.Context, iteration int, msg Message) error {
+	if !fitsSendRing(msg.partsView()) {
+		return s.sendRing.waitSubmitted(ctx)
+	}
 	if iteration < sendRingSpinLimit {
 		runtime.Gosched()
 		return errFromContext(ctx)
@@ -1337,19 +1342,26 @@ func (s *BoundSocket) ensureOpen() error {
 	return nil
 }
 
+// trySendRing sends msg through the send ring. It returns false if the caller
+// has to send msg to the socket directly, and ErrAgain while the ring has no
+// space or still holds messages that a direct send would overtake.
 func (s *BoundSocket) trySendRing(msg Message) (bool, error) {
 	if s.socketType != Push && s.socketType != Scatter {
 		return false, nil
 	}
 	parts := msg.partsView()
-	if len(parts) != 1 {
-		return false, nil
+	if !fitsSendRing(parts) {
+		if s.sendRing == nil {
+			return false, nil
+		}
+		err := s.sendRing.trySubmitted()
+		return err != nil, err
 	}
 	ring, err := s.ensureSendRing()
 	if err != nil {
 		return true, err
 	}
-	return ring.trySend(parts[0])
+	return true, ring.trySend(parts[0])
 }
 
 func (s *BoundSocket) ensureSendRing() (*sendRing, error) {

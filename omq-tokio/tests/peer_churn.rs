@@ -195,6 +195,9 @@ async fn unread_departed_queues_do_not_block_a_lingering_close() {
         .expect("the closing socket refused its own connection")
         .unwrap();
     assert_eq!(message, Message::single("queued"));
+    // A Windows named pipe has no half-close, so the connection also waits for
+    // the binder's end.
+    binder.close().await.unwrap();
     tokio::time::timeout(TIMEOUT, close)
         .await
         .expect("close ends once the queue drained")

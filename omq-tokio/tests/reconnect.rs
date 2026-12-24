@@ -883,3 +883,91 @@ async fn lingering_close_delivers_what_waits_behind_the_connected_peer() {
             .unwrap();
     }
 }
+
+/// Forwards one connection to `to`. After the first 64 KiB it waits for
+/// `resume`, so what was sent stays in the socket's connection.
+async fn stalling_link(to: Endpoint, resume: tokio::sync::oneshot::Receiver<()>) -> Endpoint {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let ep = tcp_ep(listener.local_addr().unwrap().port());
+    let Endpoint::Tcp { port, .. } = to else {
+        unreachable!()
+    };
+    tokio::spawn(async move {
+        let (near, _) = listener.accept().await.unwrap();
+        let far = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        let (mut near_rx, mut near_tx) = near.into_split();
+        let (mut far_rx, mut far_tx) = far.into_split();
+        tokio::spawn(async move { tokio::io::copy(&mut far_rx, &mut near_tx).await });
+
+        let mut head = vec![0; 64 * 1024];
+        let mut forwarded = 0;
+        while forwarded < head.len() {
+            let count = near_rx.read(&mut head).await.unwrap();
+            far_tx.write_all(&head[..count]).await.unwrap();
+            forwarded += count;
+        }
+        resume.await.unwrap();
+        let _ = tokio::io::copy(&mut near_rx, &mut far_tx).await;
+    });
+
+    ep
+}
+
+/// A lingering close asked the connected peer to finish, because another route
+/// held messages. That route then ends. The peer still gets what `send` took.
+#[tokio::test]
+async fn peer_that_a_close_released_gets_its_accepted_messages() {
+    let late_ep = unbound("tcp");
+    let peer = Socket::new(SocketType::Pair, Options::default());
+    let (resume_tx, resume) = tokio::sync::oneshot::channel();
+    let ep = stalling_link(peer.bind(tcp_ep(0)).await.unwrap(), resume).await;
+    let connecting = Socket::new(
+        SocketType::Pair,
+        fast_reconnect()
+            .reconnect_stop_handshake_failed(true)
+            .linger_forever(),
+    );
+    connecting.connect(late_ep.clone()).await.unwrap();
+    send_within(&connecting, "early").await;
+    let mut monitor = connecting.monitor();
+    connecting.connect(ep).await.unwrap();
+    test_support::wait_for_handshake_on(&mut monitor).await;
+    // More than the kernel buffers.
+    let large = Message::single(vec![1; 24 * 1024 * 1024]);
+    connecting.send(large.clone()).await.unwrap();
+    let closing = tokio::spawn(connecting.close());
+
+    // Something that is no OMQ peer answers at the other endpoint.
+    let Endpoint::Tcp { port, .. } = late_ep else {
+        unreachable!()
+    };
+    let stranger = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap();
+    drop(stranger.accept().await.unwrap());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !matches!(
+            monitor.recv().await.unwrap(),
+            MonitorEvent::ConnectStopped { .. }
+        ) {}
+    })
+    .await
+    .expect("the other route did not end");
+
+    resume_tx.send(()).unwrap();
+    let received = tokio::time::timeout(Duration::from_secs(10), peer.recv())
+        .await
+        .expect("an accepted message was dropped")
+        .unwrap();
+    assert_eq!(received, large);
+    tokio::time::timeout(Duration::from_secs(5), closing)
+        .await
+        .expect("close hung")
+        .unwrap()
+        .unwrap();
+}

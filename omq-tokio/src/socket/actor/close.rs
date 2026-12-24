@@ -72,6 +72,11 @@ impl SocketDriver {
         Some(self.close.progress.generation())
     }
 
+    /// Whether [`Self::request_peer_close_if_drained`] has something to do.
+    pub(super) fn close_can_advance(&self) -> bool {
+        self.sends_drained() || self.finished_peer().is_some()
+    }
+
     pub(super) fn should_exit(&self) -> bool {
         if !self.close.started {
             return false;
@@ -133,10 +138,14 @@ impl SocketDriver {
         }
 
         if !self.sends_drained() {
-            return self.release_finished_peer().await;
+            self.release_finished_peer();
+            return false;
         }
 
-        let peers = self.peers.keys().copied().collect();
+        // The released peer has its request, and may still write its output.
+        let released = self.close.released_peer;
+        let peers = self.peers.keys().copied();
+        let peers = peers.filter(|&peer| Some(peer) != released).collect();
         if self.request_peer_close(peers).await {
             return true;
         }
@@ -147,22 +156,30 @@ impl SocketDriver {
 
     /// Ask the peer of an exclusive socket to close if it has everything while
     /// another connect route still holds messages.
-    async fn release_finished_peer(&mut self) -> bool {
-        let Some(route_id) = self.routing.send_strategy.finished_route() else {
-            return false;
+    fn release_finished_peer(&mut self) {
+        let Some(peer_id) = self.finished_peer() else {
+            return;
         };
-        let finished = self
-            .peers
+
+        self.close.released_peer = Some(peer_id);
+        // This fails if the connection has just ended. Its completion removes
+        // the peer, and redials the route if that got messages back.
+        let _ = self.peers[&peer_id]
+            .handle
+            .inbox
+            .try_send(PeerDriverCommand::DrainAndClose {
+                deadline: self.close.deadline,
+            });
+    }
+
+    /// The peer to release, unless it was asked to close already.
+    fn finished_peer(&self) -> Option<u64> {
+        let route_id = self.routing.send_strategy.finished_route()?;
+        self.peers
             .iter()
             .find(|(_, peer)| peer.origin.route_id == route_id)
-            .map(|(&peer_id, _)| peer_id);
-        if finished.is_none() || finished == self.close.released_peer {
-            return false;
-        }
-
-        self.close.released_peer = finished;
-        self.request_peer_close(finished.into_iter().collect())
-            .await
+            .map(|(&peer_id, _)| peer_id)
+            .filter(|&peer_id| self.close.released_peer != Some(peer_id))
     }
 
     async fn request_peer_close(&mut self, peer_ids: Vec<u64>) -> bool {

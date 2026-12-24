@@ -679,3 +679,91 @@ async fn close_waits_for_a_queue_that_a_lost_connection_gave_back() {
     assert!(!driver.close.peers_requested, "the close gave the queue up");
     assert!(driver.redials_route(route_id));
 }
+
+/// A closing PAIR socket with two connect routes. The first has a connected
+/// peer and holds a message, which the returned lease takes. The second is
+/// down and holds a message from before.
+async fn closing_pair_with_two_routes() -> (SocketDriver, u64, crate::engine::SendPipeLease) {
+    const PEER: u64 = 100;
+    let (mut driver, _receive) = fixture_for(SocketType::Pair);
+    let options = Arc::new(driver.options.clone());
+    let submitter = driver.routing.send_strategy.submitter();
+    for name in ["inproc://close-down", "inproc://close-connected"] {
+        let endpoint = name.parse().unwrap();
+        driver.start_dial_task(endpoint, options.clone(), DialStart::default());
+        if driver.endpoints.dialers.len() == 1 {
+            submitter.try_send(Message::single("early")).unwrap();
+        }
+    }
+
+    let route_id = driver.endpoints.dialers[1].route_id;
+    let queue = driver.lend_route_queue(route_id).unwrap();
+    let ready = PeerHandshake {
+        ready: true,
+        ..PeerHandshake::default()
+    };
+    insert_peer(&mut driver, PEER, ready);
+    let peer = driver.peers.get_mut(&PEER).unwrap();
+    peer.origin.route_id = route_id;
+    let handle = peer.handle.clone();
+    driver
+        .routing
+        .send_strategy
+        .connection_added(crate::routing::AddedPeer {
+            peer_id: PEER,
+            route_id,
+            handle,
+            identity: bytes::Bytes::new(),
+            is_inproc: false,
+            io_thread: 0,
+        });
+    submitter.try_send(Message::single("live")).unwrap();
+    driver.begin_close(None, None);
+
+    (driver, PEER, queue)
+}
+
+/// The peer may take its last message after the actor looked, but before the
+/// actor waits for the queues. No signal follows.
+#[tokio::test]
+async fn close_sees_a_peer_that_finished_before_the_wait() {
+    let (mut driver, peer_id, mut queue) = closing_pair_with_two_routes().await;
+    assert!(!driver.request_peer_close_if_drained().await);
+    assert!(!driver.close_can_advance());
+
+    let mut taken = Vec::new();
+    queue
+        .get_mut()
+        .unwrap()
+        .drain_into(&mut taken, 1, usize::MAX);
+    assert_eq!(taken, [Message::single("live")]);
+    assert!(driver.close_drain_wait().is_some());
+    assert!(driver.close_can_advance());
+
+    assert!(!driver.request_peer_close_if_drained().await);
+    assert!(driver.peers.contains_key(&peer_id));
+    assert!(!driver.close_can_advance(), "the actor would spin");
+}
+
+/// A closed inbox says nothing about the peer's output or its route's queue.
+/// Only its completion removes it, and redials the route if it must.
+#[tokio::test]
+async fn close_leaves_a_released_peer_to_its_completion() {
+    let (mut driver, peer_id, mut queue) = closing_pair_with_two_routes().await;
+    let mut taken = Vec::new();
+    queue
+        .get_mut()
+        .unwrap()
+        .drain_into(&mut taken, 1, usize::MAX);
+    assert!(!driver.request_peer_close_if_drained().await);
+    assert!(driver.peers.contains_key(&peer_id), "released");
+    assert!(!driver.close.peers_requested);
+
+    let down = driver.endpoints.dialers[0].route_id;
+    driver.drop_dial_route(down);
+    assert!(driver.sends_drained());
+    assert!(!driver.request_peer_close_if_drained().await);
+    assert!(driver.close.peers_requested);
+    assert!(driver.peers.contains_key(&peer_id), "still drains");
+    assert!(!driver.should_exit());
+}

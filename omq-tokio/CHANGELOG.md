@@ -32,7 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and peers hold less memory.
 - A PAIR or CHANNEL socket with one `connect()` queues sends from then on, as
   in libzmq. Before, sends waited and `try_send` returned `Full` until a peer
-  was connected. With several `connect()` calls they still do.
+  was connected. With several `connect()` calls they still do, except with the
+  latency profile, which queues them on all routes in turn as before.
 - A sender over shared memory continues once the receiver has taken half of a
   queue below 128 messages, as for larger queues. It waited until the queue
   was empty, or for 64 messages.
@@ -71,7 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unlimited linger never ended.
 - A closing PAIR or CHANNEL socket with several `connect()` calls disconnects
   a peer that has received everything while messages for another endpoint
-  wait. Before, `close` waited for that peer to leave.
+  wait. Before, `close` waited for that peer to leave. With the latency profile
+  it still does.
 - Closing an inproc socket no longer waits for the linger deadline when a
   late binder takes the last queued message at the same moment.
 - `Context::term` wakes every blocked receive. A receive on a socket that

@@ -447,9 +447,9 @@ impl SocketDriver {
             let linger_sleep = self.linger_sleep();
             let close_seen = self.close_drain_wait();
 
-            // Drained while waiting on close progress: loop again so the peers
+            // Drained before the wait on close progress: loop again so the peers
             // get their close request without waiting on a select arm.
-            if close_seen.is_some() && self.sends_drained() {
+            if close_seen.is_some() && self.close_can_advance() {
                 continue;
             }
 

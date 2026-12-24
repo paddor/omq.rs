@@ -28,6 +28,7 @@ pub(crate) use link::{
 pub(crate) use peer::spawn_driver;
 use peer_entry::{PeerEntry, PeerHandshake, PeerOrigin, Side};
 
+use std::pin::pin;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
@@ -428,8 +429,7 @@ impl SocketDriver {
 
     async fn run(mut self) {
         let authenticated_sender = self.authenticated_sender();
-        let authenticated_credit = reserve_authenticated(authenticated_sender.as_ref());
-        tokio::pin!(authenticated_credit);
+        let mut authenticated_credit = pin!(reserve_authenticated(authenticated_sender.as_ref()));
         // Ends once every handle is gone, or after a close once every call that
         // had a place in the inbox arrived there.
         let mut commands_open = true;
@@ -471,8 +471,7 @@ impl SocketDriver {
                 }
                 () = self.close.progress.changed_after(close_seen.unwrap_or(0)), if close_seen.is_some() => {}
                 cmd = self.link.cmd_rx.recv(), if commands_open => {
-                    commands_open = cmd.is_some();
-                    self.handle_command_slot(cmd).await;
+                    commands_open = self.handle_command_slot(cmd).await;
                 }
                 Some(evt) = self.mail.internal_rx.recv() => {
                     self.handle_internal_event(evt).await;
@@ -570,8 +569,10 @@ impl SocketDriver {
     }
 
     /// While closing, queued commands are drained and dropped. A closed
-    /// command channel means every handle is gone.
-    async fn handle_command_slot(&mut self, cmd: Option<SocketCommand>) {
+    /// command channel means every handle is gone. Returns whether another
+    /// command can come.
+    async fn handle_command_slot(&mut self, cmd: Option<SocketCommand>) -> bool {
+        let more = cmd.is_some();
         match cmd {
             Some(_) if self.close.started => {}
             Some(c) => self.handle_command(c).await,
@@ -581,6 +582,8 @@ impl SocketDriver {
                 self.begin_close(None, self.options.linger);
             }
         }
+
+        more
     }
 
     async fn handle_command(&mut self, cmd: SocketCommand) {

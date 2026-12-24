@@ -294,13 +294,15 @@ struct Blocked {
     incoming: crate::transport::inproc::RelaySender,
     outgoing: crate::transport::inproc::RelayReceiver,
     task: tokio::task::JoinHandle<()>,
-    // What keeps the connection running.
-    _alive: (
-        crate::engine::control_inbox::Sender,
-        crate::engine::data_inbox::Sender,
-        mpsc::Receiver<(u64, PeerEvent)>,
-        [yring::Consumer<Message>; 2],
-    ),
+    _alive: Alive,
+}
+
+/// The other ends of a running connection.
+struct Alive {
+    _commands: crate::engine::control_inbox::Sender,
+    _data: crate::engine::data_inbox::Sender,
+    _events: mpsc::Receiver<(u64, PeerEvent)>,
+    _receive: [yring::Consumer<Message>; 2],
 }
 
 async fn blocked_connection() -> Blocked {
@@ -345,7 +347,12 @@ async fn blocked_connection() -> Blocked {
         incoming,
         outgoing,
         task,
-        _alive: (commands, data, events, [consumer, unread]),
+        _alive: Alive {
+            _commands: commands,
+            _data: data,
+            _events: events,
+            _receive: [consumer, unread],
+        },
     }
 }
 

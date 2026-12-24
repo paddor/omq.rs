@@ -97,6 +97,6 @@ async fn coordinated_drop_releases_buffers_with_idle_copies_alive() {
     drop(receiver);
     assert_eq!(dropped.load(Ordering::Relaxed), 1);
 
-    let mut ready = Box::pin(idle.ready());
+    let mut ready = std::pin::pin!(idle.ready());
     assert!(matches!(poll_once(ready.as_mut()), Poll::Ready(Err(()))));
 }

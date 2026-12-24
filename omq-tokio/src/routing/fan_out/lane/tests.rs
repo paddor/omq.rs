@@ -108,7 +108,7 @@ async fn native_readiness_observes_inactive_lanes_worker_exit_and_close() {
         let submitter = sender.submitter();
         let (wake, waker) = counting_waker();
         let mut cx = std::task::Context::from_waker(&waker);
-        let mut wait = Box::pin(submitter.wait_send_ready());
+        let mut wait = std::pin::pin!(submitter.wait_send_ready());
         assert!(wait.as_mut().poll(&mut cx).is_pending());
 
         for lane in 0..2 {

@@ -121,7 +121,7 @@ async fn canceled_any_source_wait_hands_off_coalesced_readiness() {
     let mut second_cx = Context::from_waker(&second_waker);
 
     let mut first = Box::pin(queue.recv_with_receipt(None));
-    let mut second = Box::pin(queue.recv_with_receipt(None));
+    let mut second = std::pin::pin!(queue.recv_with_receipt(None));
     assert!(first.as_mut().poll(&mut first_cx).is_pending());
     assert!(second.as_mut().poll(&mut second_cx).is_pending());
 
@@ -267,8 +267,8 @@ async fn targeted_batch_wakes_coalesce_and_second_claim_waits_for_acceptance() {
     let mut first_cx = Context::from_waker(&first_waker);
     let mut second_cx = Context::from_waker(&second_waker);
 
-    let mut first = Box::pin(queue.recv_with_receipt(Some(&source)));
-    let mut second = Box::pin(queue.recv_with_receipt(Some(&source)));
+    let mut first = std::pin::pin!(queue.recv_with_receipt(Some(&source)));
+    let mut second = std::pin::pin!(queue.recv_with_receipt(Some(&source)));
     assert!(first.as_mut().poll(&mut first_cx).is_pending());
     assert!(second.as_mut().poll(&mut second_cx).is_pending());
 

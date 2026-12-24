@@ -575,7 +575,10 @@ impl ZstdDecoder {
 
     /// No effect: the Zstd RFC requires accepting dictionaries up to
     /// [`MAX_DICT_BYTES`].
-    #[deprecated(note = "zstd+tcp:// accepts dictionaries up to MAX_DICT_BYTES")]
+    #[deprecated(
+        since = "0.43.0",
+        note = "zstd+tcp:// accepts dictionaries up to MAX_DICT_BYTES"
+    )]
     #[must_use]
     pub fn with_max_recv_dict_size(self, _max: usize) -> Self {
         self

@@ -23,6 +23,7 @@ import pickle
 import select as _select
 import sys
 import threading
+import time
 import types
 import weakref
 from collections.abc import Buffer, Callable, Iterable, Iterator
@@ -1149,6 +1150,23 @@ def _retry_after_wake[T](fd: int, try_fn: Callable[[], T | None]) -> T | None:
                 pass
 
 
+def _deadline(flags: int, timeout_ms: int) -> float | None:
+    """When a call that would block raises Again. None: never."""
+    if flags & NOBLOCK:
+        timeout_ms = 0
+    return None if timeout_ms < 0 else time.monotonic() + timeout_ms / 1000
+
+
+def _seconds_left(deadline: float | None) -> float | None:
+    """How long to sleep at most. Raises Again once the deadline is over."""
+    if deadline is None:
+        return None
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise error.from_native(_native.ZMQError(EAGAIN))
+    return min(left, threading.TIMEOUT_MAX)
+
+
 class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
     """Blocking recv bridge over an async socket's native handle.
 
@@ -1254,7 +1272,7 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
 
     if sys.platform == "win32":
 
-        def _blocking_recv(self, try_fn: Callable[[], Any]) -> Any:
+        def _blocking_recv(self, try_fn: Callable[[], Any], flags: int) -> Any:
             if self._recv_waiter_pending:
                 raise RuntimeError(
                     "cannot have more than one pending recv waiter on a shadow socket"
@@ -1272,7 +1290,9 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
                 if result is not None:
                     return result
 
+                deadline = _deadline(flags, self.rcvtimeo)
                 while True:
+                    timeout = _seconds_left(deadline)
                     self._recv_wakeup_event.clear()
                     try:
                         result = try_fn()
@@ -1280,7 +1300,7 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
                         raise error.from_native(e) from None
                     if result is not None:
                         return result
-                    self._recv_wakeup_event.wait()
+                    self._recv_wakeup_event.wait(timeout)
                     try:
                         result = try_fn()
                     except _native.ZMQError as e:
@@ -1294,7 +1314,7 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
                 )
     else:
 
-        def _blocking_recv(self, try_fn: Callable[[], Any]) -> Any:
+        def _blocking_recv(self, try_fn: Callable[[], Any], flags: int) -> Any:
             try:
                 result = try_fn()
             except _native.ZMQError as e:
@@ -1302,6 +1322,8 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
             if result is not None:
                 return result
 
+            deadline = _deadline(flags, self.rcvtimeo)
+            _seconds_left(deadline)
             fd = self._native._recv_fd()
             try:
                 try:
@@ -1312,7 +1334,7 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
                     return result
 
                 while True:
-                    _select.select([fd], [], [])
+                    _select.select([fd], [], [], _seconds_left(deadline))
                     try:
                         result = _retry_after_wake(fd, try_fn)
                     except _native.ZMQError as e:
@@ -1343,13 +1365,7 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
     ) -> tuple[Identity, list[bytes] | list[Frame]]: ...
 
     def recv_from(self, flags=0, copy=True):
-        def try_recv():
-            result = self._native._try_recv_from(copy)
-            if result is None and flags & NOBLOCK:
-                raise _native.ZMQError(EAGAIN)
-            return result
-
-        return self._blocking_recv(try_recv)
+        return self._blocking_recv(lambda: self._native._try_recv_from(copy), flags)
 
     def send_to(
         self,
@@ -1381,8 +1397,8 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
 
     def recv(self, flags=0, copy=True, track=False):
         if copy:
-            return self._blocking_recv(self._native._try_recv)
-        frame = self._blocking_recv(self._native._try_recv_frame)
+            return self._blocking_recv(self._native._try_recv, flags)
+        frame = self._blocking_recv(self._native._try_recv_frame, flags)
         if track:
             frame._track_received()
         return frame
@@ -1409,8 +1425,8 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
 
     def recv_multipart(self, flags=0, copy=True, track=False):
         if copy:
-            return self._blocking_recv(self._native._try_recv_multipart)
-        frames = self._blocking_recv(self._native._try_recv_multipart_frames)
+            return self._blocking_recv(self._native._try_recv_multipart, flags)
+        frames = self._blocking_recv(self._native._try_recv_multipart_frames, flags)
         if track:
             for frame in frames:
                 frame._track_received()
@@ -1429,16 +1445,25 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
             if routing_id is not None:
                 raise ValueError("routing_id and group are mutually exclusive")
             return self._blocking_send(
-                lambda: self._native._send_with_group(data, group, flags, copy, track)
+                lambda: self._native._send_with_group(data, group, flags, copy, track),
+                flags,
             )
         if routing_id is None:
+            if flags & SNDMORE:
+                try:
+                    self._native._admit_first_frame(flags)
+                except _native.ZMQError as e:
+                    raise error.from_native(e) from None
             return self._blocking_send(
-                lambda: self._native.send(data, flags, copy, track)
+                lambda: self._native.send(data, flags, copy, track),
+                flags,
+                True,
             )
         return self._blocking_send(
             lambda: self._native._send_with_routing(
                 data, routing_id, flags, copy, track
-            )
+            ),
+            flags,
         )
 
     def send_multipart(
@@ -1456,22 +1481,46 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
             return self._blocking_send(
                 lambda: self._native._send_multipart_with_group(
                     msg_parts, group, flags, copy, track
-                )
+                ),
+                flags,
             )
         if routing_id is None:
             return self._blocking_send(
-                lambda: self._native.send_multipart(msg_parts, flags, copy, track)
+                lambda: self._native.send_multipart(msg_parts, flags, copy, track),
+                flags,
             )
         return self._blocking_send(
             lambda: self._native._send_multipart_with_routing(
                 msg_parts, routing_id, flags, copy, track
-            )
+            ),
+            flags,
         )
+
+    def _blocking_send(
+        self,
+        send_fn: Callable[[], MessageTracker | None],
+        flags: int = 0,
+        restage: bool = False,
+    ) -> MessageTracker | None:
+        try:
+            return send_fn()
+        except _native.ZMQError as e:
+            if getattr(e, "errno", None) != _errno.EAGAIN:
+                raise error.from_native(e) from None
+            pending = e._pending_send
+
+        deadline = _deadline(flags, self.sndtimeo)
+        try:
+            _seconds_left(deadline)
+            return self._wait_send(pending, deadline)
+        except BaseException:
+            pending.cancel(restage)
+            raise
 
     if sys.platform == "win32":
 
-        def _blocking_send(
-            self, send_fn: Callable[[], MessageTracker | None]
+        def _wait_send(
+            self, pending: _native.PendingSend, deadline: float | None
         ) -> MessageTracker | None:
             if self._send_waiter_pending:
                 raise RuntimeError(
@@ -1483,31 +1532,14 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
                 send_mode=_WAKEUP_MODE_SYNC,
             )
             try:
-                try:
-                    return send_fn()
-                except _native.ZMQError as e:
-                    if getattr(e, "errno", None) != _errno.EAGAIN:
-                        raise error.from_native(e) from None
-                    if hasattr(e, "_pending_send"):
-                        send_fn = e._pending_send.retry
-
                 while True:
                     self._send_wakeup_event.clear()
                     try:
-                        return send_fn()
+                        return pending.retry()
                     except _native.ZMQError as e:
                         if getattr(e, "errno", None) != _errno.EAGAIN:
                             raise error.from_native(e) from None
-                        if hasattr(e, "_pending_send"):
-                            send_fn = e._pending_send.retry
-                    self._send_wakeup_event.wait()
-                    try:
-                        return send_fn()
-                    except _native.ZMQError as e:
-                        if getattr(e, "errno", None) != _errno.EAGAIN:
-                            raise error.from_native(e) from None
-                        if hasattr(e, "_pending_send"):
-                            send_fn = e._pending_send.retry
+                    self._send_wakeup_event.wait(_seconds_left(deadline))
             finally:
                 self._send_waiter_pending = False
                 self._async_socket._clear_wakeup_modes(
@@ -1515,38 +1547,22 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
                 )
     else:
 
-        def _blocking_send(
-            self, send_fn: Callable[[], MessageTracker | None]
-        ) -> MessageTracker | None:
-            try:
-                return send_fn()
-            except _native.ZMQError as e:
-                if getattr(e, "errno", None) != _errno.EAGAIN:
-                    raise error.from_native(e) from None
-                if hasattr(e, "_pending_send"):
-                    send_fn = e._pending_send.retry
-
-            return self._wait_send(send_fn)
-
         def _wait_send(
-            self, send_fn: Callable[[], MessageTracker | None]
+            self, pending: _native.PendingSend, deadline: float | None
         ) -> MessageTracker | None:
             def try_send() -> tuple[MessageTracker | None] | None:
-                nonlocal send_fn
                 try:
-                    return (send_fn(),)
+                    return (pending.retry(),)
                 except _native.ZMQError as e:
                     if getattr(e, "errno", None) != _errno.EAGAIN:
                         raise error.from_native(e) from None
-                    if hasattr(e, "_pending_send"):
-                        send_fn = e._pending_send.retry
                     return None
 
             fd = self._native._send_fd()
             try:
                 sent = try_send()
                 while sent is None:
-                    _select.select([fd], [], [])
+                    _select.select([fd], [], [], _seconds_left(deadline))
                     sent = _retry_after_wake(fd, try_send)
                 return sent[0]
             finally:

@@ -69,9 +69,15 @@ impl PendingSend {
         }
     }
 
-    fn cancel(&mut self) {
+    /// Drop the message. `restage` keeps the frames before the final one for
+    /// a caller that retries that frame.
+    #[pyo3(signature = (restage = false))]
+    fn cancel(&mut self, restage: bool) {
         let message = self.message.lock().unwrap().take();
         self.tracker.take();
+        if let Some(message) = message.as_ref().filter(|_| restage) {
+            self.inner.restage(message);
+        }
         // Releasing a Python exporter can close the socket and revisit this
         // pending entry, so the message lock must already be released.
         drop(message);
@@ -185,6 +191,12 @@ impl AsyncSocket {
     }
 
     // ── Send (sync push into yring) ─────────────────────────────────
+
+    /// Blocking sends only: give `Again` at the first `SNDMORE` frame.
+    fn _admit_first_frame(&self, py: Python<'_>, flags: i32) -> PyResult<()> {
+        self.inner
+            .admit_first_frame(py, flags, SocketInner::materialize)
+    }
 
     #[pyo3(signature = (payload, flags = 0, copy = true, track = false))]
     fn send(

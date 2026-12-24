@@ -1,6 +1,8 @@
 """_ShadowSocket, Socket.shadow(), and Context.shadow() tests."""
 
 import asyncio
+import threading
+import time
 
 import pyomq as zmq
 import pyomq.asyncio as zmq_async
@@ -214,3 +216,161 @@ async def test_shadow_socket_type(tcp_endpoint):
     finally:
         shadow.close()
         sock.close()
+
+
+# NOBLOCK, RCVTIMEO and SNDTIMEO
+
+
+@pytest.fixture
+def shadow_pair(tcp_endpoint):
+    """A bound PULL and PUSH without a peer, and their shadows."""
+    ctx = zmq_async.Context()
+    pull, push = ctx.socket(zmq.PULL), ctx.socket(zmq.PUSH)
+    push.sndhwm = 2
+    pull.bind(tcp_endpoint)
+    push.bind(tcp_endpoint)
+    yield zmq.Socket.shadow(pull), zmq.Socket.shadow(push)
+    push.close(linger=0)
+    pull.close(linger=0)
+
+
+RECEIVES = {
+    "recv": lambda sock, flags: sock.recv(flags),
+    "recv_frame": lambda sock, flags: sock.recv(flags, copy=False),
+    "recv_multipart": lambda sock, flags: sock.recv_multipart(flags),
+    "recv_multipart_frames": lambda sock, flags: sock.recv_multipart(flags, copy=False),
+}
+SENDS = {
+    "send": lambda sock, flags: sock.send(b"x", flags),
+    "send_frame": lambda sock, flags: sock.send(b"x", flags, copy=False),
+    "send_multipart": lambda sock, flags: sock.send_multipart([b"x", b"y"], flags),
+}
+
+
+def _raises_again(call, *args):
+    """Run a call that must not block, without hanging the test run."""
+    errors = []
+
+    def run():
+        try:
+            while True:
+                call(*args)
+        except zmq.ZMQError as e:
+            errors.append(e)
+
+    started = time.monotonic()
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(10)
+    assert errors, "the call blocks"
+    assert isinstance(errors[0], zmq.Again)
+    assert errors[0].errno == zmq.EAGAIN
+    return time.monotonic() - started
+
+
+@pytest.mark.parametrize("receive", RECEIVES.values(), ids=RECEIVES.keys())
+def test_shadow_recv_does_not_wait_with_noblock(shadow_pair, receive):
+    pull, _ = shadow_pair
+    _raises_again(receive, pull, zmq.NOBLOCK)
+
+
+@pytest.mark.parametrize("receive", RECEIVES.values(), ids=RECEIVES.keys())
+def test_shadow_recv_waits_for_rcvtimeo(shadow_pair, receive):
+    pull, _ = shadow_pair
+    pull.setsockopt(zmq.RCVTIMEO, 100)
+    assert _raises_again(receive, pull, 0) >= 0.1
+
+
+@pytest.mark.parametrize("send", SENDS.values(), ids=SENDS.keys())
+def test_shadow_send_does_not_wait_with_noblock(shadow_pair, send):
+    _, push = shadow_pair
+    _raises_again(send, push, zmq.NOBLOCK)
+
+
+@pytest.mark.parametrize("send", SENDS.values(), ids=SENDS.keys())
+def test_shadow_send_waits_for_sndtimeo(shadow_pair, send):
+    _, push = shadow_pair
+    push.setsockopt(zmq.SNDTIMEO, 100)
+    assert _raises_again(send, push, 0) >= 0.1
+
+
+def test_shadow_send_that_timed_out_is_not_sent(shadow_pair):
+    _, push = shadow_pair
+    sent = 0
+
+    def send_next():
+        nonlocal sent
+        push.send(b"%d" % sent)
+        sent += 1
+
+    push.setsockopt(zmq.SNDTIMEO, 100)
+    _raises_again(send_next)
+
+    ctx = zmq.Context()
+    pull = ctx.socket(zmq.PULL)
+    try:
+        pull.setsockopt(zmq.RCVTIMEO, 5000)
+        pull.connect(push._async_socket.last_endpoint)
+        push.setsockopt(zmq.SNDTIMEO, 5000)
+        push.send(b"last")
+        received = [pull.recv() for _ in range(sent + 1)]
+        assert received == [b"%d" % number for number in range(sent)] + [b"last"]
+    finally:
+        pull.close()
+        ctx.term()
+
+
+@pytest.mark.parametrize("retried", ["final frame", "message"])
+@pytest.mark.parametrize(
+    "flags, timeout", [(zmq.NOBLOCK, -1), (0, 100)], ids=["noblock", "timeout"]
+)
+def test_shadow_again_never_splits_a_message(shadow_pair, flags, timeout, retried):
+    _, push = shadow_pair
+    # Without a limit the first frame does not wait for space.
+    push.send(b"head", zmq.SNDMORE)
+    push.send(b"body")
+    push.setsockopt(zmq.SNDTIMEO, timeout)
+    _raises_again(push.send, b"head", flags | zmq.SNDMORE)
+    _raises_again(push.send_multipart, [b"head", b"body"], flags)
+    push.setsockopt(zmq.SNDTIMEO, -1)
+    push.send(b"head", zmq.SNDMORE)
+    push.setsockopt(zmq.SNDTIMEO, timeout)
+    _raises_again(push.send, b"body", flags)
+
+    push.setsockopt(zmq.SNDTIMEO, -1)
+    ctx = zmq.Context()
+    pull = ctx.socket(zmq.PULL)
+    try:
+        pull.setsockopt(zmq.RCVTIMEO, 5000)
+        pull.connect(push._async_socket.last_endpoint)
+        if retried == "message":
+            push.send(b"head", zmq.SNDMORE)
+        push.send(b"body")
+        push.send(b"last")
+        received = []
+        while b"last" not in (received or [[]])[-1]:
+            received.append(pull.recv_multipart())
+        assert received[-1] == [b"last"]
+        assert received[:-1] == [[b"head", b"body"]] * (len(received) - 1)
+        assert len(received) > 2
+    finally:
+        pull.close()
+        ctx.term()
+
+
+def test_shadow_recv_takes_a_message_before_its_timeout(shadow_pair):
+    pull, _ = shadow_pair
+    pull.setsockopt(zmq.RCVTIMEO, 10_000)
+    ctx = zmq.Context()
+    push = ctx.socket(zmq.PUSH)
+    try:
+        push.connect(pull._async_socket.last_endpoint)
+        sender = threading.Timer(0.05, push.send, (b"late",))
+        sender.start()
+        assert pull.recv() == b"late"
+        sender.join()
+        push.send(b"queued")
+        assert pull.recv_multipart() == [b"queued"]
+    finally:
+        push.close()
+        ctx.term()

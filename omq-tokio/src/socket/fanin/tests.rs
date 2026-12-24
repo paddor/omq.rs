@@ -449,7 +449,7 @@ async fn pending_sink_wakes_on_partial_release_and_close() {
     {
         let ready = sink.ready();
         tokio::pin!(ready);
-        let mut task = Context::from_waker(Waker::noop());
+        let mut task = std::task::Context::from_waker(Waker::noop());
         assert!(std::future::Future::poll(ready.as_mut(), &mut task).is_pending());
         queue
             .recv_into(&mut out, DrainBudget::new(1, 1024), true)

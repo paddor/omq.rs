@@ -3,7 +3,7 @@
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::task::{Context, Wake, Waker};
+use std::task::{Wake, Waker};
 
 use fanring::mpsc;
 use omq_proto::{
@@ -560,7 +560,7 @@ impl Producer {
             }
 
             return sender
-                .poll_ready(&mut Context::from_waker(&self.waker))
+                .poll_ready(&mut std::task::Context::from_waker(&self.waker))
                 .is_pending();
         }
 

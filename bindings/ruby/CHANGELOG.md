@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A blocking send on a socket with a send HWM of 1 or 2 could wait forever
+  although its queue had space again.
+
 ## [0.3.9] - 2026-12-06
 
 ### Added

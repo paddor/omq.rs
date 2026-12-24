@@ -78,6 +78,8 @@ struct Inner {
     dart: Arc<crate::transport::dart::SocketState>,
     cmd_tx: mpsc::Sender<SocketCommand>,
     cancel: CancellationToken,
+    /// Cancelled once the actor has ended and dropped its command inbox.
+    ended: CancellationToken,
     linger: Option<std::time::Duration>,
     recv_rx: SpscAwareRecv,
     monitor: MonitorPublisher,

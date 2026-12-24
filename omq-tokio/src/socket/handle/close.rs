@@ -45,7 +45,7 @@ impl Socket {
 
             tokio::select! {
                 biased;
-                res = rx => Some(res),
+                res = self.reply(rx) => Some(res),
                 () = tokio::task::yield_now() => {
                     self.inner.cancel.cancel();
                     None
@@ -54,7 +54,7 @@ impl Socket {
         } else {
             let complete = async {
                 let _ = self.inner.cmd_tx.send(close).await;
-                rx.await
+                self.reply(rx).await
             };
 
             // Include admission: a full protocol inbox can block the actor's

@@ -588,12 +588,17 @@ impl SocketDriver {
 }
 
 /// Spawn the socket driver actor. With a multi-thread IO pool, this
-/// targets the primary IO thread; otherwise bare `tokio::spawn`.
+/// targets the primary IO thread; otherwise bare `tokio::spawn`. `ended` is
+/// dropped after the actor.
 pub(crate) fn spawn_driver(
     driver: SocketDriver,
     io_pool: &crate::context::IoPoolHandle,
+    ended: tokio_util::sync::DropGuard,
 ) -> tokio::task::JoinHandle<()> {
-    io_pool.spawn_primary(async move { Box::pin(driver.run()).await })
+    io_pool.spawn_primary(async move {
+        Box::pin(driver.run()).await;
+        drop(ended);
+    })
 }
 
 /// A lost client peer's route, as its redial needs it.

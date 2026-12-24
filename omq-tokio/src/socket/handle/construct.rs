@@ -167,7 +167,8 @@ impl Socket {
         #[cfg(feature = "dart")]
         let dart = driver.dart.clone();
         let payload_pools = driver.resources.payload_pools.clone();
-        let actor_task = spawn_driver(driver, placement.io_pool);
+        let ended = CancellationToken::new();
+        let actor_task = spawn_driver(driver, placement.io_pool, ended.clone().drop_guard());
 
         Ok(Self {
             send_submitter: send_submitter.clone(),
@@ -179,6 +180,7 @@ impl Socket {
                 dart,
                 cmd_tx,
                 cancel,
+                ended,
                 linger: driver_linger,
                 recv_rx: SpscAwareRecv::new(recv.ends, recv.spsc, tuning),
                 monitor,

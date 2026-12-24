@@ -79,6 +79,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A close no longer waits for a peer that connects after the socket asked its
   peers to end. A closing PUB, XPUB or RADIO with unlimited linger could hang
   when a subscriber reconnected at that moment.
+- `bind`, `connect`, `close` and the other calls that wait for the socket return
+  when another handle closes it at the same time. In a narrow race they never
+  returned.
 - A close that lingers no longer hangs when it ends an inproc connection that
   was just being set up.
 - Closing an inproc socket no longer waits for the linger deadline when a

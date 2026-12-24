@@ -385,6 +385,7 @@ impl std::fmt::Debug for QuicListener {
 impl Drop for QuicListener {
     fn drop(&mut self) {
         self.endpoints.release(self.generation);
+        ListenerGroup::keep_until_idle(&self.endpoints);
     }
 }
 

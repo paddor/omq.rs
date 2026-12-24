@@ -99,7 +99,7 @@ pub(crate) async fn bind(
     omq_proto::proto::ws_handshake::validate_ws_address(host, path)?;
     let policy = std::sync::Arc::new(super::upgrade::ServerPolicy::new(path, options)?);
     let addr = crate::transport::dns::bind_addr(host, port).await?;
-    let listener = crate::transport::tcp::reuse_addr_bind(addr, options.backlog)?;
+    let listener = crate::transport::tcp::reuse_addr_bind(addr, options)?;
     let local = listener.local_addr().map_err(Error::Io)?;
 
     let resolved = match endpoint {

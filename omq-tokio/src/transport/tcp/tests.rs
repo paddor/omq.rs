@@ -66,7 +66,10 @@ async fn connect_tries_later_resolved_address() {
     let good_addr = listener.local_addr().unwrap();
     drop(bad);
 
-    let connect = tokio::spawn(connect_any(vec![bad_addr, good_addr]));
+    let connect =
+        tokio::spawn(
+            async move { connect_any(vec![bad_addr, good_addr], &Options::default()).await },
+        );
     let (_accepted, _) = listener.accept().await.unwrap();
     let stream = connect.await.unwrap().unwrap();
 
@@ -105,7 +108,8 @@ async fn connect_does_not_wait_out_an_unanswering_address() {
         .unwrap();
     let good_addr = listener.local_addr().unwrap();
 
-    let connect = connect_any(vec![silent_addr, good_addr]);
+    let options = Options::default();
+    let connect = connect_any(vec![silent_addr, good_addr], &options);
     let stream = tokio::time::timeout(Duration::from_secs(3), connect)
         .await
         .expect("the first address used up the whole attempt")

@@ -642,6 +642,18 @@ fn assert_balanced_connection_load(pool: &crate::context::IoPoolHandle) {
     );
 }
 
+/// Wait until the group is gone. Its closed connections drain first, for
+/// about three probe timeouts.
+async fn wait_released(group: &std::sync::Weak<ListenerGroup>) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while group.strong_count() > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("idle listener group was retained");
+}
+
 /// Index of the listener endpoint serving an accepted stream.
 fn listener_endpoint_of(listener: &QuicListener, stream: &QuicStream) -> Option<usize> {
     listener
@@ -716,10 +728,7 @@ fn listener_binds_one_endpoint_per_io_thread_on_linux() {
         drop(listener);
         assert!(group.upgrade().is_some(), "accepted peers lost UDP group");
         drop(peers);
-        assert!(
-            group.upgrade().is_none(),
-            "idle listener group was retained"
-        );
+        wait_released(&group).await;
     });
 }
 

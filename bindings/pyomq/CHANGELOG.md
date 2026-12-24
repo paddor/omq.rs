@@ -78,6 +78,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   final one gave `Again`. A full `PUSH`, `DEALER` or `PAIR` socket now gives
   `Again` at the first frame, as in pyzmq. If the final frame still gives it,
   retry that frame or restart the message.
+- Blocking calls on the shadow (`Socket.shadow`) of an asyncio socket ignored
+  `NOBLOCK`, `RCVTIMEO` and `SNDTIMEO` and waited forever. They raise `Again`
+  now, as in pyzmq.
 
 ## [0.32.0] - 2026-12-13
 

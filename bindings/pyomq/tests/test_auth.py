@@ -382,6 +382,8 @@ def test_failed_first_bind_keeps_the_socket_covered(ctx):
 @needs_curve
 @pytest.mark.parametrize("use", ["send", "poll", "fd"])
 def test_server_in_use_before_start_fails_closed_at_bind(ctx, use):
+    if use == "fd" and sys.platform == "win32":
+        pytest.skip("there is no descriptor on Windows")
     server = curve_server(ctx, zmq.curve_keypair(), zmq.DEALER)
     with contextlib.suppress(zmq.Again):
         {

@@ -31,6 +31,7 @@ src/
     windows.rs      Windows WindowsSignal: Win32 event handles + async callback
   context.rs        Context / AsyncContext (stateless factories)
   options.rs        setsockopt/getsockopt: Overlay cache, option dispatch
+  fd.rs             FD and EVENTS options of synchronous sockets
   dispatch.rs       shared bind/connect/subscribe dispatch helpers
   constants.rs      libzmq-compatible socket type + option constants
   conversions.rs    zero-copy PyBytes via PyBytesOwner + Bytes::from_owner
@@ -245,6 +246,11 @@ so polling cannot advance REQ/REP state or select a REP reply route.
 `Poller` reports POLLOUT when a nonblocking send would be accepted. Polls with
 async sockets subscribe private wait signals to the process receive signal;
 each waiting thread wakes on readiness without consuming another thread's wake.
+
+The first read of `FD` creates a descriptor that wakers on the blocking socket
+signal once it is built. It turns readable when a message arrives, and once
+when a blocked send can proceed. Reading `EVENTS` consumes the wake, as in
+libzmq, and so does a receive or send that would block.
 
 ## Async send/recv
 

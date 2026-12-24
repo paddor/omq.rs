@@ -65,6 +65,31 @@ impl SocketDriver {
         self.link.shared.req_awaiting_reply.route_removed(route_id);
     }
 
+    /// Whether a dial route without a connection dials again. A close that
+    /// still lingers redials while the route holds messages, so that the next
+    /// connection takes them.
+    pub(super) fn redials_route(&self, route_id: u64) -> bool {
+        if !self.close.started {
+            return true;
+        }
+
+        self.close.lingers() && self.route_holds_messages(route_id)
+    }
+
+    fn route_holds_messages(&self, route_id: u64) -> bool {
+        let parked = self
+            .endpoints
+            .dialer(route_id)
+            .and_then(|dialer| dialer.queue.parked.as_ref());
+
+        match parked {
+            Some(tx) => !tx.is_empty(),
+            // The queue of a connection that never became a peer is still in
+            // routing.
+            None => !self.routing.send_strategy.is_drained(),
+        }
+    }
+
     /// Take a route's queue out of routing for the dial loop that replaces
     /// the route. `None` drops the queue: `keep` is false, the route never
     /// had one, or a connection still holds its read end.

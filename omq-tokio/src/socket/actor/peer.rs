@@ -124,7 +124,10 @@ impl SocketDriver {
             return;
         }
 
-        if peer.origin.side.is_connect() && !self.close.started && !peer.progress.redialed {
+        if peer.origin.side.is_connect()
+            && !peer.progress.redialed
+            && self.redials_route(peer.origin.route_id)
+        {
             if matches!(peer.origin.options.reconnect, ReconnectPolicy::Disabled) {
                 // No redial: end the route, so a later connect() dials again.
                 self.drop_dial_route(peer.origin.route_id);
@@ -170,11 +173,11 @@ impl SocketDriver {
     /// Redial a route whose connected transport produced no peer. Its dial
     /// task has ended, so nothing else would retry it.
     fn redial_unmaterialized_route(&mut self, route_id: u64) {
-        if self.close.started
-            || self
-                .peers
-                .values()
-                .any(|peer| peer.origin.route_id == route_id)
+        if self
+            .peers
+            .values()
+            .any(|peer| peer.origin.route_id == route_id)
+            || self.close.started
         {
             return;
         }

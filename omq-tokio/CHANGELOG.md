@@ -46,6 +46,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A latency-profile or REQ send that waits for space returns `Closed` when
   another handle closes the socket right before the wait starts. It stayed
   blocked until the linger deadline, forever with unlimited linger.
+- A closing PUSH, DEALER, CLIENT, SCATTER or unsent REQ keeps its queue when
+  the connection ends during linger, and dials again to deliver it. Before,
+  `close` returned at once and dropped the queue.
 
 ## [0.44.0] - 2026-12-13
 

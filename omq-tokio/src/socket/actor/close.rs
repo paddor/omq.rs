@@ -41,6 +41,15 @@ impl CloseState {
             ack: None,
         }
     }
+
+    /// Whether a close still waits for queued sends to drain.
+    pub(super) fn lingers(&self) -> bool {
+        self.started
+            && !self.peers_requested
+            && self
+                .deadline
+                .is_none_or(|deadline| Instant::now() < deadline)
+    }
 }
 
 impl SocketDriver {

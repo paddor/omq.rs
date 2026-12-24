@@ -758,6 +758,69 @@ async fn linger_completes_within_timeout_after_peer_disconnect() {
     );
 }
 
+/// Linger keeps the dialer alive: when the connection ends while the socket
+/// closes, the next one takes what is still queued, as before a close.
+#[tokio::test]
+async fn linger_redials_a_connection_lost_while_closing() {
+    const MESSAGES: u32 = 100;
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    for kind in [SocketType::Push, SocketType::Dealer] {
+        // Small buffers and no receives: most messages stay queued.
+        let small = Options::default()
+            .recv_hwm(1)
+            .recv_buffer_size(4096)
+            .send_buffer_size(4096);
+        let peer = match kind {
+            SocketType::Push => SocketType::Pull,
+            other => other,
+        };
+        let first = Socket::new(peer, small.clone());
+        let ep = first.bind(tcp_ep(0)).await.unwrap();
+        let sender = Socket::new(kind, small.linger(TIMEOUT));
+        sender.connect(ep.clone()).await.unwrap();
+        for i in 0..MESSAGES {
+            let mut body = i.to_be_bytes().to_vec();
+            body.resize(64 * 1024, 0);
+            sender.send(Message::single(body)).await.unwrap();
+        }
+
+        let probe = sender.clone();
+        let close = tokio::spawn(sender.close());
+        tokio::time::timeout(TIMEOUT, async {
+            while !matches!(
+                probe.try_send(Message::single("late")),
+                Err(omq_tokio::TrySendError::Closed)
+            ) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the close stops new sends");
+        first.close().await.unwrap();
+
+        let second = Socket::new(peer, Options::default());
+        while second.bind(ep.clone()).await.is_err() {
+            tokio::task::yield_now().await;
+        }
+        loop {
+            let message = tokio::time::timeout(TIMEOUT, second.recv())
+                .await
+                .unwrap_or_else(|_| panic!("{kind:?}: the close dropped its queue"))
+                .unwrap();
+            let body = message.part_bytes(0).unwrap();
+            if body[..4] == (MESSAGES - 1).to_be_bytes() {
+                break;
+            }
+        }
+        tokio::time::timeout(TIMEOUT, close)
+            .await
+            .expect("close ends once the queue drained")
+            .unwrap()
+            .unwrap();
+        second.close().await.unwrap();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn finite_linger_interrupts_a_saturated_inproc_subscription_handler() {
     use std::sync::Arc;

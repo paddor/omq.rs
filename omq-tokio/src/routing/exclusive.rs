@@ -69,11 +69,13 @@ impl Submitter {
         &self,
         msg: Message,
     ) -> core::result::Result<(), omq_proto::error::TrySendError> {
+        let mut guard = self.pipe.lock().expect("exclusive pipe");
+        // Checked under the lock: once a close has stopped admission and seen
+        // the pipe empty, no send may add a message.
         if self.closed.load(Ordering::Acquire) {
             return Err(omq_proto::error::TrySendError::Closed);
         }
 
-        let mut guard = self.pipe.lock().expect("exclusive pipe");
         match guard.as_mut() {
             Some(producer) => match producer.try_send(msg) {
                 Ok(()) => Ok(()),

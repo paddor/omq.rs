@@ -41,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   full send queue.
 - `Socket::try_send` on a round-robin socket no longer returns `Full` while
   another connection has space, as `send_ready` reports it.
+- A send that races with a close from another handle no longer reports success
+  for a message that the close then drops despite its linger.
 
 ## [0.44.0] - 2026-12-13
 

@@ -389,11 +389,14 @@ impl Submitter {
         &self,
         message: Message,
     ) -> core::result::Result<u64, omq_proto::TrySendError> {
+        let mut active = self.active.lock();
+        // Checked under the lock: once a close has stopped admission and seen
+        // the pipes empty, no send may add a message.
         if self.closed.load(Ordering::Acquire) {
             return Err(omq_proto::TrySendError::Closed);
         }
 
-        self.active.lock().try_send::<false>(message)
+        active.try_send::<false>(message)
     }
 
     pub(crate) fn try_send_many(
@@ -405,11 +408,12 @@ impl Submitter {
             return Ok(0);
         }
 
+        let mut active = self.active.lock();
+        // Under the lock, as in `try_send_routed`.
         if self.closed.load(Ordering::Acquire) {
             return Err(omq_proto::TrySendError::Closed);
         }
 
-        let mut active = self.active.lock();
         if !active.has_any_pipe() {
             return Err(omq_proto::TrySendError::Full(
                 messages.pop_front().expect("message present"),

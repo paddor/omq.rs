@@ -327,11 +327,13 @@ impl Submitter {
         &self,
         mut msg: Message,
     ) -> core::result::Result<u64, TrySendError> {
+        let mut state = self.shared.state.lock().expect("latency send state");
+        // Checked under the lock: once a close has stopped admission and seen
+        // the route empty, no send may add a message.
         if self.shared.closed.load(Ordering::Acquire) {
             return Err(TrySendError::Closed);
         }
 
-        let mut state = self.shared.state.lock().expect("latency send state");
         state.peers.retain(|peer| peer.target.is_alive());
 
         if state.peers.is_empty() {

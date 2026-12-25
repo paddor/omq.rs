@@ -39,6 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Two inproc sockets with `probe_router` that close with full queues no longer
   wait for each other. With unlimited linger neither close returned, and what
   the connecting side still held did not reach the next partner.
+- A `shm://` socket with a full receive queue notices that its partner left
+  while a new shared region was still unacknowledged. The connection stayed
+  open, so a close with unlimited linger never ended and the next partner on
+  the endpoint got none of the queued messages.
 
 ## [0.45.0] - 2026-12-24
 

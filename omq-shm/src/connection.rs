@@ -226,12 +226,8 @@ impl Connection {
     /// # Errors
     /// Returns `WouldBlock` for registration/space pressure, or invalid shared state.
     pub fn try_write_carrier(&mut self, bytes: &[IoSlice<'_>]) -> io::Result<usize> {
-        if self.has_pending_descriptors()
-            || self.outgoing.carrier.imported(&self.outgoing.mapping) != self.registrations.sent
-        {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-
+        // A closed reader acknowledges no descriptors any more, so look for it
+        // before waiting for them.
         if self
             .outgoing
             .mapping
@@ -240,6 +236,12 @@ impl Connection {
             != 0
         {
             return Err(io::ErrorKind::BrokenPipe.into());
+        }
+
+        if self.has_pending_descriptors()
+            || self.outgoing.carrier.imported(&self.outgoing.mapping) != self.registrations.sent
+        {
+            return Err(io::ErrorKind::WouldBlock.into());
         }
 
         self.outgoing.carrier.write(&self.outgoing.mapping, bytes)

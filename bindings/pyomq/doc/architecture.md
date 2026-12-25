@@ -180,9 +180,9 @@ the park. A sequentially consistent fence follows the flag write, and one
 precedes the flag read in `signal()`.
 
 **Async integration:** Python's `asyncio.py` calls `_recv_fd()` to get
-a dup'd backend fd, then registers it with `loop.add_reader(callback)`.
-Direct sinks and receive relays write the fd when wake hints require it; the kernel
-wakes the event loop, `callback` fires, and `_try_recv()` is invoked.
+a dup'd backend fd, then registers it with `loop.add_reader()`. Direct sinks and
+receive relays write the fd when wake hints require it. The kernel wakes the
+event loop, and that wakes a waiting task, which calls `_try_recv()`.
 
 ### Windows backend: WindowsSignal (Win32 event handles + async callbacks)
 
@@ -215,14 +215,13 @@ claim so later readiness changes can retry.
 3. Rust calls `signal()` when data arrives.
 4. If `mode & WAKEUP_MODE_ASYNC`, `signal()` invokes the Python callback
    directly (via PyO3).
-5. Python callback drains the waiter queue.
-6. Python calls `_mark_send_drain_complete()` / `_mark_recv_drain_complete()`
-   to finish the callback claim and re-trigger if more work arrived.
+5. The Python callback queues a drain on the event loop. It calls
+   `_mark_send_drain_complete()` / `_mark_recv_drain_complete()` to finish the
+   callback claim and re-trigger if more work arrived, and wakes a waiting task.
 
 An asyncio socket binds to the first event loop that waits on it. Later waits
 from another loop fail instead of routing readiness callbacks to the wrong
-loop. A canceled future's done callback removes its waiter and clears the wake
-mode when the queue becomes empty.
+loop. The last task that stops waiting clears the wake mode.
 
 **Wakeup modes:**
 - `WAKEUP_MODE_ASYNC`: callback-based. Used by async code.
@@ -266,93 +265,27 @@ its send-space waker and returns EAGAIN with a `PendingSend` holding the already
 converted message and tracker. Retries reuse those values; cancellation drops
 them outside binding locks.
 
-The Python wrapper queues a waiter and arms send readiness before retrying.
-Releasing a fallback slot wakes registered senders. Unix signals the fd;
-Windows defers Python hook dispatch to its notification task, then schedules
-`_drain_send_waiters` through `loop.call_soon_threadsafe`. Close forces wakeups,
-releases unaccepted pending values, and drains accepted sends within linger.
+The Python wrapper arms send readiness before each retry. Releasing a fallback
+slot wakes registered senders. Close forces wakeups, releases unaccepted pending
+values, and drains accepted sends within linger.
 
-### Async recv with waiter queue
+### Waiting tasks
 
-**Setup (registration once per socket):**
+`recv()` tries to take a message at once and returns a resolved future. If
+there is none, it returns a `_RecvFuture`. This takes nothing by itself: only
+the task that awaits it, `done()` and, on Unix, the blocking `result()` do. A
+send that finds the queue full works the same way.
 
-```python
-_register_wakeup_hooks()
-  -> sock._set_wakeup_hooks(
-       recv_async=_schedule_recv_drain,
-       send_async=_schedule_send_drain,
-       recv_event=_recv_wakeup_event,
-       send_event=_send_wakeup_event
-     )
-```
+Awaiting enters the task into the `_Waits` of the socket and direction, in the
+order of arrival and per event loop. A wake lets the oldest task run, which then
+tries to receive or send. If it cannot, it keeps its place and sleeps again. If
+it leaves, with a message, an error or a cancellation, it wakes the next one:
+one native wake can stand for several messages or free slots. A task that is
+canceled between the wake and its run has taken nothing.
 
-This is called once; Rust stores callbacks and event handles.
-
-**Recv with message ready:**
-
-```
-AsyncSocket._try_recv()
-  -> refresh and fairly drain direct/fallback yring sources
-  -> prepare_external_recv() at application admission
-      if Some(msg): return msg
-      else: return None
-```
-
-**Recv with waiter (no message):**
-
-```
-AsyncSocket._add_recv_event(try_fn=_try_recv)
-  -> _add_waitable(try_fn, waiters=_recv_waiters, set_mode)
-```
-
-Similar to send: appends waiter, sets mode, returns future.
-
-**Wakeup path (Unix):**
-- Waiter future is pending, registered with `loop.add_reader(fd, callback)`.
-- Direct producer or receive relay publishes data and signals when required.
-- `EventFdSignal.signal()` writes to the backend fd.
-- Kernel wakes asyncio event loop.
-- Registered fd callback fires:
-  - Calls `_drain_recv_waiters()` directly (no intermediate deferral).
-  - `_drain_recv_waiters()` pops waiters, invokes each:
-    - Waiter calls `_try_recv()` -> succeeds, future resolved.
-- After draining, clears the parking flag and may re-enable recv in the
-  ReadinessSignal.
-
-**Wakeup path (Windows):**
-- Waiter future is pending.
-- Direct producer or receive relay publishes data and signals when required.
-- Notification task calls `WindowsSignal.signal()` outside producer locks.
-  With `mode & WAKEUP_MODE_ASYNC`, it invokes `_schedule_recv_drain`.
-- Callback queues `_drain_recv_waiters()` to the asyncio event loop.
-- Event loop invokes `_drain_recv_waiters()` in main thread context:
-  - Pops waiters and invokes each.
-- After draining, calls `_mark_recv_drain_complete()` to clear Rust state.
-
-### Waiter queue drain logic (platform-independent)
-
-Both Unix and Windows converge on the same Python code for draining:
-
-```python
-def _drain_send_waiters(self):
-    try:
-        waiters = self._send_waiters
-        while waiters and waiters[0]():
-            waiters.popleft()
-    finally:
-        self._sock._mark_send_drain_complete()
-        # Race window: re-check for notifications that arrived
-        # between the loop end and mark_drain_complete().
-        while waiters and waiters[0]():
-            waiters.popleft()
-        # If waiters remain, re-enable async mode.
-        if waiters:
-            self._set_wakeup_modes(send_mode=_WAKEUP_MODE_ASYNC)
-```
-
-Each waiter is a closure that attempts the operation (send/recv) and
-returns `True` if done or `False` if blocked. The drain stops when a
-waiter returns False, preserving queue order (fairness).
+On Unix each waiting task watches its own duplicate of the readiness fd. It
+drains the fd only when it finds nothing. So the fd stays readable for other
+event loops and blocking waits.
 
 ## Zero-copy conversions
 

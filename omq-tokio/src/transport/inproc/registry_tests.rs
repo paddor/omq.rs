@@ -1,11 +1,13 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
+use futures::FutureExt as _;
 use omq_proto::error::Error;
 use omq_proto::inproc::{InboundFrame, InprocPeerSnapshot};
 use omq_proto::message::Message;
 use omq_proto::proto::SocketType;
 
+use super::registry::{request_connection, reserve_request};
 use super::{ConnectSettle, InprocRegistry, RecvConfig, bind, connect};
 
 fn snap(t: SocketType) -> InprocPeerSnapshot {
@@ -121,4 +123,33 @@ async fn listener_drop_releases_name() {
     }
 
     let _l2 = bind(registry, "test-drop", snap(SocketType::Pair), config()).unwrap();
+}
+
+/// A listener that closes while a request is on its way to it never takes the
+/// request. The connect must end then, so that its dial loop tries again.
+#[tokio::test]
+async fn connect_that_crosses_the_listener_close_fails() {
+    let registry = registry();
+    let listener = bind(
+        registry.clone(),
+        "test-cross",
+        snap(SocketType::Pull),
+        config(),
+    )
+    .unwrap();
+
+    let place = reserve_request(&registry, "test-cross").await.unwrap();
+    drop(listener);
+    let connected = request_connection(
+        place,
+        "test-cross",
+        snap(SocketType::Push),
+        config(),
+        ConnectSettle::None,
+    );
+
+    let result = connected
+        .now_or_never()
+        .expect("the connect waits for an answer that nobody gives");
+    assert!(matches!(result, Err(Error::InvalidEndpoint(_))));
 }

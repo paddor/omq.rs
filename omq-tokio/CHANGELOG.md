@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   application read all that departed peers had left. The limit on unread
   queues of departed peers counted their empty queues too, so the socket
   neither accepted nor dialed until the next receive.
+- An inproc `connect` that crosses the close of the bound socket dials again. In
+  a narrow race it waited for ever, also after the name was bound again, and a
+  REQ never got its reply.
 
 ## [0.45.0] - 2026-12-24
 

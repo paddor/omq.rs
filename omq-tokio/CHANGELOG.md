@@ -69,6 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - While `peer_max_peers` replaced PEER connections still deliver, a client that
   has more than one connection to end waits before it gets another one. The
   client is connected already, and its messages wait in the transport.
+- A socket under load no longer drops a new `inproc://` connection, and the
+  messages sent on it, because too many others arrived at once.
 - SUB, XSUB, PULL and GATHER sockets that are not receiving take new
   connections after 1024 earlier ones ended during the handshake, or after the
   application read all that departed peers had left. The limit on unread

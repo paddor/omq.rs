@@ -18,6 +18,7 @@ use super::{
     Side, SocketDriver, SocketType,
 };
 use crate::engine::{RecvSink, SendPipeConsumer};
+use crate::socket::recv::latest::Lane;
 use crate::transport::dart::{
     DartIo,
     worker::{EndpointCommand, EndpointWorker, PeerIo, PeerQueues, RETRY, ReadyPeer},
@@ -33,6 +34,7 @@ pub(super) struct Entry {
     task: JoinHandle<()>,
     io_thread: usize,
     commands: mpsc::Sender<EndpointCommand>,
+    /// Starts out as `id`. Each redial gives the route a new one.
     route_id: u64,
     pipe: Option<SendPipeConsumer>,
     active_peer: Option<u64>,
@@ -320,13 +322,6 @@ impl SocketDriver {
         let side = entry.side;
         let commands = entry.commands.clone();
 
-        // Connect endpoints keep the route allocated at connect() time.
-        let route_id = if side.is_connect() {
-            entry.route_id
-        } else {
-            peer_id
-        };
-
         let (send_pipe, pipe) = entry.make_send_pipe(
             self.socket_type,
             self.routing.send_strategy.needs_peer_send_pipe(),
@@ -337,7 +332,8 @@ impl SocketDriver {
         let sink = if self.socket_type == SocketType::Peer {
             None
         } else {
-            Some(self.dart_recv_sink(peer_id))
+            let lane = self.endpoints.dart_endpoints[index].lane(peer_id);
+            Some(self.dart_recv_sink(peer_id, lane))
         };
 
         handle.routes.send_pipe = send_pipe;
@@ -349,7 +345,7 @@ impl SocketDriver {
             ident.clone(),
             peer_id,
         ));
-        let peer = self.endpoints.dart_endpoints[index].peer_entry(ident, handle, route_id);
+        let peer = self.endpoints.dart_endpoints[index].peer_entry(ident, handle, peer_id);
         PeerLifecycle::new(self).insert_peer(peer_id, peer);
 
         let completion = self.reserve_completion(peer_id);
@@ -382,11 +378,12 @@ impl SocketDriver {
         config.take_sink_for_peer(peer_id)
     }
 
-    fn dart_recv_sink(&mut self, peer_id: u64) -> RecvSink {
+    fn dart_recv_sink(&mut self, peer_id: u64, lane: Lane) -> RecvSink {
         let capacity = self.options.recv_queue_capacity();
-        let ring = self.one_peer_ring(peer_id);
-        let sink = if let Some(sink) = ring.or_else(|| self.conflate_sink()) {
-            sink
+        let sink = if let Some(ring) = self.one_peer_ring(peer_id) {
+            ring
+        } else if let Some(latest) = self.latest_sink(peer_id, lane) {
+            RecvSink::Conflate(latest)
         } else if let Some(fanin) = &self.link.spsc.fanin {
             fanin_recv_sink(fanin, &self.link.recv_tx, FaninProducer::Dart(capacity))
         } else {
@@ -606,12 +603,31 @@ impl Entry {
         (Some(Arc::new(Mutex::new(Some(producer)))), Some(consumer))
     }
 
-    fn peer_entry(&self, ident: PeerIdent, handle: PeerDriverHandle, route_id: u64) -> PeerEntry {
+    /// Connect endpoints keep the route allocated at `connect()` time.
+    fn route_of(&self, peer_id: u64) -> u64 {
+        if self.side.is_connect() {
+            self.route_id
+        } else {
+            peer_id
+        }
+    }
+
+    /// Whose latest message one of this peer replaces.
+    fn lane(&self, peer_id: u64) -> Lane {
+        if self.side.is_connect() {
+            Lane::Dialed(self.id)
+        } else {
+            Lane::Accepted(peer_id)
+        }
+    }
+
+    fn peer_entry(&self, ident: PeerIdent, handle: PeerDriverHandle, peer_id: u64) -> PeerEntry {
         let origin = PeerOrigin {
             options: self.options.clone(),
             endpoint: self.endpoint.clone(),
             side: self.side,
-            route_id,
+            route_id: self.route_of(peer_id),
+            lane: self.lane(peer_id),
             local_address: None,
             remote_address: Some(ident.clone()),
             ident,

@@ -4,6 +4,7 @@ use crate::socket::actor::{
     PeerDriverHandle, PeerEntry, PeerHandshake, PeerIdent, PeerOrigin, Side, SocketType,
 };
 use crate::socket::monitor::{MonitorEvent, MonitorTryRecvError};
+use crate::socket::recv::latest::Lane;
 use omq_proto::proto::{Command, Event, PeerProperties};
 use omq_proto::{Endpoint, Message, Options, ReconnectPolicy};
 use std::sync::Arc;
@@ -76,6 +77,7 @@ pub(in crate::socket::actor) fn insert_peer(
         endpoint: "tcp://127.0.0.1:12345".parse::<Endpoint>().unwrap(),
         side: Side::Bind,
         route_id: peer_id,
+        lane: Lane::Accepted(peer_id),
         ident: PeerIdent::Socket("127.0.0.1:12345".parse().unwrap()),
         local_address: None,
         remote_address: None,

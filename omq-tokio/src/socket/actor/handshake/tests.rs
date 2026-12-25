@@ -5,6 +5,7 @@ use omq_proto::{CurveKeypair, CurvePublicKey, Options, PeerAuthentication, PeerP
 
 use super::{PeerIdent, PeerOrigin, Principal};
 use crate::socket::actor::Side;
+use crate::socket::recv::latest::Lane;
 
 /// This socket's end of a connection.
 struct Connection {
@@ -28,6 +29,7 @@ impl Connection {
                 endpoint: format!("tcp://{address}").parse().unwrap(),
                 side,
                 route_id: 1,
+                lane: Lane::Dialed(1),
                 ident: PeerIdent::Socket(address.parse().unwrap()),
                 local_address: None,
                 remote_address: None,

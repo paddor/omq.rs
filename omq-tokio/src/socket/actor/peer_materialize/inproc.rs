@@ -9,6 +9,7 @@ use crate::socket::actor::inproc_driver::{
 };
 use crate::socket::actor::lifecycle::PeerLifecycle;
 use crate::socket::actor::{InprocConn, SocketDriver, SocketType};
+use crate::socket::recv::latest::Lane;
 use omq_proto::proto::command::PeerProperties;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -37,19 +38,26 @@ impl InprocHandshakes {
     }
 }
 
+/// The peer that a receive sink is for.
+#[derive(Clone, Copy)]
+struct InprocSource {
+    peer_id: u64,
+    lane: Lane,
+    peer_send_hwm: usize,
+}
+
 /// Receive sink for an inproc peer that has no receive port. Its
 /// messages are relayed by the peer task. Sockets with a fan-in queue
 /// always have a port, so that queue never appears here.
-fn inproc_sink(socket: &SocketDriver, peer_id: u64, peer_send_hwm: usize) -> Option<RecvSink> {
-    let mut recv_sink =
-        take_inproc_recv_sink(socket, peer_id, peer_send_hwm).or_else(|| socket.conflate_sink());
+fn inproc_sink(socket: &SocketDriver, source: InprocSource) -> Option<RecvSink> {
+    let mut recv_sink = take_inproc_recv_sink(socket, source);
     if matches!(socket.socket_type, SocketType::Server | SocketType::Req) {
         // Routed receives need a sink that tags each message.
         recv_sink.get_or_insert_with(|| RecvSink::Channel(socket.link.recv_tx.clone()));
     }
 
     let rep = socket.socket_type == SocketType::Rep;
-    recv_sink.map(|sink| wrap_routed_sink(socket.socket_type, peer_id, sink, rep))
+    recv_sink.map(|sink| wrap_routed_sink(socket.socket_type, source.peer_id, sink, rep))
 }
 
 /// Inproc fast path: no codec, greeting, or frame headers. The peers
@@ -121,13 +129,13 @@ fn register_inproc_peer(
         data,
     } = socket.peer_channels(queues);
     let cancel = handle.cancel.clone();
-    let (recv_sink, inproc_inbound) = inproc_receive_path(
-        socket,
+    let source = InprocSource {
         peer_id,
-        conn.inbound.as_ref(),
-        conn.peer_send_hwm,
-        &cancel,
-    );
+        lane: peer.lane,
+        peer_send_hwm: conn.peer_send_hwm,
+    };
+    let (recv_sink, inproc_inbound) =
+        inproc_receive_path(socket, source, conn.inbound.as_ref(), &cancel);
     let io_assignment = socket.resources.io_pool.reserve_thread();
 
     handle.routes.send_pipe = send_pipe;
@@ -300,19 +308,18 @@ type InprocInbound = (
 /// receive port to open once the peer is ready.
 fn inproc_receive_path(
     socket: &mut SocketDriver,
-    peer_id: u64,
+    source: InprocSource,
     inbound: Option<&Arc<crate::transport::inproc::InprocPort>>,
-    peer_send_hwm: usize,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> (Option<RecvSink>, Option<InprocInbound>) {
     // With a receive port, every inbound message enters this connection's
     // ring through it: the peer's own threads when it sends directly, this
     // peer task otherwise.
     let Some(port) = inbound else {
-        return (inproc_sink(socket, peer_id, peer_send_hwm), None);
+        return (inproc_sink(socket, source), None);
     };
 
-    let sink = inproc_port_sink(socket, peer_id, peer_send_hwm);
+    let sink = inproc_port_sink(socket, source);
     let open = crate::transport::inproc::OpenPort {
         sink,
         identity: None,
@@ -328,33 +335,32 @@ fn inproc_receive_path(
 /// socket's receive path drains it directly. Sockets that keep only the
 /// latest message, or that hand an external consumer their own ring, use
 /// that queue instead.
-fn inproc_port_sink(socket: &mut SocketDriver, peer_id: u64, peer_send_hwm: usize) -> RecvSink {
-    let sink = take_inproc_recv_sink(socket, peer_id, peer_send_hwm)
-        .or_else(|| socket.conflate_sink())
-        .unwrap_or_else(|| {
-            let cap = socket
-                .options
-                .recv_queue_capacity()
-                .saturating_add(peer_send_hwm.max(1));
+fn inproc_port_sink(socket: &mut SocketDriver, source: InprocSource) -> RecvSink {
+    let peer_id = source.peer_id;
+    let sink = take_inproc_recv_sink(socket, source).unwrap_or_else(|| {
+        let cap = socket
+            .options
+            .recv_queue_capacity()
+            .saturating_add(source.peer_send_hwm.max(1));
 
-            if let Some(fanin) = &socket.link.spsc.fanin
-                && fanin.source_aware()
-            {
-                return fanin_recv_sink(fanin, &socket.link.recv_tx, FaninProducer::Inproc(cap));
-            }
+        if let Some(fanin) = &socket.link.spsc.fanin
+            && fanin.source_aware()
+        {
+            return fanin_recv_sink(fanin, &socket.link.recv_tx, FaninProducer::Inproc(cap));
+        }
 
-            PeerLifecycle::new(socket).yring_sink(peer_id, cap, false)
-        });
+        PeerLifecycle::new(socket).yring_sink(peer_id, cap, false)
+    });
 
     let rep = socket.socket_type == SocketType::Rep;
     wrap_routed_sink(socket.socket_type, peer_id, sink, rep)
 }
 
-fn take_inproc_recv_sink(
-    socket: &SocketDriver,
-    peer_id: u64,
-    peer_send_hwm: usize,
-) -> Option<RecvSink> {
+fn take_inproc_recv_sink(socket: &SocketDriver, source: InprocSource) -> Option<RecvSink> {
+    if let Some(latest) = socket.latest_sink(source.peer_id, source.lane) {
+        return Some(RecvSink::Conflate(latest));
+    }
+
     if !can_bypass_actor_recv(socket.socket_type) && socket.socket_type != SocketType::Rep {
         return None;
     }
@@ -363,5 +369,5 @@ fn take_inproc_recv_sink(
         .resources
         .recv_sink_config
         .as_ref()
-        .and_then(|cfg| cfg.take_sink_for_inproc_peer(peer_id, peer_send_hwm))
+        .and_then(|cfg| cfg.take_sink_for_inproc_peer(source.peer_id, source.peer_send_hwm))
 }

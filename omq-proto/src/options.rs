@@ -361,8 +361,13 @@ pub struct Options {
     /// so it keeps the latest message of each group, for up to 1000 groups per
     /// peer. Beyond that, the oldest of them is dropped.
     ///
-    /// On the receiving side, one message waits in the socket for the
-    /// application, whichever peer it came from.
+    /// On the receiving side, the latest message of each peer waits in the
+    /// socket. Receives return one per call, and the peers take turns, so a
+    /// busy one does not hide the others. The message of a peer that has left
+    /// still arrives. An endpoint that the socket connects to stays the same
+    /// peer when it reconnects: its next message replaces the unread one. A
+    /// UDP DISH tells senders apart by address and port, and keeps the messages
+    /// of at most 1024 of them, without those that wait the longest.
     pub conflate: bool,
 
     /// ROUTER: fail `send` with `Error::Unroutable` for unknown identities.

@@ -157,6 +157,9 @@ struct DialerEntry {
     task: EndpointTask,
     options: Arc<Options>,
     route_id: u64,
+    /// The ID that the route had at `connect()`. Each redial gives it a new
+    /// one.
+    first_route: u64,
     queue: route_queue::RouteQueue,
     failed_attempts: Arc<std::sync::atomic::AtomicU32>,
     /// Set once another connection also claimed the identity of this route's

@@ -79,9 +79,10 @@ dropping a Python buffer exporter may reenter the binding. Accepted sends keep
 progressing even when the caller ignores the returned future.
 
 REQ/REP/PAIR/CHANNEL and receive capacities at least 256 use an external native
-receive sink unless conflate is enabled. Inproc producers, and eligible wire
-drivers, publish directly into the Python receive ring. Other peers use the
-bounded receive relay. Python alternates available sources and adopts a new
+receive sink. Inproc producers, and eligible wire drivers, publish directly
+into the Python receive ring. Other peers use the bounded receive relay. A
+conflating socket uses neither: Python takes the latest message of each peer
+from the socket itself, and a poll only looks whether one waits. Python alternates available sources and adopts a new
 direct consumer only after its old producer disconnects and the ring drains.
 Small throughput queues retain the receive relay for pipeline overlap.
 

@@ -1015,11 +1015,18 @@ pub fn getsockopt<'py>(
             Ok(int_to_bound(py, materialized.recv_ready.fd() as i64))
         }
         constants::EVENTS => {
+            // Another thread can hold a lock of the socket and wait for the GIL.
+            let (readable, writable) = py.detach(|| {
+                (
+                    crate::runtime::recv_ready(sock),
+                    crate::runtime::send_ready(sock),
+                )
+            });
             let mut flags = 0;
-            if crate::runtime::recv_ready(sock) {
+            if readable {
                 flags |= crate::runtime::POLLIN;
             }
-            if crate::runtime::send_ready(sock) {
+            if writable {
                 flags |= crate::runtime::POLLOUT;
             }
             Ok(int_to_bound(py, i64::from(flags)))

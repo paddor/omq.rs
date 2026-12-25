@@ -46,8 +46,8 @@ pub enum RecvSink {
     Fanin(crate::socket::fanin::Sink),
     /// Messages accompanied by authenticated peer properties.
     Authenticated(AuthenticatedRecvSink),
-    /// Latest-message slot replacing earlier unread messages.
-    Conflate(Arc<crate::socket::recv::ConflateRecvSlot>),
+    /// Replaces the peer's earlier message while that is unread.
+    Conflate(crate::socket::recv::latest::LatestSink),
     /// REP receive path retaining the request route and envelope.
     Rep(RepRecvSink),
     /// Attach an opaque connection ID for SERVER routing or REQ validation.
@@ -247,13 +247,10 @@ impl RecvSink {
     ) {
         match self {
             Self::Authenticated(sink) => sink.peer_properties = Some(peer_properties),
+            Self::Conflate(sink) => sink.set_peer_properties(peer_properties),
             Self::Rep(rep) => rep.sink.set_peer_properties(peer_properties),
             Self::Server(server) => server.sink.set_peer_properties(peer_properties),
-            Self::Channel(_)
-            | Self::Yring(_)
-            | Self::Conflate(_)
-            | Self::Peer(_)
-            | Self::Fanin(_) => {}
+            Self::Channel(_) | Self::Yring(_) | Self::Peer(_) | Self::Fanin(_) => {}
         }
     }
 
@@ -433,7 +430,7 @@ impl RecvSink {
 
                 return self.try_send_authenticated(message, properties);
             }
-            Self::Conflate(slot) => slot.send_latest(message),
+            Self::Conflate(sink) => sink.send(message),
             Self::Rep(_) | Self::Server(_) => unreachable!("unwrapped receive sink"),
         };
 

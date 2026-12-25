@@ -8,6 +8,7 @@ use super::{
     Endpoint, MonitorEvent, Options, PeerDriverHandle, PeerIdent, PeerInfo, ReconnectPolicy,
 };
 use crate::engine::peer_completion::PeerCompletion;
+use crate::socket::recv::latest::Lane;
 use crate::transport::setup::PendingHandshake;
 use omq_proto::proto::command::PeerProperties;
 
@@ -49,6 +50,9 @@ pub(super) struct PeerOrigin {
     /// Send-strategy route id. For connect-side round-robin pipes this is
     /// allocated at `connect()` time and can differ from the peer id.
     pub(super) route_id: u64,
+    /// Whose latest message one of this peer replaces, if the socket
+    /// conflates.
+    pub(super) lane: Lane,
     pub(super) ident: PeerIdent,
     pub(super) local_address: Option<PeerIdent>,
     pub(super) remote_address: Option<PeerIdent>,

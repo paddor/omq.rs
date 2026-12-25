@@ -3,17 +3,19 @@
 use crate::engine::RecvSink;
 use crate::socket::actor::lifecycle::PeerLifecycle;
 use crate::socket::actor::{AnyStream, ConnectionDriver, SocketDriver, SocketType};
+use crate::socket::recv::latest::{Lane, LatestSink};
 use std::sync::Arc;
 
 pub(super) fn attach_recv_bypass(
     socket: &mut SocketDriver,
     peer_driver: ConnectionDriver<AnyStream>,
     peer_id: u64,
+    lane: Lane,
 ) -> ConnectionDriver<AnyStream> {
     if socket.socket_type == SocketType::Dish && peer_driver.uses_shm() {
         // DISH's only receive transform is validating group + body. SHM
         // drivers can do that before the existing per-peer receive queue.
-        return attach_yring_recv_bypass(socket, peer_driver, peer_id, false)
+        return attach_yring_recv_bypass(socket, peer_driver, peer_id, lane, false)
             .with_recv_parts(SocketType::Dish.recv_parts());
     }
 
@@ -31,7 +33,7 @@ pub(super) fn attach_recv_bypass(
         || can_use_yring_recv_bypass(socket.socket_type, socket.uses_latency_profile());
 
     if can_use_direct_sink {
-        attach_yring_recv_bypass(socket, peer_driver, peer_id, rep_latency)
+        attach_yring_recv_bypass(socket, peer_driver, peer_id, lane, rep_latency)
     } else if rep_latency || matches!(socket.socket_type, SocketType::Server | SocketType::Req) {
         let sink = RecvSink::Channel(socket.link.recv_tx.clone());
         peer_driver.with_recv_sink(wrap_routed_sink(
@@ -49,8 +51,16 @@ fn attach_yring_recv_bypass(
     socket: &mut SocketDriver,
     peer_driver: ConnectionDriver<AnyStream>,
     peer_id: u64,
+    lane: Lane,
     rep_latency: bool,
 ) -> ConnectionDriver<AnyStream> {
+    if let Some(mut latest) = socket.latest_sink(peer_id, lane) {
+        if peer_driver.uses_shm() {
+            latest = latest.copying();
+        }
+        return peer_driver.with_recv_sink(RecvSink::Conflate(latest));
+    }
+
     let authenticated = socket
         .resources
         .recv_sink_config
@@ -64,8 +74,6 @@ fn attach_yring_recv_bypass(
 
     let sink = if let Some(sink) = authenticated {
         sink
-    } else if let Some(conflate) = socket.conflate_sink() {
-        return peer_driver.with_recv_sink(conflate);
     } else {
         socket
             .resources
@@ -91,13 +99,16 @@ fn attach_yring_recv_bypass(
 }
 
 impl SocketDriver {
-    /// Sink into the socket's keep-latest slot, if it conflates.
-    pub(in crate::socket::actor) fn conflate_sink(&self) -> Option<RecvSink> {
-        self.link
-            .spsc
-            .conflate_slot
-            .as_ref()
-            .map(|slot| RecvSink::Conflate(slot.clone()))
+    /// Sink that keeps only the peer's latest message, if the socket
+    /// conflates. It comes before all other queues, also those of a binding,
+    /// which would keep every message.
+    pub(in crate::socket::actor) fn latest_sink(
+        &self,
+        peer_id: u64,
+        lane: Lane,
+    ) -> Option<LatestSink> {
+        let slot = self.link.spsc.conflate_slot.clone()?;
+        Some(LatestSink::new(slot, lane, peer_id))
     }
 }
 

@@ -220,6 +220,12 @@ peers see the messages of all clones in the same order. The driver takes the
 message once its connection has written the one before. Over UDP and DART, the
 DISH filters the groups itself, so that pipe holds one message per group.
 
+A conflating receiver keeps the latest message of each peer in one place, for
+all transports, and the peers take turns. The C API and PyOMQ receive from there
+as well. A relay into a queue of their own would take a message out before the
+next one can replace it. Over SHM, the message is copied to the heap first,
+because its sender needs the shared memory back.
+
 Close stops new sends. Nonzero linger lets accepted output drain under one
 socket-wide deadline; zero linger cancels at once. A drained stream connection
 then shuts down its write side and reads until the peer closes too, within the

@@ -5,12 +5,47 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use bytes::Bytes;
-use omq_tokio::engine::{RingDrain, StateSignal};
+use omq_tokio::engine::{AuthenticatedRecvReceiver, LatestReceiver, RingDrain, StateSignal};
+use omq_tokio::proto::PeerProperties;
+use tokio::sync::mpsc::error::TryRecvError;
 
 use super::OmqSocket;
 use crate::error::ETERM;
 use crate::notify::{NotifyHandle, PlatformNotifyHandle};
 use crate::opts::{MechanismOverlay, SocketOverlay, ZapOverlay};
+
+/// Where a ZAP socket's messages wait, each with the properties of its peer.
+#[derive(Debug)]
+pub(crate) enum AuthenticatedMessages {
+    Queued(AuthenticatedRecvReceiver),
+    /// With `ZMQ_CONFLATE`.
+    Latest(LatestReceiver),
+}
+
+impl AuthenticatedMessages {
+    pub(crate) fn is_empty(&self) -> bool {
+        match self {
+            Self::Queued(receiver) => receiver.is_empty(),
+            Self::Latest(receiver) => receiver.is_empty(),
+        }
+    }
+
+    pub(crate) fn try_recv(
+        &mut self,
+    ) -> Result<Option<(omq_tokio::Message, Arc<PeerProperties>)>, c_int> {
+        match self {
+            Self::Queued(receiver) => match receiver.try_recv() {
+                Ok(item) => Ok(Some(item.into_parts())),
+                Err(TryRecvError::Empty) => Ok(None),
+                Err(TryRecvError::Disconnected) => Err(ETERM),
+            },
+            // UDP senders have no properties.
+            Self::Latest(receiver) => Ok(receiver
+                .try_recv()
+                .map(|(message, properties)| (message, properties.unwrap_or_default()))),
+        }
+    }
+}
 
 /// Dual yring consumers for the recv path.
 #[derive(Debug)]
@@ -24,6 +59,8 @@ pub(crate) struct RecvConsumers {
     fast_drain: RingDrain,
     pump_drain: RingDrain,
     prefer_pump: bool,
+    /// With `ZMQ_CONFLATE`. No ring gets a message then.
+    latest: Option<LatestReceiver>,
 }
 
 impl RecvConsumers {
@@ -37,7 +74,19 @@ impl RecvConsumers {
             fast_drain: RingDrain::default(),
             pump_drain: RingDrain::default(),
             prefer_pump: false,
+            latest: None,
         }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.fast.is_empty()
+            && self.pump.is_empty()
+            && self.latest.as_ref().is_none_or(LatestReceiver::is_empty)
+    }
+
+    fn take_latest(&self) -> Option<omq_tokio::Message> {
+        let (message, _) = self.latest.as_ref()?.try_recv()?;
+        Some(message)
     }
 
     /// Pop the next message, alternating sources while both have data.
@@ -71,7 +120,7 @@ impl RecvConsumers {
 
         self.prefer_pump = false;
         let (message, released) = self.pump_drain.pop(&mut self.pump);
-        (message, wake | released)
+        (message.or_else(|| self.take_latest()), wake | released)
     }
 
     /// Move on to the next ring once a departed peer's is empty. Rings that
@@ -292,11 +341,37 @@ pub(crate) fn ensure_materialized(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
     let _guard = handle.enter();
 
     let inner = Arc::new(ctx.socket_for_libzmq(socket_type, opts, Some(recv_sink_cfg)));
-    let recv_pump = spawn_recv_pump(sock, &inner, pump_prod, recv_space);
+    if let Some(latest) = inner.latest_receiver(recv_signal(sock)) {
+        receive_latest(sock, latest);
+    } else {
+        let recv_pump = spawn_recv_pump(sock, &inner, pump_prod, recv_space);
+        let _ = sock.recv.pump.set(recv_pump);
+    }
 
     let _ = sock.inner.set(inner);
-    let _ = sock.recv.pump.set(recv_pump);
     Ok(())
+}
+
+/// Tells the application that messages wait.
+fn recv_signal(sock: &Arc<OmqSocket>) -> Arc<dyn Fn() + Send + Sync> {
+    let notify = sock.notify.clone();
+    Arc::new(move || notify.signal_recv())
+}
+
+/// Receive from the messages that a conflating socket keeps itself. They come
+/// on no other way, so no pump runs.
+fn receive_latest(sock: &OmqSocket, latest: LatestReceiver) {
+    // SAFETY: like the consumers, this is set before any user recv access.
+    let authenticated = unsafe { sock.recv.authenticated.get_unchecked() };
+    if authenticated.is_some() {
+        *authenticated = Some(AuthenticatedMessages::Latest(latest));
+        return;
+    }
+
+    // SAFETY: as above.
+    if let Some(consumers) = unsafe { sock.recv.consumers.get_unchecked() } {
+        consumers.latest = Some(latest);
+    }
 }
 
 /// Build the direct receive sink. ZAP sockets use bounded per-peer rings
@@ -308,13 +383,12 @@ fn build_recv_sink(
     fast_prod: yring::Producer<omq_tokio::Message>,
     recv_space: Arc<StateSignal>,
 ) -> Arc<omq_tokio::engine::RecvSinkConfig> {
-    let notify = sock.notify.clone();
-    let signal_cb: Arc<dyn Fn() + Send + Sync> = Arc::new(move || notify.signal_recv());
-
+    let signal_cb = recv_signal(sock);
     let recv_sink = if needs_zap {
         let (sink, receiver) = omq_tokio::engine::RecvSink::authenticated(cap, signal_cb.clone());
         // SAFETY: like recv_cons, this is set before any user recv access.
-        *unsafe { sock.recv.authenticated.get_unchecked() } = Some(receiver);
+        *unsafe { sock.recv.authenticated.get_unchecked() } =
+            Some(AuthenticatedMessages::Queued(receiver));
 
         sink
     } else {

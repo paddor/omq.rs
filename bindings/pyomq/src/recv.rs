@@ -3,20 +3,27 @@
 use std::sync::Arc;
 
 use omq_tokio::Message;
-use omq_tokio::engine::RecvSinkConfig;
+use omq_tokio::engine::{LatestReceiver, RecvSinkConfig};
 
 pub(crate) struct RecvConsumers {
     fast: yring::Consumer<Message>,
     pump: yring::Consumer<Message>,
     prefer_pump: bool,
+    /// With `CONFLATE`. No ring gets a message then.
+    latest: Option<LatestReceiver>,
 }
 
 impl RecvConsumers {
-    pub(crate) fn new(fast: yring::Consumer<Message>, pump: yring::Consumer<Message>) -> Self {
+    pub(crate) fn new(
+        fast: yring::Consumer<Message>,
+        pump: yring::Consumer<Message>,
+        latest: Option<LatestReceiver>,
+    ) -> Self {
         Self {
             fast,
             pump,
             prefer_pump: false,
+            latest,
         }
     }
 
@@ -44,13 +51,17 @@ impl RecvConsumers {
             return Some(message);
         }
         self.prefer_pump = false;
-        self.pump.prefetch_and_pop_with_full()
+        self.pump.prefetch_and_pop_with_full().or_else(|| {
+            let (message, _) = self.latest.as_ref()?.try_recv()?;
+            Some((message, false))
+        })
     }
 
     pub(crate) fn has_data(&self) -> bool {
         // Check both: each empty check registers its own producer wake.
         let fast_empty = self.fast.is_empty();
         let pump_empty = self.pump.is_empty();
-        !fast_empty || !pump_empty
+        let latest = self.latest.as_ref();
+        !fast_empty || !pump_empty || latest.is_some_and(|latest| !latest.is_empty())
     }
 }

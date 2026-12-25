@@ -39,7 +39,7 @@ async fn late_peer_after_fanin_close_gets_closed_receive() {
 
     // Last-handle drop closes fan-in before a late DART peer attaches.
     fanin.close();
-    let RecvSink::Channel(pipe) = driver.dart_recv_sink(0) else {
+    let RecvSink::Channel(pipe) = driver.dart_recv_sink(0, Lane::Accepted(0)) else {
         panic!("late attachment must use the shared receive pipe");
     };
 

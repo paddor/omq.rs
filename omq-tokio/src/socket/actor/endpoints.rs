@@ -21,6 +21,8 @@ pub(super) struct DialStart {
     pub(super) failed_attempts: u32,
     /// Wait this long before the first retry, whatever the policy says.
     pub(super) first_delay: Option<std::time::Duration>,
+    /// The first of the routes that this one continues.
+    pub(super) first_route: Option<u64>,
     /// The queue of the route this dial loop replaces.
     pub(super) queue: Option<CarriedQueue>,
     pub(super) contested: Option<ContestedIdentity>,
@@ -526,6 +528,7 @@ impl SocketDriver {
             first,
             failed_attempts,
             first_delay,
+            first_route,
             queue,
             contested,
         } = start;
@@ -577,6 +580,7 @@ impl SocketDriver {
             },
             options,
             route_id,
+            first_route: first_route.unwrap_or(route_id),
             queue: RouteQueue::new(send_pipe_rx),
             failed_attempts,
             contested,

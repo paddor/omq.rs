@@ -6,6 +6,8 @@ use omq_proto::{
     proto::SocketType,
 };
 
+use std::sync::Arc;
+
 mod blocking;
 
 impl Socket {
@@ -94,6 +96,24 @@ impl Socket {
     #[doc(hidden)]
     pub fn try_recv_for_external_recv(&self) -> Result<Message> {
         self.inner.recv_rx.try_recv()
+    }
+
+    /// What a binding receives from instead of its own queues, if the socket
+    /// conflates. To be called before the first bind or connect. `signal` runs
+    /// whenever a peer without a waiting message sent one.
+    #[doc(hidden)]
+    pub fn latest_receiver(
+        &self,
+        signal: Arc<dyn Fn() + Send + Sync>,
+    ) -> Option<crate::engine::LatestReceiver> {
+        self.inner.recv_rx.latest_receiver(signal)
+    }
+
+    /// Whether a message waits, if the socket conflates. A poll that took it
+    /// out would hold on to it while newer ones come.
+    #[doc(hidden)]
+    pub fn latest_waits(&self) -> Option<bool> {
+        self.inner.recv_rx.latest_waits()
     }
 
     /// REQ and REP check each message against their request state on receive.
@@ -190,7 +210,9 @@ impl Socket {
 
     /// Receive up to `max` messages, waiting only for the first one.
     /// Subsequent messages are drained without waiting, within the receive
-    /// work budget. REQ/REP return at most one message per call.
+    /// work budget. REQ/REP return at most one message per call. So do sockets
+    /// with [`Options::conflate`](field@omq_proto::Options::conflate): the others
+    /// would get old while the application handles the first.
     pub async fn recv_many(&self, max: usize) -> Result<Vec<Message>> {
         let mut messages = Vec::with_capacity(max.min(crate::socket::recv::RECV_BATCH_MESSAGES));
         self.recv_many_into(max, &mut messages).await?;

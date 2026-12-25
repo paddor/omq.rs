@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use omq_tokio::options::ReconnectPolicy;
 use omq_tokio::{Endpoint, Message, MonitorEvent, Options, Socket, SocketType};
+use tokio::io::AsyncWriteExt;
 
 fn ep(name: &str) -> Endpoint {
     Endpoint::Inproc { name: name.into() }
@@ -165,6 +166,77 @@ async fn pull_bounds_the_unread_queues_of_departed_peers() {
 #[tokio::test]
 async fn dealer_bounds_the_unread_queues_of_departed_peers() {
     departed_queues_are_bounded(SocketType::Dealer, SocketType::Dealer).await;
+}
+
+/// The application read every message the departed peers left, and nothing
+/// since. No receive has seen their queues empty, yet they are.
+#[tokio::test]
+async fn pull_takes_new_peers_once_the_departed_queues_are_read() {
+    let receiver = Socket::new(SocketType::Pull, Options::default());
+    let ep = receiver.bind(test_support::tcp_loopback(0)).await.unwrap();
+    leave_departed_peers(&ep, SocketType::Push, 1024).await;
+    test_support::wait_for_connection_count(&receiver, 0, Duration::from_secs(10), "departures")
+        .await;
+    for _ in 0..1024 {
+        tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    let late = Socket::new(SocketType::Push, Options::default());
+    late.connect(ep).await.unwrap();
+    receiver
+        .wait_connected(1, Duration::from_secs(5))
+        .await
+        .expect("read queues still count as unread");
+}
+
+/// Connections that end during the handshake leave no message behind. However
+/// many there were, a receiver that is not reading still takes the next peer.
+async fn failed_handshakes_leave_room(receiver_type: SocketType, sender_type: SocketType) {
+    const TIMEOUT: Duration = Duration::from_secs(5);
+    let receiver = Socket::new(receiver_type, Options::default());
+    let ep = receiver.bind(test_support::tcp_loopback(0)).await.unwrap();
+    let Endpoint::Tcp { port, .. } = ep else {
+        unreachable!("bound to TCP");
+    };
+
+    let mut monitor = receiver.monitor();
+    for _ in 0..1100 {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        // Not a ZMTP greeting. The write fails if the receiver refuses at once.
+        let _ = stream.write_all(&[b'?'; 64]).await;
+        tokio::time::timeout(TIMEOUT, async {
+            while !matches!(
+                monitor.recv().await.unwrap(),
+                MonitorEvent::HandshakeFailed { .. }
+            ) {}
+        })
+        .await
+        .unwrap();
+    }
+
+    let sender = Socket::new(sender_type, Options::default());
+    sender.connect(ep).await.unwrap();
+    receiver
+        .wait_connected(1, TIMEOUT)
+        .await
+        .expect("connections that never got ready count as unread queues");
+}
+
+#[tokio::test]
+async fn failed_handshakes_leave_room_on_pull_and_gather() {
+    failed_handshakes_leave_room(SocketType::Pull, SocketType::Push).await;
+    failed_handshakes_leave_room(SocketType::Gather, SocketType::Scatter).await;
+}
+
+#[tokio::test]
+async fn failed_handshakes_leave_room_on_sub_and_xsub() {
+    failed_handshakes_leave_room(SocketType::Sub, SocketType::Pub).await;
+    failed_handshakes_leave_room(SocketType::XSub, SocketType::XPub).await;
 }
 
 /// Nobody can read the departed queues once the socket closes. They must not

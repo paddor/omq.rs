@@ -355,3 +355,34 @@ fn disconnected_batches_drain_before_lane_reuse_without_reviving_sources() {
         assert_eq!(held.part_slice(0).unwrap(), &[0; 64]);
     }
 }
+
+#[test]
+fn a_check_for_empty_lanes_keeps_the_order_of_departed_batches() {
+    for sources in [false, true] {
+        let queue = queue(16, sources);
+        let mut sink = Sink::owned(queue.register().unwrap());
+        assert!(sink.enable_batches());
+        assert!(sink.push_batch(batch(3)));
+        assert!(sink.push(Message::from_slice(&[3; 64])));
+        drop(sink);
+        queue
+            .register()
+            .unwrap()
+            .try_send(Message::from_slice(b"plain"))
+            .unwrap();
+
+        let mut batched = Vec::new();
+        let mut plain = 0;
+        queue.retire_empty_lanes();
+        while let Ok(message) = queue.try_recv() {
+            match message.part_slice(0).unwrap() {
+                b"plain" => plain += 1,
+                part => batched.push(part[0]),
+            }
+            queue.retire_empty_lanes();
+        }
+
+        assert_eq!(batched, [0, 1, 2, 3]);
+        assert_eq!(plain, 1);
+    }
+}

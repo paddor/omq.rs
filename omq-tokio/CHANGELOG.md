@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a `ConnectStopped` event.
 - A `dart://` `connect()` whose connection the socket closes at once starts at
   most one handshake per 100 ms.
+- SUB, XSUB, PULL and GATHER sockets that are not receiving take new
+  connections after 1024 earlier ones ended during the handshake, or after the
+  application read all that departed peers had left. The limit on unread
+  queues of departed peers counted their empty queues too, so the socket
+  neither accepted nor dialed until the next receive.
 
 ## [0.45.0] - 2026-12-24
 

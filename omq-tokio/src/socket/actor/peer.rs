@@ -416,7 +416,7 @@ impl SocketDriver {
         // A closing socket dials only to deliver its queue. Nobody reads the
         // departed queues any more, so waiting for that would not end.
         let delivers_queue = self.close.started && peer.side.is_connect();
-        if !delivers_queue && self.departed_rings() >= MAX_DEPARTED_RINGS {
+        if !delivers_queue && self.departed_rings_full() {
             let reason =
                 format!("socket holds {MAX_DEPARTED_RINGS} unread queues of departed peers");
             self.link.monitor.publish(peer.handshake_failed(reason));
@@ -443,6 +443,20 @@ impl SocketDriver {
         }
 
         true
+    }
+
+    /// Whether departed peers left [`MAX_DEPARTED_RINGS`] unread queues.
+    fn departed_rings_full(&self) -> bool {
+        if self.departed_rings() < MAX_DEPARTED_RINGS {
+            return false;
+        }
+
+        // Some may be empty, and no receive has noticed yet.
+        if let Some(fanin) = &self.link.spsc.fanin {
+            fanin.retire_empty_lanes();
+        }
+
+        self.departed_rings() >= MAX_DEPARTED_RINGS
     }
 
     /// Receive queues of departed peers that the application has not

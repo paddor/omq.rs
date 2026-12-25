@@ -128,7 +128,7 @@ impl Session<'_> {
             // the writer. Locally queued probes cannot prove silence.
             // Any actual peer input acknowledges the outstanding probe.
             () = sleep_until_opt(self.heartbeat.deadline),
-                if self.heartbeat.deadline.is_some() && !self.control.is_closing() && self.pending_input_error.is_none() && !self.output.writer_closed() => {
+                if self.heartbeat.deadline.is_some() && (!self.control.is_closing() || turn.watch_last_output) && self.pending_input_error.is_none() && !self.output.writer_closed() => {
                 self.on_heartbeat(turn.recv_blocked || io.reader.blocked())
             }
 
@@ -234,7 +234,8 @@ impl Session<'_> {
         }
 
         // A peer that takes output is alive, however late its PONG comes.
-        if self.delivery.full_queue.abandoned() {
+        let last_output = turn.writes_last_messages && turn.watch_last_output;
+        if last_output || self.delivery.full_queue.abandoned() {
             self.heartbeat.last_input = Instant::now();
         }
 

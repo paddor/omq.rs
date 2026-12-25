@@ -315,6 +315,8 @@ struct Turn {
     watch_closed_socket: bool,
     /// The socket is closed, and this turn can write messages.
     writes_last_messages: bool,
+    /// The socket ends only when the peer takes what waits, or is found dead.
+    watch_last_output: bool,
     /// The queue has no room, but heartbeats judge the peer all the same.
     watch_blocked_peer: bool,
     recv_blocked: bool,
@@ -938,6 +940,7 @@ impl<'c> Session<'c> {
 
         let watch_blocked_peer = self.watch_blocked_peer(want_write);
         let read_ahead = watch_blocked_peer && self.delivery.full_queue.may_read_ahead();
+        let watch_last_output = self.watch_last_output(data_plane_open);
 
         // Bound automatic replies without stopping reads for application
         // output: two peers with pending data must still read each other.
@@ -965,7 +968,7 @@ impl<'c> Session<'c> {
         let peer_ttl_deadline = self.heartbeat.peer_deadline(
             &self.connection,
             recv_blocked || io.reader.blocked(),
-            self.control.is_closing(),
+            self.control.is_closing() && !watch_last_output,
         );
         let poll_transport = self.publish_poll_state(recv_blocked);
 
@@ -980,6 +983,7 @@ impl<'c> Session<'c> {
             watch_readers: message_blocked && self.waits_for_abandoned_queue(),
             watch_closed_socket: self.watches_closed_socket(),
             writes_last_messages: self.control.socket_closed && self.output.writes_messages(),
+            watch_last_output,
             watch_blocked_peer,
             recv_blocked,
             resume_input,

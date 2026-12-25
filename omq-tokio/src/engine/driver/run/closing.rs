@@ -91,6 +91,24 @@ impl Session<'_> {
             && !self.peer_events.blocked()
     }
 
+    /// Whether heartbeats judge a peer that has output to take when nothing
+    /// else would ever end the socket. A linger deadline does that, and leaves
+    /// a slow peer all the time there is.
+    pub(super) fn watch_last_output(&mut self, data_plane_open: bool) -> bool {
+        let socket = self.delivery.close_state.as_deref();
+        if !self.control.socket_closed || !socket.is_some_and(SharedRecvPipe::lingers_forever) {
+            return false;
+        }
+
+        let slot = self.transmit_slot.as_deref();
+        let waits = data_plane_open && !self.output.drained(&self.connection, true, slot);
+        let watch = waits && self.heartbeat.watches(&self.connection);
+        self.heartbeat
+            .watch_last_output(watch, self.control.is_closing());
+
+        watch
+    }
+
     /// Whether a graceful close may shut the transport down now: every
     /// accepted input and output is drained.
     pub(super) fn shutdown_ready(&mut self, data_plane_open: bool, message_blocked: bool) -> bool {

@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each other for ever when both have a full receive queue. A closing socket now
   drops what it still receives. Other sockets do so once the peer has taken
   nothing for 10 seconds.
+- With heartbeats and unlimited linger, a socket that closes while output waits no
+  longer waits for ever for a peer that hangs. It drops one that takes no output
+  and sends nothing for the heartbeat timeout, but at least 10 seconds.
 - A PUB, XPUB or RADIO that closes no longer takes the whole linger time while
   several peers go on sending subscriptions or joins without a pause.
 - A message that a peer sends over `ws://` or `wss://` right before it closes is

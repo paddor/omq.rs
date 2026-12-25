@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ever. A closing socket now drops what it still receives, and over `shm://` the
   peer gets the memory of those messages back. As before, unlimited linger waits
   for the next peer when the last one left without taking everything.
+- With `ZMQ_HEARTBEAT_IVL` and unlimited linger, `zmq_ctx_term` no longer waits
+  for ever when a peer hangs while a closed socket still has output for it. The
+  socket drops a peer that takes no output and sends nothing for the heartbeat
+  timeout, but at least 10 seconds.
 - `zmq_close` and `zmq_ctx_term` no longer take the whole linger time, or for
   ever with unlimited linger, while several peers of a PUB, XPUB or RADIO go on
   sending subscriptions or joins without a pause.

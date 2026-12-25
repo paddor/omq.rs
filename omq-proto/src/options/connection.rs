@@ -55,6 +55,10 @@ impl Options {
     /// The peer may be another socket that closes with full queues. Two such
     /// sockets give up their input after 10 seconds, and then take each other's
     /// output.
+    ///
+    /// With heartbeats, a peer that takes no output and sends nothing for the
+    /// heartbeat timeout, but at least 10 seconds, counts as dead. It loses what
+    /// it has not read.
     #[must_use]
     pub fn linger_forever(mut self) -> Self {
         self.linger = None;

@@ -26,6 +26,7 @@ const ZMQ_DONTWAIT: i32 = 1;
 const ZMQ_SNDMORE: i32 = 2;
 const ZMQ_ROUTING_ID: i32 = 5;
 const ZMQ_EVENTS: i32 = 15;
+const ZMQ_HEARTBEAT_IVL: i32 = 75;
 const ZMQ_LINGER: i32 = 17;
 const ZMQ_SNDHWM: i32 = 23;
 const ZMQ_RCVHWM: i32 = 24;
@@ -475,4 +476,31 @@ fn a_close_of_a_stream_socket_with_a_full_receive_queue_delivers_its_output() {
     }
     drop(peer);
     assert_eq!(zmq_ctx_term(ctx), 0);
+}
+
+/// The peer keeps its connection open, but reads nothing and sends no more. No
+/// PING gets past the output that it doesn't take.
+#[test]
+fn a_close_with_heartbeats_gives_up_a_peer_that_hangs() {
+    let ctx = zmq_ctx_new();
+    let socket = dealer(ctx, -1);
+    helpers::set_int_opt(socket, ZMQ_HEARTBEAT_IVL, 100);
+    assert_eq!(zmq_bind(socket, c"tcp://127.0.0.1:0".as_ptr()), 0);
+    let endpoint = helpers::last_endpoint(socket);
+    let address = endpoint.to_str().unwrap().strip_prefix("tcp://").unwrap();
+
+    // The handshake of a DEALER, and more messages than the socket queues.
+    let mut peer = std::net::TcpStream::connect(address).unwrap();
+    let mut input = vec![0; 64];
+    input[0] = 0xFF;
+    input[9] = 0x7F;
+    input[10..16].copy_from_slice(b"\x03\x01NULL");
+    input.extend_from_slice(b"\x04\x1C\x05READY\x0BSocket-Type\0\0\0\x06DEALER");
+    input.extend(b"\0\x02hi".repeat(100));
+    peer.write_all(&input).unwrap();
+
+    fill(socket, BODY);
+    assert_eq!(zmq_close(socket), 0);
+    assert!(ends(term(ctx)), "waits for ever");
+    drop(peer);
 }

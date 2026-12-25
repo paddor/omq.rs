@@ -4,6 +4,9 @@
 
 #[path = "linger/dropped.rs"]
 mod dropped;
+#[cfg(unix)]
+#[path = "linger/frozen.rs"]
+mod frozen;
 #[path = "linger/mutual.rs"]
 mod mutual;
 

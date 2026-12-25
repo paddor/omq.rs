@@ -22,8 +22,9 @@ const SILENT_PEER_TIMEOUT: Duration = Duration::from_secs(60);
 /// peer whose reply waits behind its own output.
 const DEFAULT_TIMEOUT_INTERVALS: u32 = 3;
 /// Least silence that counts behind the full receive queue of a closed
-/// socket. A PONG comes late when a slow peer still has output to read before
-/// the PING, or when the PONG itself waits among unread input.
+/// socket, or while the last output waits. A PONG comes late when a slow peer
+/// still has output to read before the PING, or when the PONG itself waits among
+/// unread input.
 const BLOCKED_PEER_PATIENCE: Duration = PEER_CLOSE_TIMEOUT;
 
 #[cfg(feature = "ws")]
@@ -367,9 +368,11 @@ pub(super) struct Heartbeat {
     timeout: Duration,
     ttl_deciseconds: u16,
     /// Ticks the queued probe has waited behind unsent output.
-    stuck_ticks: u16,
+    stuck_ticks: u32,
     /// Silence shorter than this doesn't count, whatever the timeout.
     patience: Duration,
+    /// Nothing but the peer ends the wait for its output.
+    judges_stuck_probe: bool,
 }
 
 impl Heartbeat {
@@ -389,6 +392,7 @@ impl Heartbeat {
             ttl_deciseconds: ttl_deciseconds(config.heartbeat_ttl),
             stuck_ticks: 0,
             patience: Duration::ZERO,
+            judges_stuck_probe: false,
         }
     }
 
@@ -422,6 +426,21 @@ impl Heartbeat {
         }
     }
 
+    /// Tell whether output `waits` on a socket that lingers without a deadline,
+    /// and whether the connection `drains`. The peer takes the output or is
+    /// alive in another way, or the socket would never end.
+    pub(super) fn watch_last_output(&mut self, waits: bool, drains: bool) {
+        // However long the probe has waited while the socket was open.
+        if waits && !self.judges_stuck_probe {
+            self.stuck_ticks = 0;
+        }
+
+        self.judges_stuck_probe = waits;
+        if waits && drains {
+            self.patience = BLOCKED_PEER_PATIENCE;
+        }
+    }
+
     pub(super) fn peer_deadline(
         &mut self,
         connection: &Connection,
@@ -450,7 +469,7 @@ impl Heartbeat {
 
         let timeout = self.timeout.max(self.patience);
         if !recv_blocked
-            && (self.probe.timed_out(self.last_input, timeout) || self.stuck_past_ttl(connection))
+            && (self.probe.timed_out(self.last_input, timeout) || self.probe_is_stuck(connection))
         {
             return Err(Error::Timeout);
         }
@@ -469,15 +488,22 @@ impl Heartbeat {
 
     /// Whether the probe has waited behind unsent output for the TTL the
     /// peer announced, and the peer was silent that long: a probe stuck
-    /// there cannot find a dead peer. Ticks come no earlier than their
-    /// interval, so the probe waited at least that long.
-    fn stuck_past_ttl(&self, connection: &Connection) -> bool {
-        let (Some(interval), Some(ttl)) = (self.interval, connection.peer_announced_ttl()) else {
+    /// there cannot find a dead peer. The last output of a socket that lingers
+    /// for ever also counts without a TTL, against our own timeout. Ticks come
+    /// no earlier than their interval, so the probe waited at least that long.
+    fn probe_is_stuck(&self, connection: &Connection) -> bool {
+        let Some(interval) = self.interval else {
             return false;
         };
 
-        interval.saturating_mul(u32::from(self.stuck_ticks)) >= ttl
-            && self.last_input.elapsed() >= ttl.max(self.patience)
+        let waited = interval.saturating_mul(self.stuck_ticks);
+        let silence = self.last_input.elapsed();
+        let own = self.timeout.max(BLOCKED_PEER_PATIENCE);
+
+        connection
+            .peer_announced_ttl()
+            .is_some_and(|ttl| waited >= ttl && silence >= ttl.max(self.patience))
+            || (self.judges_stuck_probe && waited >= own && silence >= own)
     }
 }
 

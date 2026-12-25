@@ -226,6 +226,11 @@ on receiving. Behind such a queue the driver reads a little ahead to find a
 PONG, and leaves the rest with the peer. Without a PONG, it drops a peer that
 takes no output for the heartbeat timeout, but at least 10 s.
 
+With unlimited linger, heartbeats judge the peer in the same way whenever the
+output of a closed socket waits: a PING cannot pass that output, and nothing else
+would end the socket. Any input and any output that the peer takes restart the
+time.
+
 What a live peer sends to a closed socket is for the next socket on the
 endpoint. But the peer may also close with full queues, or send before it reads.
 So once a peer has taken no output for 10 s and no handle is left that could

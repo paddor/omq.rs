@@ -61,7 +61,7 @@ fn options() -> Options {
 
 /// One endpoint for every kind of connection that has queues of its own, which
 /// inproc does not. `test` keeps the names apart.
-fn endpoints(test: &str) -> Vec<Endpoint> {
+pub(super) fn endpoints(test: &str) -> Vec<Endpoint> {
     let mut endpoints = vec![super::tcp_ep(0)];
     let local = if cfg!(target_os = "linux") {
         ["ipc", "shm"].as_slice()
@@ -127,7 +127,7 @@ async fn fill(socket: &Socket) -> u32 {
     sent
 }
 
-async fn ended(monitor: &mut MonitorStream) {
+pub(super) async fn ended(monitor: &mut MonitorStream) {
     while !matches!(monitor.recv().await, Ok(MonitorEvent::Closed) | Err(_)) {}
 }
 

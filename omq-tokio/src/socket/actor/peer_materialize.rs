@@ -233,7 +233,8 @@ fn prepare_wire_driver(
     crate::context::IoThreadLease,
 )> {
     let addresses = stream.addresses();
-    let channels = socket.peer_channels();
+    let channels =
+        socket.peer_channels(publishes_to_inbox(&socket.options, &peer.endpoint, framing));
     let mut handle = channels.handle;
     // QUIC already placed its connection on an IO thread during setup.
     let io_assignment = take_carrier_io_lease(&mut stream)
@@ -400,15 +401,13 @@ fn allocate_peer_id(socket: &mut SocketDriver) -> Option<u64> {
 
 impl SocketDriver {
     /// Channels for a wire, inproc, or UDP peer, cancelled with the socket.
-    pub(super) fn peer_channels(&self) -> PeerChannels {
+    /// `publishes` if the peer's inbox takes publications.
+    pub(super) fn peer_channels(&self, publishes: bool) -> PeerChannels {
         let hwm = self.options.send_queue_capacity();
 
-        // Lossy fan-out queues for a peer without a transmit slot (see
-        // `build_transmit_slot`) on its inbox, and drops once that is full.
-        // It must hold the send HWM to drop where libzmq does.
-        let data = if self.routing.send_strategy.drops_when_full()
-            && self.options.mechanism.has_frame_transform()
-        {
+        // Lossy fan-out drops once the inbox is full. It must hold the send
+        // HWM to drop where libzmq does.
+        let data = if publishes && self.routing.send_strategy.drops_when_full() {
             crate::engine::data_inbox::hwm_channel(hwm)
         } else {
             crate::engine::data_inbox::channel(PEER_INBOX_CAP.min(hwm))
@@ -457,6 +456,16 @@ impl SocketDriver {
 
         Some(peer_id)
     }
+}
+
+/// Whether a fan-out socket queues publications for a wire peer on its inbox.
+/// Other peers get them through their transmit slot.
+fn publishes_to_inbox(options: &Options, endpoint: &Endpoint, framing: WireFraming) -> bool {
+    let drops_oldest = options.on_mute == omq_proto::OnMute::DropOldest;
+
+    framing.is_ws()
+        || options.mechanism.has_frame_transform()
+        || (drops_oldest && matches!(endpoint, Endpoint::Shm(_)))
 }
 
 fn wire_framing(stream: &AnyStream, side: Side) -> WireFraming {

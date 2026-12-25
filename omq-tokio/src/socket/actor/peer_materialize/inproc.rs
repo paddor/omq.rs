@@ -78,7 +78,7 @@ fn register_inproc_peer(
         mut handle,
         control,
         data,
-    } = socket.peer_channels();
+    } = socket.peer_channels(false);
     let cancel = handle.cancel.clone();
 
     let probe_router = super::probes_router(socket.socket_type, &peer.options);

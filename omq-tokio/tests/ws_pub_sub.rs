@@ -135,6 +135,35 @@ async fn ws_pub_sub_fan_out() {
     }
 }
 
+/// PUB drops only for a subscriber that is a whole send HWM behind.
+#[tokio::test]
+async fn a_ws_pub_keeps_a_burst_below_the_send_hwm() {
+    const BURST: u32 = 5_000;
+    const HWM: u32 = 10_000;
+
+    let pub_ = Socket::new(SocketType::Pub, Options::default().send_hwm(HWM));
+    let endpoint = pub_.bind(ws_endpoint(0)).await.unwrap();
+    let sub = Socket::new(SocketType::Sub, Options::default().recv_hwm(HWM));
+    sub.subscribe("").await.unwrap();
+    sub.connect(endpoint).await.unwrap();
+    pub_.wait_subscribed(1, Duration::from_secs(5))
+        .await
+        .unwrap();
+
+    for sequence in 0..BURST {
+        let body = sequence.to_be_bytes().to_vec();
+        pub_.send(Message::single(body)).await.unwrap();
+    }
+
+    for sequence in 0..BURST {
+        let message = tokio::time::timeout(Duration::from_secs(5), sub.recv())
+            .await
+            .unwrap_or_else(|_| panic!("message {sequence} of the burst never arrived"))
+            .unwrap();
+        assert_eq!(message.part_slice(0).unwrap(), sequence.to_be_bytes());
+    }
+}
+
 /// A burst past the subscriber's queue drops the overflow. Later
 /// publications still arrive.
 #[tokio::test]

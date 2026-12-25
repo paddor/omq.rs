@@ -120,7 +120,7 @@ impl SocketDriver {
             handle,
             control,
             data,
-        } = self.peer_channels();
+        } = self.peer_channels(true);
         let cancel = handle.cancel.clone();
 
         let assignment = self.resources.io_pool.reserve_thread();

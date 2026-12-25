@@ -62,7 +62,7 @@ struct InprocDriverEnds {
     send_pipe_rx: SendPipeLease,
     probe_router: bool,
     outbound: Option<crate::transport::inproc::InprocSender>,
-    unopened: Option<Arc<crate::transport::inproc::InprocPort>>,
+    partner_port: Option<Arc<crate::transport::inproc::InprocPort>>,
     io_assignment: crate::context::IoThreadLease,
 }
 
@@ -82,7 +82,7 @@ fn register_inproc_peer(
     let cancel = handle.cancel.clone();
 
     let probe_router = super::probes_router(socket.socket_type, &peer.options);
-    let unopened = conn.outbound.clone();
+    let partner_port = conn.outbound.clone();
     let (send_pipe, send_pipe_rx, outbound) = inproc_send_path(
         socket,
         probe_router,
@@ -121,8 +121,7 @@ fn register_inproc_peer(
         recv_sink,
         send_pipe_rx,
         probe_router,
-        // A direct sender watches the port itself.
-        unopened: unopened.filter(|_| outbound.is_none()),
+        partner_port,
         outbound,
         io_assignment,
     }
@@ -172,7 +171,7 @@ fn spawn_inproc_driver(
         send: SendRoutes::new(
             ends.outbound,
             ends.send_pipe_rx,
-            ends.unopened,
+            ends.partner_port,
             ends.probe_router,
         ),
         outside: RelayOutside {

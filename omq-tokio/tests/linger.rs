@@ -874,6 +874,72 @@ async fn linger_redials_after_an_unusable_connection() {
     pull.close().await.unwrap();
 }
 
+/// Two inproc sockets that close with full queues each hold a message for the
+/// other, and neither takes one any more. Both closes used to wait for ever,
+/// also when the next socket bound the name.
+#[tokio::test]
+async fn inproc_sockets_closing_with_full_queues_do_not_wait_for_each_other() {
+    const TIMEOUT: Duration = Duration::from_secs(5);
+    let ep = inproc_ep("linger-both-full");
+    // Probes make both sides send through their connection task.
+    let options = Options {
+        probe_router: true,
+        ..Options::default()
+            .linger_forever()
+            .send_hwm(100)
+            .recv_hwm(1)
+    };
+    let bound = Socket::new(SocketType::Dealer, options.clone());
+    bound.bind(ep.clone()).await.unwrap();
+    let connected = Socket::new(SocketType::Dealer, options);
+    connected.connect(ep.clone()).await.unwrap();
+
+    // Full once the other side had time to take more, but took nothing.
+    let mut last = 0_u32;
+    let mut idle = 0;
+    while idle < 20 {
+        idle += 1;
+        while connected.try_send(message_id(last)).is_ok() {
+            last += 1;
+            idle = 0;
+        }
+        while bound.try_send(Message::single("unread")).is_ok() {
+            idle = 0;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+
+    let bound = tokio::spawn(bound.close());
+    let connected = tokio::spawn(connected.close());
+    tokio::time::timeout(TIMEOUT, bound)
+        .await
+        .expect("the bound socket waits for one that closed too")
+        .unwrap()
+        .unwrap();
+
+    // The messages that wait on the connect route go to the next socket.
+    let next = Socket::new(SocketType::Dealer, Options::default());
+    while next.bind(ep.clone()).await.is_err() {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::timeout(TIMEOUT, async {
+        let probe = next.recv().await.unwrap();
+        assert_eq!(probe, Message::single(""));
+        while next.recv().await.unwrap() != message_id(last - 1) {}
+    })
+    .await
+    .expect("the queued messages reach the next socket");
+    tokio::time::timeout(TIMEOUT, connected)
+        .await
+        .expect("close ends once the queue drained")
+        .unwrap()
+        .unwrap();
+}
+
+fn message_id(id: u32) -> Message {
+    Message::single(id.to_be_bytes().to_vec())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn finite_linger_interrupts_a_saturated_inproc_subscription_handler() {
     use std::sync::Arc;

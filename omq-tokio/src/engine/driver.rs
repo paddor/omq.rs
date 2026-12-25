@@ -44,7 +44,7 @@ mod stream;
 mod write;
 
 pub(crate) use builder::ActorLink;
-pub(crate) use control::{heartbeat_timeout, sleep_until_opt, ttl_deciseconds};
+pub(crate) use control::{PEER_CLOSE_TIMEOUT, heartbeat_timeout, sleep_until_opt, ttl_deciseconds};
 pub(crate) use read::RecvBufPool;
 pub(crate) use receive::ReceiveProfile;
 pub use stream::{ChunkWrite, DriverStream, DriverWrite};

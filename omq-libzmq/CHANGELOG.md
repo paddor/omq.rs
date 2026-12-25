@@ -30,6 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `zmq_close` and `zmq_ctx_term` no longer take the whole linger time, or for
   ever with unlimited linger, while several peers of a PUB, XPUB or RADIO go on
   sending subscriptions or joins without a pause.
+- A closing `ZMQ_STREAM` reads no more input while its output waits. The input of
+  a busy peer could delay the output until the linger time was over. After the
+  output, it discards what the peer still sends until that closes too or has sent
+  nothing for 200 ms, for the linger time but at most 10 seconds. A reset could
+  cost the peer the end of the output, as with libzmq. As there, a client that
+  writes a large request to the end before it reads can lose the reply when the
+  socket closes.
 - A message that a peer sends over `ws://` or `wss://` right before it closes is
   received. It was lost when the application took more than 10 seconds for the
   messages before it. The connection now ends only when the application has

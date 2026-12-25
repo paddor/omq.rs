@@ -312,3 +312,37 @@ async fn a_dropped_stream_socket_sends_its_output() {
         assert_eq!(body[..4], number.to_be_bytes());
     }
 }
+
+/// The kernel has all the output, but the peer has read none of it and still
+/// sends. A connection that ends with unread input is reset, and the output
+/// is gone.
+#[tokio::test]
+async fn a_closing_stream_socket_leaves_no_input_unread() {
+    let options = Options::default()
+        .linger(TIMEOUT * 2)
+        .recv_buffer_size(4096)
+        .send_buffer_size(2 * BODY);
+    let stream = Socket::new(SocketType::Stream, options);
+    let Endpoint::Tcp { port, .. } = stream.bind(tcp()).await.unwrap() else {
+        unreachable!()
+    };
+    let peer = tokio::net::TcpSocket::new_v4().unwrap();
+    peer.set_recv_buffer_size(4096).unwrap();
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let (mut reader, mut writer) = peer.connect(address).await.unwrap().into_split();
+    let id = stream.recv().await.unwrap().part_bytes(0).unwrap();
+    let flood = tokio::spawn(async move { while writer.write_all(&[7; 10_000]).await.is_ok() {} });
+
+    let message = Message::multipart([id, numbered(1, BODY)]);
+    stream.send(message).await.unwrap();
+    let closing = tokio::spawn(stream.close());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let mut body = Vec::new();
+    let read = tokio::time::timeout(TIMEOUT, reader.read_to_end(&mut body)).await;
+    assert!(matches!(read, Ok(Ok(BODY))), "{read:?}, {}", body.len());
+    flood.abort();
+    drop(reader);
+    let closed = tokio::time::timeout(TIMEOUT, closing).await;
+    closed.expect("the peer is gone").unwrap().unwrap();
+}

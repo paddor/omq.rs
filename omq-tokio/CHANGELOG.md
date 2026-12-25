@@ -172,6 +172,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PUB, XPUB and RADIO close as soon as everything is sent, also while several
   peers go on sending subscriptions or joins without a pause. The close took the
   whole linger time, and never returned with unlimited linger.
+- A STREAM socket that closes reads no more input while its output waits. The
+  input of a busy peer could delay the output until the linger time was over.
+  After the output, STREAM discards what the peer still sends until that closes
+  too or has sent nothing for 200 ms, for the linger time but at most 10 seconds.
+  It closed the connection with unread input, which could reset it and cost the
+  peer the end of the output. As with libzmq, a client that writes a large
+  request to the end before it reads can lose the reply when the socket closes.
 - Several clones of a SUB or XSUB with inproc and network peers that receive at
   once all wake for their messages. Some slept on while messages waited, until
   the next one came.

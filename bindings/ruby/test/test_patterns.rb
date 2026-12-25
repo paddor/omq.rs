@@ -3,6 +3,33 @@
 require_relative "test_helper"
 
 class PatternsTest < Minitest::Spec
+  # Starts two threads that run the block and stop right before they wait.
+  # Returns a callable for each that lets it go on and returns its result.
+  def waiting_threads(socket)
+    waiting = Queue.new
+    socket.define_singleton_method(:wait_for) do |*args|
+      gate = Thread.current[:gate]
+      unless gate.closed?
+        waiting << true
+        gate.pop
+      end
+      super(*args)
+    end
+    2.times.map do
+      gate = Queue.new
+      thread = Thread.new do
+        Thread.current.report_on_exception = false
+        Thread.current[:gate] = gate
+        yield
+      end
+      waiting.pop
+      lambda do
+        gate.close
+        thread.value
+      end
+    end
+  end
+
   describe "socket patterns" do
     it "runs PUSH/PULL with single and multipart messages" do
       pull = socket(:pull, recv_timeout: 2)
@@ -281,6 +308,38 @@ class PatternsTest < Minitest::Spec
 
         assert sender.join(2), "sender did not finish"
       end
+    end
+
+    # Both threads find nothing, but the second one starts to wait only after
+    # the first one has taken the signal.
+    it "wakes every thread that waits to receive" do
+      pull = socket(:pull, recv_timeout: 2)
+      endpoint = tcp_endpoint(pull)
+      push = socket(:push)
+      push.connect(endpoint).wait_for_peer(timeout: 2)
+      first, second = waiting_threads(pull) { pull.recv }
+
+      push << "0" << "1"
+      # Lets both signals arrive. Too short a wait only hides a lost one.
+      sleep 0.1
+
+      assert_equal [["0"], ["1"]], [first.call, second.call]
+    end
+
+    it "wakes every thread that waits to send" do
+      push = socket(:push, send_timeout: 1, send_hwm: 1)
+      endpoint = tcp_endpoint(push)
+      queued = 0
+      assert_raises(IO::TimeoutError) { loop { push << "queued"; queued += 1 } }
+      first, second = waiting_threads(push) { push << "late" }
+
+      pull = socket(:pull, recv_timeout: 2)
+      pull.connect(endpoint)
+      queued.times { assert_equal ["queued"], pull.recv }
+
+      first.call
+      second.call
+      2.times { assert_equal ["late"], pull.recv }
     end
 
     it "times out a receive" do

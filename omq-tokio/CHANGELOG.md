@@ -140,6 +140,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PUB, XPUB and RADIO over `shm://` no longer lose the first messages for a new
   subscriber. Those sent right after `SubscribeReceived`, `JoinReceived` or
   `wait_subscribed` could be skipped, also with `xpub_nodrop`.
+- Several clones of a SUB or XSUB with inproc and network peers that receive at
+  once all wake for their messages. Some slept on while messages waited, until
+  the next one came.
 - PAIR and CHANNEL deliver what an earlier connection left unread before the
   messages of the next one. They took messages from both in turn.
 - A PAIR or CHANNEL socket takes a peer that connects again right after its last

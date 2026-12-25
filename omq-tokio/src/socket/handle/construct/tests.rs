@@ -28,3 +28,15 @@ fn a_native_socket_without_a_fan_in_knows_that_it_never_received() {
         assert_eq!(never_received, knows, "{socket_type:?}, native {native}");
     }
 }
+
+/// A receive that finds one queue empty must not clear the signal for a
+/// message in the other.
+#[test]
+fn the_fan_in_queue_has_a_signal_of_its_own() {
+    for socket_type in [SocketType::Sub, SocketType::Dish, SocketType::Pull] {
+        let handles = ReceiveParts::new(socket_type, &Options::default(), true).spsc;
+        handles.recv_signal.mark();
+        let _ = handles.fanin.as_ref().unwrap().try_recv();
+        assert!(!handles.recv_signal.is_idle(), "{socket_type:?}");
+    }
+}

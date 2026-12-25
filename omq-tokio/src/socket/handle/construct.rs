@@ -1,5 +1,6 @@
 use super::close::ReceiveSide;
 use super::{Inner, Socket};
+use crate::engine::signal::DataSignal;
 use crate::routing::{Compatibility, SendStrategy};
 use crate::socket::actor::{DriverEnv, HandleLink, HandleShared, SocketDriver, spawn_driver};
 use crate::socket::monitor::MonitorPublisher;
@@ -304,7 +305,9 @@ fn recv_handles(
 
         spsc.fanin = Some(constructor(
             options.recv_queue_capacity(),
-            spsc.recv_signal.clone(),
+            // Its own: who finds the queue empty clears the signal, and that
+            // must not hide a message in a ring.
+            Arc::new(DataSignal::new()),
             spsc.blocking_recv_waker.clone(),
         ));
     }

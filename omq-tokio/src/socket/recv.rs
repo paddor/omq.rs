@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock, Weak};
 use std::time::Duration;
 
+use futures::future::OptionFuture;
 use omq_proto::error::{Error, Result};
 use omq_proto::flow::DrainBudget;
 use omq_proto::message::Message;
@@ -26,7 +27,8 @@ pub(crate) use pipe::{
 pub use crate::engine::signal::BlockingRecvCancel;
 pub(crate) use crate::engine::signal::BlockingSignal as BlockingRecvWaker;
 
-/// Shared recv data signal. All inproc producers mark this.
+/// Data signal of the receive queues other than the fan-in queue and the
+/// shared pipe.
 pub(crate) type SpscRecvSignal = Arc<DataSignal>;
 
 /// Notified by the actor when the consumers Vec changes. Wakes
@@ -106,7 +108,8 @@ pub(crate) struct SpscHandles {
     /// Generation counter. Bumped by the actor on any consumer add/remove
     /// (inproc or TCP).
     pub consumer_generation: SpscConsumerGeneration,
-    /// Shared recv data signal. All drivers/senders mark this.
+    /// Marked for messages in the per-peer rings, the conflate slot and PEER's
+    /// queues. The fan-in queue has its own.
     pub recv_signal: SpscRecvSignal,
     /// Notified when consumers Vec changes (new peer added).
     pub activated: SpscActivated,
@@ -401,10 +404,13 @@ impl SpscAwareRecv {
             // Arm the wake futures before the second drain, so a push between
             // that drain and the select still wakes this receiver.
             let recv_ready = self.handles.recv_signal.ready();
+            let fanin_ready = self.handles.fanin.as_ref();
+            let fanin_ready = OptionFuture::from(fanin_ready.map(|fanin| fanin.signal().ready()));
             let pipe_ready = self.recv_pipe_notify.ready();
             let activated_seen = self.handles.activated.generation();
             let activated = self.handles.activated.changed_after(activated_seen);
             tokio::pin!(recv_ready);
+            tokio::pin!(fanin_ready);
             tokio::pin!(pipe_ready);
             tokio::pin!(activated);
 
@@ -422,6 +428,7 @@ impl SpscAwareRecv {
 
                 tokio::select! {
                     biased;
+                    Some(()) = &mut fanin_ready => {}
                     () = &mut recv_ready => {}
                     () = &mut pipe_ready => {}
                     () = &mut activated => {}
@@ -455,8 +462,8 @@ impl SpscAwareRecv {
         }
     }
 
-    /// Fan-in, PEER, per-peer rings, and the conflate slot wake through
-    /// `recv_signal`. Without them only the shared pipe can wake a receive.
+    /// Fan-in, PEER, per-peer rings, and the conflate slot have signals besides
+    /// the one of the shared pipe. Without them only that can wake a receive.
     #[inline]
     fn has_signaled_sources(&self) -> bool {
         self.handles.fanin.is_some()
@@ -468,6 +475,10 @@ impl SpscAwareRecv {
     #[inline]
     fn delivered(&self, msg: Message, woken: bool) -> Message {
         if woken {
+            if let Some(fanin) = &self.handles.fanin {
+                fanin.signal().hand_off();
+            }
+
             self.handles.recv_signal.hand_off();
             self.recv_pipe_notify.hand_off();
         }

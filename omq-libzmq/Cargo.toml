@@ -79,6 +79,10 @@ name = "omq_libzmq_draft"
 path = "tests/draft.rs"
 
 [[test]]
+name = "omq_libzmq_close_unread"
+path = "tests/close_unread.rs"
+
+[[test]]
 name = "omq_libzmq_fast_path_recovery"
 path = "tests/fast_path_recovery.rs"
 

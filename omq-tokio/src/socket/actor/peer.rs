@@ -618,13 +618,12 @@ impl SocketDriver {
             self.link.recv_tx.try_send(pending.message)
         };
 
-        match result {
-            Ok(()) => {}
-            Err(omq_proto::error::TrySendError::Full(message)) => {
-                pending.message = message;
-                self.pending_receive = Some(pending);
-            }
-            Err(_) => self.begin_close(None, Some(Duration::ZERO)),
+        // With a closed queue the message is lost, as nobody can take it any
+        // more. The close itself comes as a command, or with the last handle,
+        // and has its own linger time.
+        if let Err(omq_proto::error::TrySendError::Full(message)) = result {
+            pending.message = message;
+            self.pending_receive = Some(pending);
         }
     }
 }

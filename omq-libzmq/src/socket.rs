@@ -264,6 +264,12 @@ pub extern "C" fn zmq_close(sock_ptr: *mut c_void) -> c_int {
     // close owns the socket and the handle is gone.
     let arc = c_try!(unsafe { crate::handle::take_socket(sock_ptr) });
 
+    // Before any queue goes: a driver that finds its queue gone on an open
+    // socket ends the connection, and with it the output that still lingers.
+    if let Some(socket) = arc.inner.get() {
+        socket.close_external_recv();
+    }
+
     // A full direct receive ring may have a driver waiting for space.
     // Drop its consumer before signaling so the driver observes closure.
     // SAFETY: close has exclusive socket access; the last recv may have run

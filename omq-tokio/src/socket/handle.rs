@@ -82,6 +82,7 @@ struct Inner {
     ended: CancellationToken,
     linger: Option<std::time::Duration>,
     recv_rx: SpscAwareRecv,
+    receive_side: close::ReceiveSide,
     monitor: MonitorPublisher,
     /// Pre-built submitter for socket types that bypass the actor on send.
     /// Cloned from the `SendStrategy` before the driver is spawned.

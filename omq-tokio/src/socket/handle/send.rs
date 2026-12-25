@@ -405,7 +405,11 @@ impl Socket {
 
                 peer.is_some_and(|peer_id| self.send_submitter.rep_send_ready(peer_id))
             }
-            SocketType::XSub => self.inner.cmd_tx.capacity() > 0 || self.inner.cmd_tx.is_closed(),
+            SocketType::XSub => {
+                let commands = &self.inner.cmd_tx;
+                commands.is_closed()
+                    || (commands.capacity() > 0 && self.refused_topics().is_relieved())
+            }
             _ => self.send_submitter.send_ready(),
         }
     }
@@ -440,7 +444,11 @@ impl Socket {
                     None => std::future::pending().await,
                 }
             }
-            SocketType::XSub => drop(self.inner.cmd_tx.reserve().await),
+            SocketType::XSub => {
+                let refused = self.refused_topics().clone();
+                refused.relieved().await;
+                drop(self.inner.cmd_tx.reserve().await);
+            }
             _ => self.send_submitter.wait_send_ready().await,
         }
     }

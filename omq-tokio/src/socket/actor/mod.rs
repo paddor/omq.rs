@@ -29,6 +29,7 @@ pub(crate) use link::{
 };
 pub(crate) use peer::spawn_driver;
 use peer_entry::{PeerEntry, PeerHandshake, PeerOrigin, Side};
+pub(crate) use subscriptions::Backlog;
 
 use std::pin::pin;
 use std::sync::Arc;
@@ -65,7 +66,7 @@ use omq_proto::error::{Error, Result};
 use omq_proto::message::Message;
 use omq_proto::options::{Options, ReconnectPolicy};
 use omq_proto::proto::connection::{ConnectionConfig, Role};
-use omq_proto::proto::{Connection as ZmtpConnection, Event as ZmtpEvent, SocketType};
+use omq_proto::proto::{Command, Connection as ZmtpConnection, Event as ZmtpEvent, SocketType};
 
 use crate::engine::rate_limit::SharedIpRateLimiter;
 use crate::engine::{
@@ -613,17 +614,14 @@ impl SocketDriver {
                 let _ = ack.send(self.set_ip_allowlist(allowlist));
             }
             SocketCommand::Subscribe { prefix, ack } => {
-                ack_after_protocol_drain(self.apply_subscription(prefix, true), ack);
+                self.change_topics(Command::Subscribe(prefix), ack);
             }
             SocketCommand::Unsubscribe { prefix, ack } => {
-                ack_after_protocol_drain(self.apply_subscription(prefix, false), ack);
+                self.change_topics(Command::Cancel(prefix), ack);
             }
-            SocketCommand::Join { group, ack } => {
-                ack_after_protocol_drain(self.apply_join(group, true), ack);
-            }
-            SocketCommand::Leave { group, ack } => {
-                ack_after_protocol_drain(self.apply_join(group, false), ack);
-            }
+            SocketCommand::Join { group, ack } => self.change_topics(Command::Join(group), ack),
+            SocketCommand::Leave { group, ack } => self.change_topics(Command::Leave(group), ack),
+            SocketCommand::TryChangeTopics { change, ack } => self.try_change_topics(change, ack),
             SocketCommand::Unbind { endpoint, ack } => {
                 let _ = ack.send(self.unbind(&endpoint).await);
             }
@@ -742,9 +740,9 @@ fn recv_ip_rate_limiter(options: &Options) -> Option<Arc<SharedIpRateLimiter>> {
 /// took its protocol command and every inproc peer applied it. The waiting
 /// happens off the actor, so slow peers backpressure the caller without
 /// making the socket unresponsive.
-fn ack_after_protocol_drain(
+fn ack_after_protocol_drain<T: Default + Send + 'static>(
     result: Result<subscriptions::ProtocolSent>,
-    ack: oneshot::Sender<Result<()>>,
+    ack: oneshot::Sender<Result<T>>,
 ) {
     let mut sent = match result {
         Ok(sent) => sent,
@@ -755,11 +753,11 @@ fn ack_after_protocol_drain(
     };
 
     if sent.is_done() {
-        let _ = ack.send(Ok(()));
+        let _ = ack.send(Ok(T::default()));
     } else {
         tokio::spawn(async move {
             sent.wait().await;
-            let _ = ack.send(Ok(()));
+            let _ = ack.send(Ok(T::default()));
         });
     }
 }

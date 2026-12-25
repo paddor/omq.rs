@@ -28,7 +28,7 @@ pub(crate) use recv::{
 };
 pub use recv::{recv_frame_with, zmq_recv, zmq_recviov};
 use recv::{try_pop_dual, try_recv_authenticated_message};
-pub(crate) use send::{map_send_err, send_bytes, send_message};
+pub(crate) use send::{change_topics, map_send_err, send_bytes, send_message};
 pub use send::{zmq_send, zmq_send_const, zmq_sendiov};
 
 #[repr(C)]

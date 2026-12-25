@@ -233,6 +233,57 @@ impl Socket {
         .await?
     }
 
+    /// Subscribe, cancel, join or leave, as the methods above do. While a
+    /// peer is a whole `send_hwm` of such changes behind, this waits, but no
+    /// longer than `timeout`. Then it fails with `Error::WouldBlock`, and
+    /// nothing has changed.
+    #[doc(hidden)]
+    pub async fn change_topics(
+        &self,
+        change: omq_proto::proto::Command,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<()> {
+        // The deadline covers only the wait for room. A request that is under
+        // way always ends, so no change is made and reported as refused.
+        let deadline = timeout.map(|timeout| tokio::time::Instant::now() + timeout);
+
+        loop {
+            let backlog = self
+                .request(|ack| SocketCommand::TryChangeTopics {
+                    change: change.clone(),
+                    ack,
+                })
+                .await??;
+            if backlog.is_empty() {
+                return Ok(());
+            }
+
+            let Some(deadline) = deadline else {
+                backlog.relieved().await;
+                continue;
+            };
+
+            // No wait at all without time for one: a timer takes a tick.
+            let in_time = timeout != Some(std::time::Duration::ZERO)
+                && tokio::time::timeout_at(deadline, backlog.clone().relieved())
+                    .await
+                    .is_ok();
+            if !in_time {
+                *self.refused_topics() = backlog;
+                return Err(Error::WouldBlock);
+            }
+        }
+    }
+
+    /// What the last refused subscription change waits for. An XSUB is not
+    /// writable before that.
+    pub(super) fn refused_topics(
+        &self,
+    ) -> std::sync::MutexGuard<'_, crate::socket::actor::Backlog> {
+        let refused = &self.inner.shared.refused_topics;
+        refused.lock().expect("refused topics")
+    }
+
     /// Tear down a previously-established bind. Cancels the listener's
     /// accept loop and releases its socket file (filesystem IPC). Peers that
     /// completed their handshake stay connected, except over `dart://`. A

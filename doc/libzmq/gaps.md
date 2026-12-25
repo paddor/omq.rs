@@ -123,6 +123,7 @@ down and reconnects.
 | LWM re-activation at half | (hwm+1)/2 triggers activate_write | Receive rings return consumed slots at the same LWM; send pipes resume below theirs | **=** |
 | Round-robin HWM exceeded | Blocks / EAGAIN to user | Block / DropNewest / DropOldest | **=** superset |
 | PUB/XPUB mute | Drop on HWM (`XPUB_NODROP` excepted) | Drop on HWM (`xpub_nodrop` excepted) | **=** |
+| Subscriptions far ahead of the publisher | Dropped above HWM, never blocks | Kept. A whole `ZMQ_SNDHWM` behind, `zmq_send` on XSUB, `ZMQ_SUBSCRIBE` and `zmq_join` wait for `ZMQ_SNDTIMEO`, then `EAGAIN` | **~** |
 | Pipe termination FSM | 6-state machine with delimiter protocol | Channel close + CancellationToken | **~** simpler |
 | Multi-part rollback on pipe death | unwrite() loop, _dropping mode in lb | Whole messages are queued; no mid-message rollback | **N/A** |
 | Conflate mode | HWM=-1 (unlimited) | capacity=1, DropOldest | **=** equivalent semantics |

@@ -94,6 +94,28 @@ async fn protocol_commands_never_wait_and_keep_fifo_across_the_ring() {
     assert!(receiver.is_empty());
 }
 
+#[tokio::test]
+async fn a_caller_waits_for_room_below_its_limit_or_a_closed_lane() {
+    let (sender, mut receiver) = channel(1);
+    for value in 0..4 {
+        sender.try_send(command(value)).unwrap();
+    }
+    assert!(sender.protocol_backlogged(3));
+    assert!(!sender.protocol_backlogged(4));
+
+    // The first command comes from the ring and leaves no room behind it.
+    receiver.recv().await.unwrap();
+    assert!(sender.protocol_backlogged(3));
+    receiver.recv().await.unwrap();
+    sender.protocol_drained(3).await;
+    assert!(!sender.protocol_backlogged(3));
+
+    // A closed lane takes nothing more, so nobody waits for it.
+    sender.try_send(PeerDriverCommand::Close).unwrap();
+    sender.protocol_drained(1).await;
+    assert!(!sender.protocol_backlogged(1));
+}
+
 /// The ring holds older commands than the overflow. A receive that saw
 /// the ring empty must not then take from the overflow past commands
 /// the sender put in the ring meanwhile.

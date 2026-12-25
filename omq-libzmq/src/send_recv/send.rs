@@ -7,6 +7,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use bytes::Bytes;
+use omq_tokio::proto::Command;
 
 use super::{
     SendCall, ZmqIovec, checked_c_int_len, ensure_libzmq_send_route, fd_edge, send_zap_bytes,
@@ -42,7 +43,7 @@ pub(crate) fn send_bytes(sock: &Arc<OmqSocket>, data: &[u8], flags: c_int) -> c_
 
     // XSUB: intercept subscription frames.
     if sock.socket_type == omq_tokio::SocketType::XSub && !data.is_empty() {
-        return send_xsub_subscription(sock, data, ret_len);
+        return send_xsub_subscription(sock, data, SendCall::new(sock, ret_len, flags));
     }
 
     let call = SendCall::new(sock, ret_len, flags);
@@ -110,25 +111,37 @@ pub(crate) fn send_bytes(sock: &Arc<OmqSocket>, data: &[u8], flags: c_int) -> c_
 
 /// XSUB data frames are subscription commands: a leading 0x01 subscribes,
 /// 0x00 unsubscribes, and any other first byte subscribes to the whole frame.
-fn send_xsub_subscription(sock: &Arc<OmqSocket>, data: &[u8], ret_len: c_int) -> c_int {
-    let inner = c_try!(materialized(sock));
-
+fn send_xsub_subscription(sock: &Arc<OmqSocket>, data: &[u8], call: SendCall) -> c_int {
     let bytes = Bytes::copy_from_slice(data);
-    let (subscribe, prefix) = match bytes[0] {
-        0x01 => (true, bytes.slice(1..)),
-        0x00 => (false, bytes.slice(1..)),
-        _ => (true, bytes),
+    let change = match bytes[0] {
+        0x01 => Command::Subscribe(bytes.slice(1..)),
+        0x00 => Command::Cancel(bytes.slice(1..)),
+        _ => Command::Subscribe(bytes),
     };
 
-    c_try!(run_on_socket(sock, inner, move |s| async move {
-        if subscribe {
-            s.subscribe(prefix).await
-        } else {
-            s.unsubscribe(prefix).await
-        }
-    }));
+    c_try!(change_topics(sock, change, call.flags));
 
-    ret_len
+    call.ret_len
+}
+
+/// Subscribe, cancel, join or leave. Waits like a send while a peer is a whole
+/// send HWM of such changes behind. `EAGAIN` means that nothing has changed.
+pub(crate) fn change_topics(
+    sock: &Arc<OmqSocket>,
+    change: Command,
+    flags: c_int,
+) -> Result<(), c_int> {
+    let inner = materialized(sock)?;
+    let call = SendCall::new(sock, 0, flags);
+    let timeout = if call.dontwait() {
+        Some(Duration::ZERO)
+    } else {
+        call.timeout()
+    };
+
+    run_on_socket(sock, inner, move |s| async move {
+        s.change_topics(change, timeout).await
+    })
 }
 
 /// STREAM frames come in [identity, data] pairs. The identity frame must

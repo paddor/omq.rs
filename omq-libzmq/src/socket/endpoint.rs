@@ -12,10 +12,12 @@ use std::sync::atomic::Ordering;
 use bytes::Bytes;
 use omq_tokio::SocketType;
 use omq_tokio::endpoint::{Endpoint, Host};
+use omq_tokio::proto::Command;
 
 use super::{OmqSocket, materialized, run_on_socket};
 use crate::error::{ETERM, c_try, fail, set_errno};
 use crate::opts::SocketOverlay;
+use crate::send_recv::change_topics;
 
 /// Bracket a bare IPv6 host in a TCP endpoint, as libzmq accepts
 /// `tcp://::1:5555`. The port is mandatory and follows the last colon, so
@@ -327,10 +329,7 @@ pub extern "C" fn zmq_disconnect_peer(sock_ptr: *mut c_void, routing_id: u32) ->
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_join(sock_ptr: *mut c_void, group: *const libc::c_char) -> c_int {
     let (sock, g) = c_try!(unsafe { parse_group_args(sock_ptr, group) });
-    let inner = c_try!(materialized(sock));
-    c_try!(run_on_socket(sock, inner, move |s| async move {
-        s.join(g).await
-    }));
+    c_try!(change_topics(sock, Command::Join(g), 0));
 
     0
 }
@@ -339,10 +338,7 @@ pub extern "C" fn zmq_join(sock_ptr: *mut c_void, group: *const libc::c_char) ->
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_leave(sock_ptr: *mut c_void, group: *const libc::c_char) -> c_int {
     let (sock, g) = c_try!(unsafe { parse_group_args(sock_ptr, group) });
-    let inner = c_try!(materialized(sock));
-    c_try!(run_on_socket(sock, inner, move |s| async move {
-        s.leave(g).await
-    }));
+    c_try!(change_topics(sock, Command::Leave(g), 0));
 
     0
 }

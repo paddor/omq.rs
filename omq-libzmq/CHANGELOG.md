@@ -51,6 +51,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ROUTER or STREAM, the first `zmq_bind` or `zmq_connect` aborted the process.
 - With ZAP, a message that a peer sends right before its connection ends is no
   longer lost in a narrow race.
+- `zmq_send` of a subscription on a `ZMQ_XSUB` heeds `ZMQ_DONTWAIT` and
+  `ZMQ_SNDTIMEO`. Over inproc it waited for ever behind a few thousand
+  subscriptions that the XPUB had not received. Now it goes on until the XPUB is
+  a whole `ZMQ_SNDHWM` of them behind. Then it waits like any send, and `EAGAIN`
+  means that nothing has changed. After that, the socket reports `ZMQ_POLLOUT`
+  only once there is room. The same goes, with `ZMQ_SNDTIMEO`, for
+  `zmq_join`, `zmq_leave`, and `ZMQ_SUBSCRIBE` and `ZMQ_UNSUBSCRIBE` on a
+  `ZMQ_SUB`.
 
 ## [0.19.0] - 2026-12-24
 

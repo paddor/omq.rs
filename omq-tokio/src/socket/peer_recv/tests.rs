@@ -245,6 +245,7 @@ fn ordinary_receive(
         consumer,
         notify,
         space,
+        notes: pipe.notes(),
     };
     let receiver = SpscAwareRecv::new(ends, handles, RecvTuning::default());
 
@@ -1110,11 +1111,12 @@ fn ordinary_async_receive_yields_during_stale_generation_cleanup() {
     let mut handles = SpscHandles::new(blocking.clone(), false);
     let mut routes = handles.init_peer_recv(512, &omq_proto::Options::default());
     let lane = handles.peer_recv.clone().unwrap();
-    let (_pipe, consumer, notify, space) = recv_pipe(512, blocking);
+    let (pipe, consumer, notify, space) = recv_pipe(512, blocking);
     let ends = RecvPipeEnds {
         consumer,
         notify,
         space,
+        notes: pipe.notes(),
     };
     let receiver = SpscAwareRecv::new(ends, handles, RecvTuning::default());
     let mut old = register(&mut routes, "a");
@@ -1148,11 +1150,12 @@ fn ordinary_bulk_after_first_preserves_budget_and_releases_partial_credits() {
         // Exercise ring credits without reaching the separate byte budget.
         let options = omq_proto::Options::default().peer_recv_max_bytes(64 * 1024 * 1024);
         let mut routes = handles.init_peer_recv(512, &options);
-        let (_pipe, consumer, notify, space) = recv_pipe(512, blocking);
+        let (pipe, consumer, notify, space) = recv_pipe(512, blocking);
         let ends = RecvPipeEnds {
             consumer,
             notify,
             space,
+            notes: pipe.notes(),
         };
         let receiver = SpscAwareRecv::new(ends, handles, RecvTuning::default());
         let mut sink = register(&mut routes, "a");

@@ -62,6 +62,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - XPUB reports the unsubscribes of a subscriber that it drops itself, with
   `disconnect_peer()` or `disconnect()`, like those of a lost one. Before, a
   proxy kept such subscriptions upstream forever.
+- A message that a peer sends over `ws://` or `wss://` right before it closes is
+  received. It was lost when the connection had just become ready, or when the
+  application took more than 10 seconds for the messages before it. The
+  connection now ends only when the application has received all of them, and
+  the side that dialed connects again only after that. Until then its output
+  waits, so go on receiving. Only a socket that has never received gives up its
+  unread messages, once output has waited a minute for the next connection.
+- A SUB, XSUB or DISH that subscribes or joins over `ws://` or `wss://` while the
+  publisher closes receives the last messages. The connection ended with an
+  error, and they were lost.
+- A `ws://` or `wss://` connection whose peer has closed ends as soon as the
+  application has every message, if nothing can be written any more, and at
+  once if the socket is closed too. It took 10 seconds more, and so did the
+  next connection. A close also no longer waits for its whole linger time when
+  the peer closes too while this end still writes, unless neither gets on
+  because both have full receive queues.
+- A close with unlimited linger over `ws://` or `wss://` returns once everything
+  is written and the peer has been silent for a minute. It never returned when
+  the peer's application stopped receiving. It still waits for a peer that sends
+  heartbeats or messages at least once a minute, until that one has read
+  everything. A peer that is silent for longer can lose what it has not read.
 - A PAIR or CHANNEL socket takes a peer that connects again right after its last
   connection ended. Before, it sometimes refused the new connection with "socket
   peer limit reached", and the first messages on it were lost. Over `ws://` and

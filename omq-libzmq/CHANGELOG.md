@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A message that a peer sends over `ws://` or `wss://` right before it closes is
+  received. It was lost when the application took more than 10 seconds for the
+  messages before it. The connection now ends only when the application has
+  received all of them, and a socket that dialed connects again only after that.
+  Until then its output waits, for ever if the application does not go on
+  receiving. Go on receiving also where only the output matters.
+- A SUB, XSUB or DISH that subscribes or joins over `ws://` or `wss://` while the
+  publisher closes receives the last messages. They were lost.
+
 ## [0.19.0] - 2026-12-24
 
 ### Breaking

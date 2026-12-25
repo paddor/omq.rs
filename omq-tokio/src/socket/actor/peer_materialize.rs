@@ -13,6 +13,7 @@ use crate::engine::framing::WireFraming;
 use crate::engine::send_pipe::SendPipeProducerHandle;
 use crate::engine::{SendPipeConsumer, SendPipeLease, SendPipeMode, SendPipeProducer};
 use omq_proto::Options;
+use omq_proto::options::ReconnectPolicy;
 
 mod inproc;
 mod recv_bypass;
@@ -68,6 +69,11 @@ pub(super) struct PeerSetup {
 }
 
 impl PeerSetup {
+    /// Whether the endpoint is dialed again after this connection.
+    fn redials(&self) -> bool {
+        self.side.is_connect() && self.options.reconnect != ReconnectPolicy::Disabled
+    }
+
     /// Origin of the peer this setup registers, without socket addresses.
     pub(super) fn into_origin(self, io_thread: usize) -> PeerOrigin {
         PeerOrigin {
@@ -339,6 +345,7 @@ fn configure_actor_driver(
             socket.link.recv_tx.clone(),
             socket.link.spsc.receive_handles.clone(),
         )
+        .with_redials(peer.redials())
         .with_latency_polling(latency_polling)
         .with_receive_profile(receive_profile)
         .with_recv_buf_pool(socket.resources.recv_buf_pool.clone())

@@ -118,6 +118,7 @@ where
             latency_polling: false,
             socket_close_state: None,
             receive_handles: std::sync::Weak::new(),
+            redials: false,
             receive: ReceiveSetup::default(),
         }
     }
@@ -297,6 +298,12 @@ where
     ) -> Self {
         self.socket_close_state = Some(state);
         self.receive_handles = receive_handles;
+        self
+    }
+
+    /// Whether the endpoint is dialed again after this connection.
+    pub(crate) fn with_redials(mut self, redials: bool) -> Self {
+        self.redials = redials;
         self
     }
 

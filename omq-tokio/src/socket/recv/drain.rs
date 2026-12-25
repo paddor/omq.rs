@@ -184,6 +184,7 @@ pub(super) fn drain_yring(
 
 impl SpscAwareRecv {
     pub(super) fn try_drain(&self) -> DrainResult {
+        self.note_receive();
         if let Some(fanin) = self.active_fanin() {
             if !self.has_ring_sources() {
                 return match fanin.try_recv() {
@@ -230,7 +231,6 @@ impl SpscAwareRecv {
         }
 
         let mut guard = self.drain_state.lock();
-        self.note_receive(&guard);
 
         if let Some(msg) = guard.batch.pop_front() {
             return DrainResult::Message(msg);

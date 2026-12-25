@@ -19,7 +19,9 @@ mod pipe;
 
 use crate::engine::RingDrain;
 use drain::{DrainLimit, DrainResult, DrainState, drain_peer_source};
-pub(crate) use pipe::{ConflateRecvSlot, ReceiveHandle, RecvPipeEnds, SharedRecvPipe, recv_pipe};
+pub(crate) use pipe::{
+    ConflateRecvSlot, ReceiveHandle, ReceiveNotes, RecvPipeEnds, SharedRecvPipe, recv_pipe,
+};
 
 pub use crate::engine::signal::BlockingRecvCancel;
 pub(crate) use crate::engine::signal::BlockingSignal as BlockingRecvWaker;
@@ -192,6 +194,7 @@ pub(crate) struct SpscAwareRecv {
     recv_pipe_notify: Arc<DataSignal>,
     /// Space-available signal for the shared recv pipe.
     recv_pipe_space: Arc<StateSignal>,
+    receive_notes: Arc<ReceiveNotes>,
     /// Drain state: cached consumer snapshots, message batch buffer,
     /// and the shared recv pipe consumer.
     drain_state: ReceiveCell<DrainState>,
@@ -212,6 +215,7 @@ impl SpscAwareRecv {
     }
 
     fn receipt_receiver(&self) -> Result<&ReceiveCell<super::peer_recv::PeerReceiver>> {
+        self.note_receive();
         self.handles.peer_recv.as_deref().ok_or_else(|| {
             Error::Protocol(
                 "receipt receive requires native PEER, PULL, or GATHER without conflate".into(),
@@ -292,20 +296,18 @@ impl SpscAwareRecv {
             tuning,
             recv_pipe_notify: pipe.notify,
             recv_pipe_space: pipe.space,
+            receive_notes: pipe.notes,
             drain_state,
             spin_single,
             rings_first: AtomicBool::new(false),
         }
     }
 
-    /// Drivers of a closed socket wait for space only while somebody
-    /// receives, and slots come free only per batch. So tell them of each
-    /// receive.
+    /// Some drivers wait for space only while somebody receives, and slots
+    /// come free only per batch.
     #[inline]
-    fn note_receive(&self, state: &DrainState) {
-        if state.recv_consumer.is_disconnected() {
-            self.recv_pipe_space.notify_changed();
-        }
+    fn note_receive(&self) {
+        self.receive_notes.note(&self.recv_pipe_space);
     }
 
     fn buffered_sources_empty(&self) -> bool {
@@ -518,6 +520,7 @@ impl SpscAwareRecv {
         out: &mut Vec<Message>,
         budget: DrainBudget,
     ) -> Result<usize> {
+        self.note_receive();
         if let Some(fanin) = self.active_fanin() {
             if max == 0 {
                 return Ok(0);
@@ -592,7 +595,6 @@ impl SpscAwareRecv {
         }
 
         let mut guard = self.drain_state.lock();
-        self.note_receive(&guard);
         while !budget.exhausted() {
             let Some(msg) = guard.batch.pop_front() else {
                 break;

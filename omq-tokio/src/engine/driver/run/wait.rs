@@ -83,8 +83,8 @@ impl Session<'_> {
             () = ready_or_pending(slot_early),
                 if self.latency.profile && self.slot_handshake_done() && turn.can_accept_data => Ok(self.on_slot_wake(&mut waits.slot)),
 
-            // Space, or a closed socket whose queue may never have any.
-            () = self.delivery.queue_changed(waits.reserved_admission, turn.watch_closed_queue),
+            // Space, or a queue that may never have any.
+            () = self.delivery.queue_changed(waits.reserved_admission, turn.watch_readers),
                 if turn.message_blocked => Ok(Flow::Next),
 
             () = tokio::task::yield_now(), if (!turn.message_blocked || (turn.watch_blocked_peer && !turn.recv_blocked)) && !self.peer_events.has_pending() && (self.peer_events.needs_drain() || (self.pending_input_error.is_none() && (turn.resume_input || self.delivery.discard_pending))) => {
@@ -172,6 +172,7 @@ impl Session<'_> {
             return Flow::Exit;
         }
 
+        self.delivery.full_queue.note_space();
         self.outlet
             .output
             .set_control_prefix(self.peer_events.control_prefix());
@@ -194,6 +195,7 @@ impl Session<'_> {
     }
 
     fn on_authenticated_permit(&mut self, permit: AuthenticatedPermit<'_>) -> Flow {
+        self.delivery.full_queue.note_space();
         match permit {
             Ok(permit) => {
                 let message = self.delivery.pending.take().unwrap();
@@ -228,7 +230,7 @@ impl Session<'_> {
         self.latency.note_progress();
 
         // A peer that takes output is alive, however late its PONG comes.
-        if self.delivery.closed_queue.abandoned() {
+        if self.delivery.full_queue.abandoned() {
             self.heartbeat.last_input = Instant::now();
         }
 
@@ -289,6 +291,7 @@ impl Session<'_> {
         };
 
         self.latency.note_progress();
+        self.control.note_input();
 
         // EOF: no later write can reach the peer.
         if n == 0 {
@@ -298,8 +301,8 @@ impl Session<'_> {
 
         // Input read ahead of a full queue may be old. Only a PONG in it
         // acknowledges a probe.
-        if self.delivery.closed_queue.abandoned() {
-            self.delivery.closed_queue.note_read_ahead(n);
+        if self.delivery.full_queue.abandoned() {
+            self.delivery.full_queue.note_read_ahead(n);
         } else {
             self.heartbeat.probe.received_input();
         }

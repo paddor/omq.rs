@@ -261,6 +261,7 @@ where
     socket_close_state: Option<Arc<crate::socket::recv::SharedRecvPipe>>,
     /// Counts the socket handles that may receive.
     receive_handles: std::sync::Weak<()>,
+    redials: bool,
     receive: ReceiveSetup,
 }
 

@@ -1,6 +1,6 @@
 //! The shared receive pipe and the receive-side conflate slot.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use omq_proto::error::{Error, Result, TrySendError};
@@ -79,6 +79,7 @@ pub(crate) struct SharedRecvPipe {
     producer: Mutex<yring::Producer<Message>>,
     notify: Arc<DataSignal>,
     space: Arc<StateSignal>,
+    notes: Arc<ReceiveNotes>,
     closed: AtomicBool,
     blocking_waker: Arc<BlockingRecvWaker>,
 }
@@ -103,7 +104,18 @@ impl SharedRecvPipe {
         }
     }
 
-    /// Changes whenever a handle of the closed socket receives or goes.
+    /// For the receiving end.
+    pub(crate) fn notes(&self) -> Arc<ReceiveNotes> {
+        self.notes.clone()
+    }
+
+    /// Whether the application has certainly never tried to receive.
+    pub(crate) fn never_received(&self) -> bool {
+        self.notes.0.load(Ordering::Acquire) == ReceiveNotes::FIRST
+    }
+
+    /// Changes with the first receive, if the receiving end notes that, with
+    /// each one on a closed socket, and when no handle is left to receive.
     pub(crate) fn uses(&self) -> u64 {
         self.space.generation()
     }
@@ -187,6 +199,7 @@ impl SharedRecvPipe {
     /// messages in the ring can still be drained by the consumer.
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::Release);
+        self.notes.0.store(ReceiveNotes::EACH, Ordering::Release);
         if let Ok(mut prod) = self.producer.lock() {
             prod.close();
         }
@@ -206,6 +219,40 @@ impl Drop for SharedRecvPipe {
         self.notify.wake_all();
         self.space.notify_changed();
         self.blocking_waker.wake();
+    }
+}
+
+/// Which receives of the application the connections hear of, besides those
+/// that free slots.
+#[derive(Debug, Default)]
+pub(crate) struct ReceiveNotes(AtomicU8);
+
+impl ReceiveNotes {
+    /// None: there was one, or the receiving end does not note them.
+    const NONE: u8 = 0;
+    const FIRST: u8 = 1;
+    /// The socket is closed, and another handle may go on receiving.
+    const EACH: u8 = 2;
+
+    /// The receiving end calls [`Self::note`] for each receive from now on.
+    pub(crate) fn start(&self) {
+        self.0.store(Self::FIRST, Ordering::Release);
+    }
+
+    #[inline]
+    pub(crate) fn note(&self, space: &StateSignal) {
+        if self.0.load(Ordering::Relaxed) != Self::NONE {
+            self.tell(space);
+        }
+    }
+
+    #[cold]
+    fn tell(&self, space: &StateSignal) {
+        let order = Ordering::AcqRel;
+        let _ = self
+            .0
+            .compare_exchange(Self::FIRST, Self::NONE, order, Ordering::Relaxed);
+        space.notify_changed();
     }
 }
 
@@ -233,9 +280,10 @@ impl ReceiveHandle {
             .unwrap_or_default()
     }
 
-    /// Receive no more. Drivers of a closed socket look at the count again.
+    /// Receive no more. Drivers of a closed socket want to know when nobody
+    /// is left. A handle that goes says nothing about the others.
     pub(crate) fn retire(&mut self) {
-        if self.counted.take().is_some() {
+        if self.counted.take().and_then(Arc::into_inner).is_some() {
             self.space.notify_changed();
         }
     }
@@ -252,6 +300,8 @@ pub(crate) struct RecvPipeEnds {
     pub(crate) consumer: yring::Consumer<Message>,
     pub(crate) notify: Arc<DataSignal>,
     pub(crate) space: Arc<StateSignal>,
+    /// From [`SharedRecvPipe::notes`].
+    pub(crate) notes: Arc<ReceiveNotes>,
 }
 
 /// Create a recv pipe pair.
@@ -276,6 +326,7 @@ pub(crate) fn recv_pipe(
         producer: Mutex::new(prod),
         notify: notify.clone(),
         space: space.clone(),
+        notes: Arc::default(),
         closed: AtomicBool::new(false),
         blocking_waker,
     });

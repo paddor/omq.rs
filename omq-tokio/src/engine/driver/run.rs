@@ -34,23 +34,18 @@ use omq_proto::{
         transform::{MessageDecoder, TransformedOut},
     },
 };
-use std::{
-    future::Future,
-    net::IpAddr,
-    pin::Pin,
-    sync::{Arc, Weak},
-    time::Instant,
-};
+use std::{future::Future, net::IpAddr, pin::Pin, sync::Arc, time::Instant};
 use tokio::sync::mpsc;
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
 mod activation;
-mod closed_queue;
+mod closing;
+mod full_queue;
 mod paced_io;
 mod wait;
 
 use activation::{Activation, ControlCredit, ControlPermit};
-use closed_queue::ClosedQueue;
+use full_queue::FullQueue;
 use paced_io::{PacedIo, end_output};
 
 /// Outcome of reserving one slot on the authenticated receive queue.
@@ -240,7 +235,7 @@ struct Delivery {
     discard_pending: bool,
     /// The user receive pipe; once closed, input is discarded.
     close_state: Option<Arc<crate::socket::recv::SharedRecvPipe>>,
-    closed_queue: ClosedQueue,
+    full_queue: FullQueue,
     sink: Option<RecvSink>,
 }
 
@@ -248,13 +243,13 @@ impl Delivery {
     fn new(
         sink: Option<RecvSink>,
         close_state: Option<Arc<crate::socket::recv::SharedRecvPipe>>,
-        handles: Weak<()>,
+        full_queue: FullQueue,
     ) -> Self {
         Self {
             pending: None,
             discard_pending: false,
             close_state,
-            closed_queue: ClosedQueue::new(handles),
+            full_queue,
             sink,
         }
     }
@@ -270,16 +265,9 @@ impl Delivery {
             .is_some_and(|state| state.is_closed())
     }
 
-    /// Note once per turn whether a message waits for a closed socket.
-    fn observe_closed_queue(&mut self, message_blocked: bool) {
-        let socket = self.close_state.as_deref();
-        self.closed_queue
-            .observe(socket.filter(|socket| message_blocked && socket.is_closed()));
-    }
-
     /// Ready once the sink has space, unless a permit admits messages, and
-    /// with `watch_closed` once the socket closes and abandons the queue.
-    async fn queue_changed(&mut self, reserved_admission: bool, watch_closed: bool) {
+    /// with `watch_readers` once nobody reads the queue any more.
+    async fn queue_changed(&mut self, reserved_admission: bool, watch_readers: bool) {
         let sink = self.sink.as_mut().filter(|_| !reserved_admission);
         let space = async {
             match sink {
@@ -288,14 +276,17 @@ impl Delivery {
             }
         };
 
-        if !watch_closed {
+        if !watch_readers {
             return space.await;
         }
 
-        tokio::select! {
+        let space = tokio::select! {
             biased;
-            () = space => {}
-            () = self.closed_queue.changed(self.close_state.as_deref()) => {}
+            () = space => true,
+            () = self.full_queue.changed(self.close_state.as_deref()) => false,
+        };
+        if space {
+            self.full_queue.note_space();
         }
     }
 }
@@ -310,9 +301,9 @@ struct Turn {
     want_read: bool,
     can_accept_data: bool,
     message_blocked: bool,
-    /// This driver has something to do once a closed socket abandons its
-    /// full queue.
-    watch_closed_queue: bool,
+    /// This driver has something to do once nobody reads the full queue any
+    /// more.
+    watch_readers: bool,
     /// The queue has no room, but heartbeats judge the peer all the same.
     watch_blocked_peer: bool,
     recv_blocked: bool,
@@ -531,7 +522,7 @@ where
             delivery: Delivery::new(
                 self.recv_direct,
                 self.socket_close_state,
-                self.receive_handles,
+                FullQueue::new(self.receive_handles, self.redials),
             ),
             config: self.config,
             cancel: self.cancel,
@@ -787,7 +778,7 @@ impl<'c> Session<'c> {
             return None;
         }
         let undelivered = !self.control.discard_receive
-            && !self.delivery.closed_queue.abandoned()
+            && !self.delivery.full_queue.abandoned()
             && (self.delivery.pending.is_some()
                 || decoded_messages_waiting(&self.connection, self.receive.decoder.as_ref()));
         if undelivered {
@@ -895,28 +886,6 @@ impl<'c> Session<'c> {
         }
     }
 
-    /// Whether a graceful close may shut the transport down now: every
-    /// accepted input and output is drained.
-    fn shutdown_ready(&mut self, data_plane_open: bool) -> bool {
-        if self.output.writer_closed() {
-            return false;
-        }
-
-        let receive_drained = self.control.discard_receive
-            || (!self.delivery.message_blocked() && !self.peer_events.blocked());
-
-        let drained = self.control.is_closing()
-            && self.inbox.is_empty()
-            && receive_drained
-            && self.output.drained(
-                &self.connection,
-                data_plane_open,
-                self.transmit_slot.as_deref(),
-            );
-
-        self.control.shutdown_ready(&mut self.connection, drained)
-    }
-
     /// Compute the select gates for this turn and arm or cancel the waits
     /// that depend on them.
     fn plan_turn<R, W>(
@@ -925,7 +894,9 @@ impl<'c> Session<'c> {
         control_exhausted: bool,
         data_plane_open: bool,
     ) -> Turn {
-        let shutdown_ready = self.shutdown_ready(data_plane_open);
+        let message_blocked = !self.control.discard_receive && self.delivery.message_blocked();
+        self.observe_full_queue(message_blocked);
+        let shutdown_ready = self.shutdown_ready(data_plane_open, message_blocked);
 
         // Staging above can exhaust SHM credit without producing bytes.
         // Arm after every staging path, before parking in the select.
@@ -943,11 +914,9 @@ impl<'c> Session<'c> {
         let want_write =
             !self.output.writer_closed() && self.output.has_pending_write(&self.connection);
         let can_accept_data = data_plane_open && self.output.idle(&self.connection);
-        let message_blocked = !self.control.discard_receive && self.delivery.message_blocked();
-        self.delivery.observe_closed_queue(message_blocked);
 
         let watch_blocked_peer = self.watch_blocked_peer(want_write);
-        let read_ahead = watch_blocked_peer && self.delivery.closed_queue.may_read_ahead();
+        let read_ahead = watch_blocked_peer && self.delivery.full_queue.may_read_ahead();
 
         // Bound automatic replies without stopping reads for application
         // output: two peers with pending data must still read each other.
@@ -987,7 +956,7 @@ impl<'c> Session<'c> {
             want_read,
             can_accept_data,
             message_blocked,
-            watch_closed_queue: message_blocked && self.waits_for_abandoned_queue(),
+            watch_readers: message_blocked && self.waits_for_abandoned_queue(),
             watch_blocked_peer,
             recv_blocked,
             resume_input,
@@ -1001,20 +970,11 @@ impl<'c> Session<'c> {
     /// Local backpressure is no evidence of a dead peer, but nobody will ever
     /// lift that of an abandoned queue, and output waits for the peer.
     fn watch_blocked_peer(&mut self, want_write: bool) -> bool {
-        let abandoned = self.delivery.closed_queue.abandoned();
+        let abandoned = self.delivery.full_queue.abandoned();
         let watch = abandoned && want_write && self.heartbeat.watches(&self.connection);
         self.heartbeat.watch_blocked_peer(&self.connection, watch);
 
         watch
-    }
-
-    /// Whether this driver has something to do once the queue is abandoned.
-    fn waits_for_abandoned_queue(&self) -> bool {
-        let error_waits = self.pending_input_error.is_some() && !self.peer_events.blocked();
-        let peer_unwatched =
-            !self.delivery.closed_queue.abandoned() && self.heartbeat.watches(&self.connection);
-
-        error_waits || peer_unwatched
     }
 
     /// Publish idleness to a direct writer and decide whether this turn keeps

@@ -113,8 +113,7 @@ impl PeerRecvSink {
         }
 
         // Socket close stops application admission immediately, but outbound
-        // messages may still drain during linger. Receiver drop cancels the
-        // peer separately; merely starting socket close must not do that.
+        // messages may still drain during linger.
         if self.shared.closed.load(Ordering::Acquire) {
             return true;
         }

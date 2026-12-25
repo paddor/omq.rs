@@ -546,6 +546,7 @@ impl Peer {
         };
 
         let message = inline();
+        let mut closed = false;
 
         if let Some(io) = &mut self.io
             && io.active
@@ -557,11 +558,14 @@ impl Peer {
                     Err(TrySendError::Full(message)) => Err(message),
                     // A closed receiver consumed the value; retain a rebuilt copy.
                     Err(_) => {
-                        io.queues.cancel.cancel();
+                        closed = true;
                         Err(inline())
                     }
                 }
             });
+            if closed {
+                io.sink_closed();
+            }
 
             if delivered {
                 stats.received_messages += 1;

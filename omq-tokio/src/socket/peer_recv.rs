@@ -528,8 +528,8 @@ impl PeerReceiver {
         };
         self.shared.receive_ended.cancel();
 
+        // They discard their input from now on, and may still send.
         for state in connections {
-            state.cancel.cancel();
             state.notify();
         }
 

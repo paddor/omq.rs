@@ -43,6 +43,11 @@ fn queues() -> Box<PeerIo> {
             sink: None,
             cancel: CancellationToken::new(),
             completion: crate::engine::peer_completion::CompletionProgress::default(),
+            socket: crate::socket::recv::recv_pipe(
+                1,
+                crate::socket::recv::BlockingRecvWaker::new(),
+            )
+            .0,
         },
         2,
     ))

@@ -170,11 +170,20 @@ impl Socket {
     }
 }
 
+impl Inner {
+    /// Drop the messages that wait, and let the connections discard their
+    /// input from now on. They still send.
+    fn stop_receiving(&self) {
+        self.receive_side.close();
+        self.recv_rx.shutdown();
+    }
+}
+
 impl Drop for Inner {
     fn drop(&mut self) {
         // The actor observes `cmd_tx` closing and applies configured linger.
         // Do not cancel the root token here: that would force zero-linger
         // teardown and discard queued sends even when linger was configured.
-        self.recv_rx.shutdown();
+        self.stop_receiving();
     }
 }

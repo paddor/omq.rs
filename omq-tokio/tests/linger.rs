@@ -2,6 +2,9 @@
 //! returning. Exercises the send-queue drain path that linger=0 (the
 //! default) never touches.
 
+#[path = "linger/dropped.rs"]
+mod dropped;
+
 use std::net::{Ipv4Addr, TcpListener as StdTcpListener};
 use std::time::Duration;
 

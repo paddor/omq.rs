@@ -360,6 +360,7 @@ impl SocketDriver {
             sink,
             cancel,
             completion,
+            socket: self.link.recv_tx.clone(),
         };
 
         let io = Box::new(PeerIo::new(queues, options.dart.window_messages));

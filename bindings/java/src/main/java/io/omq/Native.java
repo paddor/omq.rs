@@ -18,7 +18,7 @@ final class Native {
     static void ensureLoaded() {
     }
 
-    static native void asyncTaskCancel(long handle);
+    static native boolean asyncTaskCancel(long handle);
 
     static native long contextCreate(int ioThreads);
 

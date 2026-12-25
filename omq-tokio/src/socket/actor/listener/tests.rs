@@ -116,11 +116,11 @@ async fn full_mailbox_keeps_a_connected_inproc_client() {
         Some(InternalEvent::Accepted { .. })
     ));
 
-    // Nobody makes room any more once the socket ends.
+    // Unbinding ends only the listener. Nobody makes room any more meanwhile.
     let (third, _third_client) = inproc_connection("full-mailbox-3").await;
     let (fourth, _fourth_client) = inproc_connection("full-mailbox-4").await;
-    assert!(task.deliver(third).await);
     task.cancel.cancel();
+    assert!(task.deliver(third).await);
     assert!(!task.deliver(fourth).await);
 }
 

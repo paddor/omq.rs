@@ -234,9 +234,10 @@ impl Socket {
     }
 
     /// Tear down a previously-established bind. Cancels the listener's
-    /// accept loop and releases its socket file (filesystem IPC) without
-    /// closing already-accepted peers. Returns `Error::Unroutable` if
-    /// no listener at `endpoint` is registered.
+    /// accept loop and releases its socket file (filesystem IPC). Peers that
+    /// completed their handshake stay connected, except over `dart://`. A
+    /// connection that is still in its handshake is closed. Returns
+    /// `Error::Unroutable` if no listener at `endpoint` is registered.
     /// Accepts a URI string or typed endpoint.
     pub async fn unbind(&self, endpoint: impl TryInto<Endpoint, Error: Into<Error>>) -> Result<()> {
         let endpoint = endpoint.try_into().map_err(Into::into)?;

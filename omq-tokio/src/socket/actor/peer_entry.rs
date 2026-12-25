@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use tokio::task::JoinHandle;
 
-use super::{Endpoint, MonitorEvent, Options, PeerDriverHandle, PeerIdent, PeerInfo};
+use super::{
+    Endpoint, MonitorEvent, Options, PeerDriverHandle, PeerIdent, PeerInfo, ReconnectPolicy,
+};
 use crate::engine::peer_completion::PeerCompletion;
 use crate::transport::setup::PendingHandshake;
 use omq_proto::proto::command::PeerProperties;
@@ -180,10 +182,14 @@ impl PeerEntry {
         if self.stop_after_handshake_failure() {
             return Ending::Stop;
         }
-        match self.origin.options.reconnect_after_refusal {
-            _ if !refused => Ending::Redial,
-            Some(delay) => Ending::RedialAfter(delay),
-            None => Ending::Stop,
+        if !refused {
+            return Ending::Redial;
+        }
+
+        let options = &self.origin.options;
+        match (options.reconnect, options.reconnect_after_refusal) {
+            (ReconnectPolicy::Disabled, _) | (_, None) => Ending::Stop,
+            (_, Some(delay)) => Ending::RedialAfter(delay),
         }
     }
 

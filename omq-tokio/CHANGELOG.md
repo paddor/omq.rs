@@ -87,6 +87,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   connection ended. Before, it sometimes refused the new connection with "socket
   peer limit reached", and the first messages on it were lost. Over `ws://` and
   `wss://`, a connection ends only once the application has read everything.
+- With `ReconnectPolicy::Disabled`, a `connect()` that the peer refuses reports
+  `ConnectStopped` also when `Options::reconnect_after_refusal` is set.
 
 ## [0.45.0] - 2026-12-24
 

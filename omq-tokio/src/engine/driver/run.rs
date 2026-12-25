@@ -732,6 +732,10 @@ impl<'c> Session<'c> {
             .observe_peer_close(&self.connection, input_failed, self.output.data.as_mut());
         let data_plane_open = !writer_closed && self.control.data_plane_open(input_failed);
 
+        if self.control.drains() {
+            self.peer_events.end_subscriptions();
+        }
+
         if self.control.expired() {
             return Ok(None);
         }

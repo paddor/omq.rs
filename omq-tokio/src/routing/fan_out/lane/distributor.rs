@@ -23,7 +23,6 @@ use super::{LaneAdmission, LaneControl, LanePeerAdd, LaneWorker};
 pub(super) struct LaneEndpoint {
     pub(super) ctrl: Arc<ControlQueue<LaneControl>>,
     pub(super) data_signal: Arc<DataSignal>,
-    pub(super) exited: Arc<AtomicBool>,
     pub(super) peer_count: usize,
     pub(super) codec_groups: [Option<GroupAdmission>; MAX_CODEC_GROUPS],
     pub(super) peer_groups: FxHashMap<u64, usize>,
@@ -131,7 +130,6 @@ impl LaneTemplate {
         let endpoint = LaneEndpoint {
             ctrl: worker.ctrl.clone(),
             data_signal: worker.data_signal.clone(),
-            exited: worker.exited.clone(),
             peer_count: 0,
             codec_groups: std::array::from_fn(|_| None),
             peer_groups: FxHashMap::default(),
@@ -472,28 +470,19 @@ impl FanOutLanes {
         }
     }
 
-    /// Include worker-owned batches after ring slots have been released.
+    /// Whether every accepted message is on its way, also those that a worker
+    /// has taken from its ring. Changed subscriptions don't count: peers may
+    /// send them without a pause, and they concern later messages only.
     pub(in crate::routing::fan_out) fn is_empty(&self) -> bool {
         let dist = self.distributor.lock().expect("distributor poisoned");
-        let empty = dist.lanes.iter().all(|input| {
+        dist.lanes.iter().all(|input| {
             (input.tx.is_empty() && input.signal.is_idle()) || input.exited.load(Ordering::Acquire)
-        });
-        drop(dist);
-
-        empty
-            && self
-                .state
-                .lock()
-                .expect("fanout lanes poisoned")
-                .endpoints
-                .iter()
-                .all(|endpoint| endpoint.ctrl.is_empty() || endpoint.exited.load(Ordering::Acquire))
+        })
     }
 
     pub(in crate::routing::fan_out) fn watch_close(&self, progress: &Arc<StateSignal>) {
         let state = self.state.lock().expect("fanout lanes poisoned");
         for endpoint in &state.endpoints {
-            endpoint.ctrl.watch_idle(progress);
             endpoint.data_signal.watch_idle(progress);
         }
     }

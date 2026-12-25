@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
@@ -28,7 +29,7 @@ async fn producers_on_the_consumer_thread_never_wait_for_a_drain() {
     assert_eq!(batch, [10_000]);
 
     queue.finish_drain();
-    assert!(queue.is_empty());
+    assert!(queue.items.lock().is_empty());
     assert!(
         tokio::time::timeout(Duration::from_millis(20), queue.ready())
             .await

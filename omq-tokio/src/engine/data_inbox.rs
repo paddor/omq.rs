@@ -388,8 +388,8 @@ pub(crate) fn channel(capacity: usize) -> (Sender, Receiver) {
     )
 }
 
-/// An inbox that queues a peer's whole send HWM. Its lanes grow on demand,
-/// so an idle peer stays small.
+/// An inbox that queues a peer's whole send HWM. Each lane starts with up to
+/// 1024 slots, so give one only to a peer that uses it.
 pub(crate) fn hwm_channel(capacity: usize) -> (Sender, Receiver) {
     channel_inner(
         capacity,

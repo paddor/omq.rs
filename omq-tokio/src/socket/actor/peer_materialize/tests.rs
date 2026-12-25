@@ -57,6 +57,29 @@ async fn fanin_attachment_tolerates_receive_shutdown_before_actor_close() {
     ));
 }
 
+/// A large inbox costs memory for each subscriber, so only those that get their
+/// publications through it have one.
+#[test]
+fn only_subscribers_without_a_frame_queue_have_an_inbox_of_the_send_hwm() {
+    let tcp: Endpoint = "tcp://127.0.0.1:1".parse().unwrap();
+    let options = Options::default();
+    assert!(!publishes_to_inbox(&options, &tcp, WireFraming::Zmtp));
+
+    #[cfg(feature = "ws")]
+    {
+        let framing = WireFraming::Zws(omq_proto::proto::connection::WsRole::Server);
+        assert!(publishes_to_inbox(&options, &tcp, framing));
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let shm: Endpoint = "shm://@inbox-test".parse().unwrap();
+        assert!(!publishes_to_inbox(&options, &shm, WireFraming::Zmtp));
+        let options = options.on_mute(omq_proto::OnMute::DropOldest);
+        assert!(publishes_to_inbox(&options, &shm, WireFraming::Zmtp));
+    }
+}
+
 #[test]
 fn req_uses_yring_recv_bypass_only_for_latency_profile() {
     assert!(can_use_yring_recv_bypass(SocketType::Req, true));

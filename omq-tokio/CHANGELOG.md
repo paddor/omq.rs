@@ -83,6 +83,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the peer's application stopped receiving. It still waits for a peer that sends
   heartbeats or messages at least once a minute, until that one has read
   everything. A peer that is silent for longer can lose what it has not read.
+- PUB, XPUB and RADIO over `ws://` and `wss://` drop messages only for a
+  subscriber that is a whole `send_hwm` behind. They dropped after 64 queued
+  messages, whatever the option said. The same goes for RADIO over `udp://`, and
+  for `OnMute::DropOldest` over `shm://`. Up to 64 clones of the socket have such
+  a queue each, and all further ones share one. A queue takes 80 kB instead of
+  5 kB from the first message on, and more only with a `send_hwm` and a backlog
+  above 1024. A smaller `send_hwm` lowers that, and so does sending through one
+  shared handle instead of many clones.
 - A PAIR or CHANNEL socket takes a peer that connects again right after its last
   connection ended. Before, it sometimes refused the new connection with "socket
   peer limit reached", and the first messages on it were lost. Over `ws://` and

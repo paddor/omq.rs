@@ -37,7 +37,7 @@ fn full_rep_sink_returns_original_message_without_internal_route() {
     sink.try_deliver(Message::multipart(["", "first"])).unwrap();
     let original = Message::multipart(["", "second"]).with_routing_id(99);
 
-    let Err(omq_proto::TrySendError::Full(returned)) = sink.try_deliver(original.clone()) else {
+    let Err(crate::engine::Refused::Full(returned)) = sink.try_deliver(original.clone()) else {
         panic!("full sink must return the request");
     };
 

@@ -1,4 +1,5 @@
 use super::{Socket, TrySendError};
+use crate::engine::drop_later::DropLater;
 use crate::socket::actor::SocketCommand;
 use bytes::Bytes;
 use futures::channel::oneshot;
@@ -543,6 +544,7 @@ impl ReqAwaitingReply {
         &self,
         send: impl FnOnce() -> core::result::Result<u64, TrySendError>,
     ) -> core::result::Result<(), TrySendError> {
+        let _later = DropLater::begin();
         // Keep receive admission behind route publication, even when an
         // inproc peer replies on another application thread immediately.
         let mut routes = self.routes.lock().expect("REQ routes");

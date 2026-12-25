@@ -210,12 +210,18 @@ pub(super) async fn request_connection(
         peer: ack.listener,
         peer_send_hwm: ack.listener_config.send_hwm,
         peer_recv_hwm: ack.listener_config.recv_hwm,
-        inbound: config.direct.then_some(l2c_port),
-        outbound: ack.listener_config.direct.then_some(c2l_port),
+        inbound: port_of(&config, l2c_port),
+        outbound: port_of(&ack.listener_config, c2l_port),
         settle: connector_settle,
         connect_waiter: connector_waiter,
         admission: None,
     })
+}
+
+/// The port of the socket with this configuration, if that receives through it.
+fn port_of(receiver: &RecvConfig, port: Arc<InprocPort>) -> Option<Arc<InprocPort>> {
+    port.set_conflates(receiver.conflate);
+    receiver.direct.then_some(port)
 }
 
 /// Bound inproc listener. Releases its registry slot on drop.
@@ -282,10 +288,8 @@ impl InprocListener {
             peer: connector,
             peer_send_hwm: connector_config.send_hwm,
             peer_recv_hwm: connector_config.recv_hwm,
-            inbound: self.config.direct.then_some(connector_to_listener_port),
-            outbound: connector_config
-                .direct
-                .then_some(listener_to_connector_port),
+            inbound: port_of(&self.config, connector_to_listener_port),
+            outbound: port_of(&connector_config, listener_to_connector_port),
             settle: listener_settle,
             connect_waiter: listener_waiter,
             admission,

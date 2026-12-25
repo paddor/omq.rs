@@ -1,7 +1,6 @@
 use super::*;
 use crate::socket::actor::{DriverEnv, HandleLink, HandleShared};
 use omq_proto::Message;
-use omq_proto::error::TrySendError;
 
 #[tokio::test]
 async fn late_peer_after_fanin_close_gets_closed_receive() {
@@ -46,6 +45,6 @@ async fn late_peer_after_fanin_close_gets_closed_receive() {
     assert!(Arc::ptr_eq(&pipe, &recv_tx));
     assert!(matches!(
         pipe.try_send(Message::single("late-peer")),
-        Err(TrySendError::Closed)
+        Err(crate::engine::Refused::Closed(_))
     ));
 }

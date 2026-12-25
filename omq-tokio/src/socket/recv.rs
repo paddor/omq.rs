@@ -735,23 +735,16 @@ impl SpscAwareRecv {
             fanin.close();
         }
 
+        // The messages that nobody reads any more end after the locks, for that
+        // can run code of the application.
         if let Some(peer) = &self.handles.peer_recv {
-            peer.lock().shutdown();
+            let unread = peer.lock().shutdown();
+            drop(unread);
         }
 
-        {
-            let mut state = self.drain_state.lock();
-            while state.recv_consumer.prefetch() > 0 {
-                while state.recv_consumer.pop().is_some() {}
-                state.recv_consumer.release();
-            }
-
-            state.batch.clear();
-            state.tcp.clear();
-            state.generation = u64::MAX;
-        }
-
-        self.handles.tcp_consumers.write().unwrap().clear();
+        let rings = std::mem::take(&mut *self.handles.tcp_consumers.write().unwrap());
+        let unread = self.drain_state.lock().take_unread();
+        drop((rings, unread));
         if let Some(slot) = &self.handles.conflate_slot {
             slot.close();
         }

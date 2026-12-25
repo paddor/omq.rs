@@ -672,12 +672,10 @@ impl Sink {
         }) {
             Ok(()) => true,
             Err(item) => {
-                if self.with_producer(|producer| producer.is_closed()) {
-                    return false;
-                }
-
+                // A closed sink keeps it too: an inproc sender still holds its
+                // locks here, and dropping it can run code of the application.
                 self.pending = Some(Item::Message(item));
-                true
+                !self.with_producer(|producer| producer.is_closed())
             }
         }
     }

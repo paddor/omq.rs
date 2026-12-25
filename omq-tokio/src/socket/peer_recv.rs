@@ -520,7 +520,9 @@ impl PeerReceiver {
         self.shared.messages.load(Ordering::Acquire) == 0
     }
 
-    pub(crate) fn shutdown(&mut self) {
+    /// Returns the unread messages, to be dropped without the lock. That can run
+    /// code of the application.
+    pub(crate) fn shutdown(&mut self) -> Vec<Message> {
         let connections: Vec<_> = {
             let registration = self.shared.registration();
             self.shared.closed.store(true, Ordering::Release);
@@ -536,31 +538,41 @@ impl PeerReceiver {
         // Coordinated teardown reclaims unread payloads even while senders
         // remain alive. Never run payload drops under the registration lock.
         self.deferred.flush();
-        if let Some(receiver) = self.receiver.take() {
-            self.release_unread(receiver);
-        }
+        let receiver = self.receiver.take();
+        let unread = receiver.map_or_else(Vec::new, |receiver| self.release_unread(receiver));
         self.sources.states.clear();
         self.shared.wake_all();
+        unread
     }
 
-    /// Return the charges of messages nobody will read, held lanes included.
+    /// Return the charges of messages nobody will read, held lanes included, and
+    /// the messages themselves, to be dropped without the lock.
     /// A send racing this teardown can still publish; its charge is never
     /// returned, which a closed socket no longer observes.
-    fn release_unread(&mut self, mut receiver: mpsc::Receiver<RecvItem, Coordinated>) {
+    fn release_unread(
+        &mut self,
+        mut receiver: mpsc::Receiver<RecvItem, Coordinated>,
+    ) -> Vec<Message> {
+        let mut unread = Vec::new();
         for paused in self.paused.drain(..) {
             let _ = receiver.resume(&paused.state.lane);
             if paused.held.is_some() && paused.state.release_claim() {
                 paused.state.budget.release(1, paused.bytes);
             }
+            unread.extend(paused.held);
         }
         for given_back in self.given_back.drain(..) {
             given_back.state.budget.release(1, given_back.bytes);
+            unread.push(given_back.message);
         }
 
         while let Ok((lane, mut item)) = receiver.with_lane_ids().try_recv() {
             let state = self.sources.resolve(lane, item.announce.take());
             state.budget.release(1, item.bytes);
+            unread.push(item.message);
         }
+
+        unread
     }
 
     /// Close the queues of departed peers that hold no message.
@@ -690,6 +702,6 @@ impl PeerReceiver {
 
 impl Drop for PeerReceiver {
     fn drop(&mut self) {
-        self.shutdown();
+        drop(self.shutdown());
     }
 }

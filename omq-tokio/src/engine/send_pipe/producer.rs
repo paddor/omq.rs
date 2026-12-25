@@ -9,6 +9,7 @@ use omq_proto::message::Message;
 use super::{
     SEND_PIPE_LWM_DIVISOR, SendPipeError, SendPipeProducer, SendPipeProducerInner, SendPreparation,
 };
+use crate::engine::drop_later::discard;
 use crate::engine::signal::{StateSignal, observe};
 use crate::engine::transmit_slot::{PeerTransmitSlot, TryFrameResult};
 
@@ -251,7 +252,10 @@ impl SendPipeProducer {
 
                 Ok(())
             }
-            Err(_) if producer.is_consumer_dropped() => Ok(()),
+            // This can lack the identity that `prepare` strips. The routing table
+            // of the socket is the only one to ask for that, and sends no
+            // returned message again.
+            Err(message) if producer.is_consumer_dropped() => Err(SendPipeError::Closed(message)),
             Err(_) => unreachable!("admitted SPSC capacity cannot be stolen"),
         }
     }
@@ -395,12 +399,15 @@ impl SendPipeProducer {
         msg: Message,
         preparation: SendPreparation,
     ) -> core::result::Result<(), SendPipeError> {
-        self.replace(msg, preparation).map(drop)
+        if let Some(replaced) = self.replace(msg, preparation)? {
+            discard(replaced);
+        }
+
+        Ok(())
     }
 
-    /// Put `msg` in a conflating pipe. Returns the message that it replaces: its
-    /// payload's owner may send again when it is dropped, so the caller drops
-    /// it outside of its locks.
+    /// Put `msg` in a conflating pipe. Returns the message that it replaces, to
+    /// be [`discard`]ed.
     pub(crate) fn replace(
         &self,
         msg: Message,
@@ -418,6 +425,18 @@ impl SendPipeProducer {
         let replaced = state.replace(msg);
         self.data_signal.mark();
         Ok(replaced)
+    }
+
+    /// Whether a send can drop a message other than by returning it: one that
+    /// it replaces, or one that it wrote itself. A caller that holds locks
+    /// needs a [`DropLater`](crate::engine::drop_later::DropLater) then.
+    pub(crate) fn discards(&self) -> bool {
+        match &self.inner {
+            SendPipeProducerInner::Peer(_) => self.direct_slot.is_some(),
+            SendPipeProducerInner::Queue(_) => false,
+            SendPipeProducerInner::Conflate(_) => true,
+            SendPipeProducerInner::Inproc(sender) => sender.discards(),
+        }
     }
 
     #[inline]

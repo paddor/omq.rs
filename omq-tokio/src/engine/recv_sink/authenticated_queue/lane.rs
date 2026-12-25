@@ -28,10 +28,17 @@ pub(crate) struct Permit<'a> {
 }
 
 impl Permit<'_> {
-    pub(crate) fn send(mut self, item: AuthenticatedRecvItem) {
+    pub(crate) fn send(self, item: AuthenticatedRecvItem) {
+        // Nobody can take it any more.
+        drop(self.publish(item));
+    }
+
+    /// Returns the item if the receiver is gone.
+    fn publish(mut self, item: AuthenticatedRecvItem) -> Result<(), AuthenticatedRecvItem> {
         let mut producer = self.sender.0.ring.lock();
         if producer.is_consumer_dropped() {
-            return;
+            drop(producer);
+            return Err(item);
         }
         // A permit accounts for one published, reserved or unreleased slot.
         // Only the consumer releases slots, before returning their permits.
@@ -43,6 +50,8 @@ impl Permit<'_> {
         {
             (self.sender.0.signal)();
         }
+
+        Ok(())
     }
 }
 
@@ -110,8 +119,8 @@ impl Sender {
             sender: self,
             credit: Some(credit),
         }
-        .send(item);
-        Ok(())
+        .publish(item)
+        .map_err(mpsc::error::TrySendError::Closed)
     }
 }
 

@@ -58,9 +58,9 @@ impl ReceiveRoutes {
                 }
             })
         } else if let Some(sink) = &mut self.recv_sink {
-            sink.try_deliver(message)
+            sink.try_deliver(message).map_err(TrySendError::from)
         } else if let Some(pipe) = &self.recv_direct {
-            pipe.try_send(message)
+            pipe.try_send(message).map_err(TrySendError::from)
         } else {
             to_actor(message)
         }

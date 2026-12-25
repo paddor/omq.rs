@@ -15,6 +15,7 @@ use super::lane::{FanOutLanes, LaneAdmission};
 #[cfg(feature = "dart")]
 use super::native;
 use super::{FanOutConfig, FanOutMutePolicy, FanOutShared, fallback, filter};
+use crate::engine::drop_later::DropLater;
 use crate::routing::Compatibility;
 use crate::routing::peer_outbound::PeerOutbound;
 
@@ -190,6 +191,7 @@ impl Submitter {
         admission: LaneAdmission,
     ) -> core::result::Result<(), omq_proto::error::TrySendError> {
         let fallback_targets = targets.as_slice();
+        let _later = DropLater::begin();
         let _publishing = self.shared.publish.lock().expect("fanout publish poisoned");
 
         #[cfg(feature = "dart")]
@@ -282,6 +284,7 @@ impl Submitter {
     ) {
         let fallback_targets = targets.as_slice();
         let published = {
+            let _later = DropLater::begin();
             let _publishing = self.shared.publish.lock().expect("fanout publish poisoned");
             #[cfg(feature = "dart")]
             if matches!(targets, FallbackTargets::Native(_)) {

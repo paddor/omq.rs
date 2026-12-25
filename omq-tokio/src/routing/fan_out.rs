@@ -373,10 +373,11 @@ impl FanOutSend {
         self.lanes.shutdown();
 
         let mut g = self.shared.inner.lock().expect("fanout inner poisoned");
-        g.peers.clear();
+        let peers = std::mem::take(&mut g.peers);
         g.subscribe_all_count = 0;
         self.bump_generation();
         drop(g);
+        drop(peers);
 
         self.shared.lane_peer_count.store(0, Ordering::Release);
         self.shared.fallback_peer_count.store(0, Ordering::Release);

@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::sync::Mutex;
 
+use crate::engine::drop_later::DropLater;
 use crate::engine::send_pipe::SendPreparation;
 use crate::engine::transmit_slot::{PeerTransmitSlot, TryFrameResult};
 use crate::engine::{PeerDriverData, SendPipeError};
@@ -87,6 +88,7 @@ async fn deliver_blocking(target: &PeerOutbound, mut msg: Message, publish: &Mut
 
     loop {
         let sent = {
+            let _later = DropLater::begin();
             let _publishing = publish.lock().expect("fanout publish poisoned");
             sender.try_send_prepared(msg, SendPreparation::Plain)
         };
@@ -143,6 +145,8 @@ impl FallbackPublication<'_> {
     /// Deliver to every target without waiting. Wire peers share one frame
     /// unless a peer needs its own encoding.
     pub(super) fn dispatch(&self, deactivate: &mut impl FnMut(&PeerOutbound)) {
+        // For the owner of a replaced payload, which may publish as well.
+        let _later = DropLater::begin();
         if self.encodes_per_peer() {
             self.encode_each();
             return;

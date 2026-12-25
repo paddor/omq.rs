@@ -4,12 +4,12 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
-use omq_proto::{Message, TrySendError};
+use omq_proto::Message;
 
 use super::{BYTES, DATA_MESSAGES, DartStats, MESSAGES, PeerIo, PeerQueues, Session};
 use crate::engine::send_pipe::SendPipeConsumer;
 use crate::engine::signal::DataSignal;
-use crate::engine::{PeerDriverCommand, PeerDriverData};
+use crate::engine::{PeerDriverCommand, PeerDriverData, Refused};
 use crate::socket::recv::ABANDONED_AFTER;
 
 impl PeerIo {
@@ -295,7 +295,7 @@ impl PeerIo {
                     stats.received_messages += 1;
                     count += 1;
                 }
-                Err(TrySendError::Full(message)) => {
+                Err(Refused::Full(message)) => {
                     session.restore_received(message);
                     break;
                 }

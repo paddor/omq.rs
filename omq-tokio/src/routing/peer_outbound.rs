@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::engine::drop_later::discard;
 use crate::engine::send_pipe::SendPreparation;
 use crate::engine::signal::StateSignal;
 use crate::engine::transmit_slot::{PeerTransmitSlot, TryFrameResult};
@@ -161,6 +162,7 @@ impl PeerOutbound {
                 // Release reserved producer capacity before the payload's
                 // destructor can call a binding buffer owner.
                 drop(permit);
+                discard(message);
 
                 return Ok(());
             }
@@ -172,6 +174,17 @@ impl PeerOutbound {
         }
 
         Ok(())
+    }
+
+    /// Whether a send can drop a message other than by returning it: one that
+    /// it replaces, or one that it wrote itself. A caller that holds locks
+    /// needs a [`DropLater`](crate::engine::drop_later::DropLater) then.
+    pub(crate) fn discards(&self) -> bool {
+        match self {
+            Self::Wire { direct, .. } => direct.is_some(),
+            Self::Inbox(_) => false,
+            Self::Inproc(sender) => sender.discards(),
+        }
     }
 
     pub(crate) fn is_alive(&self) -> bool {

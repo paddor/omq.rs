@@ -25,9 +25,10 @@ use parking_lot::Mutex as ParkingMutex;
 
 use omq_proto::Message;
 
+use crate::engine::drop_later::DropLater;
 use crate::engine::send_pipe::SendPreparation;
 use crate::engine::signal::{StateSignal, stable_generation};
-use crate::engine::{RecvSink, SendPipeConsumer, SendPipeError, SendPipeLease};
+use crate::engine::{RecvSink, Refused, SendPipeConsumer, SendPipeError, SendPipeLease};
 
 mod registry;
 mod relay;
@@ -74,6 +75,9 @@ pub(crate) struct InprocPort {
     state: ParkingMutex<PortState>,
     /// The receiving socket closed while its queue was full.
     abandoned: AtomicBool,
+    /// The receiving socket keeps only the latest message, so that a send can
+    /// drop an older one.
+    conflates: AtomicBool,
     /// Notified when the port opens, is abandoned, or closes.
     changed: Arc<StateSignal>,
 }
@@ -81,7 +85,16 @@ pub(crate) struct InprocPort {
 enum PortState {
     Pending(Early),
     Open(Box<OpenPort>),
-    Closed,
+    Closed(Remains),
+}
+
+/// What a closed port held. A sender can be the one to close it, and holds
+/// locks then. Dropping a message can run code of the application, so that is
+/// left to [`InprocPort::close`] on the receiving side.
+#[derive(Default)]
+struct Remains {
+    _port: Option<Box<OpenPort>>,
+    _refused: Vec<Message>,
 }
 
 impl PortState {
@@ -118,8 +131,6 @@ impl Early {
     /// Deliver in order what the opened port takes. The rest stays here. False
     /// if the receiver ends the connection.
     fn deliver(&mut self, open: &mut OpenPort) -> bool {
-        use omq_proto::error::TrySendError;
-
         while let Some(msg) = self.messages.pop_front() {
             if open.refuses(&msg) {
                 self.messages.push_front(msg);
@@ -128,11 +139,14 @@ impl Early {
 
             match open.deliver::<false>(msg, &mut false) {
                 Ok(()) => {}
-                Err(TrySendError::Full(msg)) => {
+                Err(Refused::Full(msg)) => {
                     self.messages.push_front(msg);
                     return true;
                 }
-                Err(_) => return false,
+                Err(Refused::Closed(msg)) => {
+                    self.messages.extend(msg);
+                    return false;
+                }
             }
         }
 
@@ -171,9 +185,7 @@ impl OpenPort {
         &mut self,
         msg: Message,
         pending: &mut bool,
-    ) -> std::result::Result<(), omq_proto::error::TrySendError> {
-        use omq_proto::error::TrySendError;
-
+    ) -> std::result::Result<(), Refused> {
         let prefixed = self.identity.is_some();
         let msg = match &self.identity {
             Some(identity) => Message::with_identity(identity.clone(), msg),
@@ -187,9 +199,9 @@ impl OpenPort {
         };
 
         delivered.map_err(|error| match error {
-            TrySendError::Full(mut msg) if prefixed => {
+            Refused::Full(mut msg) if prefixed => {
                 msg.pop_front_payload();
-                TrySendError::Full(msg)
+                Refused::Full(msg)
             }
             error => error,
         })
@@ -201,7 +213,7 @@ impl std::fmt::Debug for InprocPort {
         let state = match &*self.state.lock() {
             PortState::Pending(_) => "pending",
             PortState::Open(_) => "open",
-            PortState::Closed => "closed",
+            PortState::Closed(_) => "closed",
         };
 
         f.debug_struct("InprocPort")
@@ -215,8 +227,21 @@ impl InprocPort {
         Arc::new(Self {
             state: ParkingMutex::new(PortState::Pending(Early::default())),
             abandoned: AtomicBool::new(false),
+            conflates: AtomicBool::new(false),
             changed: Arc::new(StateSignal::new()),
         })
+    }
+
+    /// Tell the port what its receiving socket does, before its first message.
+    fn set_conflates(&self, conflates: bool) {
+        // Relaxed: whoever gets the port later synchronizes with this side.
+        self.conflates.store(conflates, Ordering::Relaxed);
+    }
+
+    /// Whether a send can drop an older message, for which the sender needs a
+    /// [`DropLater`] around its locks.
+    fn conflates(&self) -> bool {
+        self.conflates.load(Ordering::Relaxed)
     }
 
     /// Hold up to `capacity` messages until the port opens. Each side of a
@@ -232,6 +257,7 @@ impl InprocPort {
     /// Start accepting messages, the early ones first. A port that already
     /// closed stays closed.
     pub(crate) fn open(&self, open: OpenPort) {
+        let _later = DropLater::begin();
         let mut state = self.state.lock();
         let mut early = state.take_early();
         if matches!(*state, PortState::Pending(_)) {
@@ -240,7 +266,7 @@ impl InprocPort {
             *state = PortState::Open(open);
 
             if !stays_open {
-                Self::close_locked(&mut state, &self.changed);
+                self.close_locked(&mut state, None);
             }
         }
 
@@ -250,27 +276,49 @@ impl InprocPort {
         drop(early);
     }
 
+    /// The receiving side ends the connection. Not to be called with locks: it
+    /// drops the messages that nobody receives any more.
     pub(crate) fn close(&self) {
-        let mut state = self.state.lock();
-        let early = state.take_early();
-        Self::close_locked(&mut state, &self.changed);
-        drop(state);
-        drop(early);
+        drop(self.end());
     }
 
-    fn close_locked(state: &mut PortState, changed: &StateSignal) {
-        if let PortState::Open(mut open) = std::mem::replace(state, PortState::Closed) {
-            open.sink.flush_delivery(&mut true);
-            if let Some(space) = open.sink.direct_space() {
-                space.notify_changed();
-            }
-        }
+    /// [`Self::close`], but the caller drops the rest.
+    fn end(&self) -> (Early, PortState) {
+        let mut state = self.state.lock();
+        let early = state.take_early();
+        self.close_locked(&mut state, None);
+        let closed = PortState::Closed(Remains::default());
+        (early, std::mem::replace(&mut *state, closed))
+    }
 
-        changed.notify_changed();
+    /// Close the port, and drop nothing.
+    #[cold]
+    fn close_locked(&self, state: &mut PortState, refused: Option<Message>) {
+        let port = match std::mem::replace(state, PortState::Closed(Remains::default())) {
+            PortState::Open(mut open) => {
+                open.sink.flush_delivery(&mut true);
+                if let Some(space) = open.sink.direct_space() {
+                    space.notify_changed();
+                }
+
+                Some(open)
+            }
+            PortState::Closed(remains) => {
+                *state = PortState::Closed(remains);
+                return;
+            }
+            PortState::Pending(_) => None,
+        };
+
+        *state = PortState::Closed(Remains {
+            _port: port,
+            _refused: refused.into_iter().collect(),
+        });
+        self.changed.notify_changed();
     }
 
     pub(crate) fn is_closed(&self) -> bool {
-        matches!(*self.state.lock(), PortState::Closed)
+        matches!(*self.state.lock(), PortState::Closed(_))
     }
 
     /// Wait until the receiving socket opened or closed the port.
@@ -307,25 +355,26 @@ impl InprocPort {
         msg: Message,
         pending: &mut bool,
     ) -> std::result::Result<(), SendPipeError> {
+        let _later = self.conflates().then(DropLater::begin);
         let mut state = self.state.lock();
         let open = match &mut *state {
             PortState::Pending(early) => return early.hold(msg),
-            PortState::Closed => return Err(SendPipeError::Closed(msg)),
+            PortState::Closed(_) => return Err(SendPipeError::Closed(msg)),
             PortState::Open(open) => open,
         };
 
         if open.refuses(&msg) {
-            Self::close_locked(&mut state, &self.changed);
+            self.close_locked(&mut state, Some(msg));
             return Ok(());
         }
 
         match open.deliver::<DEFERRED>(msg, pending) {
             Ok(()) => Ok(()),
-            Err(omq_proto::error::TrySendError::Full(msg)) => Err(SendPipeError::Full(msg)),
-            Err(_) => {
+            Err(Refused::Full(msg)) => Err(SendPipeError::Full(msg)),
+            Err(Refused::Closed(msg)) => {
                 // The receiving socket closed its queue. The message is
                 // lost like any other message queued behind the closure.
-                Self::close_locked(&mut state, &self.changed);
+                self.close_locked(&mut state, msg);
 
                 Ok(())
             }
@@ -356,14 +405,14 @@ impl InprocPort {
         let open = match &mut *state {
             PortState::Pending(early) if early.has_room() => return Admission::Ready,
             PortState::Pending(_) => return Admission::Full,
-            PortState::Closed => return Admission::Closed,
+            PortState::Closed(_) => return Admission::Closed,
             PortState::Open(open) => open,
         };
 
         if open.sink.direct_is_closed() {
             // The receiving socket closes its queue before its port. Close the
             // port now, so that nobody waits for space or sends behind it.
-            Self::close_locked(&mut state, &self.changed);
+            self.close_locked(&mut state, None);
             Admission::Closed
         } else if open.sink.direct_has_space() {
             Admission::Ready
@@ -525,6 +574,7 @@ impl InprocSender {
     /// strategy stops writing to that pipe before this sender is used,
     /// so an empty pipe is final.
     fn flush_backlog(&self) -> Flush {
+        let _later = DropLater::begin();
         let mut backlog = self.inner.backlog.lock();
         loop {
             if backlog.stalled.is_none()
@@ -542,8 +592,8 @@ impl InprocSender {
                         backlog.stalled = Some(msg);
                         return Flush::Stalled;
                     }
-                    Err(SendPipeError::Closed(_)) => {
-                        self.end_backlog(&mut backlog);
+                    Err(SendPipeError::Closed(msg)) => {
+                        backlog.stalled = Some(msg);
                         return Flush::Closed;
                     }
                 }
@@ -560,7 +610,7 @@ impl InprocSender {
             .get()
             .is_none_or(SendPipeConsumer::is_empty);
         if empty {
-            self.end_backlog(backlog);
+            drop(self.end_backlog(backlog));
             // Admission counted the backlog as full. Senders waiting on
             // this route's space must see that it cleared.
             self.inner.port.space().notify_changed();
@@ -571,10 +621,7 @@ impl InprocSender {
         match self.inner.port.admission() {
             Admission::Ready => {}
             Admission::Full => return Some(Flush::Stalled),
-            Admission::Closed => {
-                self.end_backlog(backlog);
-                return Some(Flush::Closed);
-            }
+            Admission::Closed => return Some(Flush::Closed),
         }
 
         let Backlog {
@@ -588,21 +635,25 @@ impl InprocSender {
         None
     }
 
-    /// Give the connect-side pipe back to its route.
-    fn end_backlog(&self, backlog: &mut Backlog) {
-        backlog.pre_ready = SendPipeLease::default();
+    /// Without the lease, the connect-side pipe goes back to its route.
+    fn end_backlog(&self, backlog: &mut Backlog) -> SendPipeLease {
+        let lease = std::mem::take(&mut backlog.pre_ready);
         self.inner.backlog_pending.store(false, Ordering::Release);
         self.notify_close_progress();
+        lease
     }
 
     /// End a lost connection's claim on the messages it did not deliver. They
     /// go back to the connect route. The port closes first, so that no later
-    /// message can overtake them.
+    /// message can overtake them. Not to be called with locks, as
+    /// [`InprocPort::close`].
     pub(crate) fn return_backlog(&self) {
         let mut backlog = self.inner.backlog.lock();
         if self.has_backlog() {
-            self.inner.port.close();
-            self.end_backlog(&mut backlog);
+            let port = self.inner.port.end();
+            let ended = (self.end_backlog(&mut backlog), backlog.stalled.take());
+            drop(backlog);
+            drop((port, ended));
         }
     }
 
@@ -611,8 +662,11 @@ impl InprocSender {
         while self.has_backlog() {
             let (space, seen) = self.inner.port.space_since();
 
-            if self.flush_backlog() != Flush::Stalled {
-                return;
+            match self.flush_backlog() {
+                Flush::Done => return,
+                Flush::Stalled => {}
+                // A sender that finds the port closed leaves this to others.
+                Flush::Closed => return self.return_backlog(),
             }
 
             space.changed_after(seen).await;
@@ -626,6 +680,11 @@ impl InprocSender {
     /// No accepted message is waiting on the sending side.
     pub(crate) fn is_empty(&self) -> bool {
         !self.has_backlog()
+    }
+
+    /// Whether a send can drop an older message, see [`DropLater`].
+    pub(crate) fn discards(&self) -> bool {
+        self.inner.port.conflates()
     }
 
     /// Whether a send can make progress now.

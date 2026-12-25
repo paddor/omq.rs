@@ -19,6 +19,15 @@ pub(super) enum PeerTarget {
 }
 
 impl PeerTarget {
+    /// See [`PeerOutbound::discards`].
+    pub(super) fn discards(&self) -> bool {
+        match self {
+            Self::Pipe(pipe) | Self::RepInproc(pipe) => pipe.discards(),
+            Self::Direct(target) => target.discards(),
+            Self::Inbox(_) => false,
+        }
+    }
+
     pub(super) fn is_alive(&self) -> bool {
         match self {
             Self::Pipe(pipe) | Self::RepInproc(pipe) => pipe.is_alive(),

@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::Mutex;
 
+use crate::engine::drop_later::DropLater;
 use crate::engine::signal::StateSignal;
 use crate::engine::{
     ActorPeerDriverHandle, SendPipeConsumer, SendPipeError, SendPipeMode, SendPipeProducer,
@@ -31,6 +32,11 @@ struct ActivePipe {
 struct ActivePipes {
     active: Vec<ActivePipe>,
     inactive: Vec<ActivePipe>,
+    /// Pipes that a send found closed. Their messages end with them, which can
+    /// run code of the application, so the socket driver drops them unlocked.
+    closed: Vec<ActivePipe>,
+    /// Whether a pipe [`discards`](SendPipeProducer::discards).
+    discards: bool,
     pipe_peers: HashSet<u64>,
     cursor: usize,
     random_state: u64,
@@ -47,6 +53,8 @@ impl Default for ActivePipes {
         Self {
             active: Vec::new(),
             inactive: Vec::new(),
+            closed: Vec::new(),
+            discards: false,
             pipe_peers: HashSet::new(),
             cursor: 0,
             random_state: seed,
@@ -147,8 +155,9 @@ impl ActivePipes {
                 omq_proto::TrySendError::Full(message)
             }
             SendPipeError::Closed(message) => {
-                let peer_id = self.active[index].peer_id;
-                drop(self.remove_peer(peer_id));
+                let pipe = self.remove_active(index);
+                self.pipe_peers.remove(&pipe.peer_id);
+                self.closed.push(pipe);
                 omq_proto::TrySendError::Full(message)
             }
             #[cfg(feature = "dart")]
@@ -191,20 +200,16 @@ impl ActivePipes {
         Ok(budget.msgs())
     }
 
-    fn clear(&mut self) {
-        for pipe in &self.active {
+    /// Take all pipes out, to be dropped without the lock.
+    fn take_all(&mut self) -> [Vec<ActivePipe>; 3] {
+        for pipe in self.active.iter().chain(&self.inactive) {
             pipe.tx.space_available().notify_changed();
         }
 
-        for pipe in &self.inactive {
-            pipe.tx.space_available().notify_changed();
-        }
-
-        self.active.clear();
-        self.inactive.clear();
         self.pipe_peers.clear();
         self.cursor = 0;
         self.inactive_cursor = 0;
+        [&mut self.active, &mut self.inactive, &mut self.closed].map(std::mem::take)
     }
 
     fn deactivate(&mut self, pos: usize) {
@@ -288,6 +293,7 @@ impl ActivePipes {
     fn insert_pipe(&mut self, peer_id: u64, tx: SendPipeProducer) -> Option<SendPipeProducer> {
         let replaced = self.remove_peer(peer_id);
         self.pipe_peers.insert(peer_id);
+        self.discards |= tx.discards();
 
         let pos = {
             let len = self.active.len() + 1;
@@ -324,9 +330,20 @@ pub(crate) struct Submitter {
 impl Submitter {
     pub(crate) fn shutdown(&self) {
         self.closed.store(true, Ordering::Release);
-        let mut active = self.active.lock();
-        active.clear();
+        let pipes = self.active.lock().take_all();
         self.active_changed.notify_changed();
+        drop(pipes);
+    }
+
+    /// Change the pipes. What a send found closed is dropped as well.
+    fn update<R>(&self, change: impl FnOnce(&mut ActivePipes) -> R) -> R {
+        let mut active = self.active.lock();
+        let result = change(&mut active);
+        let closed = std::mem::take(&mut active.closed);
+        drop(active);
+        self.active_changed.notify_changed();
+        drop(closed);
+        result
     }
 
     pub(crate) async fn send(&self, mut msg: Message) -> Result<()> {
@@ -391,11 +408,16 @@ impl Submitter {
         &self,
         message: Message,
     ) -> core::result::Result<u64, omq_proto::TrySendError> {
+        let _later;
         let mut active = self.active.lock();
         // Checked under the lock: once a close has stopped admission and seen
         // the pipes empty, no send may add a message.
         if self.closed.load(Ordering::Acquire) {
             return Err(omq_proto::TrySendError::Closed);
+        }
+
+        if active.discards {
+            _later = DropLater::begin();
         }
 
         active.try_send::<false>(message)
@@ -410,10 +432,15 @@ impl Submitter {
             return Ok(0);
         }
 
+        let _later;
         let mut active = self.active.lock();
         // Under the lock, as in `try_send_routed`.
         if self.closed.load(Ordering::Acquire) {
             return Err(omq_proto::TrySendError::Closed);
+        }
+
+        if active.discards {
+            _later = DropLater::begin();
         }
 
         if !active.has_any_pipe() {
@@ -484,15 +511,15 @@ impl RoundRobinSend {
 
     /// Route sends into a connect route's pipe, as at `connect()`.
     pub(crate) fn insert_connect_pipe(&mut self, route_id: u64, tx: SendPipeProducer) {
-        drop(self.submitter.active.lock().insert_pipe(route_id, tx));
-        self.submitter.active_changed.notify_changed();
+        drop(
+            self.submitter
+                .update(|pipes| pipes.insert_pipe(route_id, tx)),
+        );
     }
 
     /// Stop routing into a route's pipe and hand back its producer.
     pub(crate) fn take_connect_pipe(&mut self, route_id: u64) -> Option<SendPipeProducer> {
-        let tx = self.submitter.active.lock().remove_peer(route_id);
-        self.submitter.active_changed.notify_changed();
-        tx
+        self.submitter.update(|pipes| pipes.remove_peer(route_id))
     }
 
     /// Route sends to a ready connection. A direct inproc route replaces the
@@ -503,21 +530,19 @@ impl RoundRobinSend {
         route_id: u64,
         handle: &ActorPeerDriverHandle,
     ) -> Option<SendPipeProducer> {
-        let mut active = self.submitter.active.lock();
-        if active.has_pipe(route_id) && handle.routes.inproc.is_none() {
-            self.submitter.active_changed.notify_changed();
-            return None;
-        }
+        self.submitter.update(|pipes| {
+            if pipes.has_pipe(route_id) && handle.routes.inproc.is_none() {
+                return None;
+            }
 
-        let send_pipe = handle
-            .routes
-            .send_pipe
-            .as_ref()
-            .and_then(|pipe| pipe.lock().expect("round_robin send pipe").take());
+            let send_pipe = handle
+                .routes
+                .send_pipe
+                .as_ref()
+                .and_then(|pipe| pipe.lock().expect("round_robin send pipe").take());
 
-        let replaced = active.insert_pipe(route_id, send_pipe?);
-        self.submitter.active_changed.notify_changed();
-        replaced
+            pipes.insert_pipe(route_id, send_pipe?)
+        })
     }
 
     pub(crate) fn connection_removed(&mut self, route_id: u64) {

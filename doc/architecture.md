@@ -296,7 +296,9 @@ fill a batch, so an idle socket sends at once and a loaded one sends in bulk.
 Messages cross threads through bounded `yring` and `fanring` rings. Each I/O
 thread owns its drivers and lane outright, so I/O threads never contend with
 each other. The remaining locks guard short appends: a peer's transmit slot, a
-ring producer shared by socket clones, and publication across lanes.
+ring producer shared by socket clones, and publication across lanes. No message
+is dropped under a lock that a send or receive needs, because the owner of a
+payload can run code of the application then, which may use the same socket.
 
 Every drain loop is bounded by message and byte budgets, so tasks revisit
 control, shutdown, and the other I/O direction. A task blocked on a full queue

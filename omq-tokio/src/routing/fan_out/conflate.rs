@@ -6,7 +6,6 @@
 //! The pipe of a peer that filters the groups itself holds one per group.
 //! Nothing here is ever full, so no send waits and none is refused.
 
-use std::cell::Cell;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -19,14 +18,10 @@ use omq_proto::message::Message;
 
 use super::filter::{self, FanOutMode, PeerFilterState};
 use super::submit::yield_interval;
+use crate::engine::drop_later::{DropLater, discard};
 use crate::engine::send_pipe::SendPreparation;
 use crate::engine::signal::StateSignal;
 use crate::engine::{ActorPeerDriverHandle, SendPipeProducer};
-
-thread_local! {
-    /// Storage for replaced messages, so that a publication allocates none.
-    static REPLACED: Cell<Vec<Message>> = const { Cell::new(Vec::new()) };
-}
 
 /// Send strategy and submitter in one: clones share the peer table.
 #[derive(Clone, Debug)]
@@ -54,12 +49,7 @@ struct Peer {
 impl Peers {
     /// Replace the message of every matching peer. Returns whether the
     /// sending task should let others run.
-    fn publish(
-        &mut self,
-        mode: FanOutMode,
-        msg: &Message,
-        replaced: &mut Vec<Message>,
-    ) -> Result<bool> {
+    fn publish(&mut self, mode: FanOutMode, msg: &Message) -> Result<bool> {
         if self.closed {
             return Err(Error::Closed);
         }
@@ -80,7 +70,7 @@ impl Peers {
             if filter::peer_matches(mode, &peer.filter, topic, group)
                 && let Ok(Some(old)) = peer.pipe.replace(msg.clone(), SendPreparation::Plain)
             {
-                replaced.push(old);
+                discard(old);
             }
         }
 
@@ -99,14 +89,10 @@ impl ConflatingFanOut {
     }
 
     fn publish(&self, msg: &Message) -> Result<bool> {
-        let mut replaced = REPLACED.try_with(Cell::take).unwrap_or_default();
-        let published = self.peers.lock().publish(self.mode, msg, &mut replaced);
-
-        // The owner of a payload may send again when it is dropped, so not
-        // under the lock.
-        replaced.clear();
-        let _ = REPLACED.try_with(|storage| storage.set(replaced));
-        published
+        // The owner of a replaced payload may send again when it is dropped.
+        let _later = DropLater::begin();
+        let mut peers = self.peers.lock();
+        peers.publish(self.mode, msg)
     }
 
     pub(crate) async fn send(&self, msg: Message) -> Result<()> {

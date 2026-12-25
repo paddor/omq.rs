@@ -1,6 +1,6 @@
 use super::*;
-use crate::engine::{RecvSinkConfig, StateSignal};
-use omq_proto::{Message, TrySendError};
+use crate::engine::{RecvSinkConfig, Refused, StateSignal};
+use omq_proto::Message;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn configured(capacity: usize) -> (RecvSinkConfig, AuthenticatedRecvReceiver) {
@@ -34,7 +34,7 @@ fn peers_have_independent_capacity_and_receive_fairly_with_their_metadata() {
     }
     assert!(matches!(
         busy.try_deliver(Message::single("full")),
-        Err(TrySendError::Full(_))
+        Err(Refused::Full(_))
     ));
     quiet.try_deliver(Message::single("quiet")).unwrap();
     for (body, user) in [
@@ -53,12 +53,12 @@ fn peers_have_independent_capacity_and_receive_fairly_with_their_metadata() {
     drop(receiver);
     assert!(matches!(
         busy.try_deliver(Message::single("closed")),
-        Err(TrySendError::Closed)
+        Err(Refused::Closed(_))
     ));
     let mut late = peer(&config, 3, b"late");
     assert!(matches!(
         late.try_deliver(Message::single("closed")),
-        Err(TrySendError::Closed)
+        Err(Refused::Closed(_))
     ));
 }
 

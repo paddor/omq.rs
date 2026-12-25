@@ -649,7 +649,7 @@ impl SocketDriver {
         // With a closed queue the message is lost, as nobody can take it any
         // more. The close itself comes as a command, or with the last handle,
         // and has its own linger time.
-        if let Err(omq_proto::error::TrySendError::Full(message)) = result {
+        if let Err(crate::engine::Refused::Full(message)) = result {
             pending.message = message;
             self.pending_receive = Some(pending);
         }

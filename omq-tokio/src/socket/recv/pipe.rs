@@ -4,11 +4,13 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
-use omq_proto::error::{Error, Result, TrySendError};
+use omq_proto::error::{Error, Result};
 use omq_proto::message::Message;
 
 use super::BlockingRecvWaker;
 use super::latest::{Lane, LatestMessage, Waiting};
+use crate::engine::Refused;
+use crate::engine::drop_later::discard;
 use crate::engine::signal::{DataSignal, StateSignal};
 
 /// How long a closed socket keeps what it has received while no other handle
@@ -48,19 +50,20 @@ impl ConflateRecvSlot {
         })
     }
 
-    pub(crate) fn send_latest(&self, lane: Lane, msg: LatestMessage) -> bool {
+    pub(crate) fn send_latest(&self, lane: Lane, latest: LatestMessage) -> bool {
         if self.closed.load(Ordering::Acquire) {
+            discard(latest.message);
             return false;
         }
 
-        // Not dropped under the lock: that can run code of the application.
-        let replaced = self.waiting.lock().unwrap().put(lane, msg);
-        let is_first = replaced.is_none();
-        drop(replaced);
+        let replaced = self.waiting.lock().unwrap().put(lane, latest);
         self.notify.mark();
         self.blocking_waker.wake_after_fence();
-        if is_first && let Some(signal) = self.external.get() {
-            signal();
+        match (replaced, self.external.get()) {
+            // An inproc sender still holds its locks here.
+            (Some(replaced), _) => discard(replaced.message),
+            (None, Some(signal)) => signal(),
+            (None, None) => {}
         }
 
         true
@@ -184,13 +187,13 @@ impl SharedRecvPipe {
     }
 
     /// Try one prepared delivery without parking the socket actor.
-    pub(crate) fn try_send(&self, msg: Message) -> core::result::Result<(), TrySendError> {
+    pub(crate) fn try_send(&self, msg: Message) -> core::result::Result<(), Refused> {
         let mut producer = self.producer.lock().unwrap();
         if self.is_closed() || producer.is_consumer_dropped() {
-            return Err(TrySendError::Closed);
+            return Err(Refused::Closed(Some(msg)));
         }
 
-        producer.push(msg).map_err(TrySendError::Full)?;
+        producer.push(msg).map_err(Refused::Full)?;
         producer.flush();
         drop(producer);
         self.notify.mark();

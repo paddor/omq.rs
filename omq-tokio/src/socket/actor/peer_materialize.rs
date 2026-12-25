@@ -628,7 +628,9 @@ fn attach_send_pipe(
     (send_pipe, peer_driver.with_send_pipe(send_pipe_rx))
 }
 
-fn make_send_pipe(
+/// The peer's own send pipe, for send strategies that use one. Not for peers
+/// that filter groups themselves, see [`crate::engine::latest_per_group_pipe`].
+pub(super) fn make_send_pipe(
     socket: &SocketDriver,
 ) -> (
     Option<SendPipeProducerHandle>,

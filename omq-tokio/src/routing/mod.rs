@@ -12,7 +12,8 @@
 //! | SUB/XSUB    | None (sends SUBSCRIBE/CANCEL only)    | `FairQueue`             |
 //! | ROUTER      | Identity (peer lookup by first frame) | `IdentityRecv` (prefix) |
 //!
-//! Conflate mode applies to `FanOut` only (PUB/XPUB/RADIO).
+//! With `Options::conflate`, PUB, XPUB, and RADIO send through `Conflate`. The
+//! other types that support it only change the mode of their send pipes.
 //! REP envelope save/restore lives at the socket-type wiring level.
 
 pub(crate) mod exclusive;
@@ -20,6 +21,7 @@ pub(crate) mod fan_out;
 pub(crate) mod identity;
 pub(crate) mod latency;
 pub(crate) mod peer_outbound;
+pub(crate) mod recv_strategy;
 pub(crate) mod round_robin;
 
 // subscription matcher lives in omq-proto now.
@@ -35,13 +37,14 @@ use omq_proto::error::{Error, Result};
 use omq_proto::message::Message;
 use omq_proto::options::Options;
 use omq_proto::proto::SocketType;
-use omq_proto::routing::{FanOutKind, RecvCategory, SendCategory, recv_category, send_category};
+use omq_proto::routing::{FanOutKind, SendCategory, send_category};
 use tokio::sync::oneshot;
 
 pub(crate) use exclusive::{ExclusiveSend, Submitter as ExclusiveSubmitter};
-pub(crate) use fan_out::{FanOutMode, FanOutSend, Submitter as FanOutSubmitter};
+pub(crate) use fan_out::{ConflatingFanOut, FanOutMode, FanOutSend, Submitter as FanOutSubmitter};
 pub(crate) use identity::{IdentityRecv, IdentitySend, Submitter as IdentitySubmitter};
 pub(crate) use latency::{LatencySend, Submitter as LatencySubmitter};
+pub(crate) use recv_strategy::RecvStrategy;
 pub(crate) use round_robin::{RoundRobinSend, Submitter as RoundRobinSubmitter};
 
 pub(crate) use omq_proto::routing::supports_conflate;
@@ -56,6 +59,7 @@ macro_rules! each_route {
             Self::Latency($route) => $body,
             Self::Exclusive($route) => $body,
             Self::FanOut($route) => $body,
+            Self::Conflate($route) => $body,
             Self::Identity($route) => $body,
         }
     };
@@ -149,6 +153,7 @@ pub(crate) enum SendStrategy {
     Latency(LatencySend),
     Exclusive(ExclusiveSend),
     FanOut(FanOutSend),
+    Conflate(ConflatingFanOut),
     Identity(IdentitySend),
 }
 
@@ -159,6 +164,7 @@ pub(crate) enum SendSubmitter {
     Latency(LatencySubmitter),
     Exclusive(ExclusiveSubmitter),
     FanOut(FanOutSubmitter),
+    Conflate(ConflatingFanOut),
     Identity(IdentitySubmitter),
 }
 
@@ -211,7 +217,9 @@ impl SendSubmitter {
             Self::Latency(s) => s.try_send(msg),
             Self::Exclusive(s) => s.try_send(msg),
             // Fan-out and identity sends do more than one `try_send`.
-            Self::None | Self::FanOut(_) | Self::Identity(_) => return Ok(Some(msg)),
+            Self::None | Self::FanOut(_) | Self::Conflate(_) | Self::Identity(_) => {
+                return Ok(Some(msg));
+            }
         };
 
         unsent(attempt)
@@ -361,7 +369,7 @@ impl SendSubmitter {
 
     pub(crate) async fn wait_send_progress(&self, msg: &Message) {
         match self {
-            Self::None | Self::FanOut(_) => tokio::task::yield_now().await,
+            Self::None | Self::FanOut(_) | Self::Conflate(_) => tokio::task::yield_now().await,
             Self::RoundRobin(s) => s.wait_send_progress().await,
             Self::Latency(s) => s.wait_send_progress().await,
             Self::Exclusive(s) => s.wait_send_progress().await,
@@ -399,14 +407,17 @@ impl SendStrategy {
     ) -> Self {
         match send_category(t) {
             SendCategory::None => Self::None,
-            SendCategory::FanOut(FanOutKind::SubscriptionPrefix) => Self::FanOut(FanOutSend::new(
-                t,
-                options,
-                FanOutMode::SubscriptionPrefix,
-                io_pool,
-            )),
-            SendCategory::FanOut(FanOutKind::Group) => {
-                Self::FanOut(FanOutSend::new(t, options, FanOutMode::Group, io_pool))
+            SendCategory::FanOut(kind) => {
+                let mode = match kind {
+                    FanOutKind::SubscriptionPrefix => FanOutMode::SubscriptionPrefix,
+                    FanOutKind::Group => FanOutMode::Group,
+                };
+
+                if options.conflate {
+                    Self::Conflate(ConflatingFanOut::new(mode))
+                } else {
+                    Self::FanOut(FanOutSend::new(t, options, mode, io_pool))
+                }
             }
             SendCategory::IdentityRouted => Self::Identity(IdentitySend::new(t, options)),
             SendCategory::RoundRobin if uses_latency_round_robin(t, options) => {
@@ -439,6 +450,7 @@ impl SendStrategy {
             Self::Latency(s) => SendSubmitter::Latency(s.submitter()),
             Self::Exclusive(s) => SendSubmitter::Exclusive(s.submitter()),
             Self::FanOut(s) => SendSubmitter::FanOut(s.submitter()),
+            Self::Conflate(s) => SendSubmitter::Conflate(s.clone()),
             Self::Identity(s) => SendSubmitter::Identity(s.submitter()),
         }
     }
@@ -461,6 +473,7 @@ impl SendStrategy {
             Self::Latency(s) => s.connection_added(route_id, &handle),
             Self::Exclusive(s) => return s.connection_added(route_id, &handle),
             Self::FanOut(s) => s.connection_added(peer_id, handle, io_thread),
+            Self::Conflate(s) => s.connection_added(peer_id, &handle, false),
             Self::Identity(s) => s.connection_added(peer_id, handle, peer_identity, is_inproc),
         }
 
@@ -476,8 +489,10 @@ impl SendStrategy {
         handle: ActorPeerDriverHandle,
         io_thread: usize,
     ) {
-        if let Self::FanOut(s) = self {
-            s.connection_added_any_groups(peer_id, handle, io_thread);
+        match self {
+            Self::FanOut(s) => s.connection_added_any_groups(peer_id, handle, io_thread),
+            Self::Conflate(s) => s.connection_added(peer_id, &handle, true),
+            _ => {}
         }
     }
 
@@ -496,6 +511,7 @@ impl SendStrategy {
             Self::Latency(s) => return s.take_connect_pipe(route_id),
             Self::Exclusive(s) => return s.take_connect_pipe(route_id, redials),
             Self::FanOut(s) => s.connection_removed(peer_id),
+            Self::Conflate(s) => s.connection_removed(peer_id),
             Self::Identity(s) => s.connection_removed(peer_id),
         }
 
@@ -513,7 +529,7 @@ impl SendStrategy {
             Self::RoundRobin(s) => s.take_connect_pipe(route_id),
             Self::Latency(s) => s.take_connect_pipe(route_id),
             Self::Exclusive(s) => s.take_connect_pipe(route_id, redials),
-            Self::None | Self::FanOut(_) | Self::Identity(_) => None,
+            Self::None | Self::FanOut(_) | Self::Conflate(_) | Self::Identity(_) => None,
         }
     }
 
@@ -524,7 +540,7 @@ impl SendStrategy {
             Self::RoundRobin(s) => s.insert_connect_pipe(route_id, tx),
             Self::Latency(s) => s.insert_connect_pipe(route_id, tx),
             Self::Exclusive(s) => s.redial_connect_pipe(from, route_id, tx),
-            Self::None | Self::FanOut(_) | Self::Identity(_) => {}
+            Self::None | Self::FanOut(_) | Self::Conflate(_) | Self::Identity(_) => {}
         }
     }
 
@@ -534,7 +550,7 @@ impl SendStrategy {
             Self::Latency(s) => s.connection_removed(route_id),
             Self::Identity(s) => s.connection_removed(route_id),
             Self::Exclusive(s) => s.connection_removed(route_id),
-            Self::None | Self::FanOut(_) => {}
+            Self::None | Self::FanOut(_) | Self::Conflate(_) => {}
         }
     }
 
@@ -558,45 +574,55 @@ impl SendStrategy {
         }
     }
 
-    /// Record a SUBSCRIBE from a peer. No-op except for `FanOut`.
+    /// Record a SUBSCRIBE from a peer. No-op except for fan-out. The receiver
+    /// is for a change that a worker thread still has to apply.
     pub(crate) fn peer_subscribe(
         &self,
         peer_id: u64,
         prefix: Bytes,
     ) -> Option<oneshot::Receiver<()>> {
-        if let Self::FanOut(s) = self {
-            return s.peer_subscribe(peer_id, prefix);
+        match self {
+            Self::FanOut(s) => return s.peer_subscribe(peer_id, prefix),
+            Self::Conflate(s) => s.peer_subscribe(peer_id, &prefix),
+            _ => {}
         }
 
         None
     }
 
-    /// The peer's registered SUBSCRIBE prefixes. Empty except for `FanOut`.
+    /// The peer's registered SUBSCRIBE prefixes. Empty except for fan-out.
     pub(crate) fn peer_subscriptions(&self, peer_id: u64) -> Vec<Bytes> {
         match self {
             Self::FanOut(s) => s.peer_subscriptions(peer_id),
+            Self::Conflate(s) => s.peer_subscriptions(peer_id),
             _ => Vec::new(),
         }
     }
 
-    /// Record a CANCEL from a peer. No-op except for `FanOut`.
+    /// Record a CANCEL from a peer. No-op except for fan-out.
     pub(crate) fn peer_cancel(&self, peer_id: u64, prefix: &[u8]) {
-        if let Self::FanOut(s) = self {
-            s.peer_cancel(peer_id, prefix);
+        match self {
+            Self::FanOut(s) => s.peer_cancel(peer_id, prefix),
+            Self::Conflate(s) => s.peer_cancel(peer_id, prefix),
+            _ => {}
         }
     }
 
     /// Record a JOIN from a peer (RADIO/DISH).
     pub(crate) fn peer_join(&self, peer_id: u64, group: &[u8]) {
-        if let Self::FanOut(s) = self {
-            s.peer_join(peer_id, group);
+        match self {
+            Self::FanOut(s) => s.peer_join(peer_id, group),
+            Self::Conflate(s) => s.peer_join(peer_id, group),
+            _ => {}
         }
     }
 
     /// Record a LEAVE from a peer (RADIO/DISH).
     pub(crate) fn peer_leave(&self, peer_id: u64, group: &[u8]) {
-        if let Self::FanOut(s) = self {
-            s.peer_leave(peer_id, group);
+        match self {
+            Self::FanOut(s) => s.peer_leave(peer_id, group),
+            Self::Conflate(s) => s.peer_leave(peer_id, group),
+            _ => {}
         }
     }
 
@@ -631,7 +657,7 @@ impl SendStrategy {
 
     pub(crate) fn needs_peer_send_pipe(&self) -> bool {
         match self {
-            Self::RoundRobin(_) | Self::Exclusive(_) => true,
+            Self::RoundRobin(_) | Self::Exclusive(_) | Self::Conflate(_) => true,
             Self::Identity(s) => s.needs_peer_send_pipe(),
             Self::None | Self::Latency(_) | Self::FanOut(_) => false,
         }
@@ -644,7 +670,7 @@ impl SendStrategy {
         match self {
             Self::RoundRobin(_) | Self::Latency(_) | Self::Exclusive(_) | Self::FanOut(_) => true,
             Self::Identity(s) => s.supports_inproc_direct(),
-            Self::None => false,
+            Self::None | Self::Conflate(_) => false,
         }
     }
 
@@ -675,7 +701,7 @@ impl SendStrategy {
         match self {
             Self::Latency(_) | Self::FanOut(_) => true,
             Self::Identity(s) => s.needs_transmit_slot(),
-            Self::None | Self::RoundRobin(_) | Self::Exclusive(_) => false,
+            Self::None | Self::RoundRobin(_) | Self::Exclusive(_) | Self::Conflate(_) => false,
         }
     }
 
@@ -748,55 +774,6 @@ fn with_dart(
     }
 
     tx
-}
-
-/// Recv-side policy.
-#[derive(Debug)]
-pub(crate) enum RecvStrategy {
-    None,
-    FairQueue,
-    Identity(IdentityRecv),
-}
-
-impl RecvStrategy {
-    pub(crate) fn for_socket_type(t: SocketType) -> Self {
-        match recv_category(t) {
-            RecvCategory::None => Self::None,
-            RecvCategory::Identity => Self::Identity(IdentityRecv::new()),
-            RecvCategory::FairQueue => Self::FairQueue,
-        }
-    }
-
-    pub(crate) fn connection_added(&mut self, peer_id: u64, peer_identity: Bytes) {
-        match self {
-            Self::None | Self::FairQueue => {}
-            Self::Identity(ir) => ir.connection_added(peer_id, peer_identity),
-        }
-    }
-
-    pub(crate) fn admitted(&mut self, peer_id: u64, identity: omq_proto::Identity) {
-        if let Self::Identity(receiver) = self {
-            receiver.admitted(peer_id, identity);
-        }
-    }
-
-    pub(crate) fn connection_removed(&mut self, peer_id: u64) {
-        match self {
-            Self::None | Self::FairQueue => {}
-            Self::Identity(ir) => ir.connection_removed(peer_id),
-        }
-    }
-
-    /// Prepare an actor-routed receive: prepend the sender identity for
-    /// identity routing, pass fair-queued messages through, or discard on
-    /// send-only sockets. REQ/REP admission belongs to the socket handle.
-    pub(crate) fn prepare_message(&self, peer_id: u64, msg: Message) -> Option<Message> {
-        match self {
-            Self::None => None,
-            Self::FairQueue => Some(msg),
-            Self::Identity(ir) => Some(ir.wrap(peer_id, msg)),
-        }
-    }
 }
 
 /// Maximum peer count imposed by the socket type. Per RFC 31, PAIR is

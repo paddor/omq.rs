@@ -174,7 +174,7 @@ impl SocketDriver {
         let released = self.close.released_peer;
         let peers = self.peers.keys().copied();
         let peers = peers.filter(|&peer| Some(peer) != released).collect();
-        if self.request_peer_close(peers).await {
+        if self.request_peer_close(peers).await || self.finish_udp_senders().await {
             return true;
         }
 

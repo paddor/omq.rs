@@ -168,6 +168,7 @@ struct DialerEntry {
 /// route, so teardown can call `connection_removed`.
 struct UdpDialerEntry {
     task: EndpointTask,
+    inbox: crate::engine::control_inbox::Sender,
     peer_id: u64,
     /// Counts the dialer as a wire route until it is removed.
     _wire_route: crate::socket::send_budget::WireRoute,

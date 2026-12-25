@@ -36,7 +36,7 @@ A few settings are plain fields, set with struct update syntax:
 | `linger(d)`, `linger_forever()` | zero | Time `close()` spends draining queued sends. Zero drops them |
 | `on_mute(OnMute::..)` | `Block` | Round-robin and exclusive sockets at HWM: `Block`, `DropNewest`, or `DropOldest`. Fan-out ignores it |
 | `xpub_nodrop` (field) | false | PUB/XPUB/RADIO `try_send` returns `Full` instead of dropping for a full subscriber |
-| `conflate(true)` | false | Keep only the newest message; for latest-value feeds |
+| `conflate(true)` | false | Keep only the newest message per peer when sending, per socket when receiving; for latest-value feeds. PUB/XPUB/RADIO keep one per subscriber whatever the topic, so use one topic per subscriber. Over UDP and DART, RADIO keeps one per group |
 | `reconnect(ReconnectPolicy::..)` | `Fixed(100 ms)` | `Exponential { min, max }` or `Disabled` |
 | `reconnect_stop_conn_refused(true)` | false | Stop retrying when the remote refuses the connection |
 | `heartbeat_interval(d)` | off | ZMTP PING interval. Detects dead peers and half-open TCP |

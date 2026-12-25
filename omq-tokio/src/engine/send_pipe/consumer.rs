@@ -41,9 +41,7 @@ impl SendPipeConsumer {
         match &self.inner {
             SendPipeConsumerInner::Peer(peer) => peer.is_empty(),
             SendPipeConsumerInner::Queue(consumer) => consumer.is_empty(),
-            SendPipeConsumerInner::Conflate(state) => {
-                state.slot.lock().expect("conflate send pipe").is_none()
-            }
+            SendPipeConsumerInner::Conflate(state) => state.is_empty(),
         }
     }
 
@@ -173,17 +171,20 @@ impl SendPipeConsumer {
         max_msgs: usize,
         max_bytes: usize,
     ) -> usize {
-        let count = if max_msgs == 0 || max_bytes == 0 {
-            0
-        } else if let Some(msg) = state.slot.lock().expect("conflate send pipe").take() {
-            batch.push(msg);
-            1
-        } else {
-            0
-        };
+        let mut count = 0;
+        let mut bytes = 0;
 
-        let is_empty = state.slot.lock().expect("conflate send pipe").is_none();
-        data_signal.clear_after(is_empty);
+        while count < max_msgs && bytes < max_bytes {
+            let Some(msg) = state.take() else {
+                break;
+            };
+
+            bytes += msg.byte_len();
+            batch.push(msg);
+            count += 1;
+        }
+
+        data_signal.clear_after(state.is_empty());
         count
     }
 
@@ -192,8 +193,7 @@ impl SendPipeConsumer {
             SendPipeConsumerInner::Peer(peer) => peer.is_disconnected(),
             SendPipeConsumerInner::Queue(consumer) => consumer.is_disconnected(),
             SendPipeConsumerInner::Conflate(state) => {
-                state.producer_dropped.load(Ordering::Acquire)
-                    && state.slot.lock().expect("conflate send pipe").is_none()
+                state.producer_dropped.load(Ordering::Acquire) && state.is_empty()
             }
         }
     }

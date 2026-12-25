@@ -212,6 +212,14 @@ Round-robin and exclusive sends wait when mute; nonblocking sends report
 never become send errors; sockets reconnect and replay subscriptions and
 groups.
 
+With `conflate`, a send pipe holds one message, which the next one replaces.
+PUB, XPUB, and RADIO then use one such pipe per peer on every transport and no
+lanes: the caller matches the message against each peer and replaces what its
+pipe holds, whatever the topic. One lock covers a whole publication, so all
+peers see the messages of all clones in the same order. The driver takes the
+message once its connection has written the one before. Over UDP and DART, the
+DISH filters the groups itself, so that pipe holds one message per group.
+
 Close stops new sends. Nonzero linger lets accepted output drain under one
 socket-wide deadline; zero linger cancels at once. A drained stream connection
 then shuts down its write side and reads until the peer closes too, within the
@@ -306,8 +314,9 @@ subscriber ring. Setup, subscription commands, and lifecycle run on the
 context runtime. A settle mark follows the subscriber's commands, and
 `connect`, `subscribe` and `join` return once the publisher's actor handled
 it, so the next publication sees them. PEER and `conflate` relay through peer
-tasks with separate data and control queues. Each context has its own inproc
-namespace.
+tasks with separate data and control queues. The data queue of a conflating
+sender holds one message, so that the others wait where they can be replaced.
+Each context has its own inproc namespace.
 
 ## Other execution paths
 

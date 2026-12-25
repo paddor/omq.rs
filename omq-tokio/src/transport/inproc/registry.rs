@@ -10,12 +10,13 @@ use tokio::sync::mpsc;
 use omq_proto::error::{Error, Result};
 use omq_proto::inproc::InprocPeerSnapshot;
 
-use super::relay::{RelayReceiver, RelaySender, relay_channel};
+use super::relay::{RelayReceiver, RelaySender};
 use super::settle::{ConnectSettle, InprocSettle, SettleWaiter};
 use super::{InprocPort, RecvConfig};
 use crate::transport::setup::{Admission, PendingHandshake};
 
-/// Capacity of each command and relay-data lane of one connection.
+/// Capacity of each command and relay-data lane of one connection. The data
+/// lane of a conflating socket holds one message.
 pub const DEFAULT_INPROC_HWM: usize = 1024;
 
 /// What `connect` / `accept` hand back to the `SocketDriver` instead
@@ -46,13 +47,11 @@ pub struct InprocConn {
 }
 
 /// Sent from `connect` to `accept` through the registry. Carries
-/// the connector's snapshot, channel halves the listener will
-/// take ownership of, and a oneshot through which the listener
-/// returns its own snapshot to the connector.
+/// the connector's snapshot, the read end of the lanes it sends on, and
+/// a oneshot through which the listener returns its own to the connector.
 pub(super) struct InprocConnectRequest {
     connector: InprocPeerSnapshot,
     connector_to_listener_rx: RelayReceiver,
-    listener_to_connector_tx: RelaySender,
     connector_config: RecvConfig,
     connector_to_listener_port: Arc<InprocPort>,
     listener_to_connector_port: Arc<InprocPort>,
@@ -65,6 +64,7 @@ pub(super) struct InprocConnectRequest {
 
 struct InprocAck {
     listener: InprocPeerSnapshot,
+    listener_to_connector_rx: RelayReceiver,
     listener_config: RecvConfig,
 }
 
@@ -174,9 +174,8 @@ pub(super) async fn request_connection(
     config: RecvConfig,
     settle: ConnectSettle,
 ) -> Result<InprocConn> {
-    // (connector→listener) and (listener→connector) directions.
-    let (c2l_tx, c2l_rx) = relay_channel(DEFAULT_INPROC_HWM);
-    let (l2c_tx, l2c_rx) = relay_channel(DEFAULT_INPROC_HWM);
+    // Connector to listener. The listener opens the other direction.
+    let (c2l_tx, c2l_rx) = config.relay();
     let (ack_tx, ack_rx) = oneshot::channel();
     let c2l_port = InprocPort::new();
     let l2c_port = InprocPort::new();
@@ -190,7 +189,6 @@ pub(super) async fn request_connection(
     let request = InprocConnectRequest {
         connector: snapshot,
         connector_to_listener_rx: c2l_rx,
-        listener_to_connector_tx: l2c_tx,
         connector_config: config,
         connector_to_listener_port: c2l_port.clone(),
         listener_to_connector_port: l2c_port.clone(),
@@ -208,7 +206,7 @@ pub(super) async fn request_connection(
 
     Ok(InprocConn {
         out: c2l_tx,
-        in_rx: l2c_rx,
+        in_rx: ack.listener_to_connector_rx,
         peer: ack.listener,
         peer_send_hwm: ack.listener_config.send_hwm,
         peer_recv_hwm: ack.listener_config.recv_hwm,
@@ -263,7 +261,6 @@ impl InprocListener {
         let InprocConnectRequest {
             connector,
             connector_to_listener_rx,
-            listener_to_connector_tx,
             connector_config,
             connector_to_listener_port,
             listener_to_connector_port,
@@ -272,13 +269,15 @@ impl InprocListener {
             accept_ack,
         } = req;
 
+        let (out, listener_to_connector_rx) = self.config.relay();
         let _ = accept_ack.send(InprocAck {
             listener: self.snapshot.clone(),
+            listener_to_connector_rx,
             listener_config: self.config,
         });
 
         Ok(InprocConn {
-            out: listener_to_connector_tx,
+            out,
             in_rx: connector_to_listener_rx,
             peer: connector,
             peer_send_hwm: connector_config.send_hwm,

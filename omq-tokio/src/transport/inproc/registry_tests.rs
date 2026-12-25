@@ -22,6 +22,7 @@ fn config() -> RecvConfig {
         direct: false,
         send_hwm: 1000,
         recv_hwm: 1000,
+        conflate: false,
     }
 }
 

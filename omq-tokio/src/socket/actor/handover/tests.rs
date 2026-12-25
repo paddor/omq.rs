@@ -340,6 +340,7 @@ async fn accept_two_inproc(driver: &mut SocketDriver) -> Vec<crate::transport::I
         direct: false,
         send_hwm: 1,
         recv_hwm: 1,
+        conflate: false,
     };
     let name = "in-order";
     let mut listener = bind(registry.clone(), name, snapshot.clone(), recv).unwrap();

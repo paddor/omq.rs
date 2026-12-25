@@ -52,6 +52,17 @@ pub(crate) struct RecvConfig {
     pub send_hwm: usize,
     /// This socket's receive HWM.
     pub recv_hwm: usize,
+    /// This socket keeps only the latest message it did not send yet.
+    pub conflate: bool,
+}
+
+impl RecvConfig {
+    /// Lanes for what this socket relays to a peer. With conflate, messages
+    /// wait in its send pipe, where a later one replaces them.
+    fn relay(&self) -> (RelaySender, RelayReceiver) {
+        let messages = if self.conflate { 1 } else { DEFAULT_INPROC_HWM };
+        relay::relay_lanes(DEFAULT_INPROC_HWM, messages)
+    }
 }
 
 /// One connection's entry into the receiving socket's queue.

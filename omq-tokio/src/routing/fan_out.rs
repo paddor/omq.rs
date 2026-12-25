@@ -6,10 +6,13 @@
 //! compresses) locally, then pushes into its peers' `PeerTransmitSlot`
 //! rings. Peers without a lane (inproc, WS) are fallback peers: the
 //! caller matches and pushes to each of them in turn.
+//!
+//! With `Options::conflate`, [`ConflatingFanOut`] replaces all of this.
 
 mod codec_group;
 #[cfg(any(feature = "lz4", feature = "zstd"))]
 mod compression;
+mod conflate;
 mod fallback;
 mod filter;
 mod lane;
@@ -32,6 +35,7 @@ use omq_proto::options::{OnMute, Options};
 use omq_proto::proto::SocketType;
 
 use super::peer_outbound::PeerOutbound;
+pub(crate) use conflate::ConflatingFanOut;
 pub(crate) use filter::FanOutMode;
 use lane::{FanOutLanes, LaneAdmission};
 pub(crate) use submit::Submitter;
@@ -331,19 +335,9 @@ impl FanOutSend {
     /// The peer's registered prefixes, sorted, one entry per subscription.
     pub(crate) fn peer_subscriptions(&self, peer_id: u64) -> Vec<Bytes> {
         let g = self.shared.inner.lock().expect("fanout inner poisoned");
-        let Some(peer) = g.peers.get(&peer_id) else {
-            return Vec::new();
-        };
-
-        let mut prefixes = Vec::new();
-        for (prefix, count) in peer.filter.subscriptions().iter() {
-            let prefix = Bytes::from(prefix);
-            for _ in 0..count {
-                prefixes.push(prefix.clone());
-            }
-        }
-
-        prefixes
+        g.peers
+            .get(&peer_id)
+            .map_or_else(Vec::new, |peer| peer.filter.prefixes())
     }
 
     pub(crate) fn peer_cancel(&self, peer_id: u64, prefix: &[u8]) {

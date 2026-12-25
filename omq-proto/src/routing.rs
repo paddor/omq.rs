@@ -74,6 +74,7 @@ pub const fn send_category(t: SocketType) -> SendCategory {
 /// where the queue is just "the next message" (no envelope, no
 /// per-peer ordering invariant). REQ/REP/ROUTER/SERVER/PEER track
 /// envelopes; PAIR/CHANNEL/CLIENT carry sequence-sensitive state.
+/// libzmq itself has it for DEALER, PULL, PUSH, PUB, and SUB only.
 pub const fn supports_conflate(t: SocketType) -> bool {
     matches!(
         t,

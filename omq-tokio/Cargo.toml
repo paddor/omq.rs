@@ -241,6 +241,10 @@ name = "omq_conflate"
 path = "tests/conflate.rs"
 
 [[test]]
+name = "omq_conflate_publish"
+path = "tests/conflate_publish.rs"
+
+[[test]]
 name = "omq_connect_before_bind"
 path = "tests/connect_before_bind.rs"
 

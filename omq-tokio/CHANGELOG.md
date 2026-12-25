@@ -91,6 +91,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   5 kB from the first message on, and more only with a `send_hwm` and a backlog
   above 1024. A smaller `send_hwm` lowers that, and so does sending through one
   shared handle instead of many clones.
+- PUB, XPUB and RADIO over `shm://` no longer lose the first messages for a new
+  subscriber. Those sent right after `SubscribeReceived`, `JoinReceived` or
+  `wait_subscribed` could be skipped, also with `xpub_nodrop`.
 - PAIR and CHANNEL deliver what an earlier connection left unread before the
   messages of the next one. They took messages from both in turn.
 - A PAIR or CHANNEL socket takes a peer that connects again right after its last

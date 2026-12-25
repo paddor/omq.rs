@@ -310,6 +310,7 @@ fn recv_handles(
             Arc::new(DataSignal::new()),
             spsc.blocking_recv_waker.clone(),
         ));
+        spsc.pipe_beside_fanin = socket_type == SocketType::Dish;
     }
 
     spsc

@@ -140,6 +140,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PUB, XPUB and RADIO over `shm://` no longer lose the first messages for a new
   subscriber. Those sent right after `SubscribeReceived`, `JoinReceived` or
   `wait_subscribed` could be skipped, also with `xpub_nodrop`.
+- A DISH that is connected over `shm://` or `dart://` and over another transport
+  receives the messages of both. Those of the other transport were never
+  delivered. An async receive then used a full core, and a timeout around it
+  never fired.
 - Several clones of a SUB or XSUB with inproc and network peers that receive at
   once all wake for their messages. Some slept on while messages waited, until
   the next one came.

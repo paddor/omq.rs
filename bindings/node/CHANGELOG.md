@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- With two receives on one socket at once, `recv()` could wait forever although
+  messages were there: the later receive had prefetched them for itself.
 - A PUB, XPUB or RADIO over `ws://`, or over `tcp://` with CURVE, sends in order
   and keeps up to its send HWM of messages for a subscriber. A burst could
   arrive out of order, and drop messages although the queue had space.

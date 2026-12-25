@@ -35,6 +35,55 @@ test("abort signal rejects pending recv", async () => {
   }
 });
 
+test("aborted recv takes no message", async () => {
+  const pull = new Pull();
+  const push = new Push({ linger: 0 });
+  try {
+    push.connect(await pull.bind("inproc://aborted-recvs"));
+    const received = [];
+    for (let i = 0; i < 2000; i++) {
+      const controller = new AbortController();
+      const pending = pull.recv({ signal: controller.signal });
+      push.sendSync(String(i));
+      if (i % 3 > 0) await new Promise((resolve) => setImmediate(resolve));
+      if (i % 3 > 1) await new Promise((resolve) => setImmediate(resolve));
+      controller.abort();
+      const message = await pending.catch((error) => {
+        assert.equal(error.name, "AbortError");
+        return null;
+      });
+      if (message !== null) received.push(message.string());
+    }
+    while (received.length < 2000) {
+      received.push((await pull.recv({ signal: AbortSignal.timeout(5000) })).string());
+    }
+    assert.deepEqual(received, Array.from({ length: 2000 }, (_, i) => String(i)));
+  } finally {
+    push.close();
+    pull.close();
+  }
+});
+
+for (const receive of ["recv", "tryRecv", "recvSync"]) {
+  test(`${receive} leaves messages to a recv that waits`, async () => {
+    const pull = new Pull();
+    const push = new Push({ linger: 0 });
+    try {
+      push.connect(await pull.bind(`inproc://waiting-recv-${receive}`));
+      for (let round = 0; round < 50; round++) {
+        const waiting = pull.recv({ signal: AbortSignal.timeout(5000) });
+        for (const body of ["a", "b", "c"]) push.sendSync(body);
+        const received = [await pull[receive](), await waiting];
+        while (received.length < 3) received.push(await pull.recv());
+        assert.deepEqual(received.map((message) => message?.string()).sort(), ["a", "b", "c"]);
+      }
+    } finally {
+      push.close();
+      pull.close();
+    }
+  });
+}
+
 test("pending recv does not spin event loop", async () => {
   const pull = new Pull();
   try {

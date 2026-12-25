@@ -402,6 +402,8 @@ export class Socket {
   readonly #receivesRoutingId: boolean;
   #recvQueue: Message[] = [];
   #recvQueueOffset = 0;
+  // Async receives that wait in native code. They get no prefetched message.
+  #waitingRecvs = 0;
   #nextRecvCancelId = 1;
   #closed = false;
 
@@ -472,6 +474,7 @@ export class Socket {
     const cancelId = signal === undefined ? undefined : this.#takeRecvCancelId();
     const abort = cancelId === undefined ? undefined : () => this.native.cancelRecv(cancelId);
     if (abort !== undefined) signal?.addEventListener("abort", abort, { once: true });
+    this.#waitingRecvs++;
     try {
       const pending = this.#receivesRoutingId
         ? this.native.recvRouted(cancelId).then(messageFromRouted)
@@ -482,6 +485,7 @@ export class Socket {
       if (signal?.aborted) throwAbortError();
       throw error;
     } finally {
+      this.#waitingRecvs--;
       if (abort !== undefined) signal?.removeEventListener("abort", abort);
     }
   }
@@ -576,11 +580,15 @@ export class Socket {
     return id;
   }
 
+  #prefetches(): boolean {
+    return this.#recvPrefetch > 1 && this.#waitingRecvs === 0;
+  }
+
   #recvRawSync(): Message {
     const queued = this.#takeQueuedRaw();
     if (queued !== null) return queued;
     if (this.#receivesRoutingId) return messageFromRouted(this.native.recvRoutedSync());
-    if (this.#recvPrefetch <= 1) return messageFromNative(this.native.recvRawSync());
+    if (!this.#prefetches()) return messageFromNative(this.native.recvRawSync());
     this.#recvQueue = messagesFromPacked(this.native.recvPackedManySync(this.#recvPrefetch));
     this.#recvQueueOffset = 0;
     return this.#takeQueuedRaw() ?? messageFromNative(this.native.recvRawSync());
@@ -593,7 +601,7 @@ export class Socket {
       const routed = this.native.tryRecvRouted();
       return routed === null ? null : messageFromRouted(routed);
     }
-    if (this.#recvPrefetch <= 1) {
+    if (!this.#prefetches()) {
       const raw = this.native.tryRecvRaw();
       return raw === null ? null : messageFromNative(raw);
     }

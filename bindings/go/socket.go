@@ -67,6 +67,17 @@ const (
 	socketOpRun
 )
 
+// movesMessage reports whether an op whose context ends while it runs may have
+// taken or sent a message, so that the caller has to wait for its result.
+func (k socketOpKind) movesMessage() bool {
+	switch k {
+	case socketOpSend, socketOpSendWait, socketOpRecvWait, socketOpRecvIntoWait:
+		return true
+	default:
+		return false
+	}
+}
+
 type socketOp struct {
 	kind          socketOpKind
 	fn            func(*nativeSocket) (any, error)
@@ -397,9 +408,7 @@ func (s *socketState) do(ctx context.Context, allowClosed bool, op socketOp) (re
 	case <-s.ownerDone:
 		return afterOwnerDone(call, &putCall)
 	case <-ctx.Done():
-		if call.started.Load() &&
-			(op.kind == socketOpRecvWait || op.kind == socketOpRecvIntoWait ||
-				op.kind == socketOpSendWait) {
+		if call.started.Load() && op.kind.movesMessage() {
 			select {
 			case result := <-call.resp:
 				return result, result.err

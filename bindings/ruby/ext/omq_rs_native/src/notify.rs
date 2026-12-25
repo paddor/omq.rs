@@ -1,5 +1,5 @@
 use std::os::fd::RawFd;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub struct PipeNotify {
     read_fd: RawFd,
@@ -9,6 +9,9 @@ pub struct PipeNotify {
     /// change that came before `notify`. With a plain store, the CPU may run
     /// that check first and lose the wake-up.
     parking: AtomicBool,
+    /// Threads and fibers that wait or are about to. They share the flag and
+    /// the pipe, and a byte wakes only one of them for sure.
+    waiters: AtomicUsize,
 }
 
 unsafe impl Send for PipeNotify {}
@@ -27,6 +30,7 @@ impl PipeNotify {
             read_fd: fds[0],
             write_fd: fds[1],
             parking: AtomicBool::new(false),
+            waiters: AtomicUsize::new(0),
         }
     }
 
@@ -50,8 +54,25 @@ impl PipeNotify {
         self.parking.swap(true, Ordering::AcqRel);
     }
 
+    /// The queue had something after all. Other waiters still need the flag.
     pub fn cancel_park(&self) {
-        self.parking.swap(false, Ordering::AcqRel);
+        if self.waiters.load(Ordering::Acquire) == 0 {
+            self.parking.swap(false, Ordering::AcqRel);
+        }
+    }
+
+    /// Join the waiters. Check the queue again after this call, unless it
+    /// says that the next [`notify`](Self::notify) still writes a byte.
+    pub fn wait_begin(&self) -> bool {
+        self.waiters.fetch_add(1, Ordering::AcqRel);
+        self.parking.load(Ordering::Acquire)
+    }
+
+    /// Leave the waiters. The caller may have taken the byte, so pass one on.
+    pub fn wait_end(&self) {
+        if self.waiters.fetch_sub(1, Ordering::AcqRel) > 1 {
+            self.write_byte();
+        }
     }
 
     pub fn clear(&self) {

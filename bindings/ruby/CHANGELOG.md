@@ -6,6 +6,8 @@
 
 - A blocking send on a socket with a send HWM of 1 or 2 could wait forever
   although its queue had space again.
+- When several threads or fibers waited in `send` or `recv` on one socket, one
+  of them could sleep forever although there was space or a message.
 
 ## [0.3.9] - 2026-12-06
 

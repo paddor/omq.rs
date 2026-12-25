@@ -742,6 +742,51 @@ unsafe extern "C" fn rust_socket_wake_recv(rb_self: VALUE) -> VALUE {
     })
 }
 
+/// Join or leave the receive waiters. The caller has to look for a message
+/// after joining: the receive pump doesn't use the parking flag.
+fn rust_socket_recv_waiting_impl(rb_self: &RustSocket, waiting: VALUE) -> RbResult<VALUE> {
+    let waiting = rb::value_to_bool(waiting)?;
+    if let Some(mat) = rb_self.materialized.read().unwrap().as_ref() {
+        if waiting {
+            mat.recv_notify.wait_begin();
+        } else {
+            mat.recv_notify.wait_end();
+        }
+    }
+    Ok(rb::bool_value(false))
+}
+
+unsafe extern "C" fn rust_socket_recv_waiting(rb_self: VALUE, waiting: VALUE) -> VALUE {
+    rb::wrap(|| {
+        let rb_self = unsafe { rust_socket_ref(rb_self)? };
+        rust_socket_recv_waiting_impl(rb_self, waiting)
+    })
+}
+
+/// Join or leave the send waiters. Returns whether a caller that joined can
+/// wait right away, because a signal for its failed send is still to come.
+fn rust_socket_send_waiting_impl(rb_self: &RustSocket, waiting: VALUE) -> RbResult<VALUE> {
+    let waiting = rb::value_to_bool(waiting)?;
+    let mut signal_due = false;
+    if let Some(mat) = rb_self.materialized.read().unwrap().as_ref() {
+        // Keeps another sender from cancelling the signal meanwhile.
+        let _prod = mat.send_prod.lock().unwrap();
+        if waiting {
+            signal_due = mat.send_notify.wait_begin();
+        } else {
+            mat.send_notify.wait_end();
+        }
+    }
+    Ok(rb::bool_value(signal_due))
+}
+
+unsafe extern "C" fn rust_socket_send_waiting(rb_self: VALUE, waiting: VALUE) -> VALUE {
+    rb::wrap(|| {
+        let rb_self = unsafe { rust_socket_ref(rb_self)? };
+        rust_socket_send_waiting_impl(rb_self, waiting)
+    })
+}
+
 fn rust_socket_recv_fd_impl(rb_self: &RustSocket) -> RbResult<VALUE> {
     let mat_guard = rb_self.materialized.read().unwrap();
     let mat = mat_guard
@@ -1264,6 +1309,8 @@ fn register_io_methods(class: VALUE) -> RbResult<()> {
         rb::define_method_0(class, c"try_recv_routed", rust_socket_try_recv_routed)?;
         rb::define_method_0(class, c"try_recv_batch", rust_socket_try_recv_batch)?;
         rb::define_method_0(class, c"wake_recv", rust_socket_wake_recv)?;
+        rb::define_method_1(class, c"recv_waiting", rust_socket_recv_waiting)?;
+        rb::define_method_1(class, c"send_waiting", rust_socket_send_waiting)?;
         rb::define_method_0(class, c"recv_fd", rust_socket_recv_fd)?;
         rb::define_method_0(class, c"send_fd", rust_socket_send_fd)?;
         rb::define_method_0(class, c"peer_connected_fd", rust_socket_peer_connected_fd)?;

@@ -453,16 +453,13 @@ module OMQ
         validate_send_parts!(parts)
         validate_pattern_state_before_send!
 
-        loop do
-          result = enqueue(parts)
-          if result == :ok
-            sent!
-            return self
+        unless enqueue(parts) == :ok
+          wait_until(:send_waiting, @send_io, @send_timeout, "send timed out") do
+            enqueue(parts) == :ok
           end
-
-          wait_for(@send_io, @send_timeout, "send timed out")
-          raise IOError, "socket closed" if closed?
         end
+        sent!
+        self
       end
       # Sends message using {#send}.
       # @see #send
@@ -491,15 +488,8 @@ module OMQ
       # @raise [IO::TimeoutError] if receive timeout expires
       # @raise [IOError] if socket closes
       def recv
-        ensure_materialized
-        message = try_recv
-        return message if message
-
-        loop do
-          wait_for(@recv_io, @recv_timeout, "receive timed out")
-          message = try_recv
-          return message if message
-          raise IOError, "socket closed" if closed?
+        try_recv || wait_until(:recv_waiting, @recv_io, @recv_timeout, "receive timed out") do
+          try_recv
         end
       end
       # Receives next message using {#recv}.
@@ -798,6 +788,30 @@ module OMQ
           @native.enqueue_send_routed([body], routing_id)
         else
           @native.enqueue_send(parts)
+        end
+      end
+
+      # Waits for signals until the block returns a value. One signal wakes
+      # one of the threads and fibers that wait, so each passes it on when it
+      # leaves.
+      def wait_until(waiting, io, timeout, message)
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout if timeout
+        signal_due = @native.public_send(waiting, true)
+        begin
+          loop do
+            if signal_due
+              remaining = [deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC), 0].max if deadline
+              wait_for(io, remaining, message)
+            end
+            raise IOError, "socket closed" if closed?
+
+            result = yield
+            return result if result
+
+            signal_due = true
+          end
+        ensure
+          @native.public_send(waiting, false)
         end
       end
 

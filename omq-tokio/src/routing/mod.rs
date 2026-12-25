@@ -729,7 +729,8 @@ impl SendStrategy {
 }
 
 fn uses_latency_round_robin(t: SocketType, options: &Options) -> bool {
-    if options.mechanism.has_frame_transform() {
+    // Only send pipes conflate, and the latency route has none for a peer.
+    if options.mechanism.has_frame_transform() || options.conflate {
         return false;
     }
 

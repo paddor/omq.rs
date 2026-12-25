@@ -244,6 +244,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Over inproc, a conflating PUSH, DEALER, or SCATTER no longer keeps thousands
   of old messages for a slow peer. They wait in the socket, where the next one
   replaces them.
+- `Options::conflate(true)` works on a sending DEALER with
+  `WorkloadProfile::Latency`. The socket queued up to `send_hwm` old messages,
+  and then `send()` waited for the peer.
 - `Options::conflate(true)` on a receiver keeps the latest message of each peer.
   It kept a single one for the whole socket, so a busy peer made the last message
   of a quiet one vanish. A socket with several peers can now get one message from

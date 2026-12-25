@@ -17,9 +17,11 @@ use crate::engine::producer_ready;
 use crate::engine::receive_cell::ReceiveCell;
 use crate::engine::signal::{DataSignal, StateSignal};
 
+mod departed;
 mod queue;
 mod source;
 
+use departed::Departure;
 use queue::{Item, Queue};
 pub(crate) use source::Source;
 use source::{ReceiveState, SourceRegistration};
@@ -40,6 +42,9 @@ pub(crate) struct Fanin {
     /// Set once any producer registered. Stays set: a dropped producer's
     /// lane may still hold messages.
     registered: AtomicU8,
+    /// Lanes whose producer dropped, including some that a receive retired
+    /// since the last registration. Locked after the receiver.
+    departed: Mutex<Vec<mpsc::LaneId>>,
     source_aware: bool,
     source_pending: AtomicBool,
     closed: AtomicBool,
@@ -87,6 +92,7 @@ impl Fanin {
             signal,
             blocking,
             registered: AtomicU8::new(0),
+            departed: Mutex::new(Vec::new()),
             source_aware,
             source_pending: AtomicBool::new(false),
             closed: AtomicBool::new(false),
@@ -107,8 +113,9 @@ impl Fanin {
         self.source_aware
     }
 
-    /// Lanes whose producer dropped and that a receive has not retired yet:
-    /// they hold unread messages, or a receive has not seen them empty.
+    /// Lanes whose producer dropped and that are not retired yet: they hold
+    /// unread messages, or neither a receive nor
+    /// [`retire_empty_lanes`](Self::retire_empty_lanes) has seen them empty.
     pub(crate) fn departed_lanes(&self) -> usize {
         let registrar = self.registrar.lock().unwrap();
         // Both counts include the registrar's own lane.
@@ -146,6 +153,7 @@ impl Fanin {
 
         let mut guard = self.receiver.lock();
         let state = guard.as_mut()?;
+        self.forget_retired_lanes(state);
         state.receiver.register(sender.lane());
 
         let source = if self.source_aware {
@@ -165,6 +173,10 @@ impl Fanin {
         });
 
         Some(Producer {
+            _departure: Departure {
+                owner: Arc::downgrade(self),
+                lane: sender.lane(),
+            },
             #[cfg(target_os = "linux")]
             owner: Arc::downgrade(self),
             #[cfg(target_os = "linux")]
@@ -190,9 +202,18 @@ impl Fanin {
     ) -> Result<usize> {
         let mut guard = self.receiver.lock();
         let state = guard.as_mut().ok_or(Error::Closed)?;
-        state.process_changes(self);
         let start = out.len();
-        let mut observed_empty = Self::drain(state, out, &mut budget, batching, false);
+        while !budget.exhausted()
+            && let Some(head) = state.next_head(self)
+        {
+            let _ = budget.account(recv_budget_bytes(&head));
+            out.push(head);
+        }
+
+        // Heads left at the end of the budget still need their lanes, and a
+        // drain retires the empty ones.
+        let mut observed_empty =
+            state.heads.is_empty() && Self::drain(state, out, &mut budget, batching, false);
 
         if observed_empty && out.len() == start {
             // A successful receive cannot park. Keep its data signal coalesced
@@ -289,7 +310,11 @@ impl Fanin {
     fn try_recv_inner(&self, spinning: bool) -> Result<Message> {
         let mut guard = self.receiver.lock();
         let state = guard.as_mut().ok_or(Error::Closed)?;
-        state.process_changes(self);
+        if let Some(head) = state.next_head(self) {
+            state.wake_waiter(self);
+            return Ok(head);
+        }
+
         let spinning = spinning && !state.scan_lanes;
         state.poll_sources(false);
         let mut result = state.receiver.try_recv_fair();
@@ -388,6 +413,8 @@ pub(crate) struct Producer {
     external_ready: bool,
     // Dropped after sender, so disconnect is visible before the external wake.
     source: Option<SourceRegistration>,
+    // Dropped last, so a lane listed as departed takes no more messages.
+    _departure: Departure,
 }
 
 impl Producer {

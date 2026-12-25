@@ -1,5 +1,6 @@
 //! Optional source claims. Plain queue slots still contain only Message.
 
+use std::collections::VecDeque;
 use std::sync::Weak;
 use std::sync::atomic::{AtomicUsize, fence};
 
@@ -121,7 +122,10 @@ struct Paused {
 #[derive(Debug)]
 pub(super) struct ReceiveState {
     pub(super) receiver: super::queue::Queue,
-    sources: FxHashMap<mpsc::LaneId, Source>,
+    /// Next messages of departed lanes, delivered before `receiver`. While
+    /// there are any, `Fanin::source_pending` is set.
+    pub(super) heads: VecDeque<(mpsc::LaneId, Message)>,
+    pub(super) sources: FxHashMap<mpsc::LaneId, Source>,
     paused: Vec<Paused>,
     waiters: usize,
     handoff: bool,
@@ -134,6 +138,7 @@ impl ReceiveState {
     pub(super) fn new(receiver: super::queue::Queue) -> Self {
         Self {
             receiver,
+            heads: VecDeque::new(),
             sources: FxHashMap::default(),
             paused: Vec::new(),
             waiters: 0,
@@ -197,6 +202,10 @@ impl ReceiveState {
             let entry = self.paused.swap_remove(index);
             let _ = self.receiver.resume(&entry.source.state.lane);
         }
+
+        if !self.heads.is_empty() {
+            owner.source_pending.store(true, Ordering::Release);
+        }
     }
 
     pub(super) fn close_sources(&self) {
@@ -219,7 +228,7 @@ impl ReceiveState {
         }
     }
 
-    fn claim(
+    pub(super) fn claim(
         &mut self,
         owner: &Fanin,
         source: Source,
@@ -265,7 +274,7 @@ impl Drop for ReceiveWaiter<'_> {
 }
 
 impl Fanin {
-    fn source_changed(&self) {
+    pub(super) fn source_changed(&self) {
         self.source_pending.store(true, Ordering::Release);
         self.signal.mark();
         self.blocking.wake();
@@ -318,6 +327,10 @@ impl Fanin {
             };
 
             return state.claim(self, source.clone(), message);
+        }
+
+        if !state.heads.is_empty() {
+            return state.claim_head(self);
         }
 
         if !state.scan_lanes {

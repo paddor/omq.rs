@@ -1,73 +1,100 @@
 package io.omq;
 
+import java.util.Objects;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executor;
+import java.util.function.Supplier;
 
+/**
+ * The result of a native task. Completing it from elsewhere, also by a timeout
+ * or {@code cancel}, gives up the task, which then takes or sends no message.
+ * If the task has finished before, its result counts.
+ */
 final class NativeFuture<T> extends CompletableFuture<T> {
-    private final AtomicLong taskHandle = new AtomicLong();
+    private final Object lock = new Object();
+    private long task;
+    private boolean finished;
 
     void setNativeTask(long handle) {
-        if (handle == 0) {
-            return;
-        }
-        if (!taskHandle.compareAndSet(0, handle)) {
-            Native.asyncTaskCancel(handle);
-            return;
+        synchronized (lock) {
+            task = handle;
         }
         if (isDone()) {
-            clearNativeTask();
+            giveUp();
         }
+    }
+
+    /** Called by the native task. */
+    void finish(T value) {
+        super.complete(value);
+        giveUp();
+    }
+
+    /** Called by the native task. */
+    void fail(Throwable error) {
+        super.completeExceptionally(error);
+        giveUp();
     }
 
     @Override
     public boolean cancel(boolean mayInterruptIfRunning) {
-        try {
-            return super.cancel(mayInterruptIfRunning);
-        } finally {
-            clearNativeTask();
-        }
+        return giveUp() ? super.cancel(mayInterruptIfRunning) : awaitTask();
     }
 
     @Override
     public boolean complete(T value) {
-        try {
-            return super.complete(value);
-        } finally {
-            clearNativeTask();
-        }
+        return giveUp() ? super.complete(value) : awaitTask();
+    }
+
+    @Override
+    public CompletableFuture<T> completeAsync(Supplier<? extends T> supplier, Executor executor) {
+        Objects.requireNonNull(supplier, "supplier");
+        executor.execute(() -> {
+            try {
+                complete(supplier.get());
+            } catch (Throwable error) {
+                completeExceptionally(error);
+            }
+        });
+        return this;
     }
 
     @Override
     public boolean completeExceptionally(Throwable ex) {
-        try {
-            return super.completeExceptionally(ex);
-        } finally {
-            clearNativeTask();
-        }
+        return giveUp() ? super.completeExceptionally(ex) : awaitTask();
     }
 
     @Override
     public void obtrudeValue(T value) {
-        try {
-            super.obtrudeValue(value);
-        } finally {
-            clearNativeTask();
-        }
+        giveUp();
+        super.obtrudeValue(value);
     }
 
     @Override
     public void obtrudeException(Throwable ex) {
-        try {
-            super.obtrudeException(ex);
-        } finally {
-            clearNativeTask();
+        giveUp();
+        super.obtrudeException(ex);
+    }
+
+    /** Returns false if the task has finished and is about to complete this future. */
+    private boolean giveUp() {
+        synchronized (lock) {
+            if (task != 0) {
+                finished = !Native.asyncTaskCancel(task);
+                task = 0;
+            }
+            return !finished;
         }
     }
 
-    private void clearNativeTask() {
-        long handle = taskHandle.getAndSet(0);
-        if (handle != 0) {
-            Native.asyncTaskCancel(handle);
+    private boolean awaitTask() {
+        try {
+            join();
+        } catch (CancellationException | CompletionException ignored) {
+            // The caller sees it in this future.
         }
+        return false;
     }
 }

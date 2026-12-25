@@ -44,7 +44,7 @@ pub struct InprocConn {
 /// the connector's snapshot, channel halves the listener will
 /// take ownership of, and a oneshot through which the listener
 /// returns its own snapshot to the connector.
-struct InprocConnectRequest {
+pub(super) struct InprocConnectRequest {
     connector: InprocPeerSnapshot,
     connector_to_listener_rx: RelayReceiver,
     listener_to_connector_tx: RelaySender,
@@ -139,12 +139,35 @@ pub(crate) async fn connect(
     config: RecvConfig,
     settle: ConnectSettle,
 ) -> Result<InprocConn> {
+    let place = reserve_request(registry, name).await?;
+    request_connection(place, name, snapshot, config, settle).await
+}
+
+/// Reserve a place for one request in the queue of the listener at `name`.
+pub(super) async fn reserve_request(
+    registry: &InprocRegistry,
+    name: &str,
+) -> Result<mpsc::OwnedPermit<InprocConnectRequest>> {
     let req_tx = {
         let reg = registry.binds.lock().expect("inproc registry poisoned");
         reg.get(name).map(|binding| binding.tx.clone())
     }
     .ok_or_else(|| Error::InvalidEndpoint(format!("no inproc binding: {name}")))?;
 
+    req_tx
+        .reserve_owned()
+        .await
+        .map_err(|_| Error::InvalidEndpoint(format!("inproc binding closed: {name}")))
+}
+
+/// Send the request and wait for the listener's answer.
+pub(super) async fn request_connection(
+    place: mpsc::OwnedPermit<InprocConnectRequest>,
+    name: &str,
+    snapshot: InprocPeerSnapshot,
+    config: RecvConfig,
+    settle: ConnectSettle,
+) -> Result<InprocConn> {
     // (connector→listener) and (listener→connector) directions.
     let (c2l_tx, c2l_rx) = relay_channel(DEFAULT_INPROC_HWM);
     let (l2c_tx, l2c_rx) = relay_channel(DEFAULT_INPROC_HWM);
@@ -170,10 +193,9 @@ pub(crate) async fn connect(
         accept_ack: ack_tx,
     };
 
-    req_tx
-        .send(request)
-        .await
-        .map_err(|_| Error::InvalidEndpoint(format!("inproc binding closed: {name}")))?;
+    // The listener may have closed since. Nobody takes the request then, and
+    // it ends with the queue, which lives as long as a sender does.
+    drop(place.send(request));
     let ack = ack_rx
         .await
         .map_err(|_| Error::InvalidEndpoint(format!("inproc accept dropped: {name}")))?;

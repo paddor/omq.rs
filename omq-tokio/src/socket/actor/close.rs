@@ -116,6 +116,10 @@ impl SocketDriver {
         self.close.ack = ack;
 
         // Close the recv channel so any awaiting recv() returns Closed.
+        if linger.is_none() {
+            self.link.recv_tx.linger_forever();
+        }
+
         self.link.recv_tx.close();
 
         if let Some(fanin) = &self.link.spsc.fanin {

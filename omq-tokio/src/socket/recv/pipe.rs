@@ -87,6 +87,7 @@ pub(crate) struct SharedRecvPipe {
     notes: Arc<ReceiveNotes>,
     closed: AtomicBool,
     abandoned: AtomicBool,
+    lingers_forever: AtomicBool,
     blocking_waker: Arc<BlockingRecvWaker>,
 }
 
@@ -120,6 +121,16 @@ impl SharedRecvPipe {
 
     pub(crate) fn is_abandoned(&self) -> bool {
         self.abandoned.load(Ordering::Acquire)
+    }
+
+    /// The socket closes without a linger deadline. This comes before the
+    /// close, too.
+    pub(crate) fn linger_forever(&self) {
+        self.lingers_forever.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn lingers_forever(&self) -> bool {
+        self.lingers_forever.load(Ordering::Acquire)
     }
 
     /// Wait until the socket has to drop its queues.
@@ -355,6 +366,7 @@ pub(crate) fn recv_pipe(
         notes: Arc::default(),
         closed: AtomicBool::new(false),
         abandoned: AtomicBool::new(false),
+        lingers_forever: AtomicBool::new(false),
         blocking_waker,
     });
 

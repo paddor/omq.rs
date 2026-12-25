@@ -387,3 +387,59 @@ async fn a_closed_socket_keeps_its_input_while_a_handle_is_left() {
     assert!(!peer.abandons_within(Duration::from_secs(9)).await);
     assert!(peer.abandons_within(Duration::from_secs(2)).await);
 }
+
+/// The PING waits behind output. The peer has 10 seconds to take some of it, and
+/// each time it does, but only if nothing else ends the socket.
+#[tokio::test]
+async fn heartbeats_judge_the_peer_of_a_socket_that_lingers_for_ever() {
+    let local = || ConnectionConfig::new(Role::Server, SocketType::Pair);
+    // The first PING comes after the output.
+    let beating = PeerDriverConfig {
+        heartbeat_interval: Some(Duration::from_secs(1)),
+        ..PeerDriverConfig::default()
+    };
+    let mut slow = Peer::start(local(), beating).await;
+    let mut limited = Peer::start(local(), beating).await;
+    slow.socket.linger_forever();
+    for peer in [&mut slow, &mut limited] {
+        peer.close_with_stuck_output().await;
+    }
+
+    let mut output = [0; 1000];
+    for _ in 0..3 {
+        let ended = tokio::time::timeout(Duration::from_secs(4), &mut slow.task).await;
+        assert!(ended.is_err(), "a slow peer was dropped: {ended:?}");
+        slow.wire.read_exact(&mut output).await.unwrap();
+    }
+    let silent = std::time::Instant::now();
+    let ended = tokio::time::timeout(DEADLINE, &mut slow.task).await;
+    assert!(matches!(ended, Ok(Ok(Err(Error::Timeout)))), "{ended:?}");
+    assert!(silent.elapsed() >= Duration::from_secs(9));
+    assert!(!limited.task.is_finished(), "its linger is not over");
+}
+
+/// The connection has the last output already, and the socket waits only for
+/// that. The peer announced how long it is silent at most.
+#[tokio::test]
+async fn a_silent_peer_does_not_hold_up_the_last_output_for_ever() {
+    let local = || ConnectionConfig::new(Role::Server, SocketType::Pair);
+    let mut probed = Peer::start(local(), beating()).await;
+    let mut announced = Peer::start(local(), PeerDriverConfig::default()).await;
+    let ping = Command::Ping {
+        ttl_deciseconds: 1,
+        context: Bytes::new(),
+    };
+    announced.codec.send_command(&ping).unwrap();
+    announced.write().await;
+    for peer in [&mut probed, &mut announced] {
+        peer.socket.linger_forever();
+        peer.close_with_stuck_output().await;
+        let drain = PeerDriverCommand::DrainAndClose { deadline: None };
+        peer.commands.send(drain).await.unwrap();
+    }
+
+    for peer in [probed, announced] {
+        let ended = tokio::time::timeout(DEADLINE, peer.task).await;
+        assert!(matches!(ended, Ok(Ok(Err(Error::Timeout)))), "{ended:?}");
+    }
+}

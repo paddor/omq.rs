@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   receiving. Go on receiving also where only the output matters.
 - A SUB, XSUB or DISH that subscribes or joins over `ws://` or `wss://` while the
   publisher closes receives the last messages. They were lost.
+- With ZAP, a message that a peer sends right before its connection ends is no
+  longer lost in a narrow race.
 
 ## [0.19.0] - 2026-12-24
 

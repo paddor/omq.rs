@@ -120,7 +120,7 @@ impl Registration {
         if let Some(lanes) = self.lanes.upgrade() {
             let lanes = &mut lanes.lock().lanes;
             // Churn without application receives must not retain empty dead lanes.
-            lanes.retain(|lane| !lane.is_closed() || !lane.is_empty());
+            lanes.retain(|lane| !lane.is_finished());
             lanes.push_back(receiver);
         }
         // If the application receiver is gone, receiver drops here and the new

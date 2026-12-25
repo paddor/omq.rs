@@ -445,6 +445,7 @@ struct PeerRelay {
     outgoing: crate::transport::inproc::RelayReceiver,
     task: tokio::task::JoinHandle<()>,
     commands: crate::engine::control_inbox::Sender,
+    data: crate::engine::data_inbox::Sender,
     events: mpsc::Receiver<(u64, PeerEvent)>,
 }
 
@@ -453,15 +454,24 @@ const CLIENT: bytes::Bytes = bytes::Bytes::from_static(b"client");
 impl PeerRelay {
     /// Connect, and activate the data plane without letting the relay run.
     fn connect(routes: &mut crate::socket::peer_recv::PeerRecvRoutes) -> Self {
+        Self::connect_with_pipe(routes, crate::engine::SendPipeLease::default())
+    }
+
+    fn connect_with_pipe(
+        routes: &mut crate::socket::peer_recv::PeerRecvRoutes,
+        pipe: crate::engine::SendPipeLease,
+    ) -> Self {
         let (commands, inbox) = crate::engine::control_inbox::channel(1);
-        let (_data, data_inbox) = crate::engine::data_inbox::channel(1);
+        let (data, data_inbox) = crate::engine::data_inbox::channel(1);
+        let data = crate::engine::data_inbox::SenderLanes::default().bind(&data);
         let (incoming, in_rx) = crate::transport::inproc::relay_channel(16);
         let (out, outgoing) = crate::transport::inproc::relay_channel(1);
         let (peer_out, events) = mpsc::channel(1);
         let (completion, _) = crate::engine::peer_completion::CompletionProgress::reserve(7);
         let cancel = CancellationToken::new();
         let actor = peer_out.clone().into();
-        let (ctx, ..) = pair_ctx(peer_out, actor, completion, cancel.clone());
+        let (mut ctx, ..) = pair_ctx(peer_out, actor, completion, cancel.clone());
+        ctx.send = SendRoutes::new(None, pipe, None, false);
 
         let task = spawn_relay(inbox, data_inbox, in_rx, out, ctx);
         let sink = crate::engine::RecvSink::Peer(routes.register(CLIENT, cancel).unwrap());
@@ -473,6 +483,7 @@ impl PeerRelay {
             outgoing,
             task,
             commands,
+            data,
             events,
         }
     }
@@ -561,6 +572,66 @@ async fn replaced_connections_deliver_what_they_took_in() {
         assert!(!current.task.is_finished());
         drop((current.commands, current.events));
     }
+}
+
+/// A client can close before the socket answers it. Neither an answer nor a
+/// command that cannot reach it may end the relay while its messages wait.
+#[tokio::test]
+async fn output_for_a_closed_partner_loses_none_of_its_messages() {
+    for (command, replaced) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (mut routes, receiver) = peer_socket();
+        let mut relay = PeerRelay::connect(&mut routes).reported().await;
+        relay.send(0..8);
+        relay.close_partner();
+        if command {
+            let command = omq_proto::proto::Command::Subscribe(CLIENT);
+            let command = PeerDriverCommand::SendCommand(command);
+            relay.commands.send(command).await.unwrap();
+        } else {
+            // The relay takes and drops every answer. A sender may wait.
+            for _ in 0..4 {
+                let answer = Message::single("answer");
+                let answer = crate::engine::PeerDriverData::SendMessage(answer);
+                let sent = tokio::time::timeout(Duration::from_secs(5), relay.data.send(answer));
+                sent.await.expect("the relay takes answers").unwrap();
+            }
+        }
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!relay.task.is_finished(), "the receive queue is full");
+
+        let _current = replaced.then(|| PeerRelay::connect(&mut routes));
+        assert_eq!(receive_bodies(&receiver, 8).await, [0, 1, 2, 3, 4, 5, 6, 7]);
+        tokio::time::timeout(Duration::from_secs(5), relay.task)
+            .await
+            .expect("the relay ends with its last message")
+            .unwrap();
+    }
+}
+
+/// The queue of a connect route outlives its connections. The relay takes one
+/// batch from it before it learns that the partner is gone.
+#[tokio::test]
+async fn a_closed_partner_leaves_the_queue_of_its_route() {
+    const QUEUED: usize = crate::routing::OUTBOUND_BATCH_MAX_MSGS + 1;
+    let (mut routes, receiver) = peer_socket();
+    let (mut queue, consumer) = crate::engine::send_pipe(2 * QUEUED);
+    let home = crate::engine::SendPipeHome::new(consumer);
+    for _ in 0..QUEUED {
+        queue.try_send(Message::single("queued")).unwrap();
+    }
+
+    let mut relay = PeerRelay::connect_with_pipe(&mut routes, home.lend().unwrap());
+    relay.send(0..8);
+    relay.close_partner();
+    let relay = relay.reported().await;
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!relay.task.is_finished(), "the receive queue is full");
+    assert!(home.holds_messages(), "the next connection takes them");
+    assert_eq!(receive_bodies(&receiver, 8).await, [0, 1, 2, 3, 4, 5, 6, 7]);
 }
 
 /// A client can start again while its last socket still closes. The rest of its

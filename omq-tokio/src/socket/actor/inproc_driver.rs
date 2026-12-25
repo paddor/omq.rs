@@ -5,6 +5,7 @@ use crate::engine::PeerEvent;
 use crate::engine::peer_events::SubscriptionGate;
 use crate::transport::inproc::{InprocSettle, RelayControl};
 
+mod output;
 mod replaced;
 
 /// Inproc fast path connection driver context. Replaces the
@@ -387,7 +388,7 @@ impl InprocRelay {
                     if !self.on_command(cmd) { return; }
                 }
                 result = self.channels.out.control.ready(), if self.pending.command.is_some() => {
-                    if result.is_err() || !self.flush_command() { return; }
+                    if result.is_err() || !self.flush_command() { self.drop_output(); }
                 }
                 command = self.channels.in_rx.control.recv(), if self.open.control && self.data_plane_active && self.pending.control.is_none() => {
                     self.on_partner_command(command);
@@ -401,7 +402,7 @@ impl InprocRelay {
                     if result.is_err() { return; }
                 }
                 result = self.channels.out.data.ready(), if !self.pending.outbound.is_empty() && self.pending.command.is_none() => {
-                    if result.is_err() || !self.flush_data() { return; }
+                    if result.is_err() || !self.flush_data() { self.drop_output(); }
                 }
                 data = self.channels.data_inbox.recv(), if self.open.data_inbox && self.data_plane_active && self.pending.outbound.is_empty() => {
                     self.on_data(data);
@@ -592,22 +593,6 @@ impl InprocRelay {
         self.data_plane_active = true;
     }
 
-    /// Send the held command to the partner. False if the partner is gone.
-    fn flush_command(&mut self) -> bool {
-        let command = self.pending.command.take().unwrap();
-        if let RelayControl::Command(command) = &command {
-            let _ = self.budget.account(inproc_command_size(command));
-        }
-
-        match self.channels.out.control.try_send(command) {
-            Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full(command)) => self.pending.command = Some(command),
-            Err(mpsc::error::TrySendError::Closed(_)) => return false,
-        }
-
-        true
-    }
-
     fn on_partner_command(&mut self, command: Option<RelayControl>) {
         match command {
             Some(_) if self.closing.requested || self.closing.discard_receive => {
@@ -676,58 +661,6 @@ impl InprocRelay {
             Err(SendPipeError::Invalid(_)) => {
                 unreachable!("receive output has no transport send validator")
             }
-        }
-
-        true
-    }
-
-    /// Send the next queued message to the partner. False if it is gone.
-    fn flush_data(&mut self) -> bool {
-        let message = self.pending.outbound.pop_front().unwrap();
-        let _ = self.budget.account(message.byte_len());
-
-        match self.channels.out.data.try_send(message) {
-            Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full(message)) => {
-                self.pending.outbound.push_front(message);
-            }
-            Err(mpsc::error::TrySendError::Closed(_)) => return false,
-        }
-
-        true
-    }
-
-    fn on_data(&mut self, data: Option<crate::engine::PeerDriverData>) {
-        use crate::engine::PeerDriverData;
-
-        match data {
-            Some(PeerDriverData::SendMessage(message)) => {
-                let _ = self.budget.account(message.byte_len());
-                self.pending.outbound.push_back(message);
-            }
-            // Encoded wire bytes are for ZMTP peers. Inproc has no wire.
-            Some(PeerDriverData::SendEncoded(_)) => {}
-            None => self.open.data_inbox = false,
-        }
-    }
-
-    /// Move one batch from the send pipe to `pending_out`. False once the
-    /// pipe's producers are gone.
-    fn drain_send_pipe(&mut self) -> bool {
-        let send_pipe_rx = self.send.send_pipe_rx.get_mut().unwrap();
-        let drained = send_pipe_rx.drain_into(
-            &mut self.send.send_pipe_batch,
-            crate::routing::OUTBOUND_BATCH_MAX_MSGS,
-            omq_proto::flow::max_batch_bytes(),
-        );
-
-        if drained == 0 {
-            return !send_pipe_rx.is_disconnected();
-        }
-
-        for message in self.send.send_pipe_batch.drain(..) {
-            let _ = self.budget.account(message.byte_len());
-            self.pending.outbound.push_back(message);
         }
 
         true

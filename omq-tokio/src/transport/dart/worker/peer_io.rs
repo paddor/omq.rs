@@ -207,6 +207,7 @@ impl PeerIo {
 
         let mut count = 0;
         let mut bytes = 0;
+        let mut closed = false;
         let groups = groups.map(|groups| groups.load());
 
         while count < DATA_MESSAGES && bytes < BYTES {
@@ -254,14 +255,28 @@ impl PeerIo {
                     break;
                 }
                 Err(_) => {
-                    self.queues.cancel.cancel();
+                    closed = true;
                     break;
                 }
             }
         }
 
         sink.flush_delivery(&mut self.pending_flush);
+        if closed {
+            self.sink_closed();
+        }
+
         count
+    }
+
+    /// The receive queue is gone. A closed socket may still have output for
+    /// this peer, and takes no more input.
+    pub(super) fn sink_closed(&mut self) {
+        if self.queues.socket.is_closed() {
+            self.queues.sink = None;
+        } else {
+            self.queues.cancel.cancel();
+        }
     }
 }
 

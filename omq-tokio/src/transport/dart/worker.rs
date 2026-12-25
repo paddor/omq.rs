@@ -95,6 +95,8 @@ pub(crate) struct PeerQueues {
     pub(crate) sink: Option<RecvSink>,
     pub(crate) cancel: CancellationToken,
     pub(crate) completion: crate::engine::peer_completion::CompletionProgress,
+    /// Closed once the socket receives no more.
+    pub(crate) socket: Arc<crate::socket::recv::SharedRecvPipe>,
 }
 
 /// Registered socket queues, owned by the endpoint rather than a pump task.

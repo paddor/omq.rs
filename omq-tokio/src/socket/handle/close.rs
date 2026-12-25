@@ -6,7 +6,8 @@ use futures::channel::oneshot;
 use omq_proto::error::Result;
 use std::sync::{Arc, Weak};
 
-/// What tells the connections that the socket receives no more.
+/// What tells the connections that the socket receives no more. A socket that
+/// drops its receive queues closes this first.
 #[derive(Debug)]
 pub(super) struct ReceiveSide {
     /// The actor owns it.
@@ -25,7 +26,7 @@ impl ReceiveSide {
 
     /// Close the pipe, and only then the queues: a connection that loses its
     /// queue while the socket is open ends, and with it the output that waits.
-    fn close(&self) {
+    pub(super) fn close(&self) {
         if let Some(pipe) = self.pipe.upgrade() {
             pipe.close();
         }
@@ -65,8 +66,7 @@ impl Socket {
     /// connections discard their input from now on. They still send.
     #[doc(hidden)]
     pub fn close_external_recv(&self) {
-        self.inner.receive_side.close();
-        self.inner.recv_rx.shutdown();
+        self.inner.stop_receiving();
     }
 
     async fn close_inner(mut self, linger: CloseLinger) -> Result<()> {

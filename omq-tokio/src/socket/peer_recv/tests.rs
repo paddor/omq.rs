@@ -1346,7 +1346,7 @@ fn idle_disconnect_wakes_receiver_and_releases_registration_slot() {
 }
 
 #[test]
-fn registration_racing_receiver_drop_always_cancels_admitted_connections() {
+fn a_connection_that_races_the_drop_of_the_receiver_may_only_send() {
     for _ in 0..128 {
         let (mut routes, receiver) = receive_pair(RecvLimits::default(), 16);
         let barrier = Arc::new(std::sync::Barrier::new(2));
@@ -1364,7 +1364,7 @@ fn registration_racing_receiver_drop_always_cancels_admitted_connections() {
         let (_routes, sink) = register.join().unwrap();
 
         if let Ok(mut sink) = sink {
-            assert!(observer.is_cancelled());
+            assert!(!observer.is_cancelled(), "it may still send");
             assert!(!sink.push(Message::single("closed")));
         }
     }
@@ -1532,10 +1532,10 @@ fn empty_frames_cannot_bypass_receive_byte_budget() {
 }
 
 #[test]
-fn dropping_receiver_cancels_idle_and_full_peers_and_releases_budgets() {
+fn dropping_receiver_ends_input_but_not_output_and_releases_budgets() {
     let (mut routes, receiver) = receive_pair(RecvLimits::default(), 16);
     let mut busy = register(&mut routes, "busy");
-    let idle = register(&mut routes, "idle");
+    let mut idle = register(&mut routes, "idle");
     let busy_state = state(&routes, "busy");
     let idle_state = state(&routes, "idle");
 
@@ -1546,9 +1546,10 @@ fn dropping_receiver_cancels_idle_and_full_peers_and_releases_budgets() {
     let budget = busy_state.budget.clone();
     drop(receiver);
     assert!(budget.room(omq_proto::options::DEFAULT_PEER_MAX_BYTES));
-    assert!(busy_state.cancel.is_cancelled());
-    assert!(idle_state.cancel.is_cancelled());
     assert!(!busy.retry_pending());
+    assert!(!idle.push(Message::single("idle")));
+    assert!(!busy_state.cancel.is_cancelled());
+    assert!(!idle_state.cancel.is_cancelled());
     drop((busy, idle));
     assert!(budget.room(omq_proto::options::DEFAULT_PEER_MAX_BYTES));
 }

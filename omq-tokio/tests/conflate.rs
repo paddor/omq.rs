@@ -5,6 +5,7 @@ mod test_support;
 
 use std::time::Duration;
 
+use omq_tokio::options::WorkloadProfile;
 use omq_tokio::{Endpoint, Message, Options, Socket, SocketType};
 
 const DEADLINE: Duration = Duration::from_secs(20);
@@ -108,6 +109,52 @@ async fn pull_conflate_keeps_only_latest() {
     push.close().await.unwrap();
 }
 
+/// A conflating sender replaces, so it is never full, whatever the profile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dealer_never_waits_for_a_peer_that_reads_nothing() {
+    const N: u32 = 2000;
+
+    for profile in [WorkloadProfile::Latency, WorkloadProfile::Throughput] {
+        for endpoint in [
+            inproc(&format!("conflate-dealer-{profile:?}")),
+            test_support::ipc_endpoint(&format!("conflate-dealer-{profile:?}")),
+            "tcp://127.0.0.1:0".parse().unwrap(),
+        ] {
+            let context = format!("{profile:?} over {endpoint}");
+            let options = Options {
+                send_buffer_size: Some(16 * 1024),
+                recv_buffer_size: Some(16 * 1024),
+                ..Options::default().workload_profile(profile).recv_hwm(8)
+            };
+            let receiver = Socket::new(SocketType::Dealer, options.clone());
+            let endpoint = receiver.bind(endpoint).await.unwrap();
+            let sender = Socket::new(SocketType::Dealer, options.conflate(true).send_hwm(8));
+            sender.connect(endpoint).await.unwrap();
+
+            for number in 0..N {
+                if number == N / 2 {
+                    sender.wait_connected(1, DEADLINE).await.unwrap();
+                }
+                let sent = sender.try_send(numbered(number)).is_ok();
+                assert!(sent, "{context}: message {number} was refused");
+            }
+
+            let mut count = 0;
+            let mut latest = None;
+            while latest != Some(N - 1) {
+                let message = tokio::time::timeout(DEADLINE, receiver.recv()).await;
+                let message = message.unwrap_or_else(|_| panic!("{context}: ended on {latest:?}"));
+                latest = Some(number(&message.unwrap()));
+                count += 1;
+            }
+            assert!(count < N / 2, "{context}: {count} old messages were kept");
+
+            sender.close().await.unwrap();
+            receiver.close().await.unwrap();
+        }
+    }
+}
+
 /// A DISH takes its groups on different paths: over streams through the socket's
 /// driver, over UDP and DART from their own tasks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -162,8 +209,7 @@ async fn dish_conflate_keeps_only_latest() {
         while received.last() != Some(&(N - 1)) {
             let message = tokio::time::timeout(DEADLINE, dish.recv()).await;
             let message = message.unwrap_or_else(|_| panic!("{endpoint}: {received:?}"));
-            let body = message.unwrap().part_bytes(1).unwrap();
-            received.push(u32::from_le_bytes(body[..].try_into().unwrap()));
+            received.push(number(&message.unwrap()));
         }
         assert!(received.len() < 10, "{endpoint}: kept {received:?}");
 
@@ -173,10 +219,14 @@ async fn dish_conflate_keeps_only_latest() {
 }
 
 fn numbered(number: u32) -> Message {
-    Message::multipart([
-        bytes::Bytes::from_static(b"t"),
-        bytes::Bytes::copy_from_slice(&number.to_le_bytes()),
-    ])
+    let mut body = vec![0; 1024];
+    body[..4].copy_from_slice(&number.to_le_bytes());
+    Message::multipart([bytes::Bytes::from_static(b"t"), body.into()])
+}
+
+fn number(message: &Message) -> u32 {
+    let body = message.part_slice(1).unwrap();
+    u32::from_le_bytes(body[..4].try_into().unwrap())
 }
 
 #[test]

@@ -159,7 +159,8 @@ async fn dealer_never_waits_for_a_peer_that_reads_nothing() {
 /// driver, over UDP and DART from their own tasks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn dish_conflate_keeps_only_latest() {
-    const N: u32 = 100;
+    // A UDP socket holds this many while the DISH does not get to run.
+    const N: u32 = 40;
 
     #[allow(unused_mut)]
     let mut endpoints = vec![

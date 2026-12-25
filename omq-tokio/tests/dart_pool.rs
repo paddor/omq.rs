@@ -45,6 +45,24 @@ async fn warm_runtime(task_count: usize) {
     for task in tasks {
         task.await.unwrap();
     }
+
+    if cfg!(windows) {
+        fill_reactor_queue(4 * task_count);
+    }
+}
+
+/// On Windows, mio queues every socket that has to be polled again, until the
+/// reactor's next turn. The queue keeps its capacity. New sockets go there,
+/// too, and the reactor gets no turn in between.
+fn fill_reactor_queue(sockets: usize) {
+    let sockets: Vec<_> = (0..sockets)
+        .map(|_| {
+            let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            socket.set_nonblocking(true).unwrap();
+            tokio::net::UdpSocket::from_std(socket).unwrap()
+        })
+        .collect();
+    drop(sockets);
 }
 
 async fn radio_delivery(pool: &PayloadPool, radio: &Socket, dishes: &[Socket], size: usize) {

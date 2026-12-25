@@ -208,12 +208,15 @@ where
 }
 
 fn start_plain_zap_handler(ctx: *mut c_void) -> std::thread::JoinHandle<Vec<Vec<u8>>> {
-    start_plain_zap_handler_with_status(ctx, b"200")
+    let (_, at_once) = std::sync::mpsc::channel();
+    start_plain_zap_handler_with_status(ctx, b"200", at_once)
 }
 
+/// The handler answers once `answer` has a message or no sender.
 fn start_plain_zap_handler_with_status(
     ctx: *mut c_void,
     status: &'static [u8],
+    answer: std::sync::mpsc::Receiver<()>,
 ) -> std::thread::JoinHandle<Vec<Vec<u8>>> {
     let ctx = ctx as usize;
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
@@ -227,6 +230,7 @@ fn start_plain_zap_handler_with_status(
 
         let request = recv_multipart(zap);
         assert_eq!(request.len(), 8);
+        let _ = answer.recv();
         let user_id: &[u8] = if status == b"200" { b"alice" } else { b"" };
 
         let reply = [
@@ -1452,7 +1456,8 @@ fn plain_zap_rejects_an_empty_domain_before_bind() {
 #[test]
 fn plain_server_honors_zap_rejection() {
     let ctx = zmq_ctx_new();
-    let zap = start_plain_zap_handler_with_status(ctx, b"400");
+    let (refuse, refusal) = std::sync::mpsc::channel();
+    let zap = start_plain_zap_handler_with_status(ctx, b"400", refusal);
     let pull = zmq_socket(ctx, ZMQ_PULL);
     helpers::set_int_opt(pull, ZMQ_PLAIN_SERVER, 1);
     set_bytes(pull, ZMQ_ZAP_DOMAIN, b"global");
@@ -1465,14 +1470,17 @@ fn plain_server_honors_zap_rejection() {
     set_bytes(push, ZMQ_PLAIN_PASSWORD, b"wrong");
     helpers::set_int_opt(push, ZMQ_LINGER, 0);
     assert_eq!(zmq_connect(push, addr.as_ptr()), 0);
+    // Queue it first: a refusal ends the connect, and then a send waits for
+    // another peer.
     assert_eq!(zmq_send(push, b"denied".as_ptr().cast(), 6, 0), 6);
+    refuse.send(()).unwrap();
+    let request = zap.join().unwrap();
+    assert_eq!(request[6], b"mallory");
+    assert_eq!(request[7], b"wrong");
 
     let mut buf = [0u8; 16];
     assert_eq!(zmq_recv(pull, buf.as_mut_ptr().cast(), buf.len(), 0), -1);
     assert_eq!(omq_zmq::zmq_errno(), libc::EAGAIN);
-    let request = zap.join().unwrap();
-    assert_eq!(request[6], b"mallory");
-    assert_eq!(request[7], b"wrong");
 
     zmq_close(push);
     zmq_close(pull);

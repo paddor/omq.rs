@@ -39,17 +39,22 @@ async fn selected_write_cancellation_preserves_external_chunks() {
     let (reader_half, mut writer) = tokio::io::split(stream);
     drop(reader_half);
 
-    tokio::select! {
-        biased;
-        result = write_driver_progress(
-            &mut writer,
-            &mut eq,
-            &mut pending,
-            &mut connection,
-            &mut heartbeat,
-        ) => panic!("stalled write unexpectedly completed: {result:?}"),
-        () = tokio::time::sleep(Duration::from_millis(10)) => {}
-    }
+    // On a busy machine, one call can use up its time budget and return early.
+    let stalled = async {
+        while !pending.is_empty() || !eq.is_empty() {
+            write_driver_progress(
+                &mut writer,
+                &mut eq,
+                &mut pending,
+                &mut connection,
+                &mut heartbeat,
+            )
+            .await
+            .unwrap();
+        }
+    };
+    let outcome = tokio::time::timeout(Duration::from_millis(10), stalled).await;
+    assert!(outcome.is_err(), "stalled write unexpectedly completed");
 
     assert!(
         !pending.is_empty(),

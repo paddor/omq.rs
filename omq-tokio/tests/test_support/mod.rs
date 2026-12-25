@@ -1,9 +1,11 @@
 #![allow(dead_code, unreachable_pub)]
 
+use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use omq_tokio::endpoint::Host;
 use omq_tokio::{Endpoint, MonitorEvent, MonitorStream, Socket};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
 pub fn tcp_loopback(port: u16) -> Endpoint {
     Endpoint::Tcp {
@@ -52,6 +54,63 @@ pub fn ipc_endpoint(name: &str) -> Endpoint {
     {
         panic!("IPC is unsupported on this target")
     }
+}
+
+/// An endpoint that nobody is bound to. It holds its TCP port: any other
+/// socket could get a free one meanwhile, and answer there.
+pub struct Unbound {
+    pub endpoint: Endpoint,
+    port: Option<TcpSocket>,
+}
+
+impl Unbound {
+    pub fn inproc(name: &str) -> Self {
+        Self {
+            endpoint: inproc(name),
+            port: None,
+        }
+    }
+
+    pub fn tcp() -> Self {
+        let port = TcpSocket::new_v4().unwrap();
+        port.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        Self {
+            endpoint: tcp_loopback(port.local_addr().unwrap().port()),
+            port: Some(port),
+        }
+    }
+
+    /// Listen on the TCP port.
+    pub fn listen(self) -> TcpListener {
+        self.port.expect("a TCP endpoint").listen(16).unwrap()
+    }
+
+    /// Let `socket` answer at the endpoint, over TCP to its first caller.
+    pub async fn bind(self, socket: &Socket) {
+        if self.port.is_none() {
+            socket.bind(self.endpoint).await.unwrap();
+            return;
+        }
+
+        let to = socket.bind(tcp_loopback(0)).await.unwrap();
+        let listener = self.listen();
+        tokio::spawn(async move {
+            let (mut near, mut far) = accept_for(&listener, &to).await;
+            let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
+        });
+    }
+}
+
+/// Accept a connection and connect to `to` for it.
+pub async fn accept_for(listener: &TcpListener, to: &Endpoint) -> (TcpStream, TcpStream) {
+    let (near, _) = listener.accept().await.unwrap();
+    let Endpoint::Tcp { port, .. } = *to else {
+        unreachable!()
+    };
+    let far = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap();
+    (near, far)
 }
 
 pub async fn bind_loopback(sock: &Socket) -> u16 {

@@ -12,6 +12,7 @@ use omq_proto::proto::SocketType;
 use omq_tokio::Socket;
 
 use rustls_pki_types::pem::PemObject as _;
+use tokio::task::JoinSet;
 
 struct Tls {
     cert: Vec<u8>,
@@ -107,63 +108,100 @@ fn raw_client_config(tls: &Tls) -> quinn::ClientConfig {
     quinn::ClientConfig::new(Arc::new(crypto))
 }
 
-/// TLS-complete raw client that never opens streams: holds setup admission
+/// A raw client that completed TLS and opens no streams. It holds a setup slot
 /// until the listener's deadline.
-async fn stalled_client(tls: &Tls, port: u16) -> Option<(quinn::Endpoint, quinn::Connection)> {
-    let endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
-    let connecting = endpoint
-        .connect_with(
-            raw_client_config(tls),
-            format!("127.0.0.1:{port}").parse().unwrap(),
-            "127.0.0.1",
-        )
-        .unwrap();
-    let connection = tokio::time::timeout(Duration::from_millis(300), connecting)
-        .await
-        .ok()?
-        .ok()?;
+struct Stalled {
+    _endpoint: quinn::Endpoint,
+    connection: quinn::Connection,
+    since: Instant,
+}
 
-    Some((endpoint, connection))
+/// Connect until TLS completes, retransmitting while the listener ignores us.
+async fn stalled_client(config: quinn::ClientConfig, port: u16) -> Option<Stalled> {
+    let endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    let server = format!("127.0.0.1:{port}").parse().unwrap();
+    let connecting = endpoint.connect_with(config, server, "127.0.0.1").unwrap();
+    let connection = connecting.await.ok()?;
+
+    Some(Stalled {
+        _endpoint: endpoint,
+        connection,
+        since: Instant::now(),
+    })
+}
+
+/// Collect the clients that complete TLS before `end`, but at least one, and
+/// stop at `limit` of them.
+async fn collect_stalled(
+    flood: &mut JoinSet<Option<Stalled>>,
+    stalled: &mut Vec<Stalled>,
+    limit: usize,
+    end: Instant,
+) {
+    while stalled.len() < limit {
+        let end = if stalled.is_empty() {
+            Instant::now() + Duration::from_secs(60)
+        } else {
+            end
+        };
+        let next = tokio::time::timeout_at(end.into(), flood.join_next()).await;
+        let Ok(Some(client)) = next else {
+            break;
+        };
+        stalled.extend(client.unwrap());
+    }
+    assert!(!stalled.is_empty(), "no client completed TLS");
 }
 
 #[tokio::test]
 async fn stalled_handshake_flood_cannot_starve_a_real_peer() {
+    const SLOTS: usize = 4;
+    const DEADLINE: Duration = Duration::from_secs(2);
     let tls = tls();
     let mut server = server_options(&tls);
-    server.max_pending_handshakes = 4;
-    server.handshake_timeout = Some(Duration::from_millis(400));
+    server.max_pending_handshakes = SLOTS;
+    server.handshake_timeout = Some(DEADLINE);
     let pull = Socket::new(SocketType::Pull, server);
     let port = bind_ephemeral(&pull).await;
 
-    // 24 concurrent Initials; admission lets at most four complete TLS.
-    // The rest are ignored and would only succeed on retransmission.
-    let flood = (0..24).map(|_| stalled_client(&tls, port));
-    let stalled: Vec<_> = futures::future::join_all(flood)
-        .await
-        .into_iter()
-        .flatten()
-        .collect();
-    assert!(
-        (1..=4).contains(&stalled.len()),
-        "admission let {} stalled setups complete TLS",
-        stalled.len()
-    );
+    // 24 concurrent Initials. The listener ignores those that get no slot, and
+    // frees no slot before the first deadline, however slow this machine is.
+    let slots_held_until = Instant::now() + DEADLINE;
+    let config = raw_client_config(&tls);
+    let mut flood = JoinSet::new();
+    for _ in 0..24 {
+        flood.spawn(stalled_client(config.clone(), port));
+    }
+    let mut stalled = Vec::new();
+    collect_stalled(&mut flood, &mut stalled, SLOTS, slots_held_until).await;
 
     let push = connect_to(SocketType::Push, client_options(&tls), quic(port)).await;
-    let started = Instant::now();
     push.send(Message::single("through the flood"))
         .await
         .unwrap();
-    assert_eq!(
-        recv(&pull).await.part_bytes(0).unwrap(),
-        &b"through the flood"[..]
+
+    collect_stalled(&mut flood, &mut stalled, usize::MAX, slots_held_until).await;
+    flood.shutdown().await;
+    let admitted = stalled
+        .iter()
+        .filter(|client| client.since < slots_held_until)
+        .count();
+    assert!(
+        admitted <= SLOTS,
+        "admission let {admitted} stalled setups complete TLS"
     );
-    assert!(started.elapsed() < Duration::from_secs(15));
+
+    let message = tokio::time::timeout(Duration::from_secs(60), pull.recv())
+        .await
+        .expect("the flood starves a real peer")
+        .unwrap();
+    assert_eq!(message, Message::single("through the flood"));
 
     // Every stalled client was closed by the listener's setup deadline.
-    for (_, connection) in &stalled {
-        let closed = tokio::time::timeout(Duration::from_secs(5), connection.closed()).await;
-        assert!(closed.is_ok(), "stalled setup outlived its deadline");
+    for client in &stalled {
+        let closed = tokio::time::timeout(Duration::from_secs(20), client.connection.closed());
+        let reason = closed.await.expect("stalled setup outlived its deadline");
+        assert_ne!(reason, quinn::ConnectionError::TimedOut);
     }
 }
 

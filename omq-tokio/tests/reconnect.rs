@@ -11,6 +11,10 @@ use omq_tokio::endpoint::Host;
 use omq_tokio::engine::{RecvSink, RecvSinkConfig, StateSignal, YringSink};
 use omq_tokio::options::ReconnectPolicy;
 use omq_tokio::{Endpoint, Message, MonitorEvent, OnMute, Options, Socket, SocketType};
+use test_support::{Unbound, accept_for};
+use tokio::io::{AsyncReadExt, copy, copy_bidirectional};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::sync::oneshot;
 
 fn tcp_ep(port: u16) -> Endpoint {
     Endpoint::Tcp {
@@ -21,7 +25,7 @@ fn tcp_ep(port: u16) -> Endpoint {
 
 #[tokio::test]
 async fn connect_retries_until_listener_appears() {
-    let (ep_tx, ep_rx) = tokio::sync::oneshot::channel();
+    let (ep_tx, ep_rx) = oneshot::channel();
 
     let bind_handle = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(150)).await;
@@ -199,16 +203,9 @@ async fn exponential_backoff_retry_in_grows() {
     // its doubled base, so successive values never decrease.
     use omq_tokio::MonitorEvent;
 
-    // Nothing is listening; every dial attempt will fail immediately.
-    // Bind+close to discover a free port that has no listener.
-    let free_port = {
-        use std::net::{Ipv4Addr, SocketAddr, TcpListener as StdTcpListener};
-        let l = StdTcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
-        let p = l.local_addr().unwrap().port();
-        drop(l);
-
-        p
-    };
+    // Nobody listens there, so every dial attempt is refused. macOS ignores
+    // the attempts at a port that is bound, as `Unbound` holds one.
+    let nobody: Endpoint = "tcp://127.0.0.1:1".parse().unwrap();
 
     let push = Socket::new(
         SocketType::Push,
@@ -222,7 +219,7 @@ async fn exponential_backoff_retry_in_grows() {
     );
 
     let mut mon = push.monitor();
-    push.connect(tcp_ep(free_port)).await.unwrap();
+    push.connect(nobody).await.unwrap();
 
     // Collect the first 4 ConnectDelayed events.
     let mut delays: Vec<Duration> = Vec::new();
@@ -468,7 +465,7 @@ async fn lost_peer_is_redialed_while_the_application_does_not_receive() {
 
 /// Accept one connection on a raw listener and close it before the ZMTP
 /// greeting, as a proxy with its backend down does. Frees the port after.
-async fn refuse_one_handshake(listener: tokio::net::TcpListener) {
+async fn refuse_one_handshake(listener: TcpListener) {
     let (stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
         .await
         .expect("the dialer never connected")
@@ -480,9 +477,7 @@ async fn refuse_one_handshake(listener: tokio::net::TcpListener) {
 /// queue, so the redial must find every queued message still there.
 #[tokio::test]
 async fn failed_handshake_keeps_the_queued_messages() {
-    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .await
-        .unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let ep = tcp_ep(listener.local_addr().unwrap().port());
     let push = Socket::new(SocketType::Push, fast_reconnect());
     push.connect(ep.clone()).await.unwrap();
@@ -511,9 +506,7 @@ async fn failed_handshake_keeps_the_queued_messages() {
 /// redial, and the socket waits for its reply instead of taking a new one.
 #[tokio::test]
 async fn failed_handshake_keeps_the_queued_request() {
-    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .await
-        .unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let ep = tcp_ep(listener.local_addr().unwrap().port());
     let req = Socket::new(SocketType::Req, fast_reconnect());
     req.connect(ep.clone()).await.unwrap();
@@ -554,10 +547,14 @@ async fn lost_connection_keeps_the_messages_it_did_not_take() {
 }
 
 async fn check_queue_after_a_lost_connection(sender: SocketType, receiver: SocketType) {
-    let pull = Socket::new(receiver, Options::default().recv_hwm(1));
-    let ep = pull.bind(tcp_ep(0)).await.unwrap();
+    let first = Socket::new(receiver, Options::default());
+    let pull = Socket::new(receiver, Options::default());
+    let first_ep = first.bind(tcp_ep(0)).await.unwrap();
+    let pull_ep = pull.bind(tcp_ep(0)).await.unwrap();
+    let (lose_tx, lose) = oneshot::channel();
+    let ep = losing_link(first_ep, pull_ep, lose);
     let push = Socket::new(sender, fast_reconnect().send_hwm(8));
-    push.connect(ep.clone()).await.unwrap();
+    push.connect(ep).await.unwrap();
     push.wait_connected(1, Duration::from_secs(5))
         .await
         .unwrap();
@@ -585,11 +582,7 @@ async fn check_queue_after_a_lost_connection(sender: SocketType, receiver: Socke
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    // Lose the connection right after the last full send. TCP can reopen a
-    // zero window later, and the connection would then take the queue.
-    pull.close().await.unwrap();
-    let pull = Socket::new(receiver, Options::default());
-    rebind(&pull, &ep).await;
+    lose_tx.send(()).unwrap();
     let mut previous = None;
     loop {
         let message = tokio::time::timeout(Duration::from_secs(5), pull.recv())
@@ -802,13 +795,11 @@ async fn recv_within(socket: &Socket, text: &str) {
     assert_eq!(message.part_bytes(0).unwrap().as_ref(), text.as_bytes());
 }
 
-/// An endpoint that nobody is bound to.
-fn unbound(transport: &str) -> Endpoint {
+fn unbound(transport: &str, name: &str) -> Unbound {
     if transport == "inproc" {
-        return test_support::inproc("exclusive-unbound");
+        return Unbound::inproc(name);
     }
-    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    tcp_ep(listener.local_addr().unwrap().port())
+    Unbound::tcp()
 }
 
 fn bindable(transport: &str) -> Endpoint {
@@ -831,7 +822,8 @@ async fn restarted_peer_keeps_the_sends_of_a_socket_with_two_connects() {
         let ep = first.bind(bindable(transport)).await.unwrap();
         let connecting = Socket::new(kind, fast_reconnect());
         connecting.connect(ep.clone()).await.unwrap();
-        connecting.connect(unbound(transport)).await.unwrap();
+        let nobody = unbound(transport, "exclusive-nobody");
+        connecting.connect(nobody.endpoint.clone()).await.unwrap();
         send_within(&connecting, "one").await;
         recv_within(&first, "one").await;
 
@@ -862,11 +854,11 @@ async fn lingering_close_delivers_what_waits_behind_the_connected_peer() {
         (SocketType::Pair, "inproc"),
         (SocketType::Channel, "tcp"),
     ] {
-        let late_ep = unbound(transport);
+        let late_ep = unbound(transport, "exclusive-late");
         let peer = Socket::new(kind, Options::default());
         let ep = peer.bind(bindable(transport)).await.unwrap();
         let connecting = Socket::new(kind, fast_reconnect().linger_forever());
-        connecting.connect(late_ep.clone()).await.unwrap();
+        connecting.connect(late_ep.endpoint.clone()).await.unwrap();
         send_within(&connecting, "early").await;
         let mut monitor = connecting.monitor();
         connecting.connect(ep).await.unwrap();
@@ -876,7 +868,7 @@ async fn lingering_close_delivers_what_waits_behind_the_connected_peer() {
 
         let closing = tokio::spawn(connecting.close());
         let late = Socket::new(kind, Options::default());
-        rebind(&late, &late_ep).await;
+        late_ep.bind(&late).await;
         recv_within(&late, "early").await;
         tokio::time::timeout(Duration::from_secs(5), closing)
             .await
@@ -886,35 +878,54 @@ async fn lingering_close_delivers_what_waits_behind_the_connected_peer() {
     }
 }
 
+/// Forwards the handshake and the start of the data, 64 KiB in all. What
+/// `near` sends after that waits in the kernel buffers.
+async fn forward_start(near: &mut TcpStream, far: &mut TcpStream) {
+    let (near_rx, mut near_tx) = near.split();
+    let (mut far_rx, mut far_tx) = far.split();
+    let mut start = near_rx.take(64 * 1024);
+    tokio::select! {
+        copied = copy(&mut start, &mut far_tx) => assert_eq!(copied.unwrap(), 64 * 1024),
+        _ = copy(&mut far_rx, &mut near_tx) => panic!("the far end hung up"),
+    }
+}
+
+/// A listener on loopback whose receive buffers do not grow. A growing one
+/// can take more long after it was full.
+fn link_listener() -> (TcpListener, Endpoint) {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(64 * 1024).unwrap();
+    socket.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+    let ep = tcp_ep(socket.local_addr().unwrap().port());
+    (socket.listen(16).unwrap(), ep)
+}
+
 /// Forwards one connection to `to`. After the first 64 KiB it waits for
 /// `resume`, so what was sent stays in the socket's connection.
-async fn stalling_link(to: Endpoint, resume: tokio::sync::oneshot::Receiver<()>) -> Endpoint {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::{TcpListener, TcpStream};
-
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    let ep = tcp_ep(listener.local_addr().unwrap().port());
-    let Endpoint::Tcp { port, .. } = to else {
-        unreachable!()
-    };
+fn stalling_link(to: Endpoint, resume: oneshot::Receiver<()>) -> Endpoint {
+    let (listener, ep) = link_listener();
     tokio::spawn(async move {
-        let (near, _) = listener.accept().await.unwrap();
-        let far = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
-            .await
-            .unwrap();
-        let (mut near_rx, mut near_tx) = near.into_split();
-        let (mut far_rx, mut far_tx) = far.into_split();
-        tokio::spawn(async move { tokio::io::copy(&mut far_rx, &mut near_tx).await });
-
-        let mut head = vec![0; 64 * 1024];
-        let mut forwarded = 0;
-        while forwarded < head.len() {
-            let count = near_rx.read(&mut head).await.unwrap();
-            far_tx.write_all(&head[..count]).await.unwrap();
-            forwarded += count;
-        }
+        let (mut near, mut far) = accept_for(&listener, &to).await;
+        forward_start(&mut near, &mut far).await;
         resume.await.unwrap();
-        let _ = tokio::io::copy(&mut near_rx, &mut far_tx).await;
+        let _ = copy_bidirectional(&mut near, &mut far).await;
+    });
+
+    ep
+}
+
+/// Forwards one connection to `first`, but only its first 64 KiB, and closes
+/// it at `lose`. Forwards the next one to `second`.
+fn losing_link(first: Endpoint, second: Endpoint, lose: oneshot::Receiver<()>) -> Endpoint {
+    let (listener, ep) = link_listener();
+    tokio::spawn(async move {
+        let (mut near, mut far) = accept_for(&listener, &first).await;
+        forward_start(&mut near, &mut far).await;
+        lose.await.unwrap();
+        drop((near, far));
+
+        let (mut near, mut far) = accept_for(&listener, &second).await;
+        let _ = copy_bidirectional(&mut near, &mut far).await;
     });
 
     ep
@@ -924,17 +935,17 @@ async fn stalling_link(to: Endpoint, resume: tokio::sync::oneshot::Receiver<()>)
 /// held messages. That route then ends. The peer still gets what `send` took.
 #[tokio::test]
 async fn peer_that_a_close_released_gets_its_accepted_messages() {
-    let late_ep = unbound("tcp");
+    let other = Unbound::tcp();
     let peer = Socket::new(SocketType::Pair, Options::default());
-    let (resume_tx, resume) = tokio::sync::oneshot::channel();
-    let ep = stalling_link(peer.bind(tcp_ep(0)).await.unwrap(), resume).await;
+    let (resume_tx, resume) = oneshot::channel();
+    let ep = stalling_link(peer.bind(tcp_ep(0)).await.unwrap(), resume);
     let connecting = Socket::new(
         SocketType::Pair,
         fast_reconnect()
             .reconnect_stop_handshake_failed(true)
             .linger_forever(),
     );
-    connecting.connect(late_ep.clone()).await.unwrap();
+    connecting.connect(other.endpoint.clone()).await.unwrap();
     send_within(&connecting, "early").await;
     let mut monitor = connecting.monitor();
     connecting.connect(ep).await.unwrap();
@@ -945,12 +956,7 @@ async fn peer_that_a_close_released_gets_its_accepted_messages() {
     let closing = tokio::spawn(connecting.close());
 
     // Something that is no OMQ peer answers at the other endpoint.
-    let Endpoint::Tcp { port, .. } = late_ep else {
-        unreachable!()
-    };
-    let stranger = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))
-        .await
-        .unwrap();
+    let stranger = other.listen();
     drop(stranger.accept().await.unwrap());
     tokio::time::timeout(Duration::from_secs(5), async {
         while !matches!(

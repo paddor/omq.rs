@@ -1390,8 +1390,16 @@ async fn full_receive_lane_retains_messages_and_other_sources_progress() {
 #[tokio::test]
 async fn connect_before_bind_queues_locally_and_reconnects_after_rebind() {
     let pool = omq_tokio::PayloadPool::new([(2048, 64)]).unwrap();
-    let reservation = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let target = endpoint(reservation.local_addr().unwrap().port());
+    // The port is free between the binds. Only this test uses the address, so
+    // that no other one takes it then. Not every system has more than one.
+    let host = if cfg!(target_os = "linux") {
+        "127.0.0.3"
+    } else {
+        "127.0.0.1"
+    };
+    let reservation = std::net::UdpSocket::bind((host, 0)).unwrap();
+    let address = reservation.local_addr().unwrap();
+    let target: Endpoint = format!("dart://{address}").parse().unwrap();
     drop(reservation);
 
     let scatter = Socket::new(SocketType::Scatter, Options::default());

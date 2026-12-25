@@ -408,6 +408,34 @@ fn native_carrier_waits_for_region_import_and_reader_close() {
     );
 }
 
+/// A reader that leaves acknowledges no more descriptors, and it wakes the
+/// writer only once. The writer has to see that it left, not wait for them.
+#[test]
+fn native_carrier_reports_a_reader_that_left_before_importing_a_region() {
+    let bytes = [std::io::IoSlice::new(b"body")];
+
+    for sent in [false, true] {
+        let (mut sender, receiver) = pair(2);
+        let pool = payload_pool([(256, 1)]).unwrap();
+        let message = pool.message(256, |bytes| bytes.fill(7)).unwrap();
+        sender.encode(&message).unwrap().unwrap();
+
+        let (first, _second) = UnixStream::pair().unwrap();
+        if sent {
+            sender
+                .try_write(&first, &[std::io::IoSlice::new(b"\0")])
+                .unwrap();
+        }
+
+        assert_eq!(sender.has_pending_descriptors(), !sent);
+        drop(receiver);
+        assert_eq!(
+            sender.try_write_carrier(&bytes).unwrap_err().kind(),
+            std::io::ErrorKind::BrokenPipe
+        );
+    }
+}
+
 #[test]
 fn final_byte_view_returns_lease_after_both_connections_close() {
     let pool = payload_pool([(128, 1)]).unwrap();

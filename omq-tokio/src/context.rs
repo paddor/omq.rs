@@ -494,9 +494,13 @@ impl Context {
     pub fn socket_for_libzmq(
         &self,
         socket_type: SocketType,
-        options: Options,
+        mut options: Options,
         recv_sink_config: Option<Arc<crate::engine::RecvSinkConfig>>,
     ) -> Socket {
+        // In libzmq the option has no effect on the other types, nor on XPUB
+        // and XSUB.
+        options.conflate &= crate::routing::supports_conflate(socket_type)
+            && !matches!(socket_type, SocketType::XPub | SocketType::XSub);
         let build = Build {
             recv_sink_config,
             compatibility: crate::routing::Compatibility::Libzmq,

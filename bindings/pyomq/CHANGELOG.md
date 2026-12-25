@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never received gives up its unread messages once output has waited a minute.
 - A SUB, XSUB or DISH that subscribes or joins over `ws://` or `wss://` while the
   publisher closes receives the last messages. They were lost.
+- `CONFLATE` has an effect only on DEALER, PULL, PUSH, PUB and SUB, as in pyzmq,
+  and on RADIO, DISH, SCATTER and GATHER. An XSUB with the option kept only the
+  latest message.
 
 ## [0.32.0] - 2026-12-13
 

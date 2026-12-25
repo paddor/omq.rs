@@ -12,6 +12,7 @@ use omq_zmq::{
     zmq_send, zmq_setsockopt, zmq_socket, zmq_unbind,
 };
 
+const ZMQ_PAIR: i32 = 0;
 const ZMQ_PUSH: i32 = 8;
 const ZMQ_PULL: i32 = 7;
 
@@ -22,6 +23,8 @@ const ZMQ_SUB: i32 = 2;
 const ZMQ_ROUTER: i32 = 6;
 const ZMQ_DEALER: i32 = 5;
 const ZMQ_REQ: i32 = 3;
+const ZMQ_XPUB: i32 = 9;
+const ZMQ_XSUB: i32 = 10;
 
 const ZMQ_SNDHWM: i32 = 23;
 const ZMQ_RCVHWM: i32 = 24;
@@ -781,6 +784,81 @@ fn conflate_roundtrip() {
 
     zmq_close(s);
     zmq_ctx_term(ctx);
+}
+
+/// As in libzmq, only some socket types keep just the latest message.
+#[test]
+fn conflate_has_no_effect_on_other_types() {
+    let ctx = zmq_ctx_new();
+    for kind in 0..=11 {
+        let s = zmq_socket(ctx, kind);
+        set_i32(s, ZMQ_CONFLATE, 1);
+        assert_eq!(zmq_bind(s, c"tcp://127.0.0.1:0".as_ptr()), 0, "{kind}");
+        zmq_close(s);
+    }
+
+    let endpoint = c"inproc://conflate-pair".as_ptr();
+    let pair = [(); 2].map(|()| zmq_socket(ctx, ZMQ_PAIR));
+    for s in pair {
+        set_i32(s, ZMQ_CONFLATE, 1);
+    }
+    assert_eq!(zmq_bind(pair[0], endpoint), 0);
+    assert_eq!(zmq_connect(pair[1], endpoint), 0);
+    for message in [b"1", b"2", b"3"] {
+        assert_eq!(zmq_send(pair[1], message.as_ptr().cast(), 1, 0), 1);
+    }
+    for message in [b"1", b"2", b"3"] {
+        let mut body = [0_u8];
+        assert_eq!(zmq_recv(pair[0], body.as_mut_ptr().cast(), 1, 0), 1);
+        assert_eq!(body, *message);
+    }
+
+    for s in pair {
+        zmq_close(s);
+    }
+    zmq_ctx_term(ctx);
+}
+
+/// In libzmq a SUB with the option keeps only the latest message. An XPUB and an
+/// XSUB keep them all.
+#[test]
+fn conflate_has_no_effect_on_xpub_and_xsub() {
+    const MESSAGES: [&[u8; 1]; 3] = [b"1", b"2", b"3"];
+
+    let ctx = zmq_ctx_new();
+    let (publisher, subscriber) = (zmq_socket(ctx, ZMQ_XPUB), zmq_socket(ctx, ZMQ_XSUB));
+    for s in [publisher, subscriber] {
+        set_i32(s, ZMQ_CONFLATE, 1);
+        set_i32(s, ZMQ_RCVTIMEO, 5000);
+    }
+    assert_eq!(zmq_bind(publisher, c"tcp://127.0.0.1:0".as_ptr()), 0);
+    let endpoint = helpers::last_endpoint(publisher);
+    assert_eq!(zmq_connect(subscriber, endpoint.as_ptr()), 0);
+
+    let all_arrive = |from, to, prefix: u8| {
+        for message in MESSAGES {
+            let message = [prefix, message[0]];
+            assert_eq!(zmq_send(from, message.as_ptr().cast(), 2, 0), 2);
+        }
+        // All of them are there before the first receive.
+        std::thread::sleep(Duration::from_millis(500));
+        for message in MESSAGES {
+            let mut body = [0_u8; 2];
+            assert_eq!(zmq_recv(to, body.as_mut_ptr().cast(), 2, 0), 2);
+            assert_eq!(body, [prefix, message[0]]);
+        }
+    };
+    all_arrive(subscriber, publisher, 1);
+    // This subscription matches all that follows.
+    let mut body = [0_u8; 2];
+    assert_eq!(zmq_send(subscriber, b"\x01m".as_ptr().cast(), 2, 0), 2);
+    assert_eq!(zmq_recv(publisher, body.as_mut_ptr().cast(), 2, 0), 2);
+    all_arrive(publisher, subscriber, b'm');
+
+    for s in [publisher, subscriber] {
+        assert_eq!(zmq_close(s), 0);
+    }
+    assert_eq!(zmq_ctx_term(ctx), 0);
 }
 
 #[test]

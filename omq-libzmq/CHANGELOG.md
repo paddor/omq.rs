@@ -31,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   receiving. Go on receiving also where only the output matters.
 - A SUB, XSUB or DISH that subscribes or joins over `ws://` or `wss://` while the
   publisher closes receives the last messages. They were lost.
+- `ZMQ_CONFLATE` has an effect only on DEALER, PULL, PUSH, PUB and SUB, as in
+  libzmq, and on the draft types RADIO, DISH, SCATTER and GATHER. An XSUB
+  with the option kept only the latest message. For a PAIR, REQ, REP,
+  ROUTER or STREAM, the first `zmq_bind` or `zmq_connect` aborted the process.
 - With ZAP, a message that a peer sends right before its connection ends is no
   longer lost in a narrow race.
 

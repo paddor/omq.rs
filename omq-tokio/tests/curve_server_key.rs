@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use omq_tokio::{
-    CurveKeypair, CurvePublicKey, Endpoint, Error, Message, MonitorEvent, MonitorStream, Options,
+    AuthenticationResult, Authenticator, CurveKeypair, CurvePublicKey, CurveServerOptions,
+    Endpoint, Error, MechanismPeerInfo, Message, MonitorEvent, MonitorStream, Options,
     PeerPublicKey, ReconnectPolicy, Socket, SocketType,
 };
 
@@ -272,6 +273,109 @@ async fn an_identity_stays_with_the_server_key_it_was_dialed_with() {
         _ => None,
     })
     .await;
+}
+
+/// A CURVE server of `kind` whose authenticator gives every client a user ID.
+async fn server_with_users(
+    kind: SocketType,
+    identity: &'static str,
+    user_id: impl Fn(&MechanismPeerInfo) -> Bytes + Send + Sync + 'static,
+) -> Server {
+    let keypair = CurveKeypair::generate();
+    let mut server = CurveServerOptions::default();
+    server.authenticator = Some(Authenticator::new_with_result(move |client| {
+        AuthenticationResult::allow().with_user_id(user_id(client))
+    }));
+    let options = peer_options(identity).curve_server_with_options(keypair.clone(), server);
+    let socket = Socket::new(kind, options);
+    let endpoint = socket.bind(test_support::tcp_loopback(0)).await.unwrap();
+
+    Server {
+        socket,
+        endpoint,
+        keypair,
+    }
+}
+
+/// The user ID of the next peer that connects. No peer may be refused because
+/// of its identity.
+async fn next_user(monitor: &mut MonitorStream) -> Option<Bytes> {
+    next_event(monitor, |event| match event {
+        MonitorEvent::HandshakeSucceeded { peer, .. } => Some(peer.authentication.user_id.clone()),
+        MonitorEvent::HandshakeFailed { reason, .. } if reason.contains("principal") => {
+            panic!("{reason}")
+        }
+        _ => None,
+    })
+    .await
+}
+
+/// Two servers that dial each other have two connections, and only the
+/// accepted one has a user ID. Its key is that of the dialed server.
+#[tokio::test]
+async fn a_dialed_server_that_connects_back_keeps_its_identity() {
+    for kind in [SocketType::Router, SocketType::Peer] {
+        let user = |client: &MechanismPeerInfo| Bytes::copy_from_slice(&client.public_key);
+        let a = server_with_users(kind, "a", user).await;
+        let b = server_with_users(kind, "b", user).await;
+        let mut at_a = a.socket.monitor();
+        let mut at_b = b.socket.monitor();
+
+        // The first connection is dialed for a and accepted for b, the second
+        // one the other way round.
+        for (from, to) in [(&a, &b), (&b, &a)] {
+            from.socket
+                .connect_with_curve_server_key(&to.endpoint, to.public())
+                .await
+                .unwrap();
+            let users = (next_user(&mut at_a).await, next_user(&mut at_b).await);
+            let key = Some(Bytes::copy_from_slice(&from.public().0));
+            let expected = if from.endpoint == a.endpoint {
+                (None, key)
+            } else {
+                (key, None)
+            };
+            assert_eq!(users, expected, "{kind:?}");
+        }
+
+        exchange((&a.socket, "a"), (&b.socket, "b")).await;
+    }
+}
+
+/// The user ID of an authenticator still counts between two clients.
+#[tokio::test]
+async fn clients_with_one_key_and_two_user_ids_do_not_share_an_identity() {
+    let users = std::sync::atomic::AtomicU8::new(0);
+    let next = move |_: &MechanismPeerInfo| {
+        let user = users.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Bytes::copy_from_slice(&[user])
+    };
+    let server = server_with_users(SocketType::Peer, "server", next).await;
+    let mut monitor = server.socket.monitor();
+    let keypair = CurveKeypair::generate();
+    let connect = async || {
+        let options = peer_options("client")
+            .curve_client(keypair.clone(), server.public())
+            .reconnect(ReconnectPolicy::Disabled);
+        let client = Socket::new(SocketType::Peer, options);
+        client.connect(&server.endpoint).await.unwrap();
+        client
+    };
+
+    let first = connect().await;
+    connected(&server.socket, 1).await;
+    let _second = connect().await;
+    let reason = next_event(&mut monitor, |event| match event {
+        MonitorEvent::HandshakeFailed { reason, .. } => Some(reason),
+        MonitorEvent::HandshakeSucceeded { peer, .. } => {
+            assert_eq!(peer.authentication.user_id.as_deref(), Some(&[0][..]));
+            None
+        }
+        _ => None,
+    })
+    .await;
+    assert!(reason.contains("another principal"), "{reason}");
+    exchange((&server.socket, "server"), (&first, "client")).await;
 }
 
 #[tokio::test]

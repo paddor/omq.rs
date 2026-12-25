@@ -3,12 +3,14 @@
 import asyncio
 import sys
 import time
+from typing import cast
 
 import pytest
 
 tornado = pytest.importorskip("tornado")
 
 import pyomq as zmq
+import pyomq.asyncio as zmq_async
 from pyomq.zmqstream import ZMQStream
 
 
@@ -187,4 +189,81 @@ async def test_zmqstream_stopped_by_its_callback_loses_no_message(stop):
         stream.close()
         push.close()
         pull.close()
+        ctx.term()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no descriptor on Windows")
+@pytest.mark.asyncio
+async def test_zmqstream_on_a_shadow_hands_out_an_earlier_message(tcp_endpoint):
+    ctx, async_ctx = zmq.Context(), zmq_async.Context()
+    push, pull = ctx.socket(zmq.PUSH), async_ctx.socket(zmq.PULL)
+    try:
+        pull.bind(tcp_endpoint)
+        push.connect(pull.last_endpoint)
+        push.send(b"earlier")
+        assert await pull.poll(5000) == zmq.POLLIN
+
+        # The descriptor signals only what comes after it was read.
+        stream = ZMQStream(cast(zmq.Socket, zmq.Socket.shadow(pull)))
+        received = asyncio.Queue()
+        stream.on_recv(received.put_nowait)
+        assert await asyncio.wait_for(received.get(), timeout=5) == [b"earlier"]
+    finally:
+        stream.close()
+        push.close()
+        pull.close()
+        ctx.term()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no descriptor on Windows")
+@pytest.mark.asyncio
+async def test_zmqstream_continues_after_a_stop():
+    ctx = zmq.Context()
+    push, pull = ctx.socket(zmq.PUSH), ctx.socket(zmq.PULL)
+    stream = ZMQStream(pull)
+    try:
+        pull.bind("inproc://stream")
+        push.connect("inproc://stream")
+        received = asyncio.Queue()
+
+        def receive_one(msg):
+            received.put_nowait(msg)
+            stream.stop_on_recv()
+
+        payloads = [b"0", b"1", b"2"]
+        for payload in payloads:
+            push.send(payload)
+        for payload in payloads:
+            stream.on_recv(receive_one)
+            assert await asyncio.wait_for(received.get(), timeout=5) == [payload]
+    finally:
+        stream.close()
+        push.close()
+        pull.close()
+        ctx.term()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no descriptor on Windows")
+@pytest.mark.asyncio
+async def test_options_set_after_on_recv_still_count(tcp_endpoint):
+    ctx = zmq.Context()
+    router, dealer = ctx.socket(zmq.ROUTER), ctx.socket(zmq.DEALER)
+    stream = ZMQStream(dealer)
+    try:
+        router.setsockopt(zmq.RCVTIMEO, 5000)
+        router.bind(tcp_endpoint)
+        received = asyncio.Queue()
+        stream.on_recv(received.put_nowait)
+        # Let the stream start.
+        await asyncio.sleep(0.01)
+        stream.setsockopt(zmq.IDENTITY, b"me")
+        dealer.connect(router.last_endpoint)
+        dealer.send(b"hello")
+        assert router.recv_multipart() == [b"me", b"hello"]
+        router.send_multipart([b"me", b"welcome"])
+        assert await asyncio.wait_for(received.get(), timeout=5) == [b"welcome"]
+    finally:
+        stream.close()
+        dealer.close()
+        router.close()
         ctx.term()

@@ -84,7 +84,7 @@ ring path and use native owned storage or JNI fallback.
 - JNI creates a global ref, clones the native async socket, and spawns a Rust future on the OMQ runtime.
 - Completion attaches the runtime thread to the JVM as a daemon.
 - Canceling or externally completing the Java future gives up the native task. The task is polled under a lock, so either it finishes and the future gets its result, or it takes or sends no message.
-- Async receive first drains any message already cached in the FFM receive ring.
+- Async receive first drains any message already cached in the FFM receive ring. While one waits, sync receives put no further messages in the ring, because it would not see them.
 - Blocking virtual-thread receives wait for native futures while holding the API lock, without holding a Java monitor.
 
 ## Java Runtime Compatibility

@@ -10,6 +10,8 @@
   `completeAsync`, they always took one more message, which was lost. A
   `sendAsync` given up at that moment could still send, although `cancel`
   returned true.
+- A waiting `receiveAsync`, `recvFromAsync` or `OMQ.receiveAny` could wait on
+  although messages were there, if a sync receive took them into its cache.
 - `Socket.send(byte[])` on PUSH and SCATTER could wait forever with a body of
   8 to 16 MiB after a body of another size, although all earlier messages
   were gone.

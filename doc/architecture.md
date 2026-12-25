@@ -185,11 +185,18 @@ immutable `PeerInfo` snapshots.
 ## Receive ownership and backpressure
 
 PULL, GATHER, SUB, and XSUB give each connection a bounded receive lane; PEER
-gives one to each peer identity. A connection that replaces another one of its
-identity writes to the lane once the older one ended. Receives drain lanes
-fairly with FIFO order per lane. Socket clones share the drain. PEER, PULL, and
-GATHER can claim a lane with `recv_with_receipt` and pause it while the
-application decides; the claim belongs to one connection generation. See the
+gives one to each peer identity. A PEER connection that another one of its
+identity replaces sends nothing more, but reads on until its client has closed,
+stays silent, or goes on sending for too long. The new one writes to the lane
+after that. The number of such replaced connections is limited by
+`peer_max_peers`; further ones wait with a completed handshake. If two sockets
+connected to each other at once, the older connection ends at once, as every
+replaced one does over `dart://`. What the socket had not taken in is lost then.
+Receives drain lanes fairly with FIFO order per lane. Socket clones share the
+drain.
+PEER, PULL, and GATHER can claim a lane with `recv_with_receipt` and pause it
+while the application decides; the claim belongs to one connection generation.
+See the
 [receive backpressure contract](../DEVELOPMENT.md#receive-lane-backpressure).
 
 Backpressure is per lane: a full lane stops reading from its connection only,

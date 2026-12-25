@@ -10,6 +10,7 @@ use std::sync::Arc;
 use omq_proto::error::TrySendError;
 use omq_proto::message::Message;
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 use super::signal::StateSignal;
 
@@ -630,6 +631,15 @@ impl RecvSink {
             Self::Fanin(sink) => sink.blocked(),
             Self::Server(server) => server.sink.peer_blocked(),
             _ => false,
+        }
+    }
+
+    /// If another connection took over the identity of this PEER one: fires
+    /// when that one can deliver nothing more of what its client sent.
+    pub(crate) fn finishes_until(&self) -> Option<CancellationToken> {
+        match self {
+            Self::Peer(sink) => sink.finishes_until(),
+            _ => None,
         }
     }
 

@@ -6,7 +6,7 @@ use std::task::{Context, Waker};
 
 use super::registration::Producer;
 use super::slab::CopySlab;
-use super::{Arc, Message, Ordering, QueueState, RecvItem, RecvShared, mpsc};
+use super::{Arc, CancellationToken, Message, Ordering, QueueState, RecvItem, RecvShared, mpsc};
 
 #[derive(Debug)]
 pub(crate) struct PeerRecvSink {
@@ -65,6 +65,15 @@ impl PeerRecvSink {
 
     pub(crate) fn blocked(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// If another connection took over the identity, and not as a rival of this
+    /// one: fires when the socket receives nothing more. Until then, this one
+    /// may deliver the rest of its input, which the other one waits for.
+    pub(crate) fn finishes_until(&self) -> Option<CancellationToken> {
+        self.state
+            .finishes()
+            .then(|| self.shared.receive_ended.clone())
     }
 
     #[cfg(feature = "dart")]

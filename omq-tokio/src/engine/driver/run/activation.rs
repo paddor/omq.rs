@@ -8,6 +8,7 @@ use crate::engine::driver::{
     },
     write::write_handshake_progress,
 };
+use futures::FutureExt;
 use omq_proto::{
     AuthenticationResult, AuthenticationStatus,
     error::{Error, Result},
@@ -81,8 +82,9 @@ impl<'events> Activation<'_, '_, 'events> {
         let mut authentication = None;
 
         loop {
-            if self.drive_events()? == PreActivationStep::Close {
-                return Ok(PreActivationStep::Close);
+            match self.drive_events()? {
+                PreActivationStep::Continue => {}
+                done => return Ok(done),
             }
 
             self.start_authentication(&mut authentication);
@@ -101,7 +103,7 @@ impl<'events> Activation<'_, '_, 'events> {
             let step = tokio::select! {
                 biased;
                 exited = &mut *shm_peer_death => exited.map(|()| PreActivationStep::Close),
-                () = self.session.cancel.cancelled() => Ok(self.on_cancel()),
+                () = self.session.cancel.cancelled() => self.on_cancel(),
 
                 cmd = self.session.inbox.recv() => self.on_command(cmd, &mut activation_budget).await,
 
@@ -167,9 +169,24 @@ impl<'events> Activation<'_, '_, 'events> {
         }
     }
 
-    fn on_cancel(&self) -> PreActivationStep {
-        self.session.mark_slot_dead();
-        PreActivationStep::Close
+    /// A connection can be replaced before it sees its activation, which is
+    /// always there by then. It still delivers its input.
+    fn on_cancel(&mut self) -> Result<PreActivationStep> {
+        let session = &mut *self.session;
+        while let Ok(command) = session.inbox.try_recv() {
+            let step = handle_pre_activation_inbox_command(
+                Some(command),
+                &mut session.connection,
+                &mut session.delivery.sink,
+                session.pending_input_error.is_some(),
+            )?;
+            if step == PreActivationStep::Activate && session.finishes_until().is_some() {
+                return Ok(step);
+            }
+        }
+
+        session.mark_slot_dead();
+        Ok(PreActivationStep::Close)
     }
 
     async fn on_command(
@@ -266,13 +283,14 @@ impl<'events> Activation<'_, '_, 'events> {
     }
 
     fn drive_events(&mut self) -> Result<PreActivationStep> {
+        // The actor kills the slot of a connection that it replaces or ends.
         if self
             .session
             .transmit_slot
             .as_ref()
             .is_some_and(|slot| slot.is_dead())
         {
-            return Ok(PreActivationStep::Close);
+            return self.on_cancel();
         }
 
         if !self.session.drive_peer_events(self.event_out, true) {
@@ -297,5 +315,20 @@ impl<'events> Activation<'_, '_, 'events> {
         }
 
         Ok(PreActivationStep::Continue)
+    }
+}
+
+impl Session<'_> {
+    /// The activation can come before the last handshake output is written. The
+    /// data plane would write it, but not on a connection that is replaced
+    /// already. Its client would wait in vain to get connected.
+    pub(super) fn finish_handshake<W: DriverWrite>(&mut self, writer: &mut W) {
+        let unflushed = &mut self.output.pending.unflushed;
+        while self.connection.has_pending_transmit() || *unflushed {
+            let write = write_handshake_progress(writer, &mut self.connection, unflushed);
+            if !matches!(write.now_or_never(), Some(Ok(_))) {
+                return;
+            }
+        }
     }
 }

@@ -152,6 +152,9 @@ pub struct Options {
     /// A departed peer counts until its queue is drained. New peers are rejected
     /// while full; existing connections remain usable, and a peer that connects
     /// again keeps its place. Must be positive and less than `usize::MAX`.
+    ///
+    /// Also limits how many replaced connections deliver what their peers had
+    /// sent, besides one per identity. Further connections of these peers wait.
     pub peer_max_peers: usize,
 
     /// Native PEER retained messages per sending peer. Default 8192.
@@ -283,8 +286,9 @@ pub struct Options {
     /// Lower values reduce memory/task pressure from unauthenticated peers,
     /// but can reject legitimate connection bursts while the cap is full.
     /// Higher values admit larger bursts, at the cost of more pre-auth
-    /// resource use. Completed handshakes leave this pool immediately; timed
-    /// out or failed handshakes release their slot when the peer is closed.
+    /// resource use. Completed handshakes leave this pool immediately, except
+    /// those that wait because of [`Self::peer_max_peers`]; timed out or failed
+    /// handshakes release their slot when the peer is closed.
     pub max_pending_handshakes: usize,
 
     /// Remote IP addresses that bound endpoints admit. `None` (the default)

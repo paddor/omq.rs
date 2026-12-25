@@ -5,6 +5,8 @@ use crate::engine::PeerEvent;
 use crate::engine::peer_events::SubscriptionGate;
 use crate::transport::inproc::{InprocSettle, RelayControl};
 
+mod replaced;
+
 /// Inproc fast path connection driver context. Replaces the
 /// `engine::ConnectionDriver` / ZMTP codec stack for in-process peers.
 pub(super) struct InprocDriverCtx {
@@ -196,14 +198,15 @@ async fn inproc_peer_driver_body(
     // channels and sinks drop.
     let _port_guard = InprocPortGuard(relay.receive.inbound.clone());
 
-    if !relay
+    if relay
         .announce_handshake(&outside.peer_control, outside.peer_props, completion)
         .await
     {
-        return;
+        relay.run(&outside.peer_control, completion).await;
     }
-
-    relay.run(&outside.peer_control, completion).await;
+    if let Some(input) = relay.into_replaced_input() {
+        input.deliver().await;
+    }
     outside.blocking_recv_waker.wake();
 }
 
@@ -219,7 +222,7 @@ pub(super) struct InprocChannels {
 /// outside because the loop's pinned credit reservation borrows it.
 pub(super) struct RelayOutside {
     pub(super) peer_control: mpsc::Sender<(u64, crate::engine::PeerEvent)>,
-    pub(super) peer_props: omq_proto::proto::command::PeerProperties,
+    pub(super) peer_props: std::sync::Arc<omq_proto::proto::command::PeerProperties>,
     pub(super) blocking_recv_waker: std::sync::Arc<crate::socket::recv::BlockingRecvWaker>,
 }
 
@@ -331,14 +334,14 @@ impl InprocRelay {
     async fn announce_handshake(
         &mut self,
         peer_control: &mpsc::Sender<(u64, crate::engine::PeerEvent)>,
-        peer_props: omq_proto::proto::command::PeerProperties,
+        peer_props: std::sync::Arc<omq_proto::proto::command::PeerProperties>,
         completion: &mut crate::engine::peer_completion::CompletionProgress,
     ) -> bool {
         use omq_proto::proto::greeting::ZMTP_MINOR;
 
         let handshake = ZmtpEvent::HandshakeSucceeded {
             peer_minor: ZMTP_MINOR,
-            peer_properties: std::sync::Arc::new(peer_props),
+            peer_properties: peer_props,
         };
         self.subscriptions.observe(&handshake);
 
@@ -741,6 +744,7 @@ impl InprocRelay {
                     .max_message_size
                     .is_some_and(|max| message.max_message_size_len() > max)
                 {
+                    self.open.receive = false;
                     return false;
                 }
 

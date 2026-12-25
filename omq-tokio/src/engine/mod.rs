@@ -19,6 +19,7 @@ pub(crate) mod control_queue;
 pub(crate) mod data_inbox;
 pub mod driver;
 pub(crate) mod framing;
+pub(crate) mod last_input;
 pub(crate) mod peer_completion;
 pub(crate) mod peer_events;
 pub(crate) mod producer_ready;

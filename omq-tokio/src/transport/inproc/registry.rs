@@ -13,6 +13,7 @@ use omq_proto::inproc::InprocPeerSnapshot;
 use super::relay::{RelayReceiver, RelaySender, relay_channel};
 use super::settle::{ConnectSettle, InprocSettle, SettleWaiter};
 use super::{InprocPort, RecvConfig};
+use crate::transport::setup::{Admission, PendingHandshake};
 
 /// Capacity of each command and relay-data lane of one connection.
 pub const DEFAULT_INPROC_HWM: usize = 1024;
@@ -40,6 +41,8 @@ pub struct InprocConn {
     pub(crate) settle: InprocSettle,
     /// A `connect` waiting until this side's first commands applied.
     pub(crate) connect_waiter: Option<SettleWaiter>,
+    /// The place of an accepted connection until its peer is ready.
+    pub(crate) admission: Option<PendingHandshake>,
 }
 
 /// Sent from `connect` to `accept` through the registry. Carries
@@ -131,6 +134,7 @@ pub(crate) fn bind(
         snapshot,
         config,
         incoming: rx,
+        pending: None,
     })
 }
 
@@ -212,6 +216,7 @@ pub(super) async fn request_connection(
         outbound: ack.listener_config.direct.then_some(c2l_port),
         settle: connector_settle,
         connect_waiter: connector_waiter,
+        admission: None,
     })
 }
 
@@ -225,6 +230,8 @@ pub struct InprocListener {
     snapshot: InprocPeerSnapshot,
     config: RecvConfig,
     incoming: mpsc::Receiver<InprocConnectRequest>,
+    /// Bounds the accepted connections whose peers are not ready.
+    pending: Option<Admission>,
 }
 
 impl InprocListener {
@@ -238,9 +245,20 @@ impl InprocListener {
         &self.endpoint
     }
 
+    /// Let connectors wait while `limit` accepted peers are not ready.
+    pub(crate) fn limit_pending(&mut self, limit: usize) {
+        self.pending = Some(Admission::new(limit));
+    }
+
     /// Accept the next incoming connector. Returns the connector's
     /// snapshot via the `InprocConn`. Acks back our own snapshot.
     pub async fn accept(&mut self) -> Result<InprocConn> {
+        // First the place, for a request must not get lost if the caller stops
+        // waiting for one.
+        let admission = match &self.pending {
+            Some(pending) => Some(PendingHandshake::from_socket(pending.acquire().await)),
+            None => None,
+        };
         let req = self.incoming.recv().await.ok_or(Error::Closed)?;
         let InprocConnectRequest {
             connector,
@@ -271,6 +289,7 @@ impl InprocListener {
                 .then_some(listener_to_connector_port),
             settle: listener_settle,
             connect_waiter: listener_waiter,
+            admission,
         })
     }
 }

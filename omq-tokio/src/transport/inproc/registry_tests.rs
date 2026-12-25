@@ -29,6 +29,34 @@ fn registry() -> Arc<InprocRegistry> {
     Arc::new(InprocRegistry::new())
 }
 
+/// Connectors wait while an accepted peer is not ready.
+#[tokio::test]
+async fn accepted_connections_that_are_not_ready_are_limited() {
+    let registry = registry();
+    let mut listener = bind(
+        registry.clone(),
+        "pending",
+        snap(SocketType::Peer),
+        config(),
+    )
+    .unwrap();
+    listener.limit_pending(1);
+    let connector = || {
+        let peer = snap(SocketType::Peer);
+        connect(&registry, "pending", peer, config(), ConnectSettle::None)
+    };
+
+    let (first, _client) = tokio::join!(listener.accept(), connector());
+    let mut second = Box::pin(connector());
+    assert!((&mut second).now_or_never().is_none());
+    assert!(listener.accept().now_or_never().is_none());
+    assert!((&mut second).now_or_never().is_none());
+
+    drop(first.unwrap().admission);
+    let (_accepted, client) = tokio::join!(listener.accept(), second);
+    client.unwrap();
+}
+
 #[tokio::test]
 async fn bind_connect_accept_exchange() {
     let registry = registry();

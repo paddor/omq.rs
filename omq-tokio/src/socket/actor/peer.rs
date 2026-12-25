@@ -525,7 +525,7 @@ impl SocketDriver {
                 peer_minor,
                 peer_properties,
             } => {
-                self.handle_handshake_succeeded(peer_id, peer_minor, peer_properties)
+                self.handle_reported_handshake(peer_id, peer_minor, peer_properties)
                     .await;
             }
             ZmtpEvent::Message(msg) => {

@@ -35,6 +35,7 @@ impl<'a> PeerLifecycle<'a> {
             .recv_strategy
             .connection_removed(peer_id);
         let peer = self.driver.peers.remove(&peer_id);
+        self.driver.mail.inproc_handshakes.forget(peer_id);
         self.driver.routing.xpub_reports.depart(DepartedPeer {
             peer_id,
             properties: peer.as_ref().and_then(PeerEntry::properties),

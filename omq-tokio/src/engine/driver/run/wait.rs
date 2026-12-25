@@ -276,8 +276,11 @@ impl Session<'_> {
     }
 
     fn on_read(&mut self, res: io::Result<usize>) -> Result<Flow> {
-        if self.claim_writer() == Flow::Exit {
-            return Ok(Flow::Exit);
+        // A connection that was replaced during the read still delivers what
+        // it read.
+        let flow = self.claim_writer();
+        if flow == Flow::Exit && !matches!(res, Ok(n) if n > 0) {
+            return Ok(flow);
         }
 
         let n = match res {
@@ -322,7 +325,7 @@ impl Session<'_> {
                 .err();
         }
 
-        Ok(Flow::Next)
+        Ok(flow)
     }
 
     fn on_offload(&mut self, first: OffloadResult) -> Result<Flow> {

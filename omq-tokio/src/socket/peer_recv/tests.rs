@@ -36,7 +36,7 @@ impl PeerRecvRoutes {
             },
         );
 
-        self.register_peer(identity, cancel)
+        self.register_peer(identity, cancel, false)
     }
 }
 
@@ -1822,6 +1822,38 @@ fn a_new_connection_waits_for_the_end_of_the_older_ones() {
     let bodies = std::iter::from_fn(|| receiver.try_recv().ok());
     let bodies: Vec<_> = bodies.map(|body| body.part_bytes(1).unwrap()).collect();
     assert_eq!(bodies, ["0", "1", "2"]);
+}
+
+/// Many replaced connections can still deliver. Beyond the limit, each identity
+/// has only one, so that no peer keeps others from starting again.
+#[test]
+fn replaced_connections_are_limited_in_all_and_by_identity() {
+    let limits = RecvLimits {
+        peers: 3,
+        ..RecvLimits::default()
+    };
+    let (mut routes, _receiver) = receive_pair(limits, 4);
+    let mut connect = |identity: &'static str| {
+        let identity = Bytes::from(identity);
+        let free = routes.may_replace(&identity);
+        let cancel = CancellationToken::new();
+        (free, routes.register(identity, cancel).unwrap())
+    };
+
+    let (first, _other) = connect("other");
+    assert!(first);
+    let mut connections: Vec<_> = (0..4).map(|_| connect("a")).collect();
+    assert!(connections.iter().all(|(free, _)| *free));
+
+    let (one_more, connection) = connect("a");
+    assert!(!one_more, "three replaced ones deliver");
+    drop(connection);
+    let (restart, _other) = connect("other");
+    assert!(restart, "another peer may start again");
+
+    connections.truncate(1);
+    let (free, _connection) = connect("a");
+    assert!(free);
 }
 
 /// The ring of a departed peer goes with its last message, not with the next

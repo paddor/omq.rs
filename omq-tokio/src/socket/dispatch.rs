@@ -112,6 +112,14 @@ impl AnyListener {
         }
     }
 
+    /// Bound the accepted inproc peers that are not ready. Other transports
+    /// count theirs during setup.
+    pub(super) fn limit_pending_inproc(&mut self, limit: usize) {
+        if let Self::Inproc(listener) = self {
+            listener.limit_pending(limit);
+        }
+    }
+
     pub(super) async fn accept(&mut self) -> Result<AnyConn> {
         match self {
             #[cfg(feature = "iroh")]

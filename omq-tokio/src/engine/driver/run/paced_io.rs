@@ -1,5 +1,6 @@
 //! The transport of an active connection.
 
+use super::replaced::Input;
 use crate::engine::driver::DriverWrite;
 use crate::network_limit::{Lane, PacedRead, PacedWrite};
 use futures::FutureExt;
@@ -10,7 +11,7 @@ use tokio::io::AsyncWriteExt;
 /// The writer is declared first so it drops first, as the old locals did.
 pub(super) struct PacedIo<R, W> {
     pub(super) writer: PacedWrite<W>,
-    pub(super) reader: PacedRead<R>,
+    pub(super) reader: Input<R>,
     /// The peer waits for the writer to shut down.
     pub(super) owes_shutdown: bool,
 }
@@ -19,7 +20,7 @@ impl<R, W: DriverWrite> PacedIo<R, W> {
     pub(super) fn new(reader: R, writer: W, network: &Lane) -> Self {
         Self {
             writer: PacedWrite::new(writer, network.egress()),
-            reader: PacedRead::new(reader, network.ingress()),
+            reader: Input::new(PacedRead::new(reader, network.ingress())),
             owes_shutdown: false,
         }
     }

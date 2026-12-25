@@ -249,6 +249,7 @@ impl SocketDriver {
             self.redial_ended_peer(peer_id);
         }
         self.redial_routes_waiting_for(peer_id).await;
+        self.resume_held_handshakes().await;
     }
 
     pub(super) async fn retire_completed_peer(&mut self, peer_id: u64) {

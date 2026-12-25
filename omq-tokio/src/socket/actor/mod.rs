@@ -10,6 +10,7 @@ mod endpoint_resolution;
 mod endpoints;
 mod handover;
 mod handshake;
+mod held;
 mod inproc_driver;
 mod lifecycle;
 mod link;
@@ -218,6 +219,9 @@ struct Mailboxes {
     /// At most one terminal receive per completed STREAM peer. These wait
     /// behind the actor's existing pending receive without replacing it.
     stream_disconnects: std::collections::VecDeque<u64>,
+    inproc_handshakes: peer_materialize::InprocHandshakes,
+    /// Oldest first.
+    held_handshakes: Vec<held::HeldHandshake>,
 }
 
 impl Mailboxes {
@@ -236,6 +240,8 @@ impl Mailboxes {
             peer_control_rx,
             peer_completions: FuturesUnordered::new(),
             stream_disconnects: std::collections::VecDeque::new(),
+            inproc_handshakes: peer_materialize::InprocHandshakes::default(),
+            held_handshakes: Vec::new(),
         }
     }
 }

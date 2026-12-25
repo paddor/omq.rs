@@ -1,6 +1,7 @@
 //! Handshake completion: admission checks, ready marking, and data-plane
 //! activation.
 
+use super::held::HeldHandshake;
 use super::{
     MonitorEvent, PeerHandshake, PeerIdent, PeerInfo, PeerOrigin, SocketDriver, SocketType,
     generated_identity,
@@ -9,6 +10,8 @@ use crate::routing::AddedPeer;
 use omq_proto::PeerAuthentication;
 #[cfg(any(feature = "ws", feature = "quic"))]
 use omq_proto::endpoint::Endpoint;
+use omq_proto::proto::command::PeerProperties;
+use std::sync::Arc;
 
 /// A peer just marked ready, with what its activation still needs.
 struct ReadiedPeer {
@@ -165,11 +168,34 @@ impl SocketDriver {
         Some(ready.saturating_sub(usize::from(replaced)) < limit)
     }
 
+    /// The driver of a peer reported its handshake. Older inproc connections
+    /// complete theirs first, so that the newest one of an identity keeps it.
+    pub(super) async fn handle_reported_handshake(
+        &mut self,
+        peer_id: u64,
+        peer_minor: u8,
+        peer_properties: Arc<PeerProperties>,
+    ) {
+        let Some(peer) = self.peers.get(&peer_id) else {
+            return;
+        };
+        if peer.inproc_settle.is_none() {
+            self.handle_handshake_succeeded(peer_id, peer_minor, peer_properties)
+                .await;
+            return;
+        }
+
+        for (peer_id, peer_properties) in self.mail.inproc_handshakes.take_through(peer_id) {
+            self.handle_handshake_succeeded(peer_id, peer_minor, peer_properties)
+                .await;
+        }
+    }
+
     pub(super) async fn handle_handshake_succeeded(
         &mut self,
         peer_id: u64,
         peer_minor: u8,
-        peer_properties: std::sync::Arc<omq_proto::proto::command::PeerProperties>,
+        peer_properties: Arc<PeerProperties>,
     ) {
         let identity = peer_properties
             .identity
@@ -179,6 +205,16 @@ impl SocketDriver {
         if let Some(reason) = self.handshake_rejection(peer_id, &identity, &peer_properties) {
             self.refuse_identity(peer_id, &identity).await;
             self.reject_handshake(peer_id, reason);
+            return;
+        }
+
+        if self.handshake_waits(&identity) {
+            self.mail.held_handshakes.push(HeldHandshake {
+                peer_id,
+                peer_minor,
+                identity,
+                properties: peer_properties,
+            });
             return;
         }
 
@@ -192,11 +228,11 @@ impl SocketDriver {
 
         // Admission can reject a replacement at the receive queue limit.
         // Keep the current route alive until the replacement owns its queue.
-        let Some(activation) = self.receive_activation(peer_id, &sender) else {
+        let replaced = self.identity_holder(peer_id, &identity);
+        let rival = replaced.is_some_and(|holder| self.rivals(holder, peer_id));
+        let Some(activation) = self.receive_activation(peer_id, &sender, rival) else {
             return;
         };
-
-        let replaced = self.identity_holder(peer_id, &identity);
 
         let Some(ready) = self.mark_peer_ready(peer_id, &identity, info) else {
             return;
@@ -228,7 +264,7 @@ impl SocketDriver {
         &self,
         peer_id: u64,
         identity: &bytes::Bytes,
-        peer_properties: &omq_proto::proto::command::PeerProperties,
+        peer_properties: &PeerProperties,
     ) -> Option<&'static str> {
         if !self.can_accept_ready_peer() || !self.can_accept_carrier_peer(peer_id, identity) {
             Some("socket peer limit reached")
@@ -281,7 +317,7 @@ impl SocketDriver {
         &self,
         peer_id: u64,
         peer_minor: u8,
-        peer_properties: &std::sync::Arc<omq_proto::proto::command::PeerProperties>,
+        peer_properties: &Arc<PeerProperties>,
     ) -> Option<PeerInfo> {
         let peer = self.peers.get(&peer_id)?;
         Some(peer.origin.peer_info(
@@ -303,6 +339,7 @@ impl SocketDriver {
         // Dropping the admission frees a pending-handshake slot.
         p.handshake = PeerHandshake {
             ready: true,
+            ready_since: Some(std::time::Instant::now()),
             admission: None,
             identity: identity.clone(),
             info: Some(info.clone()),
@@ -394,6 +431,7 @@ impl SocketDriver {
         &mut self,
         peer_id: u64,
         identity: &omq_proto::Identity,
+        rival: bool,
     ) -> Option<crate::engine::PeerDriverCommand> {
         let Some(routes) = &mut self.link.peer_recv_routes else {
             if crate::routing::max_peer_count(self.socket_type) == Some(1) {
@@ -407,7 +445,7 @@ impl SocketDriver {
         };
 
         let peer = self.peers.get(&peer_id)?;
-        match routes.register_peer(identity.clone(), peer.handle.cancel.clone()) {
+        match routes.register_peer(identity.clone(), peer.handle.cancel.clone(), rival) {
             Ok(sink) => Some(crate::engine::PeerDriverCommand::ActivateWithRecvSink(
                 Box::new(crate::engine::RecvSink::Peer(sink)),
             )),

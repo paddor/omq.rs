@@ -9,7 +9,33 @@ use crate::socket::actor::inproc_driver::{
 };
 use crate::socket::actor::lifecycle::PeerLifecycle;
 use crate::socket::actor::{InprocConn, SocketDriver, SocketType};
+use omq_proto::proto::command::PeerProperties;
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+
+/// Inproc peers whose relay task has not reported the handshake yet, in the
+/// order of their connections. The relay tasks run on different threads, so a
+/// newer one can report first.
+#[derive(Default)]
+pub(in crate::socket::actor) struct InprocHandshakes(VecDeque<(u64, Arc<PeerProperties>)>);
+
+impl InprocHandshakes {
+    /// Take peer `reported` and those that connected before it. None is left
+    /// if a newer connection reported earlier.
+    pub(in crate::socket::actor) fn take_through(
+        &mut self,
+        reported: u64,
+    ) -> Vec<(u64, Arc<PeerProperties>)> {
+        self.0
+            .binary_search_by_key(&reported, |(peer_id, _)| *peer_id)
+            .map_or_else(|_| Vec::new(), |last| self.0.drain(..=last).collect())
+    }
+
+    /// The connection of this peer ended without a report.
+    pub(in crate::socket::actor) fn forget(&mut self, peer_id: u64) {
+        self.0.retain(|(waiting, _)| *waiting != peer_id);
+    }
+}
 
 /// Receive sink for an inproc peer that has no receive port. Its
 /// messages are relayed by the peer task. Sockets with a fan-in queue
@@ -105,18 +131,18 @@ fn register_inproc_peer(
 
     handle.routes.send_pipe = send_pipe;
     handle.routes.inproc.clone_from(&outbound);
-    // Inproc's synthetic handshake never holds a pending-handshake slot.
     // A `connect` waits for this side's first commands, sent once the
     // peer is ready.
     if let Some(waiter) = conn.connect_waiter.take() {
         conn.settle.outgoing.register(waiter);
     }
-    let entry = PeerEntry {
+    let mut entry = PeerEntry {
         inproc_inbound,
         inproc_settle: Some(conn.settle.clone()),
         subscriptions: socket.subscription_ledger(),
         ..PeerEntry::new(peer.into_origin(io_assignment.index()), handle)
     };
+    entry.handshake.admission = conn.admission.take();
     PeerLifecycle::new(socket).insert_peer(peer_id, entry);
 
     InprocDriverEnds {
@@ -141,12 +167,15 @@ fn spawn_inproc_driver(
     peer_output: crate::engine::actor_output::DataSender,
 ) {
     let mut ends = ends;
-    let peer_props = omq_proto::proto::command::PeerProperties::default()
+    let peer_props = PeerProperties::default()
         .with_socket_type(conn.peer.socket_type)
         .with_identity(conn.peer.identity.clone());
+    let peer_props = Arc::new(peer_props);
     if let Some(sink) = &mut ends.recv_sink {
-        sink.set_peer_properties(Arc::new(peer_props.clone()));
+        sink.set_peer_properties(peer_props.clone());
     }
+    let handshakes = &mut socket.mail.inproc_handshakes;
+    handshakes.0.push_back((peer_id, peer_props.clone()));
     // Without a port or sink, messages go straight into the shared pipe.
     let recv_direct = (can_bypass_actor_recv(socket.socket_type)
         && ends.recv_sink.is_none()

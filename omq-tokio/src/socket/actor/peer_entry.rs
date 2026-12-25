@@ -89,9 +89,10 @@ pub(super) struct PeerHandshake {
     /// peers stay pending and must not count against socket-type peer
     /// limits.
     pub(super) ready: bool,
+    pub(super) ready_since: Option<std::time::Instant>,
     /// Pending-handshake slot, held only by byte-stream peers still inside
-    /// the ZMTP handshake. Inproc has a synthetic handshake and raw STREAM
-    /// and DART have no ZMTP handshake, so none of them hold one.
+    /// the ZMTP handshake and by accepted inproc peers of a PEER, which may
+    /// have to wait. Raw STREAM and DART have no ZMTP handshake.
     pub(super) admission: Option<PendingHandshake>,
     /// Set on `HandshakeSucceeded` (the peer's READY property or server-
     /// generated default). Stays empty if the peer sent no identity.

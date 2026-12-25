@@ -64,6 +64,10 @@ impl Socket {
     /// messages and discards all further input. Otherwise two sockets that
     /// close with full queues would wait for each other for ever.
     ///
+    /// Once everything is written, unlimited linger goes on until each peer has
+    /// read it and closed its end too, but no longer than 10 seconds. Over
+    /// `ws://` and `wss://`, it ends when the peer has been silent for a minute.
+    ///
     /// Consumes the handle; other clones remain valid until they also drop
     /// (subsequent calls on them return `Error::Closed`).
     pub async fn close(self) -> Result<()> {

@@ -57,7 +57,8 @@ impl Session<'_> {
     /// Nobody can receive any more once the last handle has closed, but what
     /// the peer sends is left for the next socket on the endpoint. That ends
     /// when the peer takes no output for a while: maybe it waits for this side
-    /// to read, or even closes in the same way.
+    /// to read, or even closes in the same way. It also ends once the socket
+    /// waits only for its peers to read the rest, and discards what they send.
     pub(super) fn observe_closed_socket(&mut self) {
         let Some(socket) = self.delivery.close_state.as_deref() else {
             return;
@@ -73,7 +74,8 @@ impl Session<'_> {
         let slot = self.transmit_slot.as_deref();
         let nobody_receives = self.delivery.full_queue.has_no_reader();
         let waits = nobody_receives && !self.output.drained(&self.connection, true, slot);
-        if closed.is_stuck(waits) {
+        let discards = nobody_receives && self.control.discard_receive;
+        if closed.is_stuck(waits) || discards {
             socket.abandon();
         }
 

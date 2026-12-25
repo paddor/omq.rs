@@ -239,7 +239,9 @@ pub struct Options {
     /// libzmq, where `ZMQ_LINGER` defaults to `-1` (forever). `omq-libzmq`
     /// maps its C default back to forever for compatibility.
     ///
-    /// `None` waits forever. `Some(Duration::ZERO)` drops immediately.
+    /// `None` waits until everything is written, for ever if need be, and then
+    /// up to 10 seconds for a peer to read it. `Some(Duration::ZERO)` drops
+    /// immediately.
     /// Finite non-zero values keep bind/connect endpoints alive until queued
     /// sends drain or the deadline expires.
     pub linger: Option<Duration>,

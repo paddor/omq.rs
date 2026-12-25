@@ -39,7 +39,9 @@ impl Options {
     ///
     /// `Duration::ZERO` means drop queued outbound messages immediately.
     /// Non-zero values keep endpoints alive so queued sends can drain to
-    /// existing or late peers before the deadline.
+    /// existing or late peers before the deadline. A connected peer that sends
+    /// has the same time to read what was written: when the connection goes away,
+    /// it can lose the rest.
     #[must_use]
     pub fn linger(mut self, d: Duration) -> Self {
         self.linger = Some(d);
@@ -51,6 +53,11 @@ impl Options {
     /// This can wait forever if queued messages have no peer and no peer ever
     /// arrives, or if the application of a connected peer does not receive. Use
     /// finite linger for services that need bounded shutdown.
+    ///
+    /// Once everything is written, a peer has 10 seconds to read it, or a minute
+    /// from the last message it sent over `ws://` and `wss://`. After that, a peer
+    /// that still sends can lose what it has not read. Set a finite linger to give
+    /// it more time.
     ///
     /// The peer may be another socket that closes with full queues. Two such
     /// sockets give up their input after 10 seconds, and then take each other's

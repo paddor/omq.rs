@@ -42,6 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A message that `unshift()` took back is no longer lost when its peer
   disconnects or connects again. PEER, PULL and GATHER then deliver it with
   their ordinary receives, before the other messages that the peer left unread.
+- Several tasks that wait in `recv_with_receipt(None)` on one PEER sleep while a
+  receipt holds back the only messages. They woke each other without end, used a
+  full core, and could keep the runtime's thread from everything else.
 - SUB, XSUB, PULL and GATHER sockets that are not receiving take new
   connections after 1024 earlier ones ended during the handshake, or after the
   application read all that departed peers had left. The limit on unread

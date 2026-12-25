@@ -294,6 +294,7 @@ impl PeerReceiver {
         self.shared.data.begin_drain();
         let receiver = self.receiver.as_mut().ok_or(Error::Closed)?;
         let Ok((lane, mut item)) = receiver.with_lane_ids().try_recv_fair() else {
+            self.observed_empty = true;
             receiver.release_consumed();
             if self.departed {
                 self.close_departed_queues();

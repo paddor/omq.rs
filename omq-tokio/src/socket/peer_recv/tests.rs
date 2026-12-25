@@ -925,6 +925,56 @@ fn held_only_queue_does_not_reschedule_fair_waiters_in_a_loop() {
     );
 }
 
+/// Each of several waiting receives checks for messages when it is woken, and a
+/// held receipt leaves it nothing. It must not pass the wake on for ever.
+#[tokio::test]
+async fn waiting_receipt_receives_sleep_while_a_receipt_is_held() {
+    use std::sync::atomic::AtomicUsize;
+
+    let (mut routes, receiver) = socket_receive(4);
+    let mut a = register(&mut routes, "a");
+    put(&mut a, "held");
+    let (receipt, _) = receiver.lock().try_recv_with_receipt(None).unwrap();
+
+    let polls = Arc::new(AtomicUsize::new(0));
+    let waiting: Vec<_> = (0..2)
+        .map(|_| {
+            let (receiver, polls) = (receiver.clone(), polls.clone());
+            tokio::spawn(async move {
+                let mut receive = std::pin::pin!(PeerReceiver::recv_with_receipt(&receiver, None));
+                std::future::poll_fn(|context| {
+                    // Without a limit, the loop would never give the test a turn.
+                    let polls = polls.fetch_add(1, Ordering::Relaxed);
+                    assert!(polls < 1000, "the receives wake each other for ever");
+                    receive.as_mut().poll(context)
+                })
+                .await
+                .map(|(_receipt, message)| message)
+            })
+        })
+        .collect();
+    tokio::task::yield_now().await;
+
+    // A cancelled wait hands its wake on.
+    let mut cancelled = Box::pin(PeerReceiver::recv_with_receipt(&receiver, None));
+    assert!(poll_once(cancelled.as_mut()).is_pending());
+    drop(cancelled);
+
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    let polls = polls.load(Ordering::Relaxed);
+    assert!(polls <= 6, "{polls} polls of two waiting receives");
+
+    drop(receipt);
+    put(&mut a, "1");
+    put(&mut a, "2");
+    for receive in waiting {
+        let message = tokio::time::timeout(Duration::from_secs(10), receive);
+        message.await.unwrap().unwrap().unwrap();
+    }
+}
+
 #[test]
 fn canceled_waiter_hands_off_batch_without_consuming() {
     use std::future::Future;

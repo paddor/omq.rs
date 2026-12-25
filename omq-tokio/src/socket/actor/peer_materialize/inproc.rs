@@ -241,10 +241,14 @@ fn spawn_inproc_driver(
 
 /// Allocate a peer id if this socket can take another ready peer of
 /// `peer_type`; else the reason it cannot.
+///
+/// Monitors know the connection by its id already, so a refused one uses up
+/// its id, too.
 fn admit_inproc_peer(
     socket: &mut SocketDriver,
     peer_type: SocketType,
 ) -> Result<u64, &'static str> {
+    let peer_id = socket.alloc_routable_peer_id();
     if !socket.can_accept_ready_peer() {
         return Err("socket peer limit reached");
     }
@@ -253,9 +257,7 @@ fn admit_inproc_peer(
         return Err("incompatible socket types");
     }
 
-    socket
-        .alloc_routable_peer_id()
-        .ok_or("no routable peer id left")
+    peer_id.ok_or("no routable peer id left")
 }
 
 /// Pick the inproc send route: the handle-side pipe and, when sends go

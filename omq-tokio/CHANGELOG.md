@@ -285,6 +285,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gets only what is published after it is ready, as with libzmq. If the
   publisher dialed a connection that is lost, the next one goes on with the
   queue.
+- Each inproc connection that a monitor reports has its own `connection_id`.
+  After a refused one, for example a second one to a PAIR, the next connection
+  got the same ID.
 - A ROUTER without `router_mandatory` queues `send_hwm` messages for an inproc
   peer also when that peer has a small `recv_hwm`, or when `send_hwm` is above
   2048. Messages that the peer had already received still took up places, so the

@@ -47,6 +47,8 @@ local development. Published packages can load a matching platform prebuild.
 - `SocketOptions` are passed at socket creation before transport I/O starts.
 - `Socket` supports async `send` / `recv`, sync hot paths, `recvManySync`, and
   async iteration.
+- `recv({ signal: AbortSignal.timeout(ms) })` waits for a limited time. An
+  aborted `recv` takes no message. One that loses a `Promise.race` still does.
 - `Message` is immutable and supports single-part and multipart payloads.
 - Typed socket classes cover `Req`, `Rep`, `Pub`, `Sub`, `XPub`, `XSub`,
   `Push`, `Pull`, `Dealer`, `Router`, `Pair`, `Client`, `Server`, `Radio`,

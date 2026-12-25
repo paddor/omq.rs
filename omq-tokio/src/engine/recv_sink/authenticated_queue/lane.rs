@@ -140,6 +140,13 @@ impl Receiver {
         self.ring.is_empty()
     }
 
+    /// The sender is gone and everything that it sent was received. An empty
+    /// lane whose sender [`is_closed`](Self::is_closed) proves less: the last
+    /// message may have come in between the two looks.
+    pub(super) fn is_finished(&self) -> bool {
+        self.ring.is_disconnected()
+    }
+
     pub(super) fn try_recv(&mut self) -> Result<AuthenticatedRecvItem, mpsc::error::TryRecvError> {
         let before = self.drain.popped;
         let (item, _) = self
@@ -151,7 +158,7 @@ impl Receiver {
             signal_waiter(&self.waiting, &self.space);
         }
         item.ok_or_else(|| {
-            if self.is_closed() {
+            if self.is_finished() {
                 mpsc::error::TryRecvError::Disconnected
             } else {
                 mpsc::error::TryRecvError::Empty

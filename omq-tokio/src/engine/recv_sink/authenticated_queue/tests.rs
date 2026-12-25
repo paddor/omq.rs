@@ -1,6 +1,7 @@
 use super::*;
 use crate::engine::{RecvSinkConfig, StateSignal};
 use omq_proto::{Message, TrySendError};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn configured(capacity: usize) -> (RecvSinkConfig, AuthenticatedRecvReceiver) {
     let (sink, receiver) = channel(capacity, Arc::new(|| {}));
@@ -209,4 +210,59 @@ fn logical_capacity_releases_credit_before_a_rounded_ring_drains() {
     receiver.try_recv().unwrap();
     assert!(sink.direct_has_space());
     assert!(!receiver.is_empty());
+}
+
+/// Call `ready` until it returns true, and leave the core to the other thread
+/// if that takes long.
+fn spin_until(mut ready: impl FnMut() -> bool) {
+    let mut spins = 0_u32;
+    while !ready() {
+        spins += 1;
+        if spins.is_multiple_of(1000) {
+            std::thread::yield_now();
+        } else {
+            std::hint::spin_loop();
+        }
+    }
+}
+
+/// The sender delivers and leaves while the receiver looks at the lane, at
+/// every point of that look sooner or later.
+#[test]
+fn the_last_message_of_a_leaving_peer_is_received() {
+    const ROUNDS: usize = 20_000;
+    let signal: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    let turn = Arc::new(AtomicUsize::new(0));
+    let (senders, next_sender) = std::sync::mpsc::channel();
+    let sending = std::thread::spawn({
+        let turn = turn.clone();
+        move || {
+            for round in 1..=ROUNDS {
+                let sender: Sender = next_sender.recv().unwrap();
+                spin_until(|| turn.load(Ordering::Acquire) == round);
+                let item = AuthenticatedRecvItem {
+                    message: Message::single("last"),
+                    peer_properties: Arc::default(),
+                };
+                assert!(sender.try_send(item).is_ok());
+            }
+        }
+    });
+
+    let mut lost = 0;
+    for round in 1..=ROUNDS {
+        let (sender, mut lane) = lane::channel(None, 1, signal.clone());
+        senders.send(sender).unwrap();
+        turn.store(round, Ordering::Release);
+        spin_until(|| match lane.try_recv() {
+            Err(mpsc::error::TryRecvError::Empty) => false,
+            received => {
+                lost += usize::from(received.is_err());
+                true
+            }
+        });
+    }
+
+    sending.join().unwrap();
+    assert_eq!(lost, 0, "messages lost in {ROUNDS} rounds");
 }

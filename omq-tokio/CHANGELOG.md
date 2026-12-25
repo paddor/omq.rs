@@ -115,6 +115,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ROUTER dropped what it sent before the peer was ready too, also after
   `wait_connected()` had returned or the monitor had reported
   `HandshakeSucceeded`. These messages now wait for the peer.
+- The receiver of `RecvSink::authenticated` no longer loses a message that a
+  peer sends right before its connection ends. In a narrow race the queue went
+  away with the message in it.
 
 ## [0.45.0] - 2026-12-24
 

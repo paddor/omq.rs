@@ -149,9 +149,8 @@ class ZMQStream:
 
     def _handle_recv(self) -> None:
         """Drain and invoke callback for all available messages."""
-        if self._recv_callback is None:
-            return
-        while True:
+        # The callback can stop receiving or close the stream.
+        while self._recv_callback is not None and not self._closed:
             try:
                 parts = self.socket.recv_multipart(
                     pyomq.NOBLOCK,

@@ -155,3 +155,36 @@ async def test_zmqstream_receives_from_the_event_loop(tcp_endpoint):
         push.close()
         pull.close()
         ctx.term()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no descriptor on Windows")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["stop_on_recv", "close"])
+async def test_zmqstream_stopped_by_its_callback_loses_no_message(stop):
+    ctx = zmq.Context()
+    push = ctx.socket(zmq.PUSH)
+    pull = ctx.socket(zmq.PULL)
+    try:
+        pull.bind("inproc://stream")
+        pull.setsockopt(zmq.RCVTIMEO, 5000)
+        push.connect("inproc://stream")
+        for payload in [b"0", b"1", b"2"]:
+            push.send(payload)
+
+        stream = ZMQStream(pull)
+        received = asyncio.Queue()
+
+        def receive_one(msg):
+            received.put_nowait(msg)
+            getattr(stream, stop)()
+
+        stream.on_recv(receive_one)
+        assert await asyncio.wait_for(received.get(), timeout=5) == [b"0"]
+        await asyncio.sleep(0)
+        assert received.empty()
+        assert [pull.recv(), pull.recv()] == [b"1", b"2"]
+    finally:
+        stream.close()
+        push.close()
+        pull.close()
+        ctx.term()

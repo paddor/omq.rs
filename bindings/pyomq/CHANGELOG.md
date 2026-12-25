@@ -81,6 +81,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Blocking calls on the shadow (`Socket.shadow`) of an asyncio socket ignored
   `NOBLOCK`, `RCVTIMEO` and `SNDTIMEO` and waited forever. They raise `Again`
   now, as in pyzmq.
+- `stop_on_recv()` in the callback of a `ZMQStream` lost the next message, and
+  the callback error stopped the stream.
 
 ## [0.32.0] - 2026-12-13
 

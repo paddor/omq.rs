@@ -154,3 +154,45 @@ async fn recv_no_lost_wakeup_under_rapid_sends() {
 
     sender.await.unwrap();
 }
+
+/// A SUB gets the messages of inproc and of network peers through different
+/// queues. A receive that found one of them empty hid the messages of the
+/// other from the receivers that still slept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_waiting_clone_gets_a_message_of_a_mixed_sub() {
+    const RECEIVERS: usize = 6;
+    const ROUNDS: usize = 200;
+
+    let sub = Socket::new(SocketType::Sub, Options::default());
+    sub.subscribe("").await.unwrap();
+    let mut publishers = Vec::new();
+    for endpoint in [
+        inproc("mixed-sub-clones"),
+        "tcp://127.0.0.1:0".parse().unwrap(),
+    ] {
+        let publisher = Socket::new(SocketType::Pub, Options::default());
+        let endpoint = publisher.bind(endpoint).await.unwrap();
+        sub.connect(endpoint).await.unwrap();
+        publisher
+            .wait_subscribed(1, Duration::from_secs(5))
+            .await
+            .unwrap();
+        publishers.push(publisher);
+    }
+
+    for round in 0..ROUNDS {
+        let mut receivers = tokio::task::JoinSet::new();
+        for _ in 0..RECEIVERS {
+            let sub = sub.clone();
+            receivers.spawn(async move { sub.recv().await.unwrap() });
+        }
+
+        for number in 0..RECEIVERS {
+            let publisher = &publishers[number % publishers.len()];
+            publisher.send(Message::single("m")).await.unwrap();
+        }
+
+        let all = tokio::time::timeout(Duration::from_secs(5), receivers.join_all()).await;
+        assert!(all.is_ok(), "a receiver of round {round} sleeps on");
+    }
+}

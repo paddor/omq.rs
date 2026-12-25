@@ -109,6 +109,11 @@ impl Fanin {
         self.registered.load(Ordering::Acquire) != 0
     }
 
+    /// Marked for each message of this queue. Only its receives clear it.
+    pub(crate) fn signal(&self) -> &DataSignal {
+        &self.signal
+    }
+
     pub(crate) fn source_aware(&self) -> bool {
         self.source_aware
     }

@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An inproc `connect` that crosses the close of the bound socket dials again. In
   a narrow race it waited for ever, also after the name was bound again, and a
   REQ never got its reply.
+- Two inproc sockets with `probe_router` that close with full queues no longer
+  wait for each other. With unlimited linger neither close returned, and what
+  the connecting side still held did not reach the next partner.
 
 ## [0.45.0] - 2026-12-24
 

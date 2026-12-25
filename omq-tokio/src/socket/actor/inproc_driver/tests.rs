@@ -291,6 +291,8 @@ async fn close_before_activation_ends_the_peer_and_returns_its_queue() {
 /// A connection that holds back a message for the full ring of its socket.
 struct Blocked {
     recv: Arc<crate::socket::recv::SharedRecvPipe>,
+    port: Arc<crate::transport::inproc::InprocPort>,
+    partner_port: Arc<crate::transport::inproc::InprocPort>,
     incoming: crate::transport::inproc::RelaySender,
     outgoing: crate::transport::inproc::RelayReceiver,
     task: tokio::task::JoinHandle<()>,
@@ -333,7 +335,9 @@ async fn blocked_connection() -> Blocked {
         cancel,
     });
     while port.try_send(Message::single("unread")).is_ok() {}
-    ctx.receive.inbound = Some(port);
+    ctx.receive.inbound = Some(port.clone());
+    let partner_port = crate::transport::inproc::InprocPort::new();
+    ctx.send.partner_port = Some(partner_port.clone());
 
     let task = spawn_relay(inbox, data_inbox, in_rx, out, ctx);
     events.recv().await.unwrap();
@@ -344,6 +348,8 @@ async fn blocked_connection() -> Blocked {
 
     Blocked {
         recv,
+        port,
+        partner_port,
         incoming,
         outgoing,
         task,
@@ -392,6 +398,30 @@ async fn closed_socket_ends_a_blocked_connection_once_the_partner_left() {
     }
 }
 
+/// When both sockets of a connection closed with full queues, each side holds
+/// back a message and nobody frees space. Neither may wait for the other.
+#[tokio::test]
+async fn closed_socket_ends_a_blocked_connection_once_the_partner_is_blocked_too() {
+    use crate::transport::inproc::InprocPort;
+    use futures::FutureExt as _;
+
+    for partner_ends in [InprocPort::abandon, InprocPort::close] {
+        let blocked = blocked_connection().await;
+        partner_ends(&blocked.partner_port);
+        tokio::task::yield_now().await;
+        assert!(!blocked.task.is_finished(), "the socket still receives");
+        assert!(blocked.port.left().now_or_never().is_none());
+
+        blocked.recv.close();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            blocked.port.left().await;
+            blocked.task.await.unwrap();
+        })
+        .await
+        .expect("the connection waits for a partner that takes nothing");
+    }
+}
+
 /// The next socket at this endpoint can still take what the partner sends.
 #[tokio::test]
 async fn closed_socket_takes_nothing_more_from_a_live_partner() {
@@ -401,4 +431,8 @@ async fn closed_socket_takes_nothing_more_from_a_live_partner() {
 
     assert_eq!(fill(&blocked.incoming).await, 0);
     assert!(!blocked.task.is_finished());
+    // The partner learns that it need not wait for this side.
+    tokio::time::timeout(Duration::from_secs(5), blocked.port.left())
+        .await
+        .expect("a full queue of a closed socket is abandoned");
 }

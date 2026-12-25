@@ -17,7 +17,7 @@
 //! `subscribe` and `join` can wait until the peer applied them. Registry
 //! requests retain their multi-producer Tokio queue.
 
-use std::sync::atomic::{Ordering, fence};
+use std::sync::atomic::{AtomicBool, Ordering, fence};
 use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex as ParkingMutex;
@@ -58,7 +58,9 @@ pub(crate) struct RecvConfig {
 /// task on either side in between.
 pub(crate) struct InprocPort {
     state: ParkingMutex<PortState>,
-    /// Notified when the port opens or closes.
+    /// The receiving socket closed while its queue was full.
+    abandoned: AtomicBool,
+    /// Notified when the port opens, is abandoned, or closes.
     changed: Arc<StateSignal>,
 }
 
@@ -96,6 +98,7 @@ impl InprocPort {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             state: ParkingMutex::new(PortState::Pending),
+            abandoned: AtomicBool::new(false),
             changed: Arc::new(StateSignal::new()),
         })
     }
@@ -138,10 +141,19 @@ impl InprocPort {
         }
     }
 
-    /// Wait until the port closes.
-    pub(crate) async fn closed(&self) {
-        while !self.is_closed() {
-            self.changed.wait_until(|| self.is_closed()).await;
+    /// The receiving socket closed, and the queue behind this port is full.
+    pub(crate) fn abandon(&self) {
+        // Relaxed: the signal orders the flag for whoever waits in `left`.
+        if !self.abandoned.swap(true, Ordering::Relaxed) {
+            self.changed.notify_changed();
+        }
+    }
+
+    /// Wait until the port closes or is abandoned.
+    pub(crate) async fn left(&self) {
+        let left = || self.abandoned.load(Ordering::Relaxed) || self.is_closed();
+        while !left() {
+            self.changed.wait_until(left).await;
         }
     }
 
@@ -286,7 +298,7 @@ struct SenderInner {
     close_progress: OnceLock<Arc<StateSignal>>,
     /// True until the connect-side pipe is empty. Written under the
     /// backlog lock; the send fast path reads it without the lock.
-    backlog_pending: std::sync::atomic::AtomicBool,
+    backlog_pending: AtomicBool,
 }
 
 #[derive(Debug)]
@@ -328,7 +340,7 @@ impl InprocSender {
             inner: Arc::new(SenderInner {
                 port,
                 close_progress: OnceLock::new(),
-                backlog_pending: std::sync::atomic::AtomicBool::new(pre_ready.get().is_some()),
+                backlog_pending: AtomicBool::new(pre_ready.get().is_some()),
                 backlog: ParkingMutex::new(Backlog {
                     pre_ready,
                     stalled: None,
@@ -488,11 +500,6 @@ impl InprocSender {
 
             space.changed_after(seen).await;
         }
-    }
-
-    /// Wait until the partner's port closes.
-    pub(crate) async fn closed(&self) {
-        self.inner.port.closed().await;
     }
 
     pub(crate) fn is_alive(&self) -> bool {

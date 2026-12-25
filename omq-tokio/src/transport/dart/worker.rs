@@ -97,9 +97,12 @@ pub(crate) struct PeerQueues {
     pub(crate) completion: crate::engine::peer_completion::CompletionProgress,
     /// Closed once the socket receives no more.
     pub(crate) socket: Arc<crate::socket::recv::SharedRecvPipe>,
+    /// Counts the socket's handles that may receive.
+    pub(crate) handles: std::sync::Weak<()>,
 }
 
 /// Registered socket queues, owned by the endpoint rather than a pump task.
+#[expect(clippy::struct_excessive_bools, reason = "independent facts")]
 pub(crate) struct PeerIo {
     queues: PeerQueues,
     active: bool,
@@ -110,6 +113,9 @@ pub(crate) struct PeerIo {
     admissions: VecDeque<(u64, Option<crate::engine::data_inbox::Admission>)>,
     pipe_sequences: VecDeque<u64>,
     pending_flush: bool,
+    socket_closed: bool,
+    /// When output that the peer doesn't acknowledge has waited for too long.
+    stuck_at: Option<Instant>,
 }
 
 struct PeerTurn {

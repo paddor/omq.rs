@@ -79,6 +79,12 @@ impl QueuedOutput {
             || self.pending.unflushed
     }
 
+    /// Whether the next write holds messages. Over SHM, a command passes the
+    /// messages that wait for memory.
+    pub(super) fn writes_messages(&self) -> bool {
+        !self.encoding.uses_shm() || !self.pending.is_empty() || !self.frames.is_empty()
+    }
+
     pub(super) fn idle(&self, connection: &Connection) -> bool {
         !self.has_pending_write(connection)
             && !self.encoding.has_pending_offload()

@@ -1,23 +1,50 @@
 //! The end of a connection while received messages still wait for the socket.
 
 use super::Session;
-use crate::socket::recv::SharedRecvPipe;
+use crate::socket::recv::{ABANDONED_AFTER, SharedRecvPipe};
+use tokio::time::Instant;
 
 /// What a connection has seen of its closed socket.
 #[derive(Debug, Default)]
 pub(super) struct ClosedSocket {
     /// The socket's [`SharedRecvPipe::uses`] at the last turn.
     uses: u64,
+    /// When output that the peer doesn't take has waited for too long. `None`
+    /// while there is none, or while somebody may still receive.
+    stuck_at: Option<Instant>,
     /// The socket has dropped its receive queues.
     abandoned: bool,
 }
 
 impl ClosedSocket {
+    /// The peer took output.
+    pub(super) fn note_progress(&mut self) {
+        self.stuck_at = None;
+    }
+
+    /// Whether output `waits` and the peer has taken none for a while.
+    fn is_stuck(&mut self, waits: bool) -> bool {
+        if !waits {
+            self.stuck_at = None;
+            return false;
+        }
+
+        let now = Instant::now();
+        now >= *self.stuck_at.get_or_insert(now + ABANDONED_AFTER)
+    }
+
     /// Ready when it is time to observe the `socket` again.
     pub(super) async fn changed(&self, socket: Option<&SharedRecvPipe>) {
-        match socket {
-            Some(socket) => socket.used_after(self.uses).await,
-            None => std::future::pending().await,
+        let Some(socket) = socket else {
+            return std::future::pending().await;
+        };
+
+        let used = socket.used_after(self.uses);
+        match self.stuck_at {
+            Some(at) => {
+                let _ = tokio::time::timeout_at(at, used).await;
+            }
+            None => used.await,
         }
     }
 }
@@ -26,6 +53,11 @@ impl Session<'_> {
     /// Look once per turn whether the closed socket has dropped its receive
     /// queues. This connection then drops its end too, or the messages in there
     /// would stay. Over SHM they hold memory that the peer needs to send.
+    ///
+    /// Nobody can receive any more once the last handle has closed, but what
+    /// the peer sends is left for the next socket on the endpoint. That ends
+    /// when the peer takes no output for a while: maybe it waits for this side
+    /// to read, or even closes in the same way.
     pub(super) fn observe_closed_socket(&mut self) {
         let Some(socket) = self.delivery.close_state.as_deref() else {
             return;
@@ -34,7 +66,18 @@ impl Session<'_> {
         // Read before the rest, so `changed` notices what happens now.
         let closed = &mut self.delivery.closed_socket;
         closed.uses = socket.uses();
-        if !closed.abandoned && socket.is_abandoned() {
+        if closed.abandoned {
+            return;
+        }
+
+        let slot = self.transmit_slot.as_deref();
+        let nobody_receives = self.delivery.full_queue.has_no_reader();
+        let waits = nobody_receives && !self.output.drained(&self.connection, true, slot);
+        if closed.is_stuck(waits) {
+            socket.abandon();
+        }
+
+        if socket.is_abandoned() {
             closed.abandoned = true;
             self.control.discard_receive = true;
             self.delivery.sink = None;

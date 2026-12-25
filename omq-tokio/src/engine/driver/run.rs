@@ -313,6 +313,8 @@ struct Turn {
     watch_readers: bool,
     /// The socket is closed, and may drop its queues.
     watch_closed_socket: bool,
+    /// The socket is closed, and this turn can write messages.
+    writes_last_messages: bool,
     /// The queue has no room, but heartbeats judge the peer all the same.
     watch_blocked_peer: bool,
     recv_blocked: bool,
@@ -977,6 +979,7 @@ impl<'c> Session<'c> {
             message_blocked,
             watch_readers: message_blocked && self.waits_for_abandoned_queue(),
             watch_closed_socket: self.watches_closed_socket(),
+            writes_last_messages: self.control.socket_closed && self.output.writes_messages(),
             watch_blocked_peer,
             recv_blocked,
             resume_input,

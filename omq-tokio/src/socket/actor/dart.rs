@@ -361,6 +361,7 @@ impl SocketDriver {
             cancel,
             completion,
             socket: self.link.recv_tx.clone(),
+            handles: self.link.spsc.receive_handles.clone(),
         };
 
         let io = Box::new(PeerIo::new(queues, options.dart.window_messages));

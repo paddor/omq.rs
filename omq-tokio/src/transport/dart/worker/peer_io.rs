@@ -7,8 +7,10 @@ use std::time::Instant;
 use omq_proto::{Message, TrySendError};
 
 use super::{BYTES, DATA_MESSAGES, DartStats, MESSAGES, PeerIo, PeerQueues, Session};
+use crate::engine::send_pipe::SendPipeConsumer;
 use crate::engine::signal::DataSignal;
 use crate::engine::{PeerDriverCommand, PeerDriverData};
+use crate::socket::recv::ABANDONED_AFTER;
 
 impl PeerIo {
     pub(crate) fn new(queues: PeerQueues, window: usize) -> Self {
@@ -22,6 +24,8 @@ impl PeerIo {
             admissions: VecDeque::with_capacity(window),
             pipe_sequences: VecDeque::with_capacity(window),
             pending_flush: false,
+            socket_closed: false,
+            stuck_at: None,
         }
     }
 
@@ -58,18 +62,54 @@ impl PeerIo {
                     self.draining = true;
                     self.deadline = deadline;
                 }
-                PeerDriverCommand::ActivateDataPlane => self.active = true,
+                PeerDriverCommand::ActivateDataPlane => self.activate(),
                 PeerDriverCommand::ActivateWithRecvSink(sink) => {
                     self.queues.sink = Some(*sink);
                     self.register_space(signal);
-                    self.active = true;
+                    self.activate();
                 }
-                PeerDriverCommand::SendCommand(_) | PeerDriverCommand::Settle(_) => {}
+                PeerDriverCommand::Settle(_) => self.socket_closed = true,
+                PeerDriverCommand::SendCommand(_) => {}
             }
         }
 
         self.queues.commands.release_consumed();
+        if self.socket_closed && self.queues.sink.is_some() {
+            self.observe_closed_socket(now);
+        }
+
         true
+    }
+
+    fn activate(&mut self) {
+        self.active = true;
+        self.socket_closed = self.queues.socket.is_closed();
+    }
+
+    /// A closed socket leaves its input with the peer, until it drops its
+    /// queues. It has to when nobody can receive any more and the peer takes no
+    /// output for a while: maybe that one waits for this side to read.
+    fn observe_closed_socket(&mut self, now: Instant) {
+        let waits = self.queues.handles.strong_count() == 0 && self.has_output();
+        if !waits {
+            self.stuck_at = None;
+        } else if now >= *self.stuck_at.get_or_insert(now + ABANDONED_AFTER) {
+            self.queues.socket.abandon();
+        }
+
+        if self.queues.socket.is_abandoned() {
+            self.queues.sink = None;
+        }
+    }
+
+    /// Whether a message still waits, or the peer has yet to acknowledge one.
+    fn has_output(&self) -> bool {
+        let pipe = self.queues.pipe.as_ref();
+        !self.pipe_sequences.is_empty()
+            || !self.admissions.is_empty()
+            || !self.deferred.is_empty()
+            || !self.queues.data.is_empty()
+            || !pipe.is_none_or(SendPipeConsumer::is_empty)
     }
 
     pub(super) fn refill(&mut self, session: &mut Session) -> usize {
@@ -161,6 +201,7 @@ impl PeerIo {
     }
 
     pub(super) fn acknowledge(&mut self, ack: u64) {
+        let unacknowledged = self.pipe_sequences.len() + self.admissions.len();
         let mut pipes = 0;
         while self
             .pipe_sequences
@@ -188,6 +229,10 @@ impl PeerIo {
             })
             .flatten(),
         );
+
+        if self.pipe_sequences.len() + self.admissions.len() != unacknowledged {
+            self.stuck_at = None;
+        }
     }
 
     pub(super) fn deliver(
@@ -202,7 +247,7 @@ impl PeerIo {
         }
 
         let Some(sink) = &mut self.queues.sink else {
-            return 0;
+            return self.discard(session, pool);
         };
 
         let mut count = 0;
@@ -264,6 +309,28 @@ impl PeerIo {
         sink.flush_delivery(&mut self.pending_flush);
         if closed {
             self.sink_closed();
+        }
+
+        count
+    }
+
+    /// Give the window back to the peer, which may have to send before it reads.
+    fn discard(&self, session: &mut Session, pool: &super::super::pool::ReceivePool) -> usize {
+        if !self.queues.socket.is_closed() {
+            return 0;
+        }
+
+        let mut count = 0;
+        while count < DATA_MESSAGES
+            && let Some(message) = session.take_received_with(|body| body.finish(pool))
+        {
+            let inline_credit = message.retained_size() == Some(std::mem::size_of::<Message>());
+            drop(message);
+            if inline_credit {
+                session.release_receive(1);
+            }
+
+            count += 1;
         }
 
         count

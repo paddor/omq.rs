@@ -57,6 +57,46 @@ async fn refused_inproc_peer_reports_handshake_failed() {
     assert_eq!(reason, "socket peer limit reached");
 }
 
+/// A monitor tells connections apart by their ID, also from a refused one.
+#[tokio::test]
+async fn a_connection_after_a_refused_inproc_peer_has_an_id_of_its_own() {
+    let endpoint = inproc_ep("mon-refused-id");
+    let bound = Socket::new(SocketType::Pair, Options::default());
+    bound.bind(endpoint.clone()).await.unwrap();
+    let mut monitor = bound.monitor();
+    let first = Socket::new(SocketType::Pair, Options::default());
+    first.connect(endpoint.clone()).await.unwrap();
+    bound
+        .wait_connected(1, Duration::from_secs(5))
+        .await
+        .unwrap();
+
+    let mut accepted = std::collections::HashSet::new();
+    let mut handshakes = Vec::new();
+    let mut first = Some(first);
+    let second = Socket::new(SocketType::Pair, Options::default());
+    second.connect(endpoint).await.unwrap();
+    let events = async {
+        while handshakes.len() < 2 {
+            match monitor.recv().await.unwrap() {
+                MonitorEvent::Accepted { connection_id, .. } => {
+                    assert!(accepted.insert(connection_id), "{connection_id} again");
+                }
+                MonitorEvent::HandshakeSucceeded { peer, .. } => {
+                    handshakes.push(peer.connection_id);
+                }
+                MonitorEvent::HandshakeFailed { .. } => drop(first.take()),
+                _ => {}
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), events)
+        .await
+        .expect("the second socket takes the place of the first");
+    assert!(first.is_none(), "the second socket is refused before");
+    assert!(accepted.len() > 2 && handshakes.iter().all(|id| accepted.contains(id)));
+}
+
 #[tokio::test]
 async fn monitor_listening_event_on_bind() {
     let ep = inproc_ep("mon-listen");

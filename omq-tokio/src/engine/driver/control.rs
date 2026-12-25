@@ -178,6 +178,11 @@ impl ControlState {
         }
     }
 
+    /// Whether the closing socket has handed over its last output.
+    pub(super) fn drains(&self) -> bool {
+        self.close.is_some_and(|close| close.discard_receive)
+    }
+
     pub(super) fn is_closing(&self) -> bool {
         self.close.is_some()
     }

@@ -5,7 +5,8 @@ mod helpers;
 
 use std::ffi::{CStr, CString, c_void};
 use std::io::{Read, Write};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use omq_zmq::{
@@ -14,12 +15,14 @@ use omq_zmq::{
 };
 
 const ZMQ_PAIR: i32 = 0;
+const ZMQ_PUB: i32 = 1;
 const ZMQ_REP: i32 = 4;
 const ZMQ_DEALER: i32 = 5;
 const ZMQ_ROUTER: i32 = 6;
 const ZMQ_XPUB: i32 = 9;
 const ZMQ_XSUB: i32 = 10;
 const ZMQ_STREAM: i32 = 11;
+const ZMQ_DONTWAIT: i32 = 1;
 const ZMQ_SNDMORE: i32 = 2;
 const ZMQ_ROUTING_ID: i32 = 5;
 const ZMQ_EVENTS: i32 = 15;
@@ -357,6 +360,63 @@ fn a_close_of_a_routing_socket_with_a_full_receive_queue_delivers_its_output() {
         assert_eq!(zmq_close(peer), 0);
         assert_eq!(zmq_ctx_term(peer_ctx), 0);
         assert_eq!(zmq_ctx_term(ctx), 0);
+    }
+}
+
+/// Subscribe to one topic after the other until `stop`. Returns the numbers of
+/// the messages that arrive meanwhile.
+fn subscribe_without_end(endpoint: &CStr, stop: &AtomicBool) -> Vec<u32> {
+    let ctx = zmq_ctx_new();
+    let peer = zmq_socket(ctx, ZMQ_XSUB);
+    helpers::set_int_opt(peer, ZMQ_LINGER, 0);
+    assert_eq!(zmq_connect(peer, endpoint.as_ptr()), 0);
+    assert_eq!(zmq_send(peer, b"\x01".as_ptr().cast(), 1, 0), 1);
+
+    let mut body = [0_u8; 4];
+    let mut numbers = Vec::new();
+    let mut topic = 0_u32;
+    while !stop.load(Ordering::Relaxed) {
+        for _ in 0..20 {
+            let message = [&[1], &topic.to_be_bytes()[..]].concat();
+            zmq_send(peer, message.as_ptr().cast(), 5, ZMQ_DONTWAIT);
+            topic += 1;
+        }
+        if zmq_recv(peer, body.as_mut_ptr().cast(), 4, ZMQ_DONTWAIT) > 0 {
+            numbers.push(u32::from_le_bytes(body));
+        }
+    }
+
+    assert_eq!(zmq_close(peer), 0);
+    assert_eq!(zmq_ctx_term(ctx), 0);
+    numbers
+}
+
+/// The subscriptions concern nothing that the socket has accepted, and must
+/// not hold up its close.
+#[test]
+fn a_close_ends_while_the_peers_subscribe_without_a_pause() {
+    for kind in [ZMQ_PUB, ZMQ_XPUB] {
+        let (ctx, socket, endpoint) = routing_socket(kind);
+        helpers::set_int_opt(socket, ZMQ_LINGER, -1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let peers = [(); 3].map(|()| {
+            let (endpoint, stop) = (endpoint.clone(), stop.clone());
+            std::thread::spawn(move || subscribe_without_end(&endpoint, &stop))
+        });
+        std::thread::sleep(Duration::from_secs(1));
+        for number in 0..OUTPUT {
+            let body = number.to_le_bytes();
+            assert_eq!(zmq_send(socket, body.as_ptr().cast(), 4, 0), 4);
+        }
+        assert_eq!(zmq_close(socket), 0);
+
+        assert!(ends(term(ctx)), "{kind} waits for ever");
+        std::thread::sleep(Duration::from_secs(1));
+        stop.store(true, Ordering::Relaxed);
+        for peer in peers {
+            let numbers = peer.join().unwrap();
+            assert_eq!(numbers, (0..OUTPUT).collect::<Vec<_>>(), "{kind}");
+        }
     }
 }
 

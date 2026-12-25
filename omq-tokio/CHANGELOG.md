@@ -149,6 +149,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still unread. With a full receive queue the connection ended at once and lost
   the rest. A ROUTER, XPUB or STREAM could lose it while a peer was sending, and
   a PEER in any case.
+- PUB, XPUB and RADIO close as soon as everything is sent, also while several
+  peers go on sending subscriptions or joins without a pause. The close took the
+  whole linger time, and never returned with unlimited linger.
 - Several clones of a SUB or XSUB with inproc and network peers that receive at
   once all wake for their messages. Some slept on while messages waited, until
   the next one came.

@@ -244,6 +244,29 @@ async fn a_handle_that_reads_on_gets_every_message_before_a_protocol_error() {
     );
 }
 
+/// No output is left that could match them. If they waited for the socket, the
+/// driver would not notice that the peer is gone.
+#[tokio::test(start_paused = true)]
+async fn a_draining_publisher_drops_subscriptions() {
+    let remote = ConnectionConfig::new(Role::Client, SocketType::Sub);
+    let local = ConnectionConfig::new(Role::Server, SocketType::Pub);
+    let codecs = ready_connections(remote, local);
+    let mut peer = Peer::start_with(codecs, PeerDriverConfig::default()).await;
+    let drain = PeerDriverCommand::DrainAndClose { deadline: None };
+    peer.commands.send(drain).await.unwrap();
+    // More than the mailbox of the socket holds.
+    for topic in 0..100_u8 {
+        let subscribe = Command::Subscribe(Bytes::from(vec![topic]));
+        peer.codec.send_command(&subscribe).unwrap();
+    }
+    peer.write().await;
+    let (_, wire) = tokio::io::duplex(1);
+    peer.wire = wire;
+
+    let ended = tokio::time::timeout(Duration::from_secs(1), &mut peer.task).await;
+    assert!(matches!(ended, Ok(Ok(Ok(())))), "{ended:?}");
+}
+
 /// Neither the full queue nor the messages behind it say that the peer lives.
 /// It answers no PING and takes no output.
 #[tokio::test]

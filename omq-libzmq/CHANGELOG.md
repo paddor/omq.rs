@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ever. A closing socket now drops what it still receives. As before, unlimited
   linger waits for the next peer when the last one left without taking
   everything.
+- `zmq_close` and `zmq_ctx_term` no longer take the whole linger time, or for
+  ever with unlimited linger, while several peers of a PUB, XPUB or RADIO go on
+  sending subscriptions or joins without a pause.
 - A message that a peer sends over `ws://` or `wss://` right before it closes is
   received. It was lost when the application took more than 10 seconds for the
   messages before it. The connection now ends only when the application has

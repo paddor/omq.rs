@@ -6,11 +6,10 @@
 //! The consumer drains every queued command each turn, outside the lock.
 
 use std::collections::VecDeque;
-use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-use super::signal::{DataSignal, StateSignal};
+use super::signal::DataSignal;
 
 #[derive(Debug)]
 pub(crate) struct ControlQueue<T> {
@@ -32,10 +31,6 @@ impl<T> ControlQueue<T> {
         self.signal.mark();
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.items.lock().is_empty()
-    }
-
     /// Wait until a command may be queued.
     pub(crate) async fn ready(&self) {
         self.signal.ready().await;
@@ -53,10 +48,6 @@ impl<T> ControlQueue<T> {
     pub(crate) fn finish_drain(&self) {
         let empty = self.items.lock().is_empty();
         self.signal.clear_after(empty);
-    }
-
-    pub(crate) fn watch_idle(&self, progress: &Arc<StateSignal>) {
-        self.signal.watch_idle(progress);
     }
 }
 

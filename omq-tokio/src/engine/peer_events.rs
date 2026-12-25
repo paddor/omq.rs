@@ -54,6 +54,11 @@ impl PeerEventDispatch {
         }
     }
 
+    /// Drop subscriptions from now on. No more output will match them.
+    pub(super) fn end_subscriptions(&mut self) {
+        self.subscriptions.ended = true;
+    }
+
     pub(super) fn control_prefix(&self) -> u64 {
         self.admitted
     }
@@ -212,6 +217,8 @@ pub(crate) struct SubscriptionGate {
     /// Where rejections are reported, with this connection's id.
     report: Option<(MonitorPublisher, u64)>,
     peer: Option<Arc<PeerProperties>>,
+    /// The connection has all the output that it will ever get.
+    ended: bool,
 }
 
 impl SubscriptionGate {
@@ -231,6 +238,7 @@ impl SubscriptionGate {
             ledger,
             report,
             peer: None,
+            ended: false,
         }
     }
 
@@ -248,13 +256,18 @@ impl SubscriptionGate {
     /// False for a SUBSCRIBE or JOIN that is not registered: the admission
     /// callback rejects it, or the peer holds as many as the socket allows.
     /// Monitors see `SubscribeRejected` or `JoinRejected`. CANCEL and LEAVE
-    /// release what the peer held.
+    /// release what the peer held. None of them counts after the end.
     pub(crate) fn admits(&self, event: &Event) -> bool {
         let Event::Command(command) = event else {
             return true;
         };
 
         match command {
+            Command::Subscribe(_) | Command::Join(_) | Command::Cancel(_) | Command::Leave(_)
+                if self.ended =>
+            {
+                false
+            }
             Command::Subscribe(prefix) => self.admits_subscribe(prefix),
             Command::Join(group) => self.admits_join(group),
             Command::Cancel(prefix) => {

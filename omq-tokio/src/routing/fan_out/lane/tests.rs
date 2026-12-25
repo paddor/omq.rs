@@ -263,6 +263,16 @@ fn linger_counts_distributor_and_secondary_worker_owned_batches() {
     assert!(lanes.is_empty());
 }
 
+/// A subscription changes nothing for messages that are on their way. Peers
+/// that subscribe without a pause must not hold up a close.
+#[test]
+fn linger_does_not_wait_for_subscriptions() {
+    let lanes = test_lanes(2);
+    lanes.stop_admission();
+    lanes.send_join(1, 11, Bytes::from_static(b"group"));
+    assert!(lanes.is_empty());
+}
+
 #[tokio::test]
 async fn dispatch_waits_for_space_signal_when_nodrop_ring_full() {
     let (data_tx, mut data_rx) = yring::spsc::<Message>(1);
@@ -766,7 +776,7 @@ fn test_lanes(count: usize) -> FanOutLanes {
             LaneInput {
                 tx,
                 signal: endpoint.data_signal.clone(),
-                exited: endpoint.exited.clone(),
+                exited: Arc::new(AtomicBool::new(false)),
             }
         })
         .collect();
@@ -797,7 +807,6 @@ fn test_endpoint() -> LaneEndpoint {
     LaneEndpoint {
         ctrl: Arc::new(ControlQueue::new()),
         data_signal: Arc::new(crate::engine::signal::DataSignal::new()),
-        exited: Arc::new(AtomicBool::new(false)),
         peer_count: 0,
         codec_groups: std::array::from_fn(|_| None),
         peer_groups: FxHashMap::default(),

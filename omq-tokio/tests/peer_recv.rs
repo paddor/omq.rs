@@ -926,69 +926,6 @@ async fn a_message_given_back_survives_a_client_that_starts_again() {
     }
 }
 
-/// Each connection takes the identity from the one before, however fast they
-/// follow each other.
-#[tokio::test]
-async fn inproc_connections_take_over_in_the_order_they_connect() {
-    let context = Context::with_config(ContextConfig { io_threads: 2 });
-    for round in 0..200 {
-        let server = context.socket(SocketType::Peer, options("server"));
-        let mut monitor = server.monitor();
-        let endpoint = test_support::inproc(&format!("peer-take-over-{round}"));
-        let endpoint = server.bind(endpoint).await.unwrap();
-        for _ in 0..4 {
-            let client = context.socket(SocketType::Peer, options("client"));
-            client.connect(endpoint.clone()).await.unwrap();
-            connected(&client).await;
-            client.close().await.unwrap();
-        }
-
-        let mut ready = Vec::new();
-        while ready.len() < 4 {
-            let event = tokio::time::timeout(DEADLINE, monitor.recv()).await;
-            if let omq_tokio::MonitorEvent::HandshakeSucceeded { peer, .. } =
-                event.unwrap().unwrap()
-            {
-                ready.push(peer.connection_id);
-            }
-        }
-        assert!(ready.is_sorted(), "round {round}: {ready:?}");
-        server.close().await.unwrap();
-    }
-}
-
-/// The server has not noticed the end of a connection when the next one comes,
-/// and its receive queue is full.
-#[tokio::test]
-async fn an_inproc_client_that_starts_again_at_once_loses_nothing() {
-    let context = Context::with_config(ContextConfig { io_threads: 2 });
-    for round in 0..50 {
-        let server = context.socket(SocketType::Peer, options("server"));
-        let endpoint = test_support::inproc(&format!("peer-restart-at-once-{round}"));
-        let endpoint = server.bind(endpoint).await.unwrap();
-
-        for start in 0..4_u8 {
-            let client = context.socket(SocketType::Peer, options("client").linger(DEADLINE));
-            client.connect(endpoint.clone()).await.unwrap();
-            connected(&client).await;
-            for message in 0..50 {
-                let body = Bytes::copy_from_slice(&[start * 50 + message]);
-                client
-                    .send(Message::multipart([Bytes::from_static(b"server"), body]))
-                    .await
-                    .unwrap();
-            }
-            client.close().await.unwrap();
-        }
-
-        for body in 0..200 {
-            let message = recv_within(&server).await;
-            assert_eq!(message.part_slice(1), Some([body].as_slice()), "{round}");
-        }
-        server.close().await.unwrap();
-    }
-}
-
 #[tokio::test]
 async fn a_receipt_kept_from_a_closed_client_does_not_hold_back_its_next_start() {
     let context = Context::new();
@@ -1058,6 +995,143 @@ fn waits_with_receipts_leave_the_thread_to_others_while_a_receipt_is_held() {
 
     let limit = Duration::from_secs(20);
     all_ended.recv_timeout(limit).expect("the waits hang");
+}
+
+/// Two clients send one after the other, and close. The server answers every message, but most answers find the client gone.
+/// Returns how many messages arrived.
+async fn answer_closed_clients(
+    server_type: SocketType,
+    client_type: SocketType,
+    hwm: u32,
+    messages: usize,
+) -> usize {
+    let configure = move |identity| {
+        let mut options = options(identity).send_hwm(hwm).recv_hwm(hwm);
+        options.probe_router = server_type == SocketType::Router;
+        options
+    };
+    let context = Context::with_config(ContextConfig { io_threads: 2 });
+    let server = context.socket(server_type, configure("server"));
+    let endpoint = test_support::inproc(&format!("answers-{server_type:?}-{hwm}"));
+    let endpoint = server.bind(endpoint).await.unwrap();
+
+    // Only PEER keeps what a replaced connection has not delivered yet.
+    let identities = match server_type {
+        SocketType::Peer => ["client", "client"],
+        _ => ["first", "second"],
+    };
+    let clients = context.clone();
+    let clients = tokio::spawn(async move {
+        for identity in identities {
+            let client = clients.socket(client_type, configure(identity).linger(DEADLINE));
+            client.connect(endpoint.clone()).await.unwrap();
+            connected(&client).await;
+            for _ in 0..messages {
+                let body = Bytes::from_static(b"message");
+                let message = match client_type {
+                    SocketType::Peer => Message::multipart([Bytes::from_static(b"server"), body]),
+                    _ => Message::single(body),
+                };
+                client.send(message).await.unwrap();
+            }
+            client.close().await.unwrap();
+        }
+    });
+
+    let mut received = 0;
+    while received < 2 * messages {
+        let receive = tokio::time::timeout(Duration::from_secs(2), server.recv());
+        let Ok(message) = receive.await else { break };
+        let message = message.unwrap();
+        if message.part_slice(1) == Some(b"message") {
+            received += 1;
+        }
+        let _ = tokio::time::timeout(DEADLINE, server.send(message))
+            .await
+            .expect("an answer to a closed client waits for ever");
+    }
+    clients.await.unwrap();
+
+    received
+}
+
+#[tokio::test]
+async fn answers_to_closed_inproc_clients_cost_none_of_their_messages() {
+    use SocketType::{Dealer, Peer, Router};
+
+    for (server, client, hwm) in [
+        (Peer, Peer, 16),
+        (Peer, Peer, 1000),
+        (Peer, Peer, 100_000),
+        // A probe goes the way of PEER's messages.
+        (Router, Dealer, 5000),
+    ] {
+        let received = answer_closed_clients(server, client, hwm, 1000).await;
+        assert_eq!(received, 2000, "{server:?}/{client:?}, HWM {hwm}");
+    }
+}
+
+/// Each connection takes the identity from the one before, however fast they
+/// follow each other.
+#[tokio::test]
+async fn inproc_connections_take_over_in_the_order_they_connect() {
+    let context = Context::with_config(ContextConfig { io_threads: 2 });
+    for round in 0..200 {
+        let server = context.socket(SocketType::Peer, options("server"));
+        let mut monitor = server.monitor();
+        let endpoint = test_support::inproc(&format!("peer-take-over-{round}"));
+        let endpoint = server.bind(endpoint).await.unwrap();
+        for _ in 0..4 {
+            let client = context.socket(SocketType::Peer, options("client"));
+            client.connect(endpoint.clone()).await.unwrap();
+            connected(&client).await;
+            client.close().await.unwrap();
+        }
+
+        let mut ready = Vec::new();
+        while ready.len() < 4 {
+            let event = tokio::time::timeout(DEADLINE, monitor.recv()).await;
+            if let omq_tokio::MonitorEvent::HandshakeSucceeded { peer, .. } =
+                event.unwrap().unwrap()
+            {
+                ready.push(peer.connection_id);
+            }
+        }
+        assert!(ready.is_sorted(), "round {round}: {ready:?}");
+        server.close().await.unwrap();
+    }
+}
+
+/// The server has not noticed the end of a connection when the next one comes,
+/// and its receive queue is full.
+#[tokio::test]
+async fn an_inproc_client_that_starts_again_at_once_loses_nothing() {
+    let context = Context::with_config(ContextConfig { io_threads: 2 });
+    for round in 0..50 {
+        let server = context.socket(SocketType::Peer, options("server"));
+        let endpoint = test_support::inproc(&format!("peer-restart-at-once-{round}"));
+        let endpoint = server.bind(endpoint).await.unwrap();
+
+        for start in 0..4_u8 {
+            let client = context.socket(SocketType::Peer, options("client").linger(DEADLINE));
+            client.connect(endpoint.clone()).await.unwrap();
+            connected(&client).await;
+            for message in 0..50 {
+                let body = Bytes::copy_from_slice(&[start * 50 + message]);
+                client
+                    .send(Message::multipart([Bytes::from_static(b"server"), body]))
+                    .await
+                    .unwrap();
+            }
+            client.close().await.unwrap();
+        }
+
+        for body in 0..200 {
+            let message = recv_within(&server).await;
+            assert_eq!(message.part_slice(1), Some([body].as_slice()), "{round}");
+        }
+        server.close().await.unwrap();
+    }
 }
 
 #[tokio::test]

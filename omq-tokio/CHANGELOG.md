@@ -45,6 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Several tasks that wait in `recv_with_receipt(None)` on one PEER sleep while a
   receipt holds back the only messages. They woke each other without end, used a
   full core, and could keep the runtime's thread from everything else.
+- An answer to an `inproc://` client that has closed no longer costs the messages
+  that this client had sent before. A PEER lost all that it had not yet taken in
+  when it sent anything to such a client, also while it received all the time.
+  Other sockets lost them when `probe_router` was set and the probe came too
+  late.
 - Two `inproc://` connections of one identity take over from each other in the
   order they were made. The older one could come last, end the newer one and
   lose its messages. This applies to ROUTER and PEER. Over other transports, the

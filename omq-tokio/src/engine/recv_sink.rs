@@ -301,10 +301,12 @@ impl RecvSinkConfig {
         }
     }
 
-    /// Take a replacement ring consumer without waiting for its configuration lock.
+    /// Take the replacement ring consumer, if one is pending. Never waits for
+    /// a ring, only for a driver that holds the lock at this moment: a caller
+    /// that got `None` instead would sleep with messages in the ring.
     #[allow(private_interfaces)]
     pub fn try_take_pending_consumer(&self) -> Option<yring::Consumer<Message>> {
-        self.pending_consumer.try_lock().ok()?.take()
+        self.pending_consumer.lock().unwrap().take()
     }
 
     /// Wake drivers waiting for receive capacity.

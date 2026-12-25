@@ -56,6 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no output for the heartbeat timeout, but at least 10 s, unless it finds the
   answer to its PING in the next 64 KiB of input. That can also hit a live peer
   that stops reading for so long. Messages on their way to it are then lost.
+- `engine::RecvSinkConfig::try_take_pending_consumer` returned `None` while a
+  driver held its lock. An asyncio receive in PyOMQ could then sleep with a
+  message queued after its peer had reconnected and left.
 
 ## [0.45.0] - 2026-12-24
 

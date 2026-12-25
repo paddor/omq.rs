@@ -1,10 +1,13 @@
 //! UDP endpoints: DISH listeners and RADIO senders without ZMTP peers.
 
+use std::sync::{Arc, Mutex};
+
 use super::peer_materialize::PeerChannels;
 use super::{
-    Endpoint, EndpointTask, Error, MonitorEvent, PeerIdent, Result, SocketDriver, SocketType,
-    UdpDialerEntry, spawn_dish_listener, spawn_radio_sender,
+    Endpoint, EndpointTask, Error, MonitorEvent, PeerDriverCommand, PeerIdent, Result,
+    SocketDriver, SocketType, UdpDialerEntry, spawn_dish_listener, spawn_radio_sender,
 };
+use crate::socket::udp::{RadioData, RadioInboxes};
 
 impl SocketDriver {
     /// Returns how many UDP dialers to `endpoint` were removed.
@@ -27,6 +30,28 @@ impl SocketDriver {
         }
 
         removed
+    }
+
+    /// Let each UDP sender send the datagram it still holds. They stop at the
+    /// linger deadline. Returns whether the socket ended meanwhile.
+    pub(super) async fn finish_udp_senders(&mut self) -> bool {
+        let deadline = self.close.deadline;
+        for dialer in &self.endpoints.udp_dialers {
+            // A sender that has ended holds nothing.
+            let _ = dialer
+                .inbox
+                .try_send(PeerDriverCommand::DrainAndClose { deadline });
+        }
+
+        for dialer in &mut self.endpoints.udp_dialers {
+            tokio::select! {
+                biased;
+                () = self.link.cancel.cancelled() => return true,
+                _ = &mut dialer.task.task => {}
+            }
+        }
+
+        false
     }
 
     /// Bind a UDP DISH listener. Validates socket type, opens the
@@ -117,15 +142,24 @@ impl SocketDriver {
             .ok_or_else(|| Error::Config("peer ID exhausted".into()))?;
 
         let PeerChannels {
-            handle,
+            mut handle,
             control,
             data,
         } = self.peer_channels(true);
         let cancel = handle.cancel.clone();
+        let inbox = handle.inbox.clone();
+        let pipe = self.options.conflate.then(|| {
+            let (producer, consumer) = crate::engine::latest_per_group_pipe();
+            handle.routes.send_pipe = Some(Arc::new(Mutex::new(Some(producer))));
+            consumer
+        });
 
         let assignment = self.resources.io_pool.reserve_thread();
         let index = assignment.index();
-        let inboxes = crate::socket::udp::RadioInboxes { control, data };
+        let inboxes = RadioInboxes {
+            control,
+            data: RadioData::new(pipe, data),
+        };
         let task = spawn_radio_sender(
             sock,
             inboxes,
@@ -157,6 +191,7 @@ impl SocketDriver {
                 cancel,
                 task,
             },
+            inbox,
             peer_id,
             _wire_route: self.link.shared.wire_routes.hold(),
         });

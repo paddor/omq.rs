@@ -32,9 +32,15 @@ pub struct RelayReceiver {
     pub(crate) data: Box<single_inbox::Receiver<Message>>,
 }
 
+#[cfg(test)]
 pub(crate) fn relay_channel(capacity: usize) -> (RelaySender, RelayReceiver) {
-    let (control_tx, control_rx) = single_inbox::channel(capacity);
-    let (data_tx, data_rx) = single_inbox::channel(capacity);
+    relay_lanes(capacity, capacity)
+}
+
+/// Lanes that hold up to `commands` commands and `messages` messages.
+pub(super) fn relay_lanes(commands: usize, messages: usize) -> (RelaySender, RelayReceiver) {
+    let (control_tx, control_rx) = single_inbox::channel(commands);
+    let (data_tx, data_rx) = single_inbox::channel(messages);
 
     (
         RelaySender {

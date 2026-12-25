@@ -20,7 +20,7 @@ use tokio::net::UdpSocket;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::engine::{PeerDriverCommand, PeerDriverData};
+use crate::engine::{PeerDriverCommand, PeerDriverData, SendPipeConsumer};
 use crate::transport::setup::ip_admitted;
 use crate::transport::udp;
 use omq_proto::message::Message;
@@ -186,7 +186,75 @@ fn dish_message(datagram: &[u8], delivery: &DishDelivery) -> Option<Message> {
 /// Control and data inboxes of a RADIO sender task.
 pub(crate) struct RadioInboxes {
     pub(crate) control: crate::engine::control_inbox::Receiver,
-    pub(crate) data: crate::engine::data_inbox::Receiver,
+    pub(crate) data: RadioData,
+}
+
+/// Messages for a RADIO sender task.
+pub(crate) enum RadioData {
+    Queue(crate::engine::data_inbox::Receiver),
+    /// With conflate, a pipe that keeps only the latest message of each group.
+    Latest {
+        pipe: SendPipeConsumer,
+        /// Storage for the message taken from the pipe.
+        taken: Vec<Message>,
+    },
+}
+
+impl RadioData {
+    /// From the peer's own send pipe if it has one, else from its inbox.
+    pub(crate) fn new(
+        pipe: Option<SendPipeConsumer>,
+        inbox: crate::engine::data_inbox::Receiver,
+    ) -> Self {
+        match pipe {
+            Some(pipe) => Self::Latest {
+                pipe,
+                taken: Vec::new(),
+            },
+            None => Self::Queue(inbox),
+        }
+    }
+
+    /// The next message, or `None` once no more can come.
+    async fn recv(&mut self) -> Option<Message> {
+        match self {
+            Self::Queue(inbox) => loop {
+                if let PeerDriverData::SendMessage(message) = inbox.recv().await? {
+                    return Some(message);
+                }
+            },
+            Self::Latest { pipe, taken } => loop {
+                pipe.ready().await;
+                if pipe.drain_into(taken, 1, usize::MAX) != 0 {
+                    return taken.pop();
+                }
+
+                if pipe.is_disconnected() {
+                    return None;
+                }
+            },
+        }
+    }
+
+    fn release_consumed(&mut self) {
+        if let Self::Queue(inbox) = self {
+            inbox.release_consumed();
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Queue(inbox) => inbox.is_empty(),
+            Self::Latest { pipe, .. } => pipe.is_empty(),
+        }
+    }
+
+    /// Take no more messages than there are.
+    fn close(&mut self) {
+        if let Self::Queue(inbox) = self {
+            inbox.close();
+        }
+    }
 }
 
 /// Spawn a RADIO sender task. Drains [`PeerDriverCommand`]s from `inbox_rx`
@@ -215,7 +283,7 @@ async fn run_radio_sender(
     sock: &UdpSocket,
     RadioInboxes {
         control: mut inbox_rx,
-        data: mut data_inbox_rx,
+        mut data,
     }: RadioInboxes,
     cancel: &CancellationToken,
     mut egress: Option<crate::network_limit::Gate>,
@@ -229,7 +297,7 @@ async fn run_radio_sender(
     loop {
         if budget.exhausted() {
             inbox_rx.release_consumed();
-            data_inbox_rx.release_consumed();
+            data.release_consumed();
             budget.reset();
             tokio::task::yield_now().await;
         }
@@ -241,7 +309,7 @@ async fn run_radio_sender(
             gate.cancel_wait();
         }
 
-        if closing && pending.is_none() && inbox_rx.is_empty() && data_inbox_rx.is_empty() {
+        if closing && pending.is_none() && inbox_rx.is_empty() && data.is_empty() {
             break;
         }
 
@@ -261,7 +329,7 @@ async fn run_radio_sender(
                     if !closing {
                         closing = true;
                         deadline = end;
-                        data_inbox_rx.close();
+                        data.close();
                     }
                 }
                 None => control_open = false,
@@ -272,14 +340,14 @@ async fn run_radio_sender(
                 let _ = result;
                 pending = None;
             }
-            data = data_inbox_rx.recv(), if pending.is_none() => match data {
-                Some(PeerDriverData::SendMessage(m)) => {
-                    let _ = budget.account(m.byte_len());
-                    pending = radio_datagram(&m);
-                }
-                Some(PeerDriverData::SendEncoded(_)) => {}
-                None => break,
-            },
+            message = data.recv(), if pending.is_none() => {
+                let Some(message) = message else {
+                    break;
+                };
+
+                let _ = budget.account(message.byte_len());
+                pending = radio_datagram(&message);
+            }
         }
     }
 }

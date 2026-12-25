@@ -76,6 +76,7 @@ async fn inproc_connection(name: &str) -> (AnyConn, InprocConn) {
         direct: false,
         send_hwm: 1,
         recv_hwm: 1,
+        conflate: false,
     };
     let registry = inproc::standalone_registry();
     let mut listener = inproc::bind(registry.clone(), name, snapshot(), config).unwrap();

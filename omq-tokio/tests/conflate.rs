@@ -1,7 +1,6 @@
-//! Conflate option: when enabled, per-peer send queues hold only
-//! the latest message. Verifies the silent-bug fix - the option was
-//! settable but had no effect prior to this change.
-//!
+//! `Options::conflate`: a queue holds only the latest message.
+//! `conflate_publish.rs` covers PUB, XPUB, and RADIO.
+
 mod test_support;
 
 use std::time::Duration;
@@ -10,66 +9,6 @@ use omq_tokio::{Endpoint, Message, Options, Socket, SocketType};
 
 fn inproc(name: &str) -> Endpoint {
     Endpoint::Inproc { name: name.into() }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::items_after_statements)]
-async fn pub_conflate_keeps_only_latest_per_subscriber() {
-    let ep = inproc("conflate-pub-sub");
-    let pub_ = Socket::new(SocketType::Pub, Options::default().conflate(true));
-    pub_.bind(ep.clone()).await.unwrap();
-
-    let sub = Socket::new(SocketType::Sub, Options::default());
-    sub.connect(ep.clone()).await.unwrap();
-    sub.subscribe(bytes::Bytes::new()).await.unwrap();
-
-    // Wait for the subscription to propagate; reuse the standard
-    // probe pattern. Probes use single-byte payloads so the
-    // cap-1 conflate queue can swap them out cheanly.
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    loop {
-        let _ = pub_.send(Message::single("p")).await;
-        if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_millis(20), sub.recv()).await {
-            break;
-        }
-
-        assert!(
-            std::time::Instant::now() <= deadline,
-            "subscription never propagated"
-        );
-    }
-
-    // Drain anything still queued from probe-storm.
-    while let Ok(Ok(_)) = tokio::time::timeout(Duration::from_millis(20), sub.recv()).await {}
-
-    // Blast a large burst - large enough to overflow SUB's
-    // recv_hwm (default 1000) so the per-peer pump back-pressures
-    // and the cap-1 conflate queue actually rolls over. Inproc
-    // pump drain is fast, so a tight 100-msg burst is borderline;
-    // 5000 makes the conflate behavior visible regardless of
-    // pump scheduling jitter.
-    const N: u32 = 5_000;
-    for i in 0..N {
-        pub_.send(Message::single(format!("msg-{i:05}")))
-            .await
-            .unwrap();
-    }
-
-    let mut received = Vec::new();
-    while let Ok(Ok(msg)) = tokio::time::timeout(Duration::from_millis(50), sub.recv()).await {
-        let body = msg.part_bytes(0).unwrap();
-        received.push(String::from_utf8_lossy(&body).into_owned());
-
-        if received.len() >= N as usize {
-            break;
-        }
-    }
-
-    assert!(
-        received.len() < N as usize,
-        "conflate dropped nothing; sent {N}, received {}",
-        received.len()
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -165,46 +104,6 @@ async fn pull_conflate_keeps_only_latest() {
         "latest message must be visible; got {received:?}"
     );
     push.close().await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn radio_conflate_keeps_only_latest_per_group() {
-    const N: u32 = 5_000;
-    // RADIO + conflate: per-peer queue cap-1. DISH should receive only a
-    // subset of the flooded messages (conflate drops all but the latest).
-    let ep = inproc("conflate-radio-dish");
-    let radio = Socket::new(SocketType::Radio, Options::default().conflate(true));
-    radio.bind(ep.clone()).await.unwrap();
-
-    let dish = Socket::new(SocketType::Dish, Options::default());
-    dish.connect(ep).await.unwrap();
-    dish.join("weather").await.unwrap();
-
-    for i in 0..N {
-        radio
-            .send(Message::multipart([
-                String::from("weather"),
-                format!("msg-{i:05}"),
-            ]))
-            .await
-            .unwrap();
-    }
-
-    let mut received = Vec::new();
-    while let Ok(Ok(msg)) = tokio::time::timeout(Duration::from_millis(50), dish.recv()).await {
-        let body = msg.part_bytes(1).unwrap();
-        received.push(String::from_utf8_lossy(&body).into_owned());
-
-        if received.len() >= N as usize {
-            break;
-        }
-    }
-
-    assert!(
-        received.len() < N as usize,
-        "radio conflate dropped nothing; sent {N}, received {}",
-        received.len()
-    );
 }
 
 #[test]

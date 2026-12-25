@@ -107,7 +107,8 @@ Check these before suspecting OMQ.
 5. **ROUTER drops sends to unknown identities** unless
    `Options::router_mandatory(true)` turns them into errors.
 6. **Drop policies drop by design:** `OnMute::DropNewest`,
-   `OnMute::DropOldest`, and `conflate` (last message only).
+   `OnMute::DropOldest`, and `conflate` (last message per peer only, not per
+   topic).
 7. **A cancelled `send` future drops its message.** `send` takes ownership;
    if `select!` or `timeout` cancels it before admission, the message is
    gone. See [references/async.md](references/async.md).

@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
@@ -13,6 +14,9 @@ mod producer;
 pub(crate) use lease::{SendPipeHome, SendPipeLease};
 
 const SEND_PIPE_LWM_DIVISOR: usize = 2;
+
+/// Groups with a message waiting in a [`latest_per_group_pipe`].
+const MAX_LATEST_GROUPS: usize = 1000;
 
 /// Routing metadata is consumed only after capacity has been admitted.
 #[derive(Debug, Clone, Copy)]
@@ -58,20 +62,49 @@ pub(crate) enum SendPipeError {
     Invalid(omq_proto::Error),
 }
 
+/// What waits in a conflating pipe: the latest message, or with a capacity
+/// above one the latest of each group.
 #[derive(Debug)]
 struct ConflateState {
-    slot: Mutex<Option<Message>>,
+    /// Oldest first.
+    waiting: Mutex<VecDeque<Message>>,
+    capacity: usize,
     producer_dropped: AtomicBool,
     consumer_dropped: AtomicBool,
 }
 
 impl ConflateState {
-    fn new() -> Self {
+    fn new(capacity: usize) -> Self {
         Self {
-            slot: Mutex::new(None),
+            waiting: Mutex::default(),
+            capacity,
             producer_dropped: AtomicBool::new(false),
             consumer_dropped: AtomicBool::new(false),
         }
+    }
+
+    /// Add a message in place of the one of its group. Without one, the oldest
+    /// makes room in a full pipe. Returns the replaced message.
+    fn replace(&self, msg: Message) -> Option<Message> {
+        // Only then the first part is a group. It can be a large body.
+        let by_group = self.capacity > 1;
+        let mut waiting = self.waiting.lock().expect("conflate send pipe");
+        let replaced = waiting
+            .iter()
+            .position(|old| by_group && old.part_slice(0) == msg.part_slice(0))
+            .or((waiting.len() == self.capacity).then_some(0))
+            .and_then(|index| waiting.remove(index));
+
+        waiting.push_back(msg);
+        replaced
+    }
+
+    fn take(&self) -> Option<Message> {
+        self.waiting.lock().expect("conflate send pipe").pop_front()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.waiting.lock().expect("conflate send pipe").is_empty()
     }
 }
 
@@ -173,22 +206,30 @@ pub(crate) fn send_pipe_with_mode(
     capacity: usize,
     mode: SendPipeMode,
 ) -> (SendPipeProducer, SendPipeConsumer) {
-    let (producer, consumer) = super::queue_ring(capacity.max(1));
-    let (producer, consumer) = match mode {
-        SendPipeMode::Queue => (
-            SendPipeProducerInner::Queue(producer),
-            SendPipeConsumerInner::Queue(consumer),
-        ),
-        SendPipeMode::Conflate => {
-            let state = Arc::new(ConflateState::new());
-            (
-                SendPipeProducerInner::Conflate(state.clone()),
-                SendPipeConsumerInner::Conflate(state),
+    match mode {
+        SendPipeMode::Queue => {
+            let (producer, consumer) = super::queue_ring(capacity.max(1));
+            PipeSignals::new().pair(
+                SendPipeProducerInner::Queue(producer),
+                SendPipeConsumerInner::Queue(consumer),
             )
         }
-    };
+        SendPipeMode::Conflate => conflate_pipe(1),
+    }
+}
 
-    PipeSignals::new().pair(producer, consumer)
+/// Pipe of a conflating RADIO to a peer that filters the groups itself. Only a
+/// message of the same group replaces one, for the peer may not want the other.
+pub(crate) fn latest_per_group_pipe() -> (SendPipeProducer, SendPipeConsumer) {
+    conflate_pipe(MAX_LATEST_GROUPS)
+}
+
+fn conflate_pipe(capacity: usize) -> (SendPipeProducer, SendPipeConsumer) {
+    let state = Arc::new(ConflateState::new(capacity));
+    PipeSignals::new().pair(
+        SendPipeProducerInner::Conflate(state.clone()),
+        SendPipeConsumerInner::Conflate(state),
+    )
 }
 
 pub(crate) fn peer_send_pipe(

@@ -51,6 +51,7 @@ async fn router_ahead_of_its_peer(name: &str, options: Options) -> (Socket, Inpr
         direct: true,
         send_hwm: 4,
         recv_hwm: 4,
+        conflate: false,
     };
     let mut listener = bind(standalone_registry(), name, snapshot, config).unwrap();
     let router = Socket::new(SocketType::Router, options.send_hwm(4));

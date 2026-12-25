@@ -63,8 +63,17 @@ impl PeerFilterState {
         }
     }
 
-    pub(super) fn subscriptions(&self) -> &SubscriptionSet {
-        &self.subscriptions
+    /// The subscribed prefixes, sorted, one entry per subscription.
+    pub(super) fn prefixes(&self) -> Vec<Bytes> {
+        let mut prefixes = Vec::new();
+        for (prefix, count) in self.subscriptions.iter() {
+            let prefix = Bytes::from(prefix);
+            for _ in 0..count {
+                prefixes.push(prefix.clone());
+            }
+        }
+
+        prefixes
     }
 
     #[cfg(feature = "dart")]

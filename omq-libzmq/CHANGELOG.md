@@ -51,6 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ROUTER or STREAM, the first `zmq_bind` or `zmq_connect` aborted the process.
 - With ZAP, a message that a peer sends right before its connection ends is no
   longer lost in a narrow race.
+- `ZMQ_CONFLATE` works on a `ZMQ_PUB`, as in libzmq: a slow subscriber gets the
+  last message that matches its subscriptions. The option had no effect there,
+  so the subscriber ended on an old message once its queue was full.
 - `zmq_send` of a subscription on a `ZMQ_XSUB` heeds `ZMQ_DONTWAIT` and
   `ZMQ_SNDTIMEO`. Over inproc it waited for ever behind a few thousand
   subscriptions that the XPUB had not received. Now it goes on until the XPUB is

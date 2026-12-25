@@ -784,6 +784,7 @@ fn dial_silent_puller(driver: &mut SocketDriver, name: &str) {
         direct: true,
         send_hwm: 1,
         recv_hwm: 1,
+        conflate: false,
     };
     let registry = driver.resources.inproc_registry.clone();
     let mut listener = crate::transport::inproc::bind(registry, name, snapshot, recv).unwrap();

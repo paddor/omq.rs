@@ -343,8 +343,26 @@ pub struct Options {
     /// Ignored by other transports.
     pub shm_max_memory: Option<usize>,
 
-    /// Conflate: keep only the latest message per subscriber. Applies to
-    /// `FanOut` patterns only (PUB/XPUB/RADIO). Ignored elsewhere.
+    /// Conflate: keep only the latest message, for peers that want the
+    /// current value rather than every one. See
+    /// [`supports_conflate`](crate::routing::supports_conflate) for the socket
+    /// types; building another one with it panics.
+    ///
+    /// On the sending side, one message per peer waits in the socket, and the
+    /// next one replaces it. PUB, XPUB, and RADIO replace it only by a message
+    /// that matches the peer's subscriptions or groups. As with
+    /// `ZMQ_CONFLATE`, topics are not kept apart: a peer subscribed to two
+    /// topics can miss the latest message of one of them. Messages that the
+    /// connection has already taken still arrive before the latest one. A slow
+    /// peer never makes a send wait or fail, so `send_hwm`, `on_mute`, and
+    /// `xpub_nodrop` have no effect for it.
+    ///
+    /// Over `udp://` and `dart://`, a RADIO does not know the groups of a DISH,
+    /// so it keeps the latest message of each group, for up to 1000 groups per
+    /// peer. Beyond that, the oldest of them is dropped.
+    ///
+    /// On the receiving side, one message waits in the socket for the
+    /// application, whichever peer it came from.
     pub conflate: bool,
 
     /// ROUTER: fail `send` with `Error::Unroutable` for unknown identities.

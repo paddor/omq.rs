@@ -4,7 +4,10 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 use omq_tokio::endpoint::Host;
-use omq_tokio::{Endpoint, Message, MonitorEvent, Options, Socket, SocketType};
+use omq_tokio::{
+    ByteRateLimit, Context, ContextConfig, Endpoint, Message, MonitorEvent, NetworkRateLimits,
+    Options, Socket, SocketType,
+};
 
 async fn dish_on_loopback() -> (Socket, Endpoint) {
     let dish = Socket::new(SocketType::Dish, Options::default());
@@ -87,6 +90,44 @@ async fn radio_to_dish_matching_group_delivers() {
         .unwrap();
     assert_eq!(m.part_bytes(0).unwrap(), &b"weather"[..]);
     assert_eq!(m.part_bytes(1).unwrap(), &b"sunny"[..]);
+}
+
+/// The last datagram waits for the rate limit when the RADIO closes.
+#[tokio::test]
+async fn closing_radio_sends_the_datagram_it_holds() {
+    const DEADLINE: Duration = Duration::from_secs(20);
+    let context = Context::with_config(ContextConfig { io_threads: 1 });
+    context
+        .set_network_rate_limits(NetworkRateLimits {
+            ingress: None,
+            egress: Some(ByteRateLimit::new(256 * 1024, 65_507)),
+        })
+        .unwrap();
+    let (dish, ep) = dish_on_loopback().await;
+    dish.join("weather").await.unwrap();
+    let radio = context.socket(SocketType::Radio, Options::default().linger(DEADLINE));
+    radio.connect(ep).await.unwrap();
+
+    for number in 0..10_u8 {
+        let body = bytes::Bytes::from(vec![number; 16 * 1024]);
+        radio
+            .send(Message::multipart(["weather".into(), body]))
+            .await
+            .unwrap();
+    }
+
+    let receive_all = async {
+        for number in 0..10_u8 {
+            let message = tokio::time::timeout(DEADLINE, dish.recv())
+                .await
+                .unwrap_or_else(|_| panic!("datagram {number} is lost"))
+                .unwrap();
+            assert_eq!(message.part_slice(1).unwrap()[0], number);
+        }
+    };
+    let (closed, ()) = tokio::join!(radio.close(), receive_all);
+    closed.unwrap();
+    dish.close().await.unwrap();
 }
 
 #[tokio::test]

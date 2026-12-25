@@ -395,17 +395,29 @@ impl SendPipeProducer {
         msg: Message,
         preparation: SendPreparation,
     ) -> core::result::Result<(), SendPipeError> {
+        self.replace(msg, preparation).map(drop)
+    }
+
+    /// Put `msg` in a conflating pipe. Returns the message that it replaces: its
+    /// payload's owner may send again when it is dropped, so the caller drops
+    /// it outside of its locks.
+    pub(crate) fn replace(
+        &self,
+        msg: Message,
+        preparation: SendPreparation,
+    ) -> core::result::Result<Option<Message>, SendPipeError> {
         let SendPipeProducerInner::Conflate(state) = &self.inner else {
-            unreachable!("queue send handled by try_send")
+            unreachable!("only a conflating pipe replaces its message")
         };
 
         if state.consumer_dropped.load(Ordering::Acquire) {
             return Err(SendPipeError::Closed(msg));
         }
 
-        *state.slot.lock().expect("conflate send pipe") = Some(preparation.prepare(msg));
+        let msg = preparation.prepare(msg);
+        let replaced = state.replace(msg);
         self.data_signal.mark();
-        Ok(())
+        Ok(replaced)
     }
 
     #[inline]
@@ -424,9 +436,7 @@ impl SendPipeProducer {
         match &self.inner {
             SendPipeProducerInner::Peer(peer) => peer.is_empty(),
             SendPipeProducerInner::Queue(producer) => producer.is_empty(),
-            SendPipeProducerInner::Conflate(state) => {
-                state.slot.lock().expect("conflate send pipe").is_none()
-            }
+            SendPipeProducerInner::Conflate(state) => state.is_empty(),
             SendPipeProducerInner::Inproc(sender) => sender.is_empty(),
         }
     }
@@ -550,6 +560,13 @@ impl SendPipeProducer {
 
 #[cfg(feature = "dart")]
 impl SendPipeProducer {
+    /// Whether the peer can carry `msg`. Always for one that is not on DART.
+    pub(crate) fn validate_dart(&self, msg: &Message) -> omq_proto::Result<()> {
+        self.dart.map_or(Ok(()), |socket_type| {
+            omq_proto::dart::validate_message(socket_type, msg, false)
+        })
+    }
+
     #[inline]
     fn dart_admission(&self) -> Option<&omq_proto::dart::AdmissionCounter> {
         self.data_signal.dart_admission.get()

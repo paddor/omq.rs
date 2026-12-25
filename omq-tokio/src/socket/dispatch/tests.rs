@@ -22,6 +22,7 @@ async fn bind_result_for_test(endpoint: &Endpoint) -> Result<BoundListener> {
             direct: false,
             send_hwm: 1000,
             recv_hwm: 1000,
+            conflate: false,
         },
     };
 

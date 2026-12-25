@@ -593,10 +593,14 @@ impl Entry {
             return (None, None);
         }
 
-        // DART keeps its full capacity even with conflate.
-        let cap = self.options.send_queue_capacity();
-        let (mut producer, consumer) =
-            super::peer_materialize::new_peer_send_pipe(socket_type, &self.options, cap);
+        let (mut producer, consumer) = if socket_type == SocketType::Radio {
+            // Only a conflating RADIO needs a pipe, and the DISH does not say
+            // which groups it joined.
+            crate::engine::latest_per_group_pipe()
+        } else {
+            let cap = self.options.send_queue_capacity();
+            super::peer_materialize::new_peer_send_pipe(socket_type, &self.options, cap)
+        };
         producer.set_dart(socket_type);
 
         (Some(Arc::new(Mutex::new(Some(producer)))), Some(consumer))

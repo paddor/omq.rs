@@ -71,6 +71,10 @@ name = "omq_libzmq_stream"
 path = "tests/stream.rs"
 
 [[test]]
+name = "omq_libzmq_conflate"
+path = "tests/conflate.rs"
+
+[[test]]
 name = "omq_libzmq_ctx"
 path = "tests/ctx.rs"
 

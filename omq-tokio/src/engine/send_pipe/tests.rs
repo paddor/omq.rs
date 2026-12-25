@@ -414,6 +414,67 @@ fn conflate_pipe_keeps_latest_message() {
     assert_eq!(rx.drain_into(&mut batch, 8, usize::MAX), 0);
 }
 
+#[test]
+fn conflate_pipe_hands_back_what_it_replaces() {
+    let (tx, mut rx) = send_pipe_with_mode(1, SendPipeMode::Conflate);
+    let replace = |body: &'static str| tx.replace(Message::single(body), SendPreparation::Plain);
+    assert!(matches!(replace("a"), Ok(None)));
+    assert_eq!(replace("b").unwrap(), Some(Message::single("a")));
+
+    let mut batch = Vec::new();
+    assert_eq!(rx.drain_into(&mut batch, 8, usize::MAX), 1);
+    assert_eq!(batch, [Message::single("b")]);
+    assert!(matches!(replace("c"), Ok(None)));
+
+    drop(rx);
+    assert!(matches!(
+        replace("d"),
+        Err(SendPipeError::Closed(message)) if message == Message::single("d")
+    ));
+}
+
+/// The peer may want only one of the groups, so no other one replaces its
+/// message. Each arrives where its latest message was sent.
+#[test]
+fn latest_per_group_pipe_keeps_the_latest_message_of_each_group() {
+    let (tx, mut rx) = latest_per_group_pipe();
+    let message = |group: &str, body: &str| Message::multipart([group.to_owned(), body.to_owned()]);
+    let replace = |message| tx.replace(message, SendPreparation::Plain).unwrap();
+
+    assert_eq!(replace(message("a", "1")), None);
+    assert_eq!(replace(message("b", "1")), None);
+    assert_eq!(replace(message("c", "1")), None);
+    assert_eq!(replace(message("a", "2")), Some(message("a", "1")));
+    assert_eq!(replace(message("b", "2")), Some(message("b", "1")));
+
+    let mut batch = Vec::new();
+    assert_eq!(rx.drain_into(&mut batch, 2, usize::MAX), 2);
+    assert!(rx.needs_drain() && !tx.is_empty());
+    assert_eq!(rx.drain_into(&mut batch, 2, usize::MAX), 1);
+    assert_eq!(
+        batch,
+        [message("c", "1"), message("a", "2"), message("b", "2")]
+    );
+    assert!(tx.is_empty() && !rx.needs_drain());
+}
+
+#[test]
+fn latest_per_group_pipe_drops_the_oldest_group_at_its_limit() {
+    let (tx, mut rx) = latest_per_group_pipe();
+    let message = |group: usize| Message::multipart([format!("{group}"), "body".to_owned()]);
+    let replace = |group| tx.replace(message(group), SendPreparation::Plain).unwrap();
+
+    for group in 0..MAX_LATEST_GROUPS {
+        assert_eq!(replace(group), None);
+    }
+    assert_eq!(replace(MAX_LATEST_GROUPS), Some(message(0)));
+
+    let mut batch = Vec::new();
+    while rx.drain_into(&mut batch, 64, usize::MAX) != 0 {}
+    assert_eq!(batch.len(), MAX_LATEST_GROUPS);
+    assert_eq!(batch.last(), Some(&message(MAX_LATEST_GROUPS)));
+}
+
 /// A readiness check on a full pipe arms the space wake. A drain that lands
 /// between its fullness check and the arming must not go unnoticed.
 #[test]

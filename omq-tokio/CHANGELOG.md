@@ -228,6 +228,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The receiver of `RecvSink::authenticated` no longer loses a message that a
   peer sends right before its connection ends. In a narrow race the queue went
   away with the message in it.
+- `Options::conflate(true)` works on PUB, XPUB, and RADIO. It had no effect
+  there: the queue of a slow subscriber filled up and then lost the newest
+  messages, so the subscriber ended on an old value. Now one message waits per
+  subscriber, and the next one that matches its subscriptions replaces it,
+  whatever the topic. The last message arrives, also when the publisher closes
+  with linger right after it. `send_hwm`, `on_mute`, and `xpub_nodrop` have no
+  effect together with it, because a send replaces instead of waiting. Over
+  `udp://` and `dart://`, where a RADIO does not know the groups of a DISH, it
+  keeps the latest message of each group, for up to 1000 groups per DISH. UDP
+  can still lose datagrams.
+- A RADIO that closes with linger sends the last datagram over UDP too. It could
+  drop the one that it had just taken from the queue, above all while an egress
+  rate limit held it back.
+- Over inproc, a conflating PUSH, DEALER, or SCATTER no longer keeps thousands
+  of old messages for a slow peer. They wait in the socket, where the next one
+  replaces them.
 
 ## [0.45.0] - 2026-12-24
 

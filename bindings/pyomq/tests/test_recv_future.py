@@ -450,9 +450,11 @@ def test_windows_schedule_failure_releases_native_claim():
     sock: Any = object.__new__(zmq_async.Socket)
     sock._sock = native
     sock._loop = ClosingLoop()
+    sock._polls = set()
     sock._closed = True
 
     sock._schedule_recv_drain()
+    sock._loop = None  # for close() in __del__
 
     assert native.clear_calls == 1
     assert native.complete_calls == 1

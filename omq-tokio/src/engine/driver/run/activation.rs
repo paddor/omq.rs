@@ -297,11 +297,13 @@ impl<'events> Activation<'_, '_, 'events> {
             return Ok(PreActivationStep::Close);
         }
 
-        if self.session.handshake_deadline.is_some()
-            && self.session.peer_events.handshake_admitted()
+        // The peer is connected, but its activation may take long. Neither the
+        // time nor the end of the listener counts any more.
+        if self.session.peer_events.handshake_admitted()
             && self.session.pending_input_error.is_none()
         {
             self.session.handshake_deadline = None;
+            self.setup_cancel = None;
         }
 
         // Authentication failures may have queued a mechanism ERROR.

@@ -191,6 +191,53 @@ async fn clients_that_start_again_with_the_latency_profile_lose_nothing() {
     }
 }
 
+/// PLAIN lets a client connect no earlier than the server has completed the
+/// handshake, so that the server has them all when it unbinds. `inproc://` needs
+/// no such help, and `shm://` has no PLAIN.
+#[cfg(feature = "plain")]
+#[tokio::test]
+async fn unbind_keeps_the_connections_that_wait() {
+    const STARTS: u32 = 6;
+
+    for endpoint in endpoints("peer-restart-unbind") {
+        let mut server_options = Options {
+            peer_max_peers: 2,
+            ..options("server")
+        };
+        let mut client = options("client");
+        match endpoint.scheme() {
+            "shm" => continue,
+            "inproc" => {}
+            _ => {
+                server_options = server_options.plain_server(|_| true);
+                client = client.plain_client("user", "password");
+            }
+        }
+        let context = Context::with_config(ContextConfig { io_threads: 2 });
+        let server = context.socket(SocketType::Peer, server_options);
+        let endpoint = server.bind(endpoint).await.unwrap();
+
+        let closing = restart(client, &context, &endpoint, STARTS, None).await;
+        server.unbind(endpoint.clone()).await.unwrap();
+        for expected in 0..STARTS * MESSAGES {
+            assert_eq!(number(&receive(&server).await), expected, "{endpoint}");
+        }
+
+        for close in closing {
+            timeout(DEADLINE, close).await.unwrap().unwrap();
+        }
+        server.close().await.unwrap();
+    }
+}
+
+/// How the application ends the server.
+#[derive(Clone, Copy, Debug)]
+enum End {
+    Close,
+    UnbindAndClose,
+    UnbindAndDrop,
+}
+
 /// Closing the server ends the connections that still deliver and those that
 /// wait for them.
 #[tokio::test]
@@ -199,22 +246,31 @@ async fn closing_the_server_ends_replaced_and_waiting_connections() {
         peer_max_peers: 2,
         ..options("server")
     };
-    for endpoint in endpoints("peer-restart-close") {
-        let context = Context::with_config(ContextConfig { io_threads: 2 });
-        let server = context.socket(SocketType::Peer, server_options.clone());
-        let endpoint = server.bind(endpoint).await.unwrap();
+    for end in [End::Close, End::UnbindAndClose, End::UnbindAndDrop] {
+        for endpoint in endpoints("peer-restart-close") {
+            let context = Context::with_config(ContextConfig { io_threads: 2 });
+            let server = context.socket(SocketType::Peer, server_options.clone());
+            let endpoint = server.bind(endpoint).await.unwrap();
 
-        let closing = restart(options("client"), &context, &endpoint, 6, None).await;
-        receive(&server).await;
-        let ended = async {
-            server.close().await.unwrap();
-            for close in closing {
-                close.await.unwrap();
-            }
-        };
-        timeout(DEADLINE / 4, ended)
-            .await
-            .unwrap_or_else(|_| panic!("a connection stays: {endpoint}"));
+            let closing = restart(options("client"), &context, &endpoint, 6, None).await;
+            receive(&server).await;
+            let ended = async {
+                if !matches!(end, End::Close) {
+                    server.unbind(endpoint.clone()).await.unwrap();
+                }
+                if matches!(end, End::UnbindAndDrop) {
+                    drop(server);
+                } else {
+                    server.close().await.unwrap();
+                }
+                for close in closing {
+                    close.await.unwrap();
+                }
+            };
+            timeout(DEADLINE / 4, ended)
+                .await
+                .unwrap_or_else(|_| panic!("a connection stays: {endpoint}, {end:?}"));
+        }
     }
 }
 

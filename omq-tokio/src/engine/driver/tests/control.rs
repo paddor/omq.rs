@@ -166,6 +166,52 @@ async fn full_handshake_event_mailbox_preserves_writes_and_original_deadline() {
     join_ok(client_task).await;
 }
 
+/// The socket can take long to activate a connection whose handshake is
+/// complete. Meanwhile, `unbind()` may stop the listener that accepted it.
+#[tokio::test]
+async fn a_complete_handshake_does_not_end_with_its_listener() {
+    let (mut client, connection) = ready_connections(
+        ConnectionConfig::new(Role::Client, SocketType::Pair),
+        ConnectionConfig::new(Role::Server, SocketType::Pair),
+    );
+    let (stream, mut wire) = tokio::io::duplex(1024);
+    let (commands, inbox) = mpsc::channel(1);
+    let (event_out, mut events) = mpsc::channel(8);
+    let listener = CancellationToken::new();
+    let cancel = CancellationToken::new();
+    let driver = ConnectionDriver::new(stream, connection, inbox, event_out, 1, cancel.clone())
+        .with_setup_deadline(None, Some(listener.clone()));
+    let task = tokio::spawn(driver.run());
+
+    let (_, event) = events.recv().await.unwrap();
+    assert!(matches!(
+        event,
+        PeerEvent::Event(Event::HandshakeSucceeded { .. })
+    ));
+    listener.cancel();
+    client.send_message(&Message::single("late")).unwrap();
+    let sent = drain_transmit(&mut client);
+    tokio::io::AsyncWriteExt::write_all(&mut wire, &sent)
+        .await
+        .unwrap();
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!task.is_finished());
+
+    commands
+        .send(PeerDriverCommand::ActivateDataPlane)
+        .await
+        .unwrap();
+    let (_, event) = events.recv().await.unwrap();
+    assert!(
+        matches!(&event, PeerEvent::Event(Event::Message(message)) if message == &Message::single("late")),
+        "{event:?}"
+    );
+    cancel.cancel();
+    join_ok(task).await;
+}
+
 /// A setup deadline that passed before the driver ran is the handshake's
 /// budget running out, as when it passes during the handshake: the reason
 /// does not depend on when the driver task started.

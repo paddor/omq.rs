@@ -127,8 +127,8 @@ impl ListenerTask {
         if inproc {
             return tokio::select! {
                 biased;
-                () = self.cancel.cancelled() => false,
                 sent = self.tx.send(accepted) => sent.is_ok(),
+                () = self.cancel.cancelled() => false,
             };
         }
 

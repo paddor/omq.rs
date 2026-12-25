@@ -21,6 +21,7 @@ async fn bind_result_for_test(endpoint: &Endpoint) -> Result<BoundListener> {
         recv: inproc_transport::RecvConfig {
             direct: false,
             send_hwm: 1000,
+            recv_hwm: 1000,
         },
     };
 

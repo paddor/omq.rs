@@ -1,7 +1,9 @@
 //! Inproc setup is visible to the next send, as in libzmq. Once `connect`
 //! to a bound endpoint, `subscribe`, `unsubscribe`, `join` or `leave`
 //! returns, the publishing socket has applied it, so a PUB, XPUB or RADIO
-//! send right after it reaches the subscriber.
+//! send right after it reaches the subscriber. A ROUTER can send to a peer
+//! once `wait_connected` or its monitor reported it, also when the peer itself
+//! is not ready yet.
 //!
 //! The async tests run on a spawned task of a `current_thread` runtime.
 //! Socket tasks queue behind it, so whatever setup is still in flight when
@@ -10,7 +12,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use omq_tokio::{Context, Endpoint, Message, Options, Socket, SocketType};
+use omq_tokio::{Context, Endpoint, Message, MonitorEvent, Options, Socket, SocketType};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 const ROUNDS: u8 = 20;
@@ -224,5 +226,66 @@ fn blocking_sub_setup_reaches_a_bound_pub_before_its_next_send() {
         publisher.send(Message::single("hello")).unwrap();
         let message = subscriber.recv_timeout(TIMEOUT).expect("message lost");
         assert_eq!(message.part_slice(0).unwrap(), b"hello", "round {round}");
+    }
+}
+
+fn router(identity: &'static str) -> Socket {
+    let options = Options::default().identity(bytes::Bytes::from_static(identity.as_bytes()));
+    Socket::new(SocketType::Router, options)
+}
+
+/// A ROUTER drops what it cannot route or queue, without an error.
+async fn first_sends_reach_the_peer(from: &Socket, to: &Socket) {
+    for number in 0u8..20 {
+        let message = Message::multipart([bytes::Bytes::from("peer"), vec![number].into()]);
+        from.try_send(message).unwrap();
+    }
+
+    for number in 0u8..20 {
+        assert_eq!(recv(to).await, [number]);
+    }
+}
+
+/// Two ROUTERs become ready on two threads, in either order.
+async fn router_can_send_once_ready(ready: &str, sender_binds: bool) {
+    for round in 0..300 {
+        let name = format!("settle-router-{ready}-{sender_binds}-{round}");
+        let (sender, peer) = (router("sender"), router("peer"));
+        let mut monitor = sender.monitor();
+        let (bound, connecting) = if sender_binds {
+            (&sender, &peer)
+        } else {
+            (&peer, &sender)
+        };
+        bound.bind(inproc(&name)).await.unwrap();
+        connecting.connect(inproc(&name)).await.unwrap();
+
+        if ready == "monitor" {
+            let reported = async {
+                while !matches!(
+                    monitor.recv().await.unwrap(),
+                    MonitorEvent::HandshakeSucceeded { .. }
+                ) {}
+            };
+            tokio::time::timeout(TIMEOUT, reported).await.unwrap();
+        } else {
+            sender.wait_connected(1, TIMEOUT).await.unwrap();
+        }
+
+        first_sends_reach_the_peer(&sender, &peer).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn router_sends_after_wait_connected_reach_an_inproc_peer() {
+    for sender_binds in [false, true] {
+        router_can_send_once_ready("wait", sender_binds).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn router_sends_after_handshake_succeeded_reach_an_inproc_peer() {
+    for sender_binds in [false, true] {
+        router_can_send_once_ready("monitor", sender_binds).await;
     }
 }

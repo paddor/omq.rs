@@ -522,7 +522,7 @@ impl IdentitySend {
             changed: self.changed.clone(),
             router_mandatory: self.router_mandatory,
             reject_unroutable: self.router_mandatory || self.socket_type == SocketType::Stream,
-            drop_on_full: self.socket_type == SocketType::Router && !self.router_mandatory,
+            drop_on_full: self.drops_when_full(),
             peer: self.peer.clone(),
             lanes: peer::SenderLanes::default(),
         }
@@ -534,6 +534,11 @@ impl IdentitySend {
 
     pub(crate) fn needs_transmit_slot(&self) -> bool {
         self.latency_profile
+    }
+
+    /// Whether a message to a peer with a full queue is lost.
+    pub(crate) fn drops_when_full(&self) -> bool {
+        self.socket_type == SocketType::Router && !self.router_mandatory
     }
 
     pub(crate) fn supports_inproc_direct(&self) -> bool {

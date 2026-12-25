@@ -83,10 +83,15 @@ fn register_inproc_peer(
 
     let probe_router = super::probes_router(socket.socket_type, &peer.options);
     let partner_port = conn.outbound.clone();
+    // As much as the ring behind the partner's port holds.
+    let ring_hwm = peer
+        .options
+        .send_queue_capacity()
+        .saturating_add(conn.peer_recv_hwm);
     let (send_pipe, send_pipe_rx, outbound) = inproc_send_path(
         socket,
         probe_router,
-        conn.outbound.take(),
+        conn.outbound.take().map(|port| (port, ring_hwm)),
         peer.send_pipe_rx.take().unwrap_or_default(),
     );
     let (recv_sink, inproc_inbound) = inproc_receive_path(
@@ -216,11 +221,12 @@ fn admit_inproc_peer(
 }
 
 /// Pick the inproc send route: the handle-side pipe and, when sends go
-/// straight to the peer, the direct sender.
+/// straight to the peer, the direct sender. `outbound` is the peer's port with
+/// the size of the ring behind it.
 fn inproc_send_path(
     socket: &SocketDriver,
     probe_router: bool,
-    outbound: Option<Arc<crate::transport::inproc::InprocPort>>,
+    outbound: Option<(Arc<crate::transport::inproc::InprocPort>, usize)>,
     route_queue: SendPipeLease,
 ) -> (
     Option<SendPipeProducerHandle>,
@@ -236,7 +242,12 @@ fn inproc_send_path(
             && socket.routing.send_strategy.supports_inproc_direct()
     });
 
-    if let Some(port) = outbound {
+    if let Some((port, ring_hwm)) = outbound {
+        // This side can be ready before the peer opens its port.
+        if socket.routing.send_strategy.loses_early_sends() {
+            port.hold_early(ring_hwm);
+        }
+
         let sender = crate::transport::inproc::InprocSender::new(port, route_queue);
         let pipe = crate::engine::inproc_send_pipe(sender.clone());
         let handle = Some(Arc::new(Mutex::new(Some(pipe))));

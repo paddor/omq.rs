@@ -21,6 +21,7 @@ fn config() -> RecvConfig {
     RecvConfig {
         direct: false,
         send_hwm: 1000,
+        recv_hwm: 1000,
     }
 }
 

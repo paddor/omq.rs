@@ -17,6 +17,7 @@
 //! `subscribe` and `join` can wait until the peer applied them. Registry
 //! requests retain their multi-producer Tokio queue.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering, fence};
 use std::sync::{Arc, OnceLock};
 
@@ -49,6 +50,8 @@ pub(crate) struct RecvConfig {
     /// This socket's send HWM. The peer adds it to its receive HWM to
     /// size the ring for this socket's sends.
     pub send_hwm: usize,
+    /// This socket's receive HWM.
+    pub recv_hwm: usize,
 }
 
 /// One connection's entry into the receiving socket's queue.
@@ -65,9 +68,65 @@ pub(crate) struct InprocPort {
 }
 
 enum PortState {
-    Pending,
+    Pending(Early),
     Open(Box<OpenPort>),
     Closed,
+}
+
+impl PortState {
+    fn take_early(&mut self) -> Early {
+        match self {
+            Self::Pending(early) => std::mem::take(early),
+            _ => Early::default(),
+        }
+    }
+}
+
+/// Messages for a port that is not open yet. Only a sender that loses what a
+/// peer does not take has room here, see [`InprocPort::hold_early`].
+#[derive(Default)]
+struct Early {
+    messages: VecDeque<Message>,
+    capacity: usize,
+}
+
+impl Early {
+    fn has_room(&self) -> bool {
+        self.messages.len() < self.capacity
+    }
+
+    fn hold(&mut self, msg: Message) -> std::result::Result<(), SendPipeError> {
+        if !self.has_room() {
+            return Err(SendPipeError::Full(msg));
+        }
+
+        self.messages.push_back(msg);
+        Ok(())
+    }
+
+    /// Deliver in order what the opened port takes. The rest stays here. False
+    /// if the receiver ends the connection.
+    fn deliver(&mut self, open: &mut OpenPort) -> bool {
+        use omq_proto::error::TrySendError;
+
+        while let Some(msg) = self.messages.pop_front() {
+            if open.refuses(&msg) {
+                self.messages.push_front(msg);
+                return false;
+            }
+
+            match open.deliver::<false>(msg, &mut false) {
+                Ok(()) => {}
+                Err(TrySendError::Full(msg)) => {
+                    self.messages.push_front(msg);
+                    return true;
+                }
+                Err(_) => return false,
+            }
+        }
+
+        true
+    }
 }
 
 /// Receive-side state installed when the receiving peer becomes ready.
@@ -80,10 +139,56 @@ pub(crate) struct OpenPort {
     pub(crate) cancel: tokio_util::sync::CancellationToken,
 }
 
+impl OpenPort {
+    /// Whether the message breaks the size limit. The receiver then drops the
+    /// connection and the message with it.
+    #[inline]
+    fn refuses(&self, msg: &Message) -> bool {
+        let refused = self
+            .max_message_size
+            .is_some_and(|max| msg.max_message_size_len() > max);
+
+        if refused {
+            self.cancel.cancel();
+        }
+
+        refused
+    }
+
+    #[inline]
+    fn deliver<const DEFERRED: bool>(
+        &mut self,
+        msg: Message,
+        pending: &mut bool,
+    ) -> std::result::Result<(), omq_proto::error::TrySendError> {
+        use omq_proto::error::TrySendError;
+
+        let prefixed = self.identity.is_some();
+        let msg = match &self.identity {
+            Some(identity) => Message::with_identity(identity.clone(), msg),
+            None => msg,
+        };
+
+        let delivered = if DEFERRED {
+            self.sink.try_deliver_deferred(msg, pending)
+        } else {
+            self.sink.try_deliver(msg)
+        };
+
+        delivered.map_err(|error| match error {
+            TrySendError::Full(mut msg) if prefixed => {
+                msg.pop_front_payload();
+                TrySendError::Full(msg)
+            }
+            error => error,
+        })
+    }
+}
+
 impl std::fmt::Debug for InprocPort {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let state = match &*self.state.lock() {
-            PortState::Pending => "pending",
+            PortState::Pending(_) => "pending",
             PortState::Open(_) => "open",
             PortState::Closed => "closed",
         };
@@ -97,25 +202,49 @@ impl std::fmt::Debug for InprocPort {
 impl InprocPort {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
-            state: ParkingMutex::new(PortState::Pending),
+            state: ParkingMutex::new(PortState::Pending(Early::default())),
             abandoned: AtomicBool::new(false),
             changed: Arc::new(StateSignal::new()),
         })
     }
 
-    /// Start accepting messages. A port that already closed stays closed.
+    /// Hold up to `capacity` messages until the port opens. Each side of a
+    /// connection becomes ready on its own, so this side can send before the
+    /// peer opened the port. Most senders keep a refused message and try
+    /// again. A ROUTER that is not mandatory would drop it.
+    pub(crate) fn hold_early(&self, capacity: usize) {
+        if let PortState::Pending(early) = &mut *self.state.lock() {
+            early.capacity = capacity;
+        }
+    }
+
+    /// Start accepting messages, the early ones first. A port that already
+    /// closed stays closed.
     pub(crate) fn open(&self, open: OpenPort) {
         let mut state = self.state.lock();
-        if matches!(*state, PortState::Pending) {
-            *state = PortState::Open(Box::new(open));
+        let mut early = state.take_early();
+        if matches!(*state, PortState::Pending(_)) {
+            let mut open = Box::new(open);
+            let stays_open = early.deliver(&mut open);
+            *state = PortState::Open(open);
+
+            if !stays_open {
+                Self::close_locked(&mut state, &self.changed);
+            }
         }
 
         drop(state);
         self.changed.notify_changed();
+        // Payload owners may send again when dropped, so not under the lock.
+        drop(early);
     }
 
     pub(crate) fn close(&self) {
-        Self::close_locked(&mut self.state.lock(), &self.changed);
+        let mut state = self.state.lock();
+        let early = state.take_early();
+        Self::close_locked(&mut state, &self.changed);
+        drop(state);
+        drop(early);
     }
 
     fn close_locked(state: &mut PortState, changed: &StateSignal) {
@@ -135,7 +264,7 @@ impl InprocPort {
 
     /// Wait until the receiving socket opened or closed the port.
     pub(crate) async fn decided(&self) {
-        let pending = || matches!(*self.state.lock(), PortState::Pending);
+        let pending = || matches!(*self.state.lock(), PortState::Pending(_));
         while pending() {
             self.changed.wait_until(|| !pending()).await;
         }
@@ -169,43 +298,19 @@ impl InprocPort {
     ) -> std::result::Result<(), SendPipeError> {
         let mut state = self.state.lock();
         let open = match &mut *state {
-            PortState::Pending => return Err(SendPipeError::Full(msg)),
+            PortState::Pending(early) => return early.hold(msg),
             PortState::Closed => return Err(SendPipeError::Closed(msg)),
             PortState::Open(open) => open,
         };
 
-        if open
-            .max_message_size
-            .is_some_and(|max| msg.max_message_size_len() > max)
-        {
-            // The receiver drops the connection and the message with it.
-            open.cancel.cancel();
+        if open.refuses(&msg) {
             Self::close_locked(&mut state, &self.changed);
-
             return Ok(());
         }
 
-        let prefixed = open.identity.is_some();
-        let msg = match &open.identity {
-            Some(identity) => Message::with_identity(identity.clone(), msg),
-            None => msg,
-        };
-
-        let delivered = if DEFERRED {
-            open.sink.try_deliver_deferred(msg, pending)
-        } else {
-            open.sink.try_deliver(msg)
-        };
-
-        match delivered {
+        match open.deliver::<DEFERRED>(msg, pending) {
             Ok(()) => Ok(()),
-            Err(omq_proto::error::TrySendError::Full(mut msg)) => {
-                if prefixed {
-                    msg.pop_front_payload();
-                }
-
-                Err(SendPipeError::Full(msg))
-            }
+            Err(omq_proto::error::TrySendError::Full(msg)) => Err(SendPipeError::Full(msg)),
             Err(_) => {
                 // The receiving socket closed its queue. The message is
                 // lost like any other message queued behind the closure.
@@ -238,7 +343,8 @@ impl InprocPort {
     pub(crate) fn admission(&self) -> Admission {
         let mut state = self.state.lock();
         let open = match &mut *state {
-            PortState::Pending => return Admission::Full,
+            PortState::Pending(early) if early.has_room() => return Admission::Ready,
+            PortState::Pending(_) => return Admission::Full,
             PortState::Closed => return Admission::Closed,
             PortState::Open(open) => open,
         };
@@ -554,5 +660,7 @@ mod close_tests;
 
 #[cfg(test)]
 mod batch_tests;
+#[cfg(test)]
+mod early_tests;
 #[cfg(test)]
 mod registry_tests;

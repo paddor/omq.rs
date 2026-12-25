@@ -648,6 +648,13 @@ impl SendStrategy {
         }
     }
 
+    /// Whether an inproc peer that did not open its receive port yet loses
+    /// messages, because sends to a full peer drop. Fan-out drops them too, but
+    /// it sends nothing before the peer's subscriptions, which follow the port.
+    pub(crate) fn loses_early_sends(&self) -> bool {
+        matches!(self, Self::Identity(s) if s.drops_when_full())
+    }
+
     /// Whether a peer with a full queue loses new messages: lossy PUB, XPUB,
     /// and RADIO.
     pub(crate) const fn drops_when_full(&self) -> bool {

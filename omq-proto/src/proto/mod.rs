@@ -61,6 +61,9 @@ pub enum SocketType {
     /// Asynchronous request socket without strict alternation.
     Dealer,
     /// Identity-routed socket with application-visible envelopes.
+    ///
+    /// Of two ROUTER sockets, let only one connect to the other, as with
+    /// [`Self::Peer`].
     Router,
     /// Bidirectional socket accepting one peer.
     Pair,
@@ -79,6 +82,10 @@ pub enum SocketType {
     /// Single-part bidirectional socket accepting one peer.
     Channel,
     /// Bidirectional socket routing messages by peer identity.
+    ///
+    /// Let only one of two sockets connect to the other. If both do, one of
+    /// the two connections replaces the other, and messages sent meanwhile can
+    /// be lost.
     Peer,
     /// Raw TCP socket exposing peer identities without ZMTP framing.
     Stream,

@@ -18,7 +18,7 @@ Read the matching example before writing a pattern from scratch.
 | RPC with many outstanding requests | DEALER -> ROUTER | Add a request ID part to match replies |
 | Single-part RPC with routing IDs | CLIENT -> SERVER | SERVER replies with `Message::with_routing_id(id)` |
 | Exactly two endpoints | PAIR, CHANNEL | One peer at a time; CHANNEL is single-part |
-| Mesh with addressed messages | PEER | Identity routing in both directions |
+| Mesh with addressed messages | PEER | Identity routing in both directions; of each two sockets, only one connects to the other |
 | Talk to plain TCP clients | STREAM | No ZMTP; you frame the bytes |
 
 ## ROUTER envelopes
@@ -33,7 +33,8 @@ Read the matching example before writing a pattern from scratch.
   `[identity, "", ...body]`.
 - Set a stable `Options::identity` on peers that must keep their address
   across reconnects. A new connection with the same identity replaces the
-  old one, unless the two authenticated as different principals.
+  old one, unless the two authenticated as different principals. If the old
+  one came from `connect()`, it reconnects once the new one is gone.
 
 ## Reliability patterns
 

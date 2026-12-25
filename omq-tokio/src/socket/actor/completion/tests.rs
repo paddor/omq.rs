@@ -19,7 +19,9 @@ fn fixture() -> (SocketDriver, yring::Consumer<Message>) {
     fixture_for(SocketType::Router)
 }
 
-fn fixture_for(socket_type: SocketType) -> (SocketDriver, yring::Consumer<Message>) {
+pub(in crate::socket::actor) fn fixture_for(
+    socket_type: SocketType,
+) -> (SocketDriver, yring::Consumer<Message>) {
     fixture_with_pool(socket_type, crate::context::IoPoolHandle::none())
 }
 
@@ -58,7 +60,11 @@ fn fixture_with_pool(
     (driver, consumer)
 }
 
-fn insert_peer(driver: &mut SocketDriver, peer_id: u64, handshake: PeerHandshake) {
+pub(in crate::socket::actor) fn insert_peer(
+    driver: &mut SocketDriver,
+    peer_id: u64,
+    handshake: PeerHandshake,
+) {
     let (inbox, commands) = mpsc::channel(1);
     let (data_inbox, data) = mpsc::channel(1);
     // READY may be queued after the driver has already exited.

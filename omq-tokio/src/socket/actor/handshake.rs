@@ -22,11 +22,8 @@ struct ReadiedPeer {
 
 impl SocketDriver {
     /// The live peer that a new connection with `identity` takes over from.
-    /// Only ROUTER and PEER route by the peer's identity, so only they hand
-    /// one over. Other types keep every peer: two REP or SERVER clients
-    /// with one identity would evict each other on every reconnect.
-    fn identity_holder(&self, peer_id: u64, identity: &bytes::Bytes) -> Option<u64> {
-        if !matches!(self.socket_type, SocketType::Router | SocketType::Peer) {
+    pub(super) fn identity_holder(&self, peer_id: u64, identity: &bytes::Bytes) -> Option<u64> {
+        if !self.routes_by_identity() {
             return None;
         }
         // A holder whose connection ended is no rival. It leaves on its own
@@ -135,6 +132,7 @@ impl SocketDriver {
             .unwrap_or_else(|| generated_identity(peer_id));
 
         if let Some(reason) = self.handshake_rejection(peer_id, &identity, &peer_properties) {
+            self.refuse_identity(peer_id, &identity).await;
             self.reject_handshake(peer_id, reason);
             return;
         }
@@ -159,13 +157,11 @@ impl SocketDriver {
             return;
         };
 
-        self.add_ready_routes(peer_id, &ready, identity, sender);
+        self.add_ready_routes(peer_id, &ready, identity.clone(), sender);
         // The new route owns the identity now. Evicting the old connection
         // first would leave a moment without a route, and a send from
         // another thread would find the identity unroutable.
-        if let Some(old_id) = replaced {
-            self.evict_peer_for_handover(old_id);
-        }
+        self.hand_identity_over(peer_id, &identity, replaced).await;
         self.link.monitor.publish(ready.event);
 
         // Replies must be routable before a different I/O/application thread

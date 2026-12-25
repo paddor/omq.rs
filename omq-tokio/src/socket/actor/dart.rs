@@ -3,12 +3,14 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use omq_proto::Options;
+use omq_proto::backoff::next_delay;
 use omq_proto::endpoint::Host;
 use omq_proto::proto::command::PeerProperties;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use super::handover::ContestedIdentity;
 use super::lifecycle::PeerLifecycle;
 use super::peer_materialize::{FaninProducer, PeerChannels, fanin_recv_sink, wrap_routed_sink};
 use super::{
@@ -18,7 +20,7 @@ use super::{
 use crate::engine::{RecvSink, SendPipeConsumer};
 use crate::transport::dart::{
     DartIo,
-    worker::{EndpointCommand, EndpointWorker, PeerIo, PeerQueues, ReadyPeer},
+    worker::{EndpointCommand, EndpointWorker, PeerIo, PeerQueues, RETRY, ReadyPeer},
 };
 
 pub(super) struct Entry {
@@ -34,9 +36,22 @@ pub(super) struct Entry {
     route_id: u64,
     pipe: Option<SendPipeConsumer>,
     active_peer: Option<u64>,
+    /// Like that of a [`super::DialerEntry`]. The worker of a contested route
+    /// dials when told.
+    contested: Option<ContestedIdentity>,
 }
 
 impl Entry {
+    /// The route's ID and contested identity.
+    pub(super) fn contest(&mut self) -> (u64, &mut Option<ContestedIdentity>) {
+        (self.route_id, &mut self.contested)
+    }
+
+    /// The connection that this route waits for instead of dialing.
+    fn waits_for(&self) -> Option<u64> {
+        self.contested.as_ref()?.waits_for()
+    }
+
     /// Whether this endpoint came from `bind()`.
     pub(super) fn is_listener(&self) -> bool {
         self.side == Side::Bind
@@ -152,6 +167,7 @@ impl SocketDriver {
             route_id,
             pipe,
             active_peer: None,
+            contested: None,
         });
 
         Ok(resolved)
@@ -248,7 +264,9 @@ impl SocketDriver {
             return;
         };
 
-        if !self.takes_new_peers() {
+        // A route that waits since this handshake takes no connection.
+        let waits = self.endpoints.dart_endpoints[index].waits_for().is_some();
+        if waits || !self.takes_new_peers() {
             return;
         }
 
@@ -373,26 +391,23 @@ impl SocketDriver {
         self.dart_peer_closed(peer_id);
     }
 
-    pub(super) fn dart_peer_closed(&mut self, peer_id: u64) {
-        let Some(index) = self
+    /// Give the route that dialed a peer a new ID for its next connection.
+    /// Returns that ID.
+    pub(super) fn dart_peer_closed(&mut self, peer_id: u64) -> Option<u64> {
+        let index = self
             .endpoints
             .dart_endpoints
             .iter()
-            .position(|entry| entry.side.is_connect() && entry.active_peer == Some(peer_id))
-        else {
-            return;
-        };
+            .position(|entry| entry.side.is_connect() && entry.active_peer == Some(peer_id))?;
 
         let entry = &mut self.endpoints.dart_endpoints[index];
         entry.active_peer = None;
 
         if self.close.started || entry.cancel.is_cancelled() {
-            return;
+            return None;
         }
 
-        let Some(route_id) = self.alloc_id() else {
-            return;
-        };
+        let route_id = self.alloc_id()?;
 
         let entry = &mut self.endpoints.dart_endpoints[index];
         entry.route_id = route_id;
@@ -400,6 +415,56 @@ impl SocketDriver {
             .routing
             .send_strategy
             .make_connect_pipe(route_id, Some(self.socket_type));
+        Some(route_id)
+    }
+
+    fn dart_route(&self, route_id: u64) -> Option<&Entry> {
+        self.endpoints
+            .dart_endpoints
+            .iter()
+            .find(|entry| entry.side.is_connect() && entry.route_id == route_id)
+    }
+
+    /// Stop a route's worker from dialing by itself. Its live peer stays.
+    pub(super) async fn hold_dart_worker(&self, route_id: u64) {
+        if let Some(entry) = self.dart_route(route_id) {
+            // A worker that ended does not dial either.
+            let _ = entry.commands.send(EndpointCommand::Hold).await;
+        }
+    }
+
+    /// Dial a contested route again after its connection ended, unless it
+    /// waits for another one. The worker of any other route does so itself.
+    pub(super) async fn redial_dart_route(&mut self, route_id: u64) {
+        let Some(entry) = self.dart_route(route_id) else {
+            return;
+        };
+        if entry.contested.is_none() || entry.waits_for().is_some() {
+            return;
+        }
+
+        let commands = entry.commands.clone();
+        let endpoint = entry.endpoint.clone();
+        let interval = next_delay(&entry.options.reconnect, 1).unwrap_or(RETRY);
+        let identity = self.dart.identity(&entry.options.identity);
+        if let Some(head_start) = self.redial_head_start(route_id, &endpoint, &identity) {
+            let after = interval.saturating_add(head_start);
+            let _ = commands.send(EndpointCommand::Dial { after }).await;
+        }
+    }
+
+    pub(super) async fn redial_dart_routes_waiting_for(&mut self, peer_id: u64) {
+        let mut routes = Vec::new();
+        for entry in &mut self.endpoints.dart_endpoints {
+            if entry.waits_for() == Some(peer_id) {
+                entry.contested = entry.contested.take().map(ContestedIdentity::dialing);
+                routes.push(entry.route_id);
+            }
+        }
+
+        for route_id in routes {
+            self.redial_dart_route(route_id).await;
+        }
     }
 
     pub(super) async fn stop_dart_endpoints(&mut self, target: Option<(&Endpoint, Side)>) -> bool {

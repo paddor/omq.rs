@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Two ROUTER or two PEER sockets that connect to each other stay connected.
+  When both connected at once, each could close the connection that the other
+  one kept, and neither dialed again. A `connect()` whose connection was
+  replaced by another one with the same identity now dials again once that one
+  ends. Before, it never did. `ReconnectPolicy::Disabled` still means that such
+  a `connect()` ends. Messages sent while two sockets connect to each other can
+  still be lost, so let only one of them connect.
+- A ROUTER or PEER with two connects to the same peer no longer swaps them for
+  ever. When the peer closed the first connection before the socket had
+  completed the second one's handshake, the first connect dialed again, took
+  the identity back, and so on. Each swap could lose messages.
+- Over `dart://`, two PEER sockets that connected to each other replaced each
+  other's connections without end and used a full core.
+- ROUTER sockets with `RouterHandover::Reject` that connect to each other over
+  a slow link no longer refuse each other's connections again and again.
+- A `connect()` that leads back to the socket itself stops after a few tries,
+  with a `ConnectStopped` event.
+- A `dart://` `connect()` whose connection the socket closes at once starts at
+  most one handshake per 100 ms.
+
 ## [0.45.0] - 2026-12-24
 
 ### Breaking

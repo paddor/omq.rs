@@ -24,7 +24,7 @@ use super::{DartIo, DartStats, ReceiveBatch, SocketState};
 use crate::engine::signal::DataSignal;
 use crate::engine::{RecvSink, SendPipeConsumer};
 
-const RETRY: Duration = Duration::from_millis(100);
+pub(crate) const RETRY: Duration = Duration::from_millis(100);
 const LEASE: Duration = Duration::from_secs(3);
 const TURN: Duration = Duration::from_micros(50);
 const MESSAGES: usize = 64;
@@ -65,6 +65,10 @@ pub(crate) enum EndpointCommand {
         generation: u64,
         peer: Box<PeerIo>,
     },
+    /// Connect no more until told to. An active peer stays.
+    Hold,
+    /// Connect again, `after` this long at first.
+    Dial { after: Duration },
 }
 
 impl std::fmt::Debug for EndpointCommand {
@@ -77,6 +81,8 @@ impl std::fmt::Debug for EndpointCommand {
                 .field("source", source)
                 .field("generation", generation)
                 .finish_non_exhaustive(),
+            Self::Hold => f.write_str("Hold"),
+            Self::Dial { after } => f.debug_struct("Dial").field("after", after).finish(),
         }
     }
 }
@@ -410,10 +416,12 @@ struct TaskState {
     receive_retry: Instant,
     /// Start of the current cooperative polling turn.
     turn_started: Instant,
+    /// Earliest next handshake. `None` for a listener or a held connector.
+    dial_at: Option<Instant>,
 }
 
 impl TaskState {
-    fn new(io: &DartIo) -> Self {
+    fn new(io: &DartIo, connector: bool) -> Self {
         let epoch = Instant::now();
         Self {
             epoch,
@@ -425,6 +433,7 @@ impl TaskState {
             spin_until: epoch,
             receive_retry: epoch,
             turn_started: epoch,
+            dial_at: connector.then_some(epoch),
         }
     }
 }
@@ -454,7 +463,7 @@ fn fresh_session() -> u64 {
 
 impl EndpointWorker {
     pub(crate) async fn run(mut self) {
-        let mut task = TaskState::new(&self.io);
+        let mut task = TaskState::new(&self.io, self.target.is_some());
         let mut timer = super::io::Deadline::new();
         let continuous = self.spin == Duration::MAX;
         let coalesce_polls = !self.spin.is_zero();
@@ -513,7 +522,7 @@ impl EndpointWorker {
                 biased;
                 () = self.cancel.cancelled() => break,
                 command = self.commands.recv() => match command {
-                    Some(command) => self.activate(command, &mut task.routes, &task.signal),
+                    Some(command) => self.obey(command, &mut task),
                     None => break,
                 },
                 () = task.signal.ready() => {},
@@ -532,12 +541,12 @@ impl EndpointWorker {
             pool.reclaim();
         }
 
-        if !self.drain_commands(&mut task.routes, &task.signal) {
+        if !self.drain_commands(task) {
             return None;
         }
 
         task.routes.challenges.rotate(now);
-        self.ensure_connector(&mut task.routes, now);
+        self.ensure_connector(task, now);
 
         let mut stats = DartStats::default();
         let received = if now >= task.receive_retry {
@@ -553,6 +562,9 @@ impl EndpointWorker {
         let (worked, mut deadline, blocked) = self.service(task, &mut stats);
         if task.receive_retry > now {
             deadline = deadline.min(task.receive_retry);
+        }
+        if let Some(dial_at) = task.dial_at.filter(|_| task.routes.order.is_empty()) {
+            deadline = deadline.min(dial_at);
         }
 
         self.shared.counters.add(stats);
@@ -571,20 +583,24 @@ impl EndpointWorker {
         !self.spin.is_zero() && (self.spin == Duration::MAX || now < spin_until)
     }
 
-    fn ensure_connector(&self, routes: &mut Routes, now: Instant) {
+    /// Start the next handshake of a connector without a peer. One that the
+    /// socket keeps closing starts one per retry interval, not back to back.
+    fn ensure_connector(&self, task: &mut TaskState, now: Instant) {
         if let Some(target) = self.target
-            && !routes.map.contains_key(&target)
+            && !task.routes.map.contains_key(&target)
+            && task.dial_at.is_some_and(|dial_at| dial_at <= now)
         {
             let handshake = Handshake::connector(fresh_session());
             let pending = Pending::new(handshake, self.socket_type, None, now);
-            Self::insert_pending(target, pending, routes);
+            Self::insert_pending(target, pending, &mut task.routes);
+            task.dial_at = Some(now + RETRY);
         }
     }
 
-    fn drain_commands(&mut self, routes: &mut Routes, signal: &Arc<DataSignal>) -> bool {
+    fn drain_commands(&mut self, task: &mut TaskState) -> bool {
         for _ in 0..MESSAGES {
             match self.commands.try_recv() {
-                Ok(command) => self.activate(command, routes, signal),
+                Ok(command) => self.obey(command, task),
                 Err(mpsc::error::TryRecvError::Empty) => break,
                 Err(mpsc::error::TryRecvError::Disconnected) => return false,
             }
@@ -627,22 +643,27 @@ impl EndpointWorker {
         );
     }
 
-    fn activate(&self, command: EndpointCommand, routes: &mut Routes, signal: &Arc<DataSignal>) {
-        let EndpointCommand::Activate {
-            source,
-            generation,
-            peer: io,
-        } = command;
-
-        let Some(route) = routes.map.get_mut(&source) else {
-            return;
-        };
-
-        let Some(peer) = &mut route.peer else {
-            return;
-        };
-
-        peer.install_io(generation, io, &self.shared, signal);
+    fn obey(&self, command: EndpointCommand, task: &mut TaskState) {
+        match command {
+            EndpointCommand::Activate {
+                source,
+                generation,
+                peer: io,
+            } => {
+                let route = task.routes.map.get_mut(&source);
+                if let Some(peer) = route.and_then(|route| route.peer.as_mut()) {
+                    peer.install_io(generation, io, &self.shared, &task.signal);
+                }
+            }
+            EndpointCommand::Hold => {
+                task.dial_at = None;
+                for route in task.routes.map.values_mut() {
+                    route.pending = None;
+                    route.peer.take_if(|peer| peer.io.is_none());
+                }
+            }
+            EndpointCommand::Dial { after } => task.dial_at = Some(Instant::now() + after),
+        }
     }
 
     fn handshake(&self, source: SocketAddr, ready: Ready<'_>, now: Instant, routes: &mut Routes) {

@@ -233,6 +233,7 @@ impl SocketDriver {
         if let Some(peer) = self.peers.get_mut(&peer_id) {
             debug_assert!(peer.progress.completion.is_none());
             peer.progress.completion = Some(completion);
+            self.suspect_rivals(peer_id);
             self.retire_completed_peer(peer_id).await;
             // Still here: its events wait for the application. That delays
             // the removal only; the route is redialed now.
@@ -245,6 +246,7 @@ impl SocketDriver {
             }
             self.redial_ended_peer(peer_id);
         }
+        self.redial_routes_waiting_for(peer_id).await;
     }
 
     pub(super) async fn retire_completed_peer(&mut self, peer_id: u64) {
@@ -393,4 +395,4 @@ impl SocketDriver {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

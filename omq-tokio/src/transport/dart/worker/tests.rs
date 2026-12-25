@@ -538,3 +538,82 @@ async fn peer_space_return_wakes_the_endpoint_without_network_activity() {
     sink.flush_delivery(&mut pending);
     assert_eq!(receive.try_recv().unwrap().part_slice(1).unwrap(), b"body");
 }
+
+/// An endpoint worker on a loopback socket, a connector if it has a `target`.
+fn worker(
+    target: Option<SocketAddr>,
+) -> (EndpointWorker, TaskState, mpsc::Sender<EndpointCommand>) {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let io = Arc::new(DartIo::new(socket).unwrap());
+    let task = TaskState::new(&io, target.is_some());
+    let (commands, commands_rx) = mpsc::channel(8);
+    let worker = EndpointWorker {
+        network: crate::context::IoPoolHandle::none().network_on(0),
+        max_message_size: None,
+        id: 1,
+        io,
+        socket_type: SocketType::Peer,
+        identity: Bytes::from_static(b"self"),
+        target,
+        allowlist: None,
+        shared: Arc::new(state()),
+        joined: crate::socket::udp::new_joined_groups(),
+        ready: Arc::new(|_| true),
+        commands: commands_rx,
+        cancel: CancellationToken::new(),
+        spin: Duration::ZERO,
+        latency: false,
+    };
+    (worker, task, commands)
+}
+
+#[tokio::test]
+async fn a_held_connector_dials_when_told() {
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let target = silent.local_addr().unwrap();
+    let (mut worker, mut task, commands) = worker(Some(target));
+    let start = Instant::now();
+    let mut dials = |now| {
+        let pass = worker.run_pass(&mut task, now).unwrap();
+        (task.routes.map.contains_key(&target), pass.deadline)
+    };
+    assert!(dials(start).0);
+
+    commands.try_send(EndpointCommand::Hold).unwrap();
+    for later in [Duration::ZERO, RETRY, LEASE * 2] {
+        assert!(!dials(start + later).0);
+    }
+
+    let after = RETRY / 2;
+    commands.try_send(EndpointCommand::Dial { after }).unwrap();
+    let (dialing, wake) = dials(start);
+    assert!(!dialing);
+    assert!(wake < Instant::now() + after, "sleeps past the dial");
+    assert!(dials(Instant::now() + after).0);
+}
+
+/// The socket can close every connection at once, for example because it holds
+/// too many unread messages.
+#[tokio::test]
+async fn a_connector_does_not_dial_back_to_back() {
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let target = silent.local_addr().unwrap();
+    let (mut worker, mut task, _commands) = worker(Some(target));
+    let start = Instant::now();
+    for attempt in 0..3 {
+        let now = start + RETRY * attempt;
+        worker.run_pass(&mut task, now).unwrap();
+        assert!(task.routes.map.contains_key(&target));
+
+        task.routes.remove(target);
+        worker.run_pass(&mut task, now + RETRY / 2).unwrap();
+        assert!(!task.routes.map.contains_key(&target));
+    }
+}
+
+#[tokio::test]
+async fn an_idle_listener_sleeps() {
+    let (mut worker, mut task, _commands) = worker(None);
+    let pass = worker.run_pass(&mut task, Instant::now()).unwrap();
+    assert!(!pass.active && pass.deadline > Instant::now());
+}

@@ -179,6 +179,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It closed the connection with unread input, which could reset it and cost the
   peer the end of the output. As with libzmq, a client that writes a large
   request to the end before it reads can lose the reply when the socket closes.
+- A ROUTER with the latency profile and without `router_mandatory` queues up to
+  `send_hwm` messages for each peer. It silently dropped what came after 64
+  waiting messages, or after a few megabytes. These queues take more memory too,
+  as for PUB over `ws://`. With `router_mandatory`, `send()` still waits and
+  `try_send()` still returns `Full` once 64 messages of a clone are queued for a
+  peer. Other sockets with this profile do the same, except for REP. A ROUTER uses
+  it only when it is set. Over `inproc://`, this applies to a ROUTER with
+  `probe_router`. Others put their messages straight into the peer's queue.
 - Several clones of a SUB or XSUB with inproc and network peers that receive at
   once all wake for their messages. Some slept on while messages waited, until
   the next one came.

@@ -656,12 +656,19 @@ impl SendStrategy {
     }
 
     /// Whether a peer with a full queue loses new messages: lossy PUB, XPUB,
-    /// and RADIO.
-    pub(crate) const fn drops_when_full(&self) -> bool {
+    /// and RADIO, and ROUTER unless it is mandatory.
+    pub(crate) fn drops_when_full(&self) -> bool {
         match self {
             Self::FanOut(s) => s.drops_when_full(),
+            Self::Identity(s) => s.drops_when_full(),
             _ => false,
         }
+    }
+
+    /// Whether routed messages take a peer's transmit slot or its inbox, and no
+    /// send pipe.
+    pub(crate) fn routes_by_inbox(&self) -> bool {
+        matches!(self, Self::Identity(s) if s.needs_transmit_slot())
     }
 
     pub(crate) fn needs_transmit_slot(&self) -> bool {

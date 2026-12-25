@@ -162,3 +162,18 @@ func TestChannelsCloseStopsBusyTxWorker(t *testing.T) {
 		t.Fatal("Channels.Close did not stop busy Tx worker")
 	}
 }
+
+func TestSendRxKeepsMessageWithRoomAfterCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	rx := make(chan Message, 100)
+	for range cap(rx) {
+		if _, err := sendRx(ctx, rx, String("received"), OverrunBlock); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := len(rx); got != cap(rx) {
+		t.Fatalf("Rx kept %d of %d received messages", got, cap(rx))
+	}
+}

@@ -431,6 +431,7 @@ public final class Socket implements AutoCloseable {
                         future.complete(cached.orElseThrow());
                     } else {
                         future.setNativeTask(Native.socketRecvFromAsync(handle, timeoutMillis, future));
+                        leaveMessagesTo(future);
                     }
                 }
             } catch (OMQException error) {
@@ -631,6 +632,7 @@ public final class Socket implements AutoCloseable {
                 }
                 long task = withHandle(handle -> Native.socketRecvAsync(handle, FOREVER, future));
                 future.setNativeTask(task);
+                leaveMessagesTo(future);
             } catch (OMQException error) {
                 future.completeExceptionally(error);
             }
@@ -655,6 +657,7 @@ public final class Socket implements AutoCloseable {
                 }
                 long task = withHandle(handle -> Native.socketRecvAsync(handle, timeoutMillis, future));
                 future.setNativeTask(task);
+                leaveMessagesTo(future);
             } catch (OMQException error) {
                 future.completeExceptionally(error);
             }
@@ -1733,6 +1736,10 @@ public final class Socket implements AutoCloseable {
         if (!drainSendRing(timeoutMillis)) {
             throw new TimeoutException("operation timed out");
         }
+    }
+
+    void leaveMessagesTo(CompletableFuture<?> receive) {
+        state.recvRing.leaveMessagesTo(receive);
     }
 
     Optional<ReceiveEvent> tryReceiveCachedEvent() {

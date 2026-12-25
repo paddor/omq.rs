@@ -189,6 +189,28 @@ final class AsyncTest {
     }
 
     @Test
+    void syncReceiveLeavesMessagesToWaitingAsyncReceives() throws Exception {
+        try (Context context = OMQ.context();
+             Socket pull = context.socket(SocketType.PULL);
+             Socket push = context.socket(SocketType.PUSH)) {
+            push.connect(pull.bind("inproc://waiting-async-receives"));
+            push.waitConnected(1, Duration.ofSeconds(5));
+            for (int round = 0; round < 3_000; round++) {
+                CompletableFuture<Message> one = pull.receiveAsync();
+                CompletableFuture<ReceiveEvent> any = OMQ.receiveAny(pull);
+                for (int i = 0; i < 4; i++) {
+                    push.send("message");
+                }
+
+                pull.receive();
+                one.get(5, TimeUnit.SECONDS);
+                any.get(5, TimeUnit.SECONDS);
+                pull.receive();
+            }
+        }
+    }
+
+    @Test
     void receiveAnyCanReadFromMultipleSockets() throws Exception {
         try (Context context = OMQ.context();
              Socket pull1 = context.socket(SocketType.PULL);

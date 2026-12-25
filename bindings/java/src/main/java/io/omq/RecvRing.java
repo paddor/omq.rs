@@ -8,6 +8,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.ReadOnlyBufferException;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 
 final class RecvRing implements AutoCloseable {
     private static final int DEFAULT_DESC_CAPACITY = 1024;
@@ -42,6 +44,7 @@ final class RecvRing implements AutoCloseable {
     private long head;
     private long releasedHead;
     private long cachedTail;
+    private final AtomicInteger waitingAsync = new AtomicInteger();
 
     Message receive(long socketHandle, long timeoutMillis) {
         ensureOpen(socketHandle);
@@ -133,10 +136,20 @@ final class RecvRing implements AutoCloseable {
         }
     }
 
+    /**
+     * Takes no more than it returns until {@code receive} is done, which waits
+     * in native code and does not see the messages in the ring.
+     */
+    void leaveMessagesTo(CompletableFuture<?> receive) {
+        waitingAsync.incrementAndGet();
+        receive.whenComplete((message, error) -> waitingAsync.decrementAndGet());
+    }
+
     private Desc next(long timeoutMillis) {
         if (!hasCached()) {
             releaseConsumed();
-            NativeFfm.recvRingFill(handle, timeoutMillis, FILL_BATCH);
+            int batch = waitingAsync.get() == 0 ? FILL_BATCH : 1;
+            NativeFfm.recvRingFill(handle, timeoutMillis, batch);
             cachedTail = tailAcquire();
         }
         if (!hasCached()) {

@@ -20,6 +20,7 @@ use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 
 use crate::notify::ReadinessSignal;
+use crate::poll_cancel::PollCancel;
 
 struct RuntimeState {
     pid: u32,
@@ -605,7 +606,7 @@ pub fn wait_any(
     sockets: Vec<(u64, Arc<crate::socket::SocketInner>)>,
     timeout_ms: Option<u64>,
 ) -> Vec<u64> {
-    wait_ready(sockets, Vec::new(), timeout_ms)
+    wait_ready(sockets, Vec::new(), timeout_ms, None)
         .into_iter()
         .map(|(id, _)| id)
         .collect()
@@ -722,8 +723,14 @@ impl std::task::Wake for ThreadWake {
 type PollSet = Vec<(u64, Arc<crate::socket::SocketInner>)>;
 
 /// Block until a socket in `pollin` can receive or one in `pollout` can
-/// send, or until `timeout_ms` elapses. Returns `(socket id, events)`.
-pub fn wait_ready(pollin: PollSet, pollout: PollSet, timeout_ms: Option<u64>) -> Vec<(u64, i32)> {
+/// send, until `timeout_ms` elapses, or until `cancel` ends the wait. Returns
+/// `(socket id, events)`.
+pub fn wait_ready(
+    pollin: PollSet,
+    pollout: PollSet,
+    timeout_ms: Option<u64>,
+    cancel: Option<&PollCancel>,
+) -> Vec<(u64, i32)> {
     if pollin.is_empty() && pollout.is_empty() {
         return vec![];
     }
@@ -755,7 +762,7 @@ pub fn wait_ready(pollin: PollSet, pollout: PollSet, timeout_ms: Option<u64>) ->
         .iter()
         .any(|(_, inner)| inner.materialized.read().unwrap().is_some());
     if async_input {
-        return wait_ready_shared(&poll_ready, &pollin, &pollout, deadline);
+        return wait_ready_shared(&poll_ready, &pollin, &pollout, deadline, cancel);
     }
 
     // Blocking sockets and send waits wake this thread directly.
@@ -769,6 +776,9 @@ pub fn wait_ready(pollin: PollSet, pollout: PollSet, timeout_ms: Option<u64>) ->
         .filter_map(|(_, inner)| inner.ensure_blocking_socket().ok())
         .map(|sock| sock.register_recv_waker(waker.clone()))
         .collect();
+    if let Some(cancel) = cancel {
+        cancel.register(&waker);
+    }
     loop {
         // Send waits fire once: re-arm them before each check.
         let _send_waits: Vec<_> = pollout
@@ -776,7 +786,7 @@ pub fn wait_ready(pollin: PollSet, pollout: PollSet, timeout_ms: Option<u64>) ->
             .filter_map(|(_, inner)| arm_send_wait(inner, &waker))
             .collect();
         let ready = poll_ready();
-        if !ready.is_empty() {
+        if !ready.is_empty() || cancel.is_some_and(PollCancel::is_canceled) {
             return ready;
         }
         while !wake.woken.swap(false, Ordering::AcqRel) {
@@ -801,6 +811,7 @@ fn wait_ready_shared(
     pollin: &PollSet,
     pollout: &PollSet,
     deadline: Option<Instant>,
+    cancel: Option<&PollCancel>,
 ) -> Vec<(u64, i32)> {
     let recv_signal = global_recv_signal().subscribe();
     // Native blocking sockets wake threads, not the readiness fd. Forward
@@ -812,6 +823,9 @@ fn wait_ready_shared(
         .filter_map(|(_, inner)| inner.ensure_blocking_socket().ok())
         .map(|sock| sock.register_recv_waker(waker.clone()))
         .collect();
+    if let Some(cancel) = cancel {
+        cancel.register(&waker);
+    }
 
     recv_signal.park_begin();
     let result = loop {
@@ -820,7 +834,7 @@ fn wait_ready_shared(
             .filter_map(|(_, inner)| arm_send_wait(inner, &waker))
             .collect();
         let ready = poll_ready();
-        if !ready.is_empty() {
+        if !ready.is_empty() || cancel.is_some_and(PollCancel::is_canceled) {
             break ready;
         }
         let wait_dur = match deadline {

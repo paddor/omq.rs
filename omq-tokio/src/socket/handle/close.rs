@@ -37,6 +37,14 @@ impl ReceiveSide {
             config.close_receive();
         }
     }
+
+    /// Wait until the queues have to go, although the close goes on.
+    async fn abandoned(&self) {
+        match self.pipe.upgrade() {
+            Some(pipe) => pipe.abandoned().await,
+            None => std::future::pending().await,
+        }
+    }
 }
 
 impl Socket {
@@ -48,6 +56,14 @@ impl Socket {
     /// close that another clone started with a longer linger, and it
     /// returns without waiting for the driver to release the endpoints.
     ///
+    /// Unlimited linger waits for as long as a connected peer takes no output,
+    /// for example because its application does not receive. What that peer
+    /// sends meanwhile is left for the next socket on the endpoint. This ends
+    /// when a peer has taken no output for 10 seconds and no other handle of
+    /// this socket is left to receive: the socket then drops its unread
+    /// messages and discards all further input. Otherwise two sockets that
+    /// close with full queues would wait for each other for ever.
+    ///
     /// Consumes the handle; other clones remain valid until they also drop
     /// (subsequent calls on them return `Error::Closed`).
     pub async fn close(self) -> Result<()> {
@@ -56,7 +72,8 @@ impl Socket {
 
     /// Graceful close with a one-shot linger override.
     ///
-    /// `None` waits forever; `Some(Duration::ZERO)` drops immediately. This
+    /// `None` waits without limit, as described for [`Self::close`];
+    /// `Some(Duration::ZERO)` drops immediately. This
     /// override only applies to this close call. It is mainly for compatibility
     /// layers whose close call accepts a per-call linger value.
     pub async fn close_with_linger(self, linger: Option<std::time::Duration>) -> Result<()> {
@@ -98,10 +115,10 @@ impl Socket {
                 }
             }
         } else {
-            let complete = async {
+            let complete = self.drop_abandoned_queues_until(async {
                 let _ = self.inner.cmd_tx.send(close).await;
                 self.reply(rx).await
-            };
+            });
 
             // Include admission: a full protocol inbox can block the actor's
             // current command before it can start its own linger timer.
@@ -140,6 +157,20 @@ impl Socket {
         res
     }
 
+    /// Wait for `end`. A connection may find meanwhile that the messages which
+    /// nobody can receive any more keep the peer from taking output.
+    async fn drop_abandoned_queues_until<T>(&self, end: impl Future<Output = T>) -> T {
+        tokio::pin!(end);
+        tokio::select! {
+            biased;
+            end = &mut end => return end,
+            () = self.inner.receive_side.abandoned() => {}
+        }
+
+        self.inner.stop_receiving();
+        end.await
+    }
+
     /// Wait for a close that another clone started, at most `linger`.
     /// Shutting the send side down earlier would discard the queue that
     /// close still drains.
@@ -152,14 +183,15 @@ impl Socket {
         let Some(task) = actor_task else {
             return;
         };
+        let ended = self.drop_abandoned_queues_until(task);
         match linger {
             Some(duration) => {
-                if tokio::time::timeout(duration, task).await.is_err() {
+                if tokio::time::timeout(duration, ended).await.is_err() {
                     self.inner.cancel.cancel();
                 }
             }
             None => {
-                let _ = task.await;
+                let _ = ended.await;
             }
         }
         self.send_submitter.shutdown();

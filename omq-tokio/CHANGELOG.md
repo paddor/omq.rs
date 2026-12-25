@@ -122,8 +122,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   application has every message, if nothing can be written any more, and at
   once if the socket is closed too. It took 10 seconds more, and so did the
   next connection. A close also no longer waits for its whole linger time when
-  the peer closes too while this end still writes, unless neither gets on
-  because both have full receive queues.
+  the peer closes too while this end still writes. It takes 10 seconds if neither
+  gets on because both have full receive queues.
 - A close with unlimited linger over `ws://` or `wss://` returns once everything
   is written and the peer has been silent for a minute. It never returned when
   the peer's application stopped receiving. It still waits for a peer that sends
@@ -153,6 +153,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its unread messages at once. The peer needs it to send. If that one sent before
   it received again, it waited for ever, and so did two sockets that were
   dropped with full queues and unlimited linger.
+- Two sockets that `close()` with full queues and unlimited linger no longer
+  wait for each other for ever. Neither took what the other one sent. Once the
+  peer has taken no output for 10 seconds, a closed socket now drops its unread
+  messages and discards further input, unless another handle can still receive.
+  A live peer that sends before it receives gets on then too.
+- A `dart://` peer can send on after the other side has dropped its socket
+  without a close. It waited until that one's linger was over.
 - PUB, XPUB and RADIO close as soon as everything is sent, also while several
   peers go on sending subscriptions or joins without a pause. The close took the
   whole linger time, and never returned with unlimited linger.

@@ -49,7 +49,12 @@ impl Options {
     /// Wait forever for queued outbound messages to drain on close/drop.
     ///
     /// This can wait forever if queued messages have no peer and no peer ever
-    /// arrives. Use finite linger for services that need bounded shutdown.
+    /// arrives, or if the application of a connected peer does not receive. Use
+    /// finite linger for services that need bounded shutdown.
+    ///
+    /// The peer may be another socket that closes with full queues. Two such
+    /// sockets give up their input after 10 seconds, and then take each other's
+    /// output.
     #[must_use]
     pub fn linger_forever(mut self) -> Self {
         self.linger = None;

@@ -99,6 +99,22 @@ impl Peer {
         self.socket.close();
     }
 
+    /// The socket has output that the peer does not read, and closes.
+    async fn close_with_stuck_output(&mut self) {
+        let body = Bytes::from(vec![7; 64 * 1024]);
+        let output = PeerDriverData::SendMessage(Message::single(body));
+        self.data.send(output).await.unwrap();
+        self.close();
+        let closed = PeerDriverCommand::Settle(0);
+        self.commands.send(closed).await.unwrap();
+    }
+
+    /// Whether the driver goes on to discard its input before `time` is over.
+    async fn abandons_within(&mut self, time: Duration) -> bool {
+        let abandoned = self.socket.abandoned();
+        tokio::time::timeout(time, abandoned).await.is_ok()
+    }
+
     pub(super) fn queue_message(&mut self, body: Vec<u8>) {
         self.codec
             .send_message(&Message::single(Bytes::from(body)))
@@ -317,4 +333,57 @@ async fn a_closed_socket_leaves_most_input_with_its_peer() {
 
     assert!(taken < FLOOD / 4, "took {taken} bytes");
     assert!(!peer.task.is_finished());
+}
+
+/// The peer may wait for this side to read before it reads itself.
+#[tokio::test(start_paused = true)]
+async fn a_closed_socket_discards_its_input_once_its_output_is_stuck() {
+    let local = ConnectionConfig::new(Role::Server, SocketType::Pair);
+    let mut peer = Peer::start(local, PeerDriverConfig::default()).await;
+    peer.close_with_stuck_output().await;
+    for _ in 0..1000 {
+        peer.queue_message(vec![1; 1000]);
+    }
+
+    let flood = drain_transmit(&mut peer.codec);
+    let mut rest = &flood[..];
+    let write = peer.wire.write_all_buf(&mut rest);
+    let written = tokio::time::timeout(Duration::from_secs(9), write).await;
+    assert!(written.is_err(), "the input is for the next socket");
+    assert!(peer.abandons_within(Duration::from_secs(2)).await);
+
+    let write = peer.wire.write_all_buf(&mut rest);
+    let written = tokio::time::timeout(Duration::from_secs(1), write).await;
+    assert!(matches!(written, Ok(Ok(()))), "{written:?}");
+    assert!(!peer.task.is_finished(), "the output still waits");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_takes_output_keeps_its_messages() {
+    let local = ConnectionConfig::new(Role::Server, SocketType::Pair);
+    let mut peer = Peer::start(local, PeerDriverConfig::default()).await;
+    peer.close_with_stuck_output().await;
+
+    let mut output = [0; 1000];
+    for _ in 0..5 {
+        assert!(!peer.abandons_within(Duration::from_secs(9)).await);
+        // The driver times its writes by the real clock.
+        std::thread::sleep(OUTBOUND_BATCH_TIME);
+        peer.wire.read_exact(&mut output).await.unwrap();
+    }
+    assert!(peer.abandons_within(Duration::from_secs(11)).await);
+}
+
+/// Another handle of the closed socket may still receive.
+#[tokio::test(start_paused = true)]
+async fn a_closed_socket_keeps_its_input_while_a_handle_is_left() {
+    let local = ConnectionConfig::new(Role::Server, SocketType::Pair);
+    let mut peer = Peer::start(local, PeerDriverConfig::default()).await;
+    let reading = peer.handle.clone();
+    peer.close_with_stuck_output().await;
+    assert!(!peer.abandons_within(Duration::from_secs(60)).await);
+
+    drop(reading);
+    assert!(!peer.abandons_within(Duration::from_secs(9)).await);
+    assert!(peer.abandons_within(Duration::from_secs(2)).await);
 }

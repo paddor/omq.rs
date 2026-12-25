@@ -74,7 +74,7 @@ impl Session<'_> {
                         &mut self.heartbeat.probe,
                     ).await
                 }
-            }, if turn.want_write || turn.shutdown_ready => self.on_written(res, turn.shutdown_ready),
+            }, if turn.want_write || turn.shutdown_ready => self.on_written(res, turn),
 
             // Latency-routed sends are written by the socket handle into
             // the slot. Poll this wakeup before the reader: otherwise a
@@ -214,7 +214,8 @@ impl Session<'_> {
         Flow::Next
     }
 
-    fn on_written(&mut self, res: io::Result<()>, shutdown: bool) -> Result<Flow> {
+    fn on_written(&mut self, res: io::Result<()>, turn: &Turn) -> Result<Flow> {
+        let shutdown = turn.shutdown_ready;
         if let Err(error) = res {
             // A receive-only socket has no messages a dead writer could
             // strand. Its input may still hold what the peer sent before
@@ -228,6 +229,9 @@ impl Session<'_> {
         }
 
         self.latency.note_progress();
+        if turn.writes_last_messages {
+            self.delivery.closed_socket.note_progress();
+        }
 
         // A peer that takes output is alive, however late its PONG comes.
         if self.delivery.full_queue.abandoned() {

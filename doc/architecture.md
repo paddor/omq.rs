@@ -226,6 +226,12 @@ on receiving. Behind such a queue the driver reads a little ahead to find a
 PONG, and leaves the rest with the peer. Without a PONG, it drops a peer that
 takes no output for the heartbeat timeout, but at least 10 s.
 
+What a live peer sends to a closed socket is for the next socket on the
+endpoint. But the peer may also close with full queues, or send before it reads.
+So once a peer has taken no output for 10 s and no handle is left that could
+receive, the socket drops its queues, and all its connections discard their
+input.
+
 A socket whose last handle goes without a close lingers in the same way. Its
 receive queues go with the handle. The C API and `pyomq.asyncio` drop their
 own at once when they close. The socket's receive side closes before that, and

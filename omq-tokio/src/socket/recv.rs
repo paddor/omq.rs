@@ -22,7 +22,8 @@ mod turns;
 use crate::engine::RingDrain;
 use drain::{DrainLimit, DrainResult, DrainState, drain_peer_source};
 pub(crate) use pipe::{
-    ConflateRecvSlot, ReceiveHandle, ReceiveNotes, RecvPipeEnds, SharedRecvPipe, recv_pipe,
+    ABANDONED_AFTER, ConflateRecvSlot, ReceiveHandle, ReceiveNotes, RecvPipeEnds, SharedRecvPipe,
+    recv_pipe,
 };
 use turns::Turns;
 

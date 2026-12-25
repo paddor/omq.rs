@@ -2,14 +2,11 @@
 //! an open one whose application never receives. Whatever waits behind it would
 //! wait for ever.
 
-use crate::socket::recv::SharedRecvPipe;
+use crate::socket::recv::{ABANDONED_AFTER, SharedRecvPipe};
 use std::{sync::Weak, time::Duration};
 use tokio::time::Instant;
 
-/// How long the queue of a closed socket may stay full before it counts as
-/// abandoned while other handles could read it, but none receives.
-const ABANDONED_AFTER: Duration = Duration::from_secs(10);
-/// The same for an open socket, from the moment that output waits. The
+/// [`ABANDONED_AFTER`] for an open socket, from the moment that output waits. The
 /// application may still come to its first receive, and loses the messages if
 /// it is late.
 const NEVER_READ_AFTER: Duration = Duration::from_secs(60);
@@ -52,6 +49,11 @@ impl FullQueue {
         self.redials
     }
 
+    /// Whether no handle is left that may receive.
+    pub(super) fn has_no_reader(&self) -> bool {
+        self.handles.strong_count() == 0
+    }
+
     /// Note once per turn the `socket` that a message waits for, if that is
     /// closed or has never received. An open one may take its time while no
     /// output `waits` behind the message.
@@ -87,7 +89,7 @@ impl FullQueue {
             ABANDONED_AFTER
         };
         let at = *self.abandoned_at.get_or_insert(now + patience);
-        self.abandoned = now >= at || (!open && self.handles.strong_count() == 0);
+        self.abandoned = now >= at || (!open && self.has_no_reader());
     }
 
     /// The queue took a message.

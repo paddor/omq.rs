@@ -2,12 +2,17 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use omq_proto::error::{Error, Result, TrySendError};
 use omq_proto::message::Message;
 
 use super::BlockingRecvWaker;
 use crate::engine::signal::{DataSignal, StateSignal};
+
+/// How long a closed socket keeps what it has received while no other handle
+/// receives, or while nobody can and the peer takes no output.
+pub(crate) const ABANDONED_AFTER: Duration = Duration::from_secs(10);
 
 /// Receive-side conflate storage. Producers overwrite the single slot;
 /// the socket recv path observes only the latest unread message.
@@ -106,7 +111,8 @@ impl SharedRecvPipe {
     }
 
     /// The socket drops what it has received, and takes no more. This comes
-    /// before the close.
+    /// before the close, or when a connection of a closed socket finds that it
+    /// has to.
     pub(crate) fn abandon(&self) {
         self.abandoned.store(true, Ordering::Release);
         self.space.notify_changed();
@@ -114,6 +120,13 @@ impl SharedRecvPipe {
 
     pub(crate) fn is_abandoned(&self) -> bool {
         self.abandoned.load(Ordering::Acquire)
+    }
+
+    /// Wait until the socket has to drop its queues.
+    pub(crate) async fn abandoned(&self) {
+        while !self.is_abandoned() {
+            self.space.wait_until(|| self.is_abandoned()).await;
+        }
     }
 
     /// For the receiving end.

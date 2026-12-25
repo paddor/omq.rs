@@ -48,6 +48,7 @@ fn queues() -> Box<PeerIo> {
                 crate::socket::recv::BlockingRecvWaker::new(),
             )
             .0,
+            handles: std::sync::Weak::new(),
         },
         2,
     ))

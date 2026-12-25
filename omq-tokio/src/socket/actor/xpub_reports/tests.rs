@@ -1,6 +1,6 @@
 use bytes::Bytes;
 
-use super::XpubReports;
+use super::{DepartedPeer, XpubReports};
 
 fn reports(verbose: bool, verboser: bool) -> XpubReports {
     let options = omq_proto::Options::default()
@@ -89,12 +89,38 @@ fn verboser_reports_every_prefix_a_lost_peer_held() {
     assert_eq!(reports.next_lost(1), None);
 }
 
+fn departed(peer_id: u64) -> DepartedPeer {
+    DepartedPeer {
+        peer_id,
+        properties: None,
+    }
+}
+
+#[test]
+fn departed_peers_wait_in_order_until_their_prefixes_are_reported() {
+    let mut reports = reports(false, false);
+    reports.subscribe(1, b"a");
+    reports.subscribe(3, b"c");
+    for peer_id in 1..=3 {
+        reports.depart(departed(peer_id));
+    }
+
+    assert_eq!(reports.next_departed().map(|peer| peer.peer_id), Some(1));
+    reports.finish_departed();
+    // Peer 2 held nothing.
+    assert_eq!(reports.next_departed().map(|peer| peer.peer_id), Some(3));
+    reports.finish_departed();
+    assert!(reports.next_departed().is_none());
+}
+
 #[test]
 fn a_forgotten_peer_no_longer_holds_its_prefixes() {
     let mut reports = reports(false, false);
     reports.subscribe(1, b"a");
-    reports.forget_peer(1);
+    reports.depart(departed(1));
+    reports.forget_departed();
 
+    assert!(reports.next_departed().is_none());
     assert!(reports.subscribe(2, b"a"));
     assert_eq!(reports.next_lost(1), None);
 }

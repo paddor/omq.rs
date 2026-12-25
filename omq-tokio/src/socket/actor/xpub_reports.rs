@@ -1,8 +1,10 @@
 //! Which XPUB subscription notifications reach the application.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 use bytes::Bytes;
+use omq_proto::proto::command::PeerProperties;
 
 /// What XPUB reported to the application: how often each peer holds a
 /// prefix, and how many peers hold it. Like libzmq, only a prefix's first
@@ -19,6 +21,14 @@ pub(super) struct XpubReports {
     /// Peers holding each prefix.
     holders: HashMap<Bytes, usize>,
     peers: HashMap<u64, HeldPrefixes>,
+    departed: VecDeque<DepartedPeer>,
+}
+
+/// A peer that this socket dropped itself, with prefixes left to report.
+#[derive(Clone, Debug)]
+pub(super) struct DepartedPeer {
+    pub(super) peer_id: u64,
+    pub(super) properties: Option<Arc<PeerProperties>>,
 }
 
 /// One peer's prefixes.
@@ -94,9 +104,29 @@ impl XpubReports {
         Some((prefix, last || self.verboser))
     }
 
-    /// Drops whatever `peer_id` still held, unreported.
-    pub(super) fn forget_peer(&mut self, peer_id: u64) {
-        while self.next_lost(peer_id).is_some() {}
+    /// Keeps a removed peer until its prefixes are reported, if it still
+    /// holds any.
+    pub(super) fn depart(&mut self, peer: DepartedPeer) {
+        if self.peers.contains_key(&peer.peer_id) {
+            self.departed.push_back(peer);
+        }
+    }
+
+    /// The first departed peer with prefixes left to report.
+    pub(super) fn next_departed(&self) -> Option<&DepartedPeer> {
+        self.departed.front()
+    }
+
+    /// Everything the first departed peer held is reported.
+    pub(super) fn finish_departed(&mut self) {
+        self.departed.pop_front();
+    }
+
+    /// Drops the departed peers with what they still held, unreported.
+    pub(super) fn forget_departed(&mut self) {
+        for peer in std::mem::take(&mut self.departed) {
+            while self.next_lost(peer.peer_id).is_some() {}
+        }
     }
 
     /// True if this was the peer's last subscription to `prefix` and no

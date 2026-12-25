@@ -504,7 +504,7 @@ impl SocketDriver {
                     self.drain_peer_data(data).await;
                 }
                 () = tokio::task::yield_now(),
-                    if !self.mail.stream_disconnects.is_empty() && self.pending_receive.is_none() => {}
+                    if self.departures_wait() && self.pending_receive.is_none() => {}
             }
         }
     }
@@ -537,6 +537,7 @@ impl SocketDriver {
         self.drain_peer_control().await;
         self.retry_peer_data().await;
         self.drain_stream_disconnects().await;
+        self.report_departed_peers();
 
         if self.request_peer_close_if_drained().await {
             return false;

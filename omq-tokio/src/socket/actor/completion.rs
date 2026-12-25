@@ -1,11 +1,13 @@
 //! Retire completed peers after their admitted event prefix.
 
-use super::{DisconnectReason, InternalEvent, SocketDriver, SocketType};
+use super::{DisconnectReason, InternalEvent, PeerEntry, SocketDriver, SocketType};
 use crate::engine::PeerEvent;
 use crate::engine::peer_completion::{PeerCompletion, StreamDisconnect};
 use futures::StreamExt as _;
 use omq_proto::flow::DrainBudget;
+use omq_proto::proto::command::PeerProperties;
 use std::mem::size_of;
+use std::sync::Arc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
@@ -318,23 +320,9 @@ impl SocketDriver {
         {
             return true;
         }
-        let mut budget = DrainBudget::new(64, 64 * 1024);
-        loop {
-            if self.pending_receive.is_some() {
-                break;
-            }
-            let Some((prefix, report)) = self.routing.xpub_reports.next_lost(peer_id) else {
-                return true;
-            };
-            if report {
-                self.stage_receive(
-                    peer_id,
-                    crate::engine::peer_events::xpub_unsubscribe(&prefix),
-                );
-            }
-            if !budget.account(prefix.len() + size_of::<crate::Message>()) {
-                break;
-            }
+        let properties = self.peers.get(&peer_id).and_then(PeerEntry::properties);
+        if self.stage_lost_prefixes(peer_id, properties.as_ref()) {
+            return true;
         }
         if let Some(completion) = self
             .peers
@@ -346,6 +334,51 @@ impl SocketDriver {
             self.mail.stream_disconnects.push_back(peer_id);
         }
         false
+    }
+
+    /// Stage the unsubscribes of a lost peer. Returns false while more are
+    /// left to stage.
+    fn stage_lost_prefixes(
+        &mut self,
+        peer_id: u64,
+        properties: Option<&Arc<PeerProperties>>,
+    ) -> bool {
+        let mut budget = DrainBudget::new(64, 64 * 1024);
+        while self.pending_receive.is_none() {
+            let Some((prefix, report)) = self.routing.xpub_reports.next_lost(peer_id) else {
+                return true;
+            };
+            if report {
+                let notice = crate::engine::peer_events::xpub_unsubscribe(&prefix);
+                self.stage_receive_from(peer_id, properties.cloned(), notice);
+            }
+            if !budget.account(prefix.len() + size_of::<crate::Message>()) {
+                break;
+            }
+        }
+        false
+    }
+
+    /// XPUB reports the prefixes of the peers it dropped itself like those of
+    /// a lost one, once the receive queue has space.
+    pub(super) fn report_departed_peers(&mut self) {
+        if self.close.started {
+            self.routing.xpub_reports.forget_departed();
+            return;
+        }
+
+        if self.pending_receive.is_none()
+            && let Some(peer) = self.routing.xpub_reports.next_departed().cloned()
+            && self.stage_lost_prefixes(peer.peer_id, peer.properties.as_ref())
+        {
+            self.routing.xpub_reports.finish_departed();
+        }
+    }
+
+    /// Whether a peer that is gone waits for its last receives.
+    pub(super) fn departures_wait(&self) -> bool {
+        !self.mail.stream_disconnects.is_empty()
+            || self.routing.xpub_reports.next_departed().is_some()
     }
 
     /// Continue peers that wait for receive space to finish: a STREAM peer

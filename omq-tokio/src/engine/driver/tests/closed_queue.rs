@@ -1,0 +1,255 @@
+//! A closed socket with a full receive queue.
+
+use super::*;
+use crate::socket::recv::{BlockingRecvWaker, ReceiveHandle, SharedRecvPipe, recv_pipe};
+use tokio::io::AsyncWriteExt;
+
+const DEADLINE: Duration = Duration::from_secs(30);
+const QUEUE: usize = 2;
+const MESSAGES: u8 = 8;
+
+/// A driver whose socket has a two-message receive queue, and a peer that
+/// speaks through its codec.
+struct Peer {
+    codec: Connection,
+    wire: DuplexStream,
+    socket: Arc<SharedRecvPipe>,
+    /// The handle that closes the socket.
+    handle: ReceiveHandle,
+    queue: yring::Consumer<Message>,
+    space: Arc<StateSignal>,
+    data: mpsc::Sender<PeerDriverData>,
+    task: DriverTask,
+    _commands: mpsc::Sender<PeerDriverCommand>,
+    _events: mpsc::Receiver<(u64, PeerEvent)>,
+}
+
+impl Peer {
+    async fn start(local: ConnectionConfig, config: PeerDriverConfig) -> Self {
+        let remote = ConnectionConfig::new(Role::Client, SocketType::Pair);
+        let (codec, connection) = ready_connections(remote, local);
+        let (socket, _, _, socket_space) = recv_pipe(1, BlockingRecvWaker::new());
+        let handle = ReceiveHandle::new(socket_space);
+        let (producer, queue) = yring::spsc(QUEUE);
+        let space = Arc::new(StateSignal::new());
+        let sink = RecvSink::Yring(YringSink {
+            producer,
+            signal: Box::new(|| {}),
+            space: space.clone(),
+        });
+
+        let (stream, wire) = tokio::io::duplex(16 * 1024);
+        let (commands, inbox) = mpsc::channel(8);
+        let (data, data_inbox) = mpsc::channel(8);
+        let (event_out, events) = mpsc::channel(8);
+        let activate = PeerDriverCommand::ActivateDataPlane;
+        commands.send(activate).await.unwrap();
+        let cancel = CancellationToken::new();
+        let driver = ConnectionDriver::new(stream, connection, inbox, event_out, 1, cancel)
+            .with_driver_config(config)
+            .with_data_inbox(data_inbox)
+            .with_recv_sink(sink)
+            .with_socket_close_state(socket.clone(), handle.downgrade());
+
+        Self {
+            codec,
+            wire,
+            socket,
+            handle,
+            queue,
+            space,
+            data,
+            task: tokio::spawn(driver.run()),
+            _commands: commands,
+            _events: events,
+        }
+    }
+
+    fn close(&mut self) {
+        self.handle.retire();
+        self.socket.close();
+    }
+
+    fn queue_message(&mut self, body: Vec<u8>) {
+        self.codec
+            .send_message(&Message::single(Bytes::from(body)))
+            .unwrap();
+    }
+
+    async fn write(&mut self) {
+        let wire = drain_transmit(&mut self.codec);
+        self.wire.write_all(&wire).await.unwrap();
+    }
+
+    /// Numbered messages, then one that is larger than the socket allows.
+    async fn write_messages_and_an_oversized_one(&mut self) {
+        for sequence in 0..MESSAGES {
+            self.queue_message(vec![sequence]);
+        }
+
+        self.queue_message(vec![0; 2000]);
+        self.write().await;
+        self.fill_queue().await;
+    }
+
+    async fn fill_queue(&mut self) {
+        let full = async {
+            while self.queue.prefetch() < QUEUE {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(DEADLINE, full)
+            .await
+            .expect("full receive queue");
+    }
+
+    /// Read from the socket until its first PING arrived.
+    async fn receive_ping(&mut self) {
+        let mut input = [0; 1024];
+        while !self.codec.has_pending_transmit() {
+            let read = tokio::time::timeout(DEADLINE, self.wire.read(&mut input));
+            let n = read.await.expect("a PING").unwrap();
+            let input = Bytes::copy_from_slice(&input[..n]);
+            self.codec.handle_input(input).unwrap();
+        }
+    }
+
+    /// What the queue still holds.
+    fn read_queue(&mut self) -> Vec<Vec<u8>> {
+        let bodies = std::iter::from_fn(|| self.queue.prefetch_and_pop())
+            .map(|message| message.part_slice(0).unwrap().to_vec())
+            .collect();
+        self.space.notify_changed();
+
+        bodies
+    }
+}
+
+fn limited() -> ConnectionConfig {
+    ConnectionConfig::new(Role::Server, SocketType::Pair).max_message_size(1000)
+}
+
+fn beating() -> PeerDriverConfig {
+    PeerDriverConfig {
+        heartbeat_interval: Some(Duration::from_millis(50)),
+        heartbeat_timeout: Some(Duration::from_millis(150)),
+        ..PeerDriverConfig::default()
+    }
+}
+
+/// The error waits behind messages that nobody will read. It still has to end
+/// the connection, so that the queued sends go to the next peer.
+#[tokio::test]
+async fn a_closed_socket_acts_on_a_protocol_error_behind_its_full_queue() {
+    let mut peer = Peer::start(limited(), PeerDriverConfig::default()).await;
+    peer.write_messages_and_an_oversized_one().await;
+    peer.close();
+
+    let ended = tokio::time::timeout(DEADLINE, &mut peer.task).await;
+    assert!(
+        matches!(ended, Ok(Ok(Err(Error::MessageTooLarge { .. })))),
+        "{ended:?}"
+    );
+    assert_eq!(peer.read_queue(), [[0], [1]]);
+}
+
+/// The error waits for the other handle, but not once that one is gone too.
+#[tokio::test]
+async fn a_protocol_error_does_not_wait_for_a_handle_that_goes() {
+    let mut peer = Peer::start(limited(), PeerDriverConfig::default()).await;
+    let reading = peer.handle.clone();
+    peer.write_messages_and_an_oversized_one().await;
+    peer.close();
+    // Let the driver notice the close and park.
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!peer.task.is_finished());
+
+    drop(reading);
+    let ended = tokio::time::timeout(Duration::from_secs(8), &mut peer.task).await;
+    assert!(
+        matches!(ended, Ok(Ok(Err(Error::MessageTooLarge { .. })))),
+        "{ended:?}"
+    );
+}
+
+/// Another handle of a closed socket may read on. It gets every message that
+/// came before the error.
+#[tokio::test]
+async fn a_handle_that_reads_on_gets_every_message_before_a_protocol_error() {
+    let mut peer = Peer::start(limited(), PeerDriverConfig::default()).await;
+    let _reading = peer.handle.clone();
+    peer.write_messages_and_an_oversized_one().await;
+    peer.close();
+
+    let mut received = Vec::new();
+    let read = async {
+        while received.len() < usize::from(MESSAGES) {
+            received.extend(peer.read_queue().concat());
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(DEADLINE, read)
+        .await
+        .expect("messages before the error");
+    assert_eq!(received, (0..MESSAGES).collect::<Vec<_>>());
+
+    let ended = tokio::time::timeout(DEADLINE, peer.task).await;
+    assert!(
+        matches!(ended, Ok(Ok(Err(Error::MessageTooLarge { .. })))),
+        "{ended:?}"
+    );
+}
+
+/// Neither the full queue nor the messages behind it say that the peer lives.
+/// It answers no PING and takes no output.
+#[tokio::test]
+async fn a_closed_socket_drops_a_silent_peer_behind_its_full_queue() {
+    let local = ConnectionConfig::new(Role::Server, SocketType::Pair);
+    let mut peer = Peer::start(local, beating()).await;
+    for sequence in 0..MESSAGES {
+        peer.queue_message(vec![sequence]);
+    }
+    peer.write().await;
+    peer.fill_queue().await;
+    peer.receive_ping().await;
+
+    let body = Bytes::from(vec![7; 64 * 1024]);
+    let output = PeerDriverData::SendMessage(Message::single(body));
+    peer.data.send(output).await.unwrap();
+    peer.close();
+
+    let ended = tokio::time::timeout(DEADLINE, &mut peer.task).await;
+    assert!(matches!(ended, Ok(Ok(Err(Error::Timeout)))), "{ended:?}");
+    assert_eq!(peer.read_queue(), [[0], [1]]);
+}
+
+/// What a live peer goes on sending belongs to the next socket on the
+/// endpoint. The closed one reads a little of it to find a PONG.
+#[tokio::test]
+async fn a_closed_socket_leaves_most_input_with_its_peer() {
+    const FLOOD: usize = 1024 * 1024;
+
+    let local = ConnectionConfig::new(Role::Server, SocketType::Pair);
+    let mut peer = Peer::start(local, beating()).await;
+    peer.receive_ping().await;
+    let body = Bytes::from(vec![7; 64 * 1024]);
+    let output = PeerDriverData::SendMessage(Message::single(body));
+    peer.data.send(output).await.unwrap();
+    peer.close();
+
+    for _ in 0..FLOOD / 1000 {
+        peer.queue_message(vec![1; 1000]);
+    }
+
+    let flood = drain_transmit(&mut peer.codec);
+    let mut taken = 0;
+    let stalled = Duration::from_millis(500);
+    while let Ok(n) = tokio::time::timeout(stalled, peer.wire.write(&flood[taken..])).await {
+        taken += n.unwrap();
+    }
+
+    assert!(taken < FLOOD / 4, "took {taken} bytes");
+    assert!(!peer.task.is_finished());
+}

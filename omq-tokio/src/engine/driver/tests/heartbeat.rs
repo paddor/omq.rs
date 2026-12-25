@@ -302,6 +302,49 @@ fn a_probe_stuck_for_the_announced_ttl_times_out_a_silent_peer() {
     ));
 }
 
+/// Behind a full queue, messages read late don't show that the peer still
+/// lives. A PONG does.
+#[test]
+fn only_a_pong_acknowledges_a_probe_behind_a_full_queue() {
+    use super::super::control::Heartbeat;
+    use std::time::Instant;
+
+    let (mut peer, mut connection) = ready_connections(
+        ConnectionConfig::new(Role::Server, SocketType::Pair),
+        ConnectionConfig::new(Role::Client, SocketType::Pair),
+    );
+    let ago = |seconds| Instant::now().checked_sub(Duration::from_secs(seconds));
+    let mut heartbeat = Heartbeat::new(&PeerDriverConfig {
+        heartbeat_interval: Some(Duration::from_millis(100)),
+        ..PeerDriverConfig::default()
+    });
+    heartbeat.probe.sent = 1;
+    heartbeat.probe.sent_at = ago(12);
+
+    peer.send_message(&Message::single("late")).unwrap();
+    let wire = Bytes::from(drain_transmit(&mut peer));
+    connection.handle_input(wire).unwrap();
+    heartbeat.watch_blocked_peer(&connection, true);
+    heartbeat.last_input = ago(5).unwrap();
+    heartbeat
+        .tick(&mut connection, false)
+        .expect("a slow peer answers late");
+    heartbeat.last_input = ago(11).unwrap();
+    assert!(matches!(
+        heartbeat.tick(&mut connection, false),
+        Err(Error::Timeout)
+    ));
+
+    let context = Bytes::new();
+    peer.send_command(&Command::Pong { context }).unwrap();
+    let wire = Bytes::from(drain_transmit(&mut peer));
+    connection.handle_input(wire).unwrap();
+    heartbeat.watch_blocked_peer(&connection, true);
+    heartbeat
+        .tick(&mut connection, false)
+        .expect("the peer answered");
+}
+
 #[test]
 fn a_zero_heartbeat_interval_disables_heartbeats() {
     use super::super::control::Heartbeat;

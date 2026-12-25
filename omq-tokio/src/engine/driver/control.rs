@@ -17,6 +17,10 @@ const PEER_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 /// connection without a configured timeout. One interval would drop a live
 /// peer whose reply waits behind its own output.
 const DEFAULT_TIMEOUT_INTERVALS: u32 = 3;
+/// Least silence that counts behind the full receive queue of a closed
+/// socket. A PONG comes late when a slow peer still has output to read before
+/// the PING, or when the PONG itself waits among unread input.
+const BLOCKED_PEER_PATIENCE: Duration = PEER_CLOSE_TIMEOUT;
 
 #[cfg(feature = "ws")]
 const WS_NORMAL_CLOSURE: u16 = 1000;
@@ -270,6 +274,8 @@ pub(crate) fn ttl_deciseconds(ttl: Option<Duration>) -> u16 {
 pub(super) struct HeartbeatProbe {
     pub(super) queued_through: Option<usize>,
     pub(super) sent_at: Option<Instant>,
+    /// PINGs that reached the writer.
+    pub(super) sent: u64,
 }
 
 pub(super) struct Heartbeat {
@@ -282,6 +288,8 @@ pub(super) struct Heartbeat {
     ttl_deciseconds: u16,
     /// Ticks the queued probe has waited behind unsent output.
     stuck_ticks: u16,
+    /// Silence shorter than this doesn't count, whatever the timeout.
+    patience: Duration,
 }
 
 impl Heartbeat {
@@ -300,6 +308,7 @@ impl Heartbeat {
             timeout: heartbeat_timeout(interval, config.heartbeat_timeout).unwrap_or(Duration::MAX),
             ttl_deciseconds: ttl_deciseconds(config.heartbeat_ttl),
             stuck_ticks: 0,
+            patience: Duration::ZERO,
         }
     }
 
@@ -311,6 +320,26 @@ impl Heartbeat {
     pub(super) fn activate(&mut self, connection: &Connection) {
         self.interval = self.interval.filter(|_| connection.peer_minor() >= 1);
         self.deadline = self.interval.and_then(|d| Instant::now().checked_add(d));
+    }
+
+    /// Whether silence can end this connection.
+    pub(super) fn watches(&self, connection: &Connection) -> bool {
+        self.deadline.is_some() || connection.peer_announced_ttl().is_some()
+    }
+
+    /// Tell whether to `watch` a peer whose input a full queue holds up. What
+    /// was read of it may be older than the probe, so only a PONG acknowledges
+    /// that one.
+    pub(super) fn watch_blocked_peer(&mut self, connection: &Connection, watch: bool) {
+        self.patience = if watch {
+            BLOCKED_PEER_PATIENCE
+        } else {
+            Duration::ZERO
+        };
+
+        if watch && connection.pongs_received() >= self.probe.sent {
+            self.probe.received_input();
+        }
     }
 
     pub(super) fn peer_deadline(
@@ -329,7 +358,7 @@ impl Heartbeat {
         connection
             .peer_heartbeat_ttl()
             .filter(|_| !recv_blocked && !closing)
-            .and_then(|ttl| self.last_input.checked_add(ttl))
+            .and_then(|ttl| self.last_input.checked_add(ttl.max(self.patience)))
     }
 
     pub(super) fn tick(&mut self, connection: &mut Connection, recv_blocked: bool) -> Result<()> {
@@ -339,9 +368,9 @@ impl Heartbeat {
             self.stuck_ticks.saturating_add(1)
         };
 
+        let timeout = self.timeout.max(self.patience);
         if !recv_blocked
-            && (self.probe.timed_out(self.last_input, self.timeout)
-                || self.stuck_past_ttl(connection))
+            && (self.probe.timed_out(self.last_input, timeout) || self.stuck_past_ttl(connection))
         {
             return Err(Error::Timeout);
         }
@@ -368,7 +397,7 @@ impl Heartbeat {
         };
 
         interval.saturating_mul(u32::from(self.stuck_ticks)) >= ttl
-            && self.last_input.elapsed() >= ttl
+            && self.last_input.elapsed() >= ttl.max(self.patience)
     }
 }
 
@@ -389,6 +418,7 @@ impl HeartbeatProbe {
             self.queued_through = Some(remaining - written);
         } else {
             self.queued_through = None;
+            self.sent += 1;
             // A later keepalive must not postpone an unanswered probe's
             // original silence deadline.
             self.sent_at.get_or_insert_with(Instant::now);

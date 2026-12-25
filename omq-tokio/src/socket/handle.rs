@@ -2,7 +2,7 @@
 
 use super::actor::SocketCommand;
 use super::monitor::MonitorPublisher;
-use super::recv::SpscAwareRecv;
+use super::recv::{ReceiveHandle, SpscAwareRecv};
 use crate::routing::{RepEnvelope, SendSubmitter};
 use omq_proto::{
     endpoint::Endpoint,
@@ -67,7 +67,7 @@ pub struct Socket {
     inner: Arc<Inner>,
     send_submitter: SendSubmitter,
     /// Only application handles count toward shared receive serialization.
-    receive_handle: Arc<()>,
+    receive_handle: ReceiveHandle,
 }
 
 #[derive(Debug)]

@@ -230,6 +230,7 @@ impl SpscAwareRecv {
         }
 
         let mut guard = self.drain_state.lock();
+        self.note_receive(&guard);
 
         if let Some(msg) = guard.batch.pop_front() {
             return DrainResult::Message(msg);

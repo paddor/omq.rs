@@ -330,6 +330,7 @@ pub struct Connection {
     assembly: Assembly,
     peer_heartbeat_ttl: u16,
     peer_announced_ttl: u16,
+    pongs_received: u64,
     input: InputState,
     #[cfg(feature = "ws")]
     ws: ws::WsState,
@@ -378,6 +379,7 @@ impl Connection {
             },
             peer_heartbeat_ttl: 0,
             peer_announced_ttl: 0,
+            pongs_received: 0,
             input: InputState::default(),
             #[cfg(feature = "ws")]
             ws: ws::WsState::new(ws_role),
@@ -576,6 +578,11 @@ impl Connection {
     /// the peer says it may go silent. A zero TTL withdraws it.
     pub fn peer_announced_ttl(&self) -> Option<std::time::Duration> {
         ttl(self.peer_announced_ttl)
+    }
+
+    /// PONGs received so far. A peer answers each PING with one.
+    pub fn pongs_received(&self) -> u64 {
+        self.pongs_received
     }
 }
 

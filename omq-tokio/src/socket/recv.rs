@@ -19,7 +19,7 @@ mod pipe;
 
 use crate::engine::RingDrain;
 use drain::{DrainLimit, DrainResult, DrainState, drain_peer_source};
-pub(crate) use pipe::{ConflateRecvSlot, RecvPipeEnds, SharedRecvPipe, recv_pipe};
+pub(crate) use pipe::{ConflateRecvSlot, ReceiveHandle, RecvPipeEnds, SharedRecvPipe, recv_pipe};
 
 pub use crate::engine::signal::BlockingRecvCancel;
 pub(crate) use crate::engine::signal::BlockingSignal as BlockingRecvWaker;
@@ -115,8 +115,8 @@ pub(crate) struct SpscHandles {
 }
 
 impl SpscHandles {
-    pub(crate) fn set_receive_handles(&mut self, handle: &Arc<()>) {
-        self.receive_handles = Arc::downgrade(handle);
+    pub(crate) fn set_receive_handles(&mut self, handle: &ReceiveHandle) {
+        self.receive_handles = handle.downgrade();
         if let Some(fanin) = self.fanin.as_mut() {
             Arc::get_mut(fanin)
                 .expect("new fan-in is not shared")
@@ -295,6 +295,16 @@ impl SpscAwareRecv {
             drain_state,
             spin_single,
             rings_first: AtomicBool::new(false),
+        }
+    }
+
+    /// Drivers of a closed socket wait for space only while somebody
+    /// receives, and slots come free only per batch. So tell them of each
+    /// receive.
+    #[inline]
+    fn note_receive(&self, state: &DrainState) {
+        if state.recv_consumer.is_disconnected() {
+            self.recv_pipe_space.notify_changed();
         }
     }
 
@@ -582,6 +592,7 @@ impl SpscAwareRecv {
         }
 
         let mut guard = self.drain_state.lock();
+        self.note_receive(&guard);
         while !budget.exhausted() {
             let Some(msg) = guard.batch.pop_front() else {
                 break;

@@ -43,6 +43,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while a new shared region was still unacknowledged. The connection stayed
   open, so a close with unlimited linger never ended and the next partner on
   the endpoint got none of the queued messages.
+- A protocol error that a closed socket has read, such as a message over
+  `max_message_size`, ends the connection also behind a full receive queue. It
+  waited for the queue to drain, so a close with unlimited linger could wait
+  for ever and keep its queued messages from the next partner. While another
+  handle of the socket can receive, the error waits until none did for 10 s. A
+  socket still doesn't notice an error in input that it stopped reading before
+  because its queue was full.
+- Heartbeats find a dead peer behind the full receive queue of a closed socket.
+  They were off as long as the queue was full, so a close with unlimited linger
+  could wait for ever for a peer that hung. The socket drops a peer that takes
+  no output for the heartbeat timeout, but at least 10 s, unless it finds the
+  answer to its PING in the next 64 KiB of input. That can also hit a live peer
+  that stops reading for so long. Messages on their way to it are then lost.
 
 ## [0.45.0] - 2026-12-24
 

@@ -1,3 +1,4 @@
+mod closed_queue;
 mod control;
 mod delivery;
 mod heartbeat;

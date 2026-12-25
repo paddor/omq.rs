@@ -505,10 +505,9 @@ impl Connection {
                 self.write_outbound_commands(&[pong])?;
                 self.out.pong_queued(before);
             }
-            Command::Pong { .. } => {
-                // Engine tracks last-received timestamp on every byte; PONG
-                // itself is just a liveness signal consumed here.
-            }
+            // Engine tracks last-received timestamp on every byte; PONG
+            // itself is just a liveness signal consumed here.
+            Command::Pong { .. } => self.pongs_received = self.pongs_received.wrapping_add(1),
             other => self.events.push_back(Event::Command(other)),
         }
 

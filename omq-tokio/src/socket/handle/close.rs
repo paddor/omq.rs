@@ -27,7 +27,9 @@ impl Socket {
         self.close_inner(CloseLinger::Override(linger)).await
     }
 
-    async fn close_inner(self, linger: CloseLinger) -> Result<()> {
+    async fn close_inner(mut self, linger: CloseLinger) -> Result<()> {
+        self.receive_handle.retire();
+
         let (ack, rx) = oneshot::channel();
         let effective_linger = linger.resolve(self.inner.linger);
         let close = SocketCommand::Close {

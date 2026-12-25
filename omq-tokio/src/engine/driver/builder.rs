@@ -117,6 +117,7 @@ where
             transmit_slot: None,
             latency_polling: false,
             socket_close_state: None,
+            receive_handles: std::sync::Weak::new(),
             receive: ReceiveSetup::default(),
         }
     }
@@ -292,8 +293,10 @@ where
     pub(crate) fn with_socket_close_state(
         mut self,
         state: Arc<crate::socket::recv::SharedRecvPipe>,
+        receive_handles: std::sync::Weak<()>,
     ) -> Self {
         self.socket_close_state = Some(state);
+        self.receive_handles = receive_handles;
         self
     }
 

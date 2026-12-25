@@ -1,7 +1,7 @@
 //! The shared receive pipe and the receive-side conflate slot.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use omq_proto::error::{Error, Result, TrySendError};
 use omq_proto::message::Message;
@@ -103,6 +103,16 @@ impl SharedRecvPipe {
         }
     }
 
+    /// Changes whenever a handle of the closed socket receives or goes.
+    pub(crate) fn uses(&self) -> u64 {
+        self.space.generation()
+    }
+
+    /// Wait until [`Self::uses`] differs from `seen`.
+    pub(crate) async fn used_after(&self, seen: u64) {
+        self.space.changed_after(seen).await;
+    }
+
     /// Try one prepared delivery without parking the socket actor.
     pub(crate) fn try_send(&self, msg: Message) -> core::result::Result<(), TrySendError> {
         let mut producer = self.producer.lock().unwrap();
@@ -196,6 +206,44 @@ impl Drop for SharedRecvPipe {
         self.notify.wake_all();
         self.space.notify_changed();
         self.blocking_waker.wake();
+    }
+}
+
+/// Counts a socket handle that may receive.
+#[derive(Clone, Debug)]
+pub(crate) struct ReceiveHandle {
+    counted: Option<Arc<()>>,
+    /// Shared with the socket's receive pipe.
+    space: Arc<StateSignal>,
+}
+
+impl ReceiveHandle {
+    pub(crate) fn new(space: Arc<StateSignal>) -> Self {
+        Self {
+            counted: Some(Arc::new(())),
+            space,
+        }
+    }
+
+    /// Has a strong count for each handle that may receive.
+    pub(crate) fn downgrade(&self) -> Weak<()> {
+        self.counted
+            .as_ref()
+            .map(Arc::downgrade)
+            .unwrap_or_default()
+    }
+
+    /// Receive no more. Drivers of a closed socket look at the count again.
+    pub(crate) fn retire(&mut self) {
+        if self.counted.take().is_some() {
+            self.space.notify_changed();
+        }
+    }
+}
+
+impl Drop for ReceiveHandle {
+    fn drop(&mut self) {
+        self.retire();
     }
 }
 

@@ -254,6 +254,20 @@ async fn a_dropped_socket_sends_its_output_over_inproc() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dropped_socket_sends_its_output_over_shm() {
+    let next = AtomicUsize::new(0);
+    let endpoint = || {
+        let number = next.fetch_add(1, Ordering::Relaxed);
+        let name = format!("shm://@omq-linger-dropped-{number}-{}", std::process::id());
+        name.parse().unwrap()
+    };
+    for kinds in [&DIRECT[..], &REPLYING, &[SocketType::Peer], &ROUTED] {
+        output_survives_a_drop(endpoint, kinds).await;
+    }
+}
+
 #[cfg(feature = "dart")]
 #[tokio::test]
 async fn a_dropped_socket_sends_its_output_over_dart() {

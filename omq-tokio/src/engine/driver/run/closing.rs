@@ -1,8 +1,53 @@
 //! The end of a connection while received messages still wait for the socket.
 
 use super::Session;
+use crate::socket::recv::SharedRecvPipe;
+
+/// What a connection has seen of its closed socket.
+#[derive(Debug, Default)]
+pub(super) struct ClosedSocket {
+    /// The socket's [`SharedRecvPipe::uses`] at the last turn.
+    uses: u64,
+    /// The socket has dropped its receive queues.
+    abandoned: bool,
+}
+
+impl ClosedSocket {
+    /// Ready when it is time to observe the `socket` again.
+    pub(super) async fn changed(&self, socket: Option<&SharedRecvPipe>) {
+        match socket {
+            Some(socket) => socket.used_after(self.uses).await,
+            None => std::future::pending().await,
+        }
+    }
+}
 
 impl Session<'_> {
+    /// Look once per turn whether the closed socket has dropped its receive
+    /// queues. This connection then drops its end too, or the messages in there
+    /// would stay. Over SHM they hold memory that the peer needs to send.
+    pub(super) fn observe_closed_socket(&mut self) {
+        let Some(socket) = self.delivery.close_state.as_deref() else {
+            return;
+        };
+
+        // Read before the rest, so `changed` notices what happens now.
+        let closed = &mut self.delivery.closed_socket;
+        closed.uses = socket.uses();
+        if !closed.abandoned && socket.is_abandoned() {
+            closed.abandoned = true;
+            self.control.discard_receive = true;
+            self.delivery.sink = None;
+        }
+    }
+
+    /// Whether the closed socket can still change what this connection does.
+    pub(super) fn watches_closed_socket(&self) -> bool {
+        self.control.socket_closed
+            && !self.delivery.closed_socket.abandoned
+            && !self.peer_events.blocked()
+    }
+
     /// Whether a graceful close may shut the transport down now: every
     /// accepted input and output is drained.
     pub(super) fn shutdown_ready(&mut self, data_plane_open: bool, message_blocked: bool) -> bool {

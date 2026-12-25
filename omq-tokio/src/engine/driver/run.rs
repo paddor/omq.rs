@@ -46,6 +46,7 @@ mod replaced;
 mod wait;
 
 use activation::{Activation, ControlCredit, ControlPermit};
+use closing::ClosedSocket;
 use full_queue::FullQueue;
 use paced_io::{PacedIo, end_output};
 
@@ -237,6 +238,7 @@ struct Delivery {
     /// The user receive pipe; once closed, input is discarded.
     close_state: Option<Arc<crate::socket::recv::SharedRecvPipe>>,
     full_queue: FullQueue,
+    closed_socket: ClosedSocket,
     sink: Option<RecvSink>,
 }
 
@@ -251,6 +253,7 @@ impl Delivery {
             discard_pending: false,
             close_state,
             full_queue,
+            closed_socket: ClosedSocket::default(),
             sink,
         }
     }
@@ -266,10 +269,11 @@ impl Delivery {
             .is_some_and(|state| state.is_closed())
     }
 
-    /// Ready once the sink has space, unless a permit admits messages, and
-    /// with `watch_readers` once nobody reads the queue any more.
-    async fn queue_changed(&mut self, reserved_admission: bool, watch_readers: bool) {
-        let sink = self.sink.as_mut().filter(|_| !reserved_admission);
+    /// Ready once the sink has space, unless a permit admits messages, once
+    /// nobody reads the queue any more, or once a closed socket drops it.
+    async fn queue_changed(&mut self, reserved_admission: bool, turn: &Turn) {
+        let sink = self.sink.as_mut();
+        let sink = sink.filter(|_| turn.message_blocked && !reserved_admission);
         let space = async {
             match sink {
                 Some(sink) => sink.receive_space_ready().await,
@@ -277,14 +281,16 @@ impl Delivery {
             }
         };
 
-        if !watch_readers {
+        if !turn.watch_readers && !turn.watch_closed_socket {
             return space.await;
         }
 
+        let socket = self.close_state.as_deref();
         let space = tokio::select! {
             biased;
             () = space => true,
-            () = self.full_queue.changed(self.close_state.as_deref()) => false,
+            () = self.full_queue.changed(socket), if turn.watch_readers => false,
+            () = self.closed_socket.changed(socket), if turn.watch_closed_socket => false,
         };
         if space {
             self.full_queue.note_space();
@@ -305,6 +311,8 @@ struct Turn {
     /// This driver has something to do once nobody reads the full queue any
     /// more.
     watch_readers: bool,
+    /// The socket is closed, and may drop its queues.
+    watch_closed_socket: bool,
     /// The queue has no room, but heartbeats judge the peer all the same.
     watch_blocked_peer: bool,
     recv_blocked: bool,
@@ -612,6 +620,7 @@ impl<'c> Session<'c> {
         }
         enable_transmit_slot_after_handshake(self.transmit_slot.as_deref(), &self.connection);
         self.heartbeat.activate(&self.connection);
+        self.control.socket_closed = self.delivery.receive_closed();
         Ok(())
     }
 
@@ -808,6 +817,10 @@ impl<'c> Session<'c> {
             return Ok(Flow::Next);
         }
 
+        if self.control.socket_closed {
+            self.observe_closed_socket();
+        }
+
         if self.control.discard_receive {
             // A dropped pending message no longer owns the reserved permit.
             if self.delivery.pending.take().is_some() {
@@ -963,6 +976,7 @@ impl<'c> Session<'c> {
             can_accept_data,
             message_blocked,
             watch_readers: message_blocked && self.waits_for_abandoned_queue(),
+            watch_closed_socket: self.watches_closed_socket(),
             watch_blocked_peer,
             recv_blocked,
             resume_input,

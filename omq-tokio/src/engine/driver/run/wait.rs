@@ -84,8 +84,8 @@ impl Session<'_> {
                 if self.latency.profile && self.slot_handshake_done() && turn.can_accept_data => Ok(self.on_slot_wake(&mut waits.slot)),
 
             // Space, or a queue that may never have any.
-            () = self.delivery.queue_changed(waits.reserved_admission, turn.watch_readers),
-                if turn.message_blocked => Ok(Flow::Next),
+            () = self.delivery.queue_changed(waits.reserved_admission, turn),
+                if turn.message_blocked || turn.watch_closed_socket => Ok(Flow::Next),
 
             () = tokio::task::yield_now(), if (!turn.message_blocked || (turn.watch_blocked_peer && !turn.recv_blocked)) && !self.peer_events.has_pending() && (self.peer_events.needs_drain() || (self.pending_input_error.is_none() && (turn.resume_input || self.delivery.discard_pending))) => {
                 Ok(self.after_yield(turn.resume_input))

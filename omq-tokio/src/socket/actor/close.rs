@@ -130,6 +130,8 @@ impl SocketDriver {
             config.close_receive();
         }
 
+        self.wake_network_peers();
+
         // close() sets the closed flag; existing ring data can still be drained.
         // Non-zero linger keeps endpoints alive so late peers can take queued
         // sends before the deadline.
@@ -138,6 +140,17 @@ impl SocketDriver {
         if matches!(linger, Some(Duration::ZERO)) {
             self.endpoints.cancel_all();
             self.routing.send_strategy.shutdown();
+        }
+    }
+
+    /// A connection waits for its transport, not for the socket. Now that the
+    /// receive side is closed, it has to look at both.
+    fn wake_network_peers(&self) {
+        for peer in self.peers.values() {
+            // An inproc peer counts the marks.
+            if peer.inproc_settle.is_none() {
+                let _ = peer.handle.inbox.try_send(PeerDriverCommand::Settle(0));
+            }
         }
     }
 

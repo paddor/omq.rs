@@ -26,8 +26,10 @@ impl ReceiveSide {
 
     /// Close the pipe, and only then the queues: a connection that loses its
     /// queue while the socket is open ends, and with it the output that waits.
+    /// The connections let go of the queues too, so that no message stays.
     pub(super) fn close(&self) {
         if let Some(pipe) = self.pipe.upgrade() {
+            pipe.abandon();
             pipe.close();
         }
 

@@ -100,13 +100,6 @@ fn register_inproc_peer(
     conn: &mut InprocConn,
     mut peer: PeerSetup,
 ) -> InprocDriverEnds {
-    let PeerChannels {
-        mut handle,
-        control,
-        data,
-    } = socket.peer_channels(false);
-    let cancel = handle.cancel.clone();
-
     let probe_router = super::probes_router(socket.socket_type, &peer.options);
     let partner_port = conn.outbound.clone();
     // As much as the ring behind the partner's port holds.
@@ -120,6 +113,14 @@ fn register_inproc_peer(
         conn.outbound.take().map(|port| (port, ring_hwm)),
         peer.send_pipe_rx.take().unwrap_or_default(),
     );
+    // Without a direct route, the messages for this peer wait on its inbox.
+    let queues = outbound.is_none() && socket.routing.send_strategy.routes_by_inbox();
+    let PeerChannels {
+        mut handle,
+        control,
+        data,
+    } = socket.peer_channels(queues);
+    let cancel = handle.cancel.clone();
     let (recv_sink, inproc_inbound) = inproc_receive_path(
         socket,
         peer_id,

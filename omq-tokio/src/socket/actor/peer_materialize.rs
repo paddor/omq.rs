@@ -233,8 +233,12 @@ fn prepare_wire_driver(
     crate::context::IoThreadLease,
 )> {
     let addresses = stream.addresses();
-    let channels =
-        socket.peer_channels(publishes_to_inbox(&socket.options, &peer.endpoint, framing));
+    let channels = socket.peer_channels(queues_on_inbox(
+        &socket.options,
+        &socket.routing.send_strategy,
+        &peer.endpoint,
+        framing,
+    ));
     let mut handle = channels.handle;
     // QUIC already placed its connection on an IO thread during setup.
     let io_assignment = take_carrier_io_lease(&mut stream)
@@ -401,13 +405,13 @@ fn allocate_peer_id(socket: &mut SocketDriver) -> Option<u64> {
 
 impl SocketDriver {
     /// Channels for a wire, inproc, or UDP peer, cancelled with the socket.
-    /// `publishes` if the peer's inbox takes publications.
-    pub(super) fn peer_channels(&self, publishes: bool) -> PeerChannels {
+    /// `queues` if messages wait for the peer on its inbox.
+    pub(super) fn peer_channels(&self, queues: bool) -> PeerChannels {
         let hwm = self.options.send_queue_capacity();
 
-        // Lossy fan-out drops once the inbox is full. It must hold the send
-        // HWM to drop where libzmq does.
-        let data = if publishes && self.routing.send_strategy.drops_when_full() {
+        // Lossy fan-out and ROUTER drop once the inbox is full. It must hold
+        // the send HWM to drop where libzmq does.
+        let data = if queues && self.routing.send_strategy.drops_when_full() {
             crate::engine::data_inbox::hwm_channel(hwm)
         } else {
             crate::engine::data_inbox::channel(PEER_INBOX_CAP.min(hwm))
@@ -458,12 +462,19 @@ impl SocketDriver {
     }
 }
 
-/// Whether a fan-out socket queues publications for a wire peer on its inbox.
-/// Other peers get them through their transmit slot.
-fn publishes_to_inbox(options: &Options, endpoint: &Endpoint, framing: WireFraming) -> bool {
+/// Whether messages for a wire peer wait on its inbox. A ROUTER with the latency
+/// profile puts them there while the peer's transmit slot is busy. Fan-out sends
+/// to other peers through the slot alone.
+fn queues_on_inbox(
+    options: &omq_proto::Options,
+    strategy: &crate::routing::SendStrategy,
+    endpoint: &Endpoint,
+    framing: WireFraming,
+) -> bool {
     let drops_oldest = options.on_mute == omq_proto::OnMute::DropOldest;
 
-    framing.is_ws()
+    strategy.routes_by_inbox()
+        || framing.is_ws()
         || options.mechanism.has_frame_transform()
         || (drops_oldest && matches!(endpoint, Endpoint::Shm(_)))
 }

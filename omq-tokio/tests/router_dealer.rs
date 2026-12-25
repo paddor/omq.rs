@@ -5,6 +5,8 @@
 //! round-robin over peers (same as Phase 5's PUSH/PULL) and fair-queued
 //! on recv.
 
+#[path = "router_dealer/burst.rs"]
+mod burst;
 mod test_support;
 
 use std::collections::HashSet;

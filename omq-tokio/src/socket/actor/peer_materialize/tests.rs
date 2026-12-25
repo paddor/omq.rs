@@ -57,27 +57,51 @@ async fn fanin_attachment_tolerates_receive_shutdown_before_actor_close() {
     ));
 }
 
-/// A large inbox costs memory for each subscriber, so only those that get their
-/// publications through it have one.
-#[test]
-fn only_subscribers_without_a_frame_queue_have_an_inbox_of_the_send_hwm() {
+/// A large inbox costs memory for each peer, so only those that get their
+/// messages through it have one.
+#[tokio::test]
+async fn only_peers_that_queue_on_the_inbox_have_one_of_the_send_hwm() {
     let tcp: Endpoint = "tcp://127.0.0.1:1".parse().unwrap();
+    let queues = |socket_type, options: &Options, endpoint: &Endpoint, framing| {
+        let io_pool = crate::context::IoPoolHandle::none();
+        let strategy =
+            crate::routing::SendStrategy::for_socket_type(socket_type, options, &io_pool);
+        queues_on_inbox(options, &strategy, endpoint, framing)
+    };
+    let publishes = |options: &Options, endpoint: &Endpoint, framing| {
+        queues(SocketType::Pub, options, endpoint, framing)
+    };
     let options = Options::default();
-    assert!(!publishes_to_inbox(&options, &tcp, WireFraming::Zmtp));
+    assert!(!publishes(&options, &tcp, WireFraming::Zmtp));
 
     #[cfg(feature = "ws")]
     {
         let framing = WireFraming::Zws(omq_proto::proto::connection::WsRole::Server);
-        assert!(publishes_to_inbox(&options, &tcp, framing));
+        assert!(publishes(&options, &tcp, framing));
     }
 
     #[cfg(target_os = "linux")]
     {
         let shm: Endpoint = "shm://@inbox-test".parse().unwrap();
-        assert!(!publishes_to_inbox(&options, &shm, WireFraming::Zmtp));
-        let options = options.on_mute(omq_proto::OnMute::DropOldest);
-        assert!(publishes_to_inbox(&options, &shm, WireFraming::Zmtp));
+        assert!(!publishes(&options, &shm, WireFraming::Zmtp));
+        let options = options.clone().on_mute(omq_proto::OnMute::DropOldest);
+        assert!(publishes(&options, &shm, WireFraming::Zmtp));
     }
+
+    // A ROUTER has a send pipe for each peer, but not with the latency profile.
+    assert!(!queues(
+        SocketType::Router,
+        &options,
+        &tcp,
+        WireFraming::Zmtp
+    ));
+    let latency = options.workload_profile(omq_proto::options::WorkloadProfile::Latency);
+    assert!(queues(
+        SocketType::Router,
+        &latency,
+        &tcp,
+        WireFraming::Zmtp
+    ));
 }
 
 #[test]

@@ -26,12 +26,15 @@ use crate::frame::Frame;
 use crate::notify::ReadinessSignal;
 use crate::options;
 use crate::outbound::{self, Outbound, SendArgs};
-use crate::runtime::ContextInner;
+use crate::runtime::{self, ContextInner};
 
 /// Per-socket scratchpad for SNDMORE-style multipart construction.
 #[derive(Default)]
 pub(crate) struct SendBuffer {
     pub parts: Vec<Bytes>,
+    /// The final frame of `parts` gave `Again`. The caller may retry that
+    /// frame or restart the message.
+    retry: bool,
 }
 
 use std::sync::atomic::AtomicU32;
@@ -470,17 +473,87 @@ impl SocketInner {
     /// Push `bytes` onto the SNDMORE buffer. Returns `Some(msg)` if the
     /// caller flushes (non-SNDMORE flag), `None` if buffered.
     pub fn build_or_buffer(&self, bytes: Bytes, flags: i32) -> Option<omq_tokio::Message> {
+        let mut buf = self.sndbuf.lock().unwrap();
+        let retry = std::mem::take(&mut buf.retry);
         if flags & crate::constants::SNDMORE != 0 {
-            self.sndbuf.lock().unwrap().parts.push(bytes);
+            let restarted = retry.then(|| std::mem::take(&mut buf.parts));
+            buf.parts.push(bytes);
+            // Releasing a Python exporter can reenter the socket.
+            drop(buf);
+            drop(restarted);
             return None;
         }
-        let mut buf = self.sndbuf.lock().unwrap();
         if buf.parts.is_empty() {
             Some(omq_tokio::Message::single(bytes))
         } else {
             let parts: Vec<Bytes> = buf.parts.drain(..).chain(std::iter::once(bytes)).collect();
             Some(omq_tokio::Message::multipart(parts))
         }
+    }
+
+    /// Give the frames before the final one back to the `SNDMORE` buffer
+    /// after `Again`, so that a retry sends the whole message.
+    pub fn restage(&self, message: &omq_tokio::Message) {
+        // The first frame of a RADIO message is its group.
+        if message.len() < 2 || self.socket_type == omq_tokio::SocketType::Radio {
+            return;
+        }
+        let parts = (0..message.len() - 1).filter_map(|index| message.part_bytes(index));
+        *self.sndbuf.lock().unwrap() = SendBuffer {
+            parts: parts.collect(),
+            retry: true,
+        };
+    }
+
+    /// libzmq applies the high water mark at the first frame of a message, so
+    /// `Again` never splits one. Give `Again` here, unless there is space
+    /// within `SNDTIMEO`. Call it for `SNDMORE` frames. `build` makes the
+    /// socket if there is none yet.
+    pub fn admit_first_frame(
+        self: &Arc<Self>,
+        py: Python<'_>,
+        flags: i32,
+        build: fn(&Self) -> PyResult<()>,
+    ) -> PyResult<()> {
+        if !self.starts_message() {
+            return Ok(());
+        }
+        let timeout = if flags & crate::constants::NOBLOCK != 0 {
+            Some(Duration::ZERO)
+        } else {
+            self.overlay.lock().unwrap().sndtimeo
+        };
+        // Without a timeout the final frame waits as long as it takes.
+        let Some(timeout) = timeout else {
+            return Ok(());
+        };
+        build(self)?;
+        if runtime::send_ready(self) {
+            return Ok(());
+        }
+        let timeout = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+        let pollout = vec![(0, self.clone())];
+        if py
+            .detach(|| runtime::wait_ready(vec![], pollout, Some(timeout)))
+            .is_empty()
+        {
+            return Err(timeout_err());
+        }
+
+        Ok(())
+    }
+
+    /// Whether the next frame is the first one, on a socket type that can
+    /// only lack space. REQ and REP report a wrong state at the final frame,
+    /// and readiness does not tell the two apart.
+    fn starts_message(&self) -> bool {
+        use omq_tokio::SocketType;
+        let buf = self.sndbuf.lock().unwrap();
+        (buf.parts.is_empty() || buf.retry)
+            && matches!(
+                self.socket_type,
+                SocketType::Push | SocketType::Dealer | SocketType::Pair
+            )
     }
 
     /// Pop the head of any leftover RCVMORE frames; `Some` when one
@@ -910,8 +983,21 @@ impl Socket {
         track: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
         let args = SendArgs { flags, copy, track };
-        let message = outbound::frame(&self.inner, payload, args)?;
-        self.send_outbound(py, message, flags)
+        if flags & crate::constants::SNDMORE != 0 {
+            self.admit_first_frame(py, flags)?;
+        }
+        let (message, tracker) = outbound::frame(&self.inner, payload, args)?;
+        let Some(message) = message else {
+            return Ok(tracker);
+        };
+        self.send_message(py, message, flags).map_err(|unsent| {
+            if let Some(message) = unsent.message {
+                self.inner.restage(&message);
+            }
+            unsent.error
+        })?;
+
+        Ok(tracker)
     }
 
     #[expect(clippy::too_many_arguments, reason = "Python signature mirrors pyzmq")]
@@ -1256,7 +1342,34 @@ impl Socket {
     }
 }
 
+/// Why a message was not sent. `Again` hands it back.
+struct Unsent {
+    error: PyErr,
+    message: Option<omq_tokio::Message>,
+}
+
+impl From<PyErr> for Unsent {
+    fn from(error: PyErr) -> Self {
+        Self {
+            error,
+            message: None,
+        }
+    }
+}
+
+impl From<Unsent> for PyErr {
+    fn from(unsent: Unsent) -> Self {
+        unsent.error
+    }
+}
+
 impl Socket {
+    fn admit_first_frame(&self, py: Python<'_>, flags: i32) -> PyResult<()> {
+        self.inner
+            .admit_first_frame(py, flags, SocketInner::materialize_blocking)
+            .inspect_err(|_| fd::send_blocked(&self.inner))
+    }
+
     /// Send a built message, if complete, and return its tracker.
     fn send_outbound(
         &self,
@@ -1271,27 +1384,42 @@ impl Socket {
         Ok(tracker)
     }
 
-    fn send_message(&self, py: Python<'_>, msg: omq_tokio::Message, flags: i32) -> PyResult<()> {
+    fn send_message(
+        &self,
+        py: Python<'_>,
+        msg: omq_tokio::Message,
+        flags: i32,
+    ) -> Result<(), Unsent> {
         if matches!(
             self.inner.socket_type,
             omq_tokio::SocketType::Req | omq_tokio::SocketType::Rep
         ) && !self.inner.rxbuf.lock().unwrap().is_empty()
         {
-            return Err(map_err(PError::Protocol(
+            return Err(Unsent::from(map_err(PError::Protocol(
                 "receive remaining multipart frames before sending".into(),
-            )));
+            ))));
         }
         let no_block = flags & crate::constants::NOBLOCK != 0;
         let sock = self.inner.ensure_blocking_socket()?;
         let timeout = self.inner.overlay.lock().unwrap().sndtimeo;
         let result = match sock.try_send(msg) {
             Ok(()) => return Ok(()),
-            Err(TrySendError::Closed) => Err(map_err(PError::Closed)),
-            Err(TrySendError::Error(e)) => Err(map_err(e)),
-            Err(TrySendError::Full(_)) if no_block => Err(timeout_err()),
+            Err(TrySendError::Closed) => Err(Unsent::from(map_err(PError::Closed))),
+            Err(TrySendError::Error(e)) => Err(Unsent::from(map_err(e))),
+            Err(TrySendError::Full(msg)) if no_block => Err(Unsent {
+                error: timeout_err(),
+                message: Some(msg),
+            }),
             Err(TrySendError::Full(msg)) => py.detach(|| match timeout {
-                None => sock.send(msg).map_err(map_err),
-                Some(timeout) => sock.send_timeout(msg, timeout).map_err(map_err),
+                None => sock.send(msg).map_err(|e| Unsent::from(map_err(e))),
+                Some(timeout) => {
+                    // A send that times out drops its message.
+                    let copy = (msg.len() > 1).then(|| msg.clone());
+                    sock.send_timeout(msg, timeout).map_err(|e| Unsent {
+                        message: copy.filter(|_| matches!(e, PError::Timeout)),
+                        error: map_err(e),
+                    })
+                }
             }),
         };
         if result.is_err() {

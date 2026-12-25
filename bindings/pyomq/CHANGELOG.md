@@ -74,6 +74,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   socket. The descriptor never turned readable, and `EVENTS`, `poll()`,
   `Poller` and `ZMQStream` saw nothing from then on, for receiving and for
   sending. The descriptor now follows the socket, as in pyzmq.
+- A message sent frame by frame with `SNDMORE` lost its first frames when the
+  final one gave `Again`. A full `PUSH`, `DEALER` or `PAIR` socket now gives
+  `Again` at the first frame, as in pyzmq. If the final frame still gives it,
+  retry that frame or restart the message.
 
 ## [0.32.0] - 2026-12-13
 

@@ -810,6 +810,84 @@ async fn xpub_unsubscribes_for_a_lost_subscriber_wait_for_receive_space() {
     xpub.close().await.unwrap();
 }
 
+/// A subscriber that the XPUB drops itself is lost to a forwarder, too.
+#[tokio::test]
+async fn xpub_reports_unsubscribes_for_a_peer_it_disconnects() {
+    for endpoint in ["tcp://127.0.0.1:0", "inproc://xpub-disconnect-peer"] {
+        let xpub = Socket::new(SocketType::XPub, Options::default());
+        let endpoint = xpub.bind(endpoint).await.unwrap();
+        let sub = Socket::new(SocketType::Sub, Options::default());
+        sub.subscribe("a").await.unwrap();
+        sub.subscribe("b").await.unwrap();
+        sub.connect(endpoint.clone()).await.unwrap();
+        recv_notices(&xpub, 2).await;
+
+        let dropped = xpub.connections().await.unwrap()[0].connection_id;
+        xpub.disconnect_peer(dropped).await.unwrap();
+
+        // The subscriber connects again, and subscribes after that.
+        let notices = recv_notices(&xpub, 2).await;
+        assert_eq!(notices, [b"\x00a", b"\x00b"], "{endpoint}");
+        let mut notices = recv_notices(&xpub, 2).await;
+        notices.sort();
+        assert_eq!(notices, [b"\x01a", b"\x01b"], "{endpoint}");
+    }
+}
+
+/// `disconnect` of a dialed SUB reports what no other SUB holds.
+#[tokio::test]
+async fn xpub_reports_unsubscribes_for_a_sub_it_disconnects() {
+    for (kept, dropped) in [
+        ("tcp://127.0.0.1:0", "tcp://127.0.0.1:0"),
+        ("inproc://xpub-keeps-sub", "inproc://xpub-drops-sub"),
+    ] {
+        let xpub = Socket::new(SocketType::XPub, Options::default());
+        let (a, b) = (
+            Socket::new(SocketType::Sub, Options::default()),
+            Socket::new(SocketType::Sub, Options::default()),
+        );
+        let kept = a.bind(kept).await.unwrap();
+        let dropped = b.bind(dropped).await.unwrap();
+        a.subscribe("both").await.unwrap();
+        b.subscribe("both").await.unwrap();
+        b.subscribe("b").await.unwrap();
+        xpub.connect(kept).await.unwrap();
+        assert_eq!(recv_notices(&xpub, 1).await, [b"\x01both"]);
+        xpub.connect(dropped.clone()).await.unwrap();
+        assert_eq!(recv_notices(&xpub, 1).await, [b"\x01b"]);
+
+        xpub.disconnect(dropped.clone()).await.unwrap();
+
+        assert_eq!(recv_notices(&xpub, 1).await, [b"\x00b"], "{dropped}");
+        a.unsubscribe("both").await.unwrap();
+        assert_eq!(recv_notices(&xpub, 1).await, [b"\x00both"], "{dropped}");
+    }
+}
+
+/// Also these unsubscribes wait for receive space.
+#[tokio::test]
+async fn xpub_unsubscribes_for_a_sub_it_disconnects_wait_for_receive_space() {
+    const TOPICS: usize = 200;
+    let xpub = Socket::new(SocketType::XPub, Options::default().recv_hwm(1));
+    let sub = Socket::new(SocketType::Sub, Options::default());
+    let endpoint = sub.bind("tcp://127.0.0.1:0").await.unwrap();
+    for topic in 0..TOPICS {
+        sub.subscribe(format!("t{topic}")).await.unwrap();
+    }
+    xpub.connect(endpoint.clone()).await.unwrap();
+    recv_notices(&xpub, TOPICS).await;
+
+    xpub.disconnect(endpoint).await.unwrap();
+
+    assert!(xpub.connections().await.unwrap().is_empty());
+    let mut unsubscribed = recv_notices(&xpub, TOPICS).await;
+    assert!(unsubscribed.iter().all(|notice| notice[0] == 0));
+    unsubscribed.sort();
+    unsubscribed.dedup();
+    assert_eq!(unsubscribed.len(), TOPICS);
+    xpub.close().await.unwrap();
+}
+
 /// The next `count` subscription messages an XPUB surfaces.
 async fn recv_notices(xpub: &Socket, count: usize) -> Vec<Vec<u8>> {
     let mut notices = Vec::new();

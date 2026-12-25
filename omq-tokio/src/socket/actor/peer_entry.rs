@@ -7,6 +7,7 @@ use tokio::task::JoinHandle;
 use super::{Endpoint, MonitorEvent, Options, PeerDriverHandle, PeerIdent, PeerInfo};
 use crate::engine::peer_completion::PeerCompletion;
 use crate::transport::setup::PendingHandshake;
+use omq_proto::proto::command::PeerProperties;
 
 /// The endpoint operation a peer or endpoint came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,7 +60,7 @@ impl PeerOrigin {
     pub(super) fn peer_info(
         &self,
         connection_id: u64,
-        peer_properties: &Arc<omq_proto::proto::command::PeerProperties>,
+        peer_properties: &Arc<PeerProperties>,
         zmtp_version: (u8, u8),
     ) -> PeerInfo {
         PeerInfo {
@@ -160,6 +161,12 @@ impl PeerEntry {
             _wire_route: Some(route),
             ..self
         }
+    }
+
+    /// What the peer sent in its handshake, once that is over.
+    pub(super) fn properties(&self) -> Option<Arc<PeerProperties>> {
+        let info = self.handshake.info.as_ref()?;
+        Some(info.peer_properties.clone())
     }
 
     /// True while a byte-stream peer is inside its ZMTP handshake.

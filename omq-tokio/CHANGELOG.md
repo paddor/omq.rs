@@ -59,6 +59,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `engine::RecvSinkConfig::try_take_pending_consumer` returned `None` while a
   driver held its lock. An asyncio receive in PyOMQ could then sleep with a
   message queued after its peer had reconnected and left.
+- XPUB reports the unsubscribes of a subscriber that it drops itself, with
+  `disconnect_peer()` or `disconnect()`, like those of a lost one. Before, a
+  proxy kept such subscriptions upstream forever.
 
 ## [0.45.0] - 2026-12-24
 

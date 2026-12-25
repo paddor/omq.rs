@@ -9,6 +9,8 @@ use crate::socket::actor::peer_entry::Ending;
 use crate::socket::actor::peer_materialize::{ByteStreamConnection, PeerSetup};
 use crate::socket::dispatch::InprocSetup;
 use omq_proto::backoff::next_delay;
+use omq_proto::proto::command::PeerProperties;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 /// Most receive queues that departed peers may leave unread before new
@@ -568,23 +570,30 @@ impl SocketDriver {
     }
 
     pub(super) fn stage_receive(&mut self, peer_id: u64, message: Message) {
-        debug_assert!(self.pending_receive.is_none());
         let properties = if self.resources.authenticated_recv_sink.is_some() {
-            let Some(properties) = self
-                .peers
-                .get(&peer_id)
-                .and_then(|peer| peer.handshake.info.as_ref())
-                .map(|info| info.peer_properties.clone())
-            else {
-                self.begin_close(None, Some(Duration::ZERO));
-                return;
-            };
-
-            Some(properties)
+            self.peers.get(&peer_id).and_then(PeerEntry::properties)
         } else {
             None
         };
+        self.stage_receive_from(peer_id, properties, message);
+    }
 
+    /// Stage a message of a peer that may be removed already. `properties`
+    /// go with it to an authenticated receive queue, which needs them.
+    pub(super) fn stage_receive_from(
+        &mut self,
+        peer_id: u64,
+        properties: Option<Arc<PeerProperties>>,
+        message: Message,
+    ) {
+        debug_assert!(self.pending_receive.is_none());
+        let authenticated = self.resources.authenticated_recv_sink.is_some();
+        if authenticated && properties.is_none() {
+            self.begin_close(None, Some(Duration::ZERO));
+            return;
+        }
+
+        let properties = properties.filter(|_| authenticated);
         self.pending_receive = Some(super::PendingReceive {
             peer_id,
             message,

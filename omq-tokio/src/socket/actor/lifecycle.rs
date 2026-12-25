@@ -1,3 +1,4 @@
+use super::xpub_reports::DepartedPeer;
 use super::{DisconnectReason, Endpoint, MonitorEvent, PeerEntry, SocketDriver, SocketType};
 use crate::engine::signal::StateSignal;
 use std::sync::Arc;
@@ -34,7 +35,10 @@ impl<'a> PeerLifecycle<'a> {
             .recv_strategy
             .connection_removed(peer_id);
         let peer = self.driver.peers.remove(&peer_id);
-        self.driver.routing.xpub_reports.forget_peer(peer_id);
+        self.driver.routing.xpub_reports.depart(DepartedPeer {
+            peer_id,
+            properties: peer.as_ref().and_then(PeerEntry::properties),
+        });
 
         if let Some(ref p) = peer {
             let redials = self.driver.endpoints.dialer(p.origin.route_id).is_some();

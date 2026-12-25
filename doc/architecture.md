@@ -167,7 +167,8 @@ before registration; rejected ones never reach XPUB receive and surface as
 `SubscribeRejected` monitor events. XPUB reports a prefix's first SUBSCRIBE
 and last CANCEL among its peers, unless `xpub_verbose` or `xpub_verboser` is
 set; the actor decides when it stages each notification, so the reports stay
-consistent in the order the application reads them. `disconnect_peer()`
+consistent in the order the application reads them. What a lost or dropped
+peer still held is reported as unsubscribes. `disconnect_peer()`
 closes one connection; its reconnect resubscribes through admission. The
 actor publishes peer readiness, subscription, and disconnect events in step
 with its routing table, so `monitor_with_subscriptions()` snapshots that

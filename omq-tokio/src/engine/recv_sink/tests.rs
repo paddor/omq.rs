@@ -71,7 +71,7 @@ async fn authenticated_direct_sink_reports_full_and_recovers_when_drained() {
     assert!(!sink.direct_has_space());
     assert!(matches!(
         sink.try_deliver(Message::single("full")),
-        Err(TrySendError::Full(_))
+        Err(Refused::Full(_))
     ));
     let mut ready = Box::pin(sink.receive_space_ready());
     assert!(futures::FutureExt::now_or_never(ready.as_mut()).is_none());

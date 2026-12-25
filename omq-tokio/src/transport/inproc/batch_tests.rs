@@ -201,6 +201,8 @@ fn closed_receive_queue_takes_nothing_from_the_backlog() {
     let refused = sender.try_send_prepared(later, SendPreparation::Plain);
     assert!(matches!(refused, Err(SendPipeError::Closed(_))));
 
+    // As the socket driver does when it removes the peer.
+    sender.return_backlog();
     let mut returned = Vec::new();
     home.take()
         .unwrap()

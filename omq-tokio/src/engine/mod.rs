@@ -18,6 +18,7 @@ pub(crate) mod control_inbox;
 pub(crate) mod control_queue;
 pub(crate) mod data_inbox;
 pub mod driver;
+pub(crate) mod drop_later;
 pub(crate) mod framing;
 pub(crate) mod last_input;
 pub(crate) mod peer_completion;
@@ -30,7 +31,9 @@ mod ring_drain;
 
 pub use crate::socket::recv::latest::LatestReceiver;
 pub use recv_sink::AuthenticatedRecvReceiver;
-pub(crate) use recv_sink::{AuthenticatedPermit, AuthenticatedSender, reserve_authenticated};
+pub(crate) use recv_sink::{
+    AuthenticatedPermit, AuthenticatedSender, Refused, reserve_authenticated,
+};
 
 pub(crate) mod send_pipe;
 pub(crate) mod shm_state;

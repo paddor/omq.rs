@@ -132,6 +132,7 @@ impl MessageDelivery<'_> {
 
         let result = if let Some(sink) = self.sink {
             sink.try_send_with_flush_mode(message, defer, pending_flush)
+                .map_err(TrySendError::from)
         } else {
             match self.outlet.try_send(message, false) {
                 Ok(()) => Ok(()),

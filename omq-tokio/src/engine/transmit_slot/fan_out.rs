@@ -214,6 +214,8 @@ impl PeerTransmitSlot {
         // full-slot eviction removes the oldest whole message.
         let chunks = fanout_frame_chunks(frame);
         let len = chunks.iter().map(Bytes::len).sum::<usize>();
+        // Goes after the lock: dropping it can run code of the application.
+        let mut evicted = Vec::new();
 
         let Some(mut eq) = self.lock_live() else {
             return TryFrameResult::Dead;
@@ -223,7 +225,7 @@ impl PeerTransmitSlot {
         while queued_msgs > 0
             && (eq.total_bytes().saturating_add(len) >= self.cap || queued_msgs >= self.msg_cap)
         {
-            if !eq.pop_oldest_unprotected_entry() {
+            if !eq.evict_oldest_unprotected_entry(&mut evicted) {
                 return self.full();
             }
 

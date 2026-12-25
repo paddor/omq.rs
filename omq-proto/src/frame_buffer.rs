@@ -485,6 +485,13 @@ impl FrameBuffer {
     /// Remove the oldest unprotected entry, or its whole message when it
     /// starts a chunk group from [`Self::push_raw_message`].
     pub fn pop_oldest_unprotected_entry(&mut self) -> bool {
+        self.evict_oldest_unprotected_entry(&mut Vec::new())
+    }
+
+    /// Like [`Self::pop_oldest_unprotected_entry`], but hands over the external
+    /// bytes. Their owner can run code of the application when it is dropped,
+    /// so a caller drops them outside of its locks.
+    pub fn evict_oldest_unprotected_entry(&mut self, evicted: &mut Vec<Bytes>) -> bool {
         self.commit_arena_range();
         let Some(pos) = self.entries.iter().position(|entry| !entry.is_protected()) else {
             return false;
@@ -497,7 +504,12 @@ impl FrameBuffer {
                 .expect("position came from entries");
             self.total_bytes = self.total_bytes.saturating_sub(entry.len());
 
-            if !entry.continues() {
+            let continues = entry.continues();
+            if let Entry::External { bytes, .. } = entry {
+                evicted.push(bytes);
+            }
+
+            if !continues {
                 break;
             }
         }

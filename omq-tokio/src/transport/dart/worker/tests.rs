@@ -1,7 +1,7 @@
 use super::*;
 use crate::engine::{PeerDriverCommand, PeerDriverData};
 use omq_proto::dart::Receipt;
-use omq_proto::{DartCongestion, PayloadPool, TrySendError};
+use omq_proto::{DartCongestion, PayloadPool};
 
 fn peer() -> Peer {
     Peer {
@@ -480,7 +480,7 @@ async fn fanin_space_return_wakes_the_endpoint_without_network_activity() {
         .unwrap();
     sink.flush_delivery(&mut pending);
 
-    let Err(TrySendError::Full(held)) =
+    let Err(crate::engine::Refused::Full(held)) =
         sink.try_deliver_deferred(Message::single("second"), &mut pending)
     else {
         panic!("full receive lane");
@@ -518,7 +518,7 @@ async fn peer_space_return_wakes_the_endpoint_without_network_activity() {
     for _ in 0..64 {
         match sink.try_deliver_deferred(Message::single("body"), &mut pending) {
             Ok(()) => accepted += 1,
-            Err(TrySendError::Full(message)) => {
+            Err(crate::engine::Refused::Full(message)) => {
                 held = Some(message);
                 break;
             }

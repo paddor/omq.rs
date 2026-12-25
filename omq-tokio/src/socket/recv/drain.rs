@@ -23,6 +23,31 @@ pub(super) struct DrainState {
     pub(super) latency: bool,
 }
 
+/// Messages and rings that a closed socket no longer reads.
+pub(super) struct Unread {
+    _rings: Vec<Arc<TcpYringConsumer>>,
+    _batch: VecDeque<Message>,
+    _shared: Vec<Message>,
+}
+
+impl DrainState {
+    /// Take everything out, to be dropped without the lock.
+    pub(super) fn take_unread(&mut self) -> Unread {
+        let mut shared = Vec::new();
+        while self.recv_consumer.prefetch() > 0 {
+            shared.extend(std::iter::from_fn(|| self.recv_consumer.pop()));
+            self.recv_consumer.release();
+        }
+
+        self.generation = u64::MAX;
+        Unread {
+            _rings: std::mem::take(&mut self.tcp),
+            _batch: std::mem::take(&mut self.batch),
+            _shared: shared,
+        }
+    }
+}
+
 pub(super) enum DrainResult {
     Message(Message),
     Empty,

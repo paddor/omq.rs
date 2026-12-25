@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `Connection::pongs_received` counts the PONGs a peer sent.
+- `FrameBuffer::evict_oldest_unprotected_entry` hands over the bytes that it
+  removes.
 
 ## [0.47.0] - 2026-12-24
 

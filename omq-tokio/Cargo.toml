@@ -560,6 +560,10 @@ name = "omq_options_polish"
 path = "tests/options_polish.rs"
 
 [[test]]
+name = "omq_payload_owner"
+path = "tests/payload_owner.rs"
+
+[[test]]
 name = "omq_peer_churn"
 path = "tests/peer_churn.rs"
 

@@ -10,6 +10,7 @@ use omq_proto::{Message, Options, options::DEFAULT_PEER_MAX_BYTES};
 
 use super::SendPipeError;
 use super::charges::{self, Charges};
+use super::drop_later::discard;
 use super::send_pipe::SendPreparation;
 use super::signal::{DataSignal, StateSignal};
 
@@ -103,6 +104,9 @@ pub(crate) struct Producer {
     ring_space: Arc<SpaceWake>,
     waiting_bytes: usize,
     waiting_budget: bool,
+    /// A message that the peer did not take before it ended. It ends with this
+    /// producer, for the sender still holds its lock.
+    refused: Option<Box<Message>>,
 }
 
 #[derive(Debug)]
@@ -170,6 +174,7 @@ impl Producer {
             space,
             waiting_bytes: 0,
             waiting_budget: false,
+            refused: None,
         }
     }
 
@@ -302,6 +307,7 @@ impl Producer {
 
         if direct(&queued.message) {
             self.shared.release(1, bytes);
+            discard(queued.message);
             return Ok(());
         }
 
@@ -322,8 +328,9 @@ impl Producer {
             }
             // The receiver can disappear after admission, just as it can
             // immediately after publication. Never retry an accepted message.
-            Err(mpsc::TrySendError::Disconnected(_)) => {
+            Err(mpsc::TrySendError::Disconnected(queued)) => {
                 self.shared.release(1, bytes);
+                self.refused = Some(Box::new(queued.message));
                 Ok(())
             }
         }

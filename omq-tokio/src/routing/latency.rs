@@ -7,6 +7,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::engine::drop_later::DropLater;
 use crate::engine::{ActorPeerDriverHandle, SendPipeConsumer, SendPipeError, SendPipeProducer};
 use crate::routing::peer_outbound::PeerOutbound;
 use omq_proto::error::{Result, TrySendError};
@@ -29,6 +30,11 @@ struct PendingPipe {
 struct State {
     peers: Vec<Peer>,
     pending: Vec<PendingPipe>,
+    /// Pipes that a send found closed. Their messages end with them, which can
+    /// run code of the application, so the socket driver drops them unlocked.
+    closed: Vec<PendingPipe>,
+    /// Whether a peer [`discards`](PeerOutbound::discards).
+    discards: bool,
     cursor: usize,
     pending_cursor: usize,
 }
@@ -50,10 +56,18 @@ struct Shared {
 impl Shared {
     fn shutdown(&self) {
         self.closed.store(true, Ordering::Release);
+        drop(self.update(std::mem::take));
+    }
+
+    /// Change the routes. What a send found closed is dropped as well.
+    fn update<R>(&self, change: impl FnOnce(&mut State) -> R) -> R {
         let mut state = self.state.lock().expect("latency send state");
-        state.peers.clear();
-        state.pending.clear();
+        let result = change(&mut state);
+        let closed = std::mem::take(&mut state.closed);
+        drop(state);
         self.changed.notify_changed();
+        drop(closed);
+        result
     }
 }
 
@@ -99,33 +113,29 @@ impl LatencySend {
 
     /// Queue sends in a connect route's pipe until it has a ready peer.
     pub(crate) fn insert_connect_pipe(&mut self, route_id: u64, tx: SendPipeProducer) {
-        let mut state = self.shared.state.lock().expect("latency send state");
-        drop(state.remove_route(route_id));
-        state.pending.push(PendingPipe { route_id, tx });
-        self.shared.changed.notify_changed();
+        drop(self.shared.update(|state| {
+            let replaced = state.remove_route(route_id);
+            state.pending.push(PendingPipe { route_id, tx });
+            replaced
+        }));
     }
 
     /// Remove a route and hand back the producer of its pipe.
     pub(crate) fn take_connect_pipe(&mut self, route_id: u64) -> Option<SendPipeProducer> {
-        let tx = self
-            .shared
-            .state
-            .lock()
-            .expect("latency send state")
-            .remove_route(route_id);
-        self.shared.changed.notify_changed();
-        tx
+        self.shared.update(|state| state.remove_route(route_id))
     }
 
     pub(crate) fn connection_added(&mut self, route_id: u64, handle: &ActorPeerDriverHandle) {
-        let mut state = self.shared.state.lock().expect("latency send state");
-        state.remove_peer(route_id);
-        state.peers.push(Peer {
-            id: route_id,
-            target: PeerOutbound::from_handle(handle),
+        self.shared.update(|state| {
+            let target = PeerOutbound::from_handle(handle);
+            state.remove_peer(route_id);
+            state.discards |= target.discards();
+            state.peers.push(Peer {
+                id: route_id,
+                target,
+            });
+            state.cursor %= state.peers.len();
         });
-        state.cursor %= state.peers.len();
-        self.shared.changed.notify_changed();
     }
 
     pub(crate) fn connection_removed(&mut self, route_id: u64) {
@@ -314,11 +324,16 @@ impl Submitter {
         &self,
         mut msg: Message,
     ) -> core::result::Result<u64, TrySendError> {
+        let _later;
         let mut state = self.shared.state.lock().expect("latency send state");
         // Checked under the lock: once a close has stopped admission and seen
         // the route empty, no send may add a message.
         if self.shared.closed.load(Ordering::Acquire) {
             return Err(TrySendError::Closed);
+        }
+
+        if state.discards {
+            _later = DropLater::begin();
         }
 
         state.peers.retain(|peer| peer.target.is_alive());
@@ -428,7 +443,8 @@ impl State {
                 }
                 Err(SendPipeError::Full(returned)) => msg = returned,
                 Err(SendPipeError::Closed(returned)) => {
-                    self.pending.remove(index);
+                    let pipe = self.pending.remove(index);
+                    self.closed.push(pipe);
                     msg = returned;
 
                     if self.pending.is_empty() {

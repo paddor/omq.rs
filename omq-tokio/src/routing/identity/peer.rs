@@ -2,6 +2,7 @@
 //! acquire the table-update lock. Each peer serializes only its own producer.
 
 use crate::engine::SendPipeProducer;
+use crate::engine::drop_later::DropLater;
 use crate::engine::send_pipe::SendPreparation;
 use crate::routing::peer_outbound::PeerOutbound;
 use arc_swap::{ArcSwap, ArcSwapOption};
@@ -29,6 +30,8 @@ struct Route {
     space: Option<Arc<StateSignal>>,
     lanes: Mutex<Vec<Weak<Lane>>>,
     max_bytes: Option<usize>,
+    /// Whether the peer [`discards`](PeerTarget::discards).
+    discards: bool,
     admission_closed: Arc<AtomicBool>,
 }
 
@@ -38,6 +41,7 @@ impl Route {
             id,
             admission_closed,
             lanes: Mutex::new(Vec::new()),
+            discards: target.discards(),
             max_bytes: match &target {
                 PeerTarget::Pipe(pipe) => pipe.peer_max_bytes(),
                 _ => None,
@@ -115,6 +119,7 @@ impl Route {
         core::result::Result<(), SendPipeError>,
         Option<Arc<StateSignal>>,
     ) {
+        let _later = self.discards.then(DropLater::begin);
         // The wait signal is needed only when the send is refused.
         if let Some(lane) = lane {
             let mut producer = lane.producer.lock().expect("peer producer poisoned");

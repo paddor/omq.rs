@@ -271,6 +271,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   up to its HWM.
 - A closed PUB, XPUB or RADIO frees the messages that it could not deliver. Some
   stayed in memory until the last handle of the socket was dropped.
+- A socket no longer hangs when a payload uses it while it is freed. The owner
+  given to `Bytes::from_owner` can send on the same socket when it is dropped,
+  or wait for a thread that does. A send dropped messages while it held a lock
+  of the socket: the one that a conflating socket replaced, the one that it had
+  just written itself with the latency profile, and those of a peer that had
+  closed. A close did so with unread messages, and `OnMute::DropOldest` with the
+  oldest one.
 - A ROUTER without `router_mandatory` queues `send_hwm` messages for an inproc
   peer also when that peer has a small `recv_hwm`, or when `send_hwm` is above
   2048. Messages that the peer had already received still took up places, so the

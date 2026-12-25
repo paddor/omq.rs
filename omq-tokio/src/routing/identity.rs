@@ -19,13 +19,14 @@ use rustc_hash::FxHashMap;
 
 use bytes::Bytes;
 
+use crate::engine::drop_later::DropLater;
 use crate::engine::send_pipe::SendPreparation;
 use crate::engine::signal::StateSignal;
 use crate::engine::{ActorPeerDriverHandle, SendPipeError};
 use crate::routing::peer_outbound::PeerOutbound;
 use crate::routing::{RepEnvelope, rep_reply_with_envelope};
 use omq_proto::error::{Error, Result, TrySendError};
-use omq_proto::message::Message;
+use omq_proto::message::{MAX_INLINE_PAYLOAD, Message};
 use omq_proto::options::Options;
 use omq_proto::proto::SocketType;
 
@@ -98,21 +99,25 @@ impl Submitter {
             return;
         }
 
-        let mut g = self.inner.lock().expect("identity inner poisoned");
-        g.closed = true;
-        g.peers.clear();
-        g.identity_to_peer.clear();
+        drop(self.inner.lock().expect("identity inner poisoned").close());
     }
 
     pub(crate) fn try_send(
         &self,
         msg: Message,
     ) -> core::result::Result<(), omq_proto::error::TrySendError> {
+        let identity = msg.part_slice(0);
+        // The send drops the identity frame under a lock. Bytes that can belong
+        // to the application last longer.
+        let _owned = identity
+            .filter(|identity| identity.len() > MAX_INLINE_PAYLOAD)
+            .and_then(|_| msg.part_bytes(0));
+
         if let Some(peer) = &self.peer {
             return peer.try_send(msg, self.router_mandatory, &self.lanes);
         }
 
-        let Some(identity) = msg.part_slice(0) else {
+        let Some(identity) = identity else {
             return Err(TrySendError::Error(Error::Unroutable));
         };
 
@@ -214,8 +219,12 @@ impl Submitter {
         body: Message,
     ) -> core::result::Result<(), TrySendError> {
         let reply = rep_reply_with_envelope(envelope, body);
+        let _later;
         let mut g = self.inner.lock().expect("identity inner poisoned");
         let closed = g.closed;
+        if g.discards {
+            _later = DropLater::begin();
+        }
 
         let sent = match g.peers.get_mut(&peer_id) {
             Some(peer) => peer.target.try_send(reply, &self.data_lanes),
@@ -254,11 +263,14 @@ impl Submitter {
     #[inline]
     fn deliver(
         &self,
-        mut g: MutexGuard<'_, IdentityInner>,
+        g: MutexGuard<'_, IdentityInner>,
         id: u64,
         msg: Message,
         form: RoutedSend,
     ) -> Result<core::result::Result<(), SendRetry>> {
+        let _later = g.discards.then(DropLater::begin);
+        // Behind that, so that the lock ends first.
+        let mut g = g;
         let Some(peer) = g.peers.get_mut(&id) else {
             return self.unroutable();
         };
@@ -280,8 +292,11 @@ impl Submitter {
 
                 Ok(Ok(()))
             }
-            Err(SendPipeError::Closed(_)) => {
-                g.remove_peer(id);
+            Err(SendPipeError::Closed(returned)) => {
+                let peer = g.remove_peer(id);
+                drop(g);
+                drop((peer, returned));
+
                 self.unroutable()
             }
             #[cfg(feature = "dart")]
@@ -323,14 +338,24 @@ impl Submitter {
         peer_id: u64,
         msg: Message,
     ) -> Result<core::result::Result<(), SendRetry>> {
+        let _later;
         let mut g = self.lock_open()?;
+        if g.discards {
+            _later = DropLater::begin();
+        }
+
         let Some(peer) = g.peers.get_mut(&peer_id) else {
             return Err(Error::Unroutable);
         };
 
         match peer.target.try_send(msg, &self.data_lanes) {
             Ok(()) => Ok(Ok(())),
-            Err(SendPipeError::Closed(_)) => Err(Error::Unroutable),
+            Err(SendPipeError::Closed(returned)) => {
+                drop(g);
+                drop(returned);
+
+                Err(Error::Unroutable)
+            }
             #[cfg(feature = "dart")]
             Err(SendPipeError::Invalid(error)) => Err(error),
             Err(SendPipeError::Full(returned)) => {
@@ -418,6 +443,8 @@ struct IdentityInner {
     peers: FxHashMap<u64, IdentityPeer>,
     identity_to_peer: FxHashMap<Bytes, u64>,
     closed: bool,
+    /// Whether a peer [`discards`](PeerTarget::discards).
+    discards: bool,
 }
 
 impl IdentityInner {
@@ -426,12 +453,24 @@ impl IdentityInner {
         self.identity_to_peer.get(identity).copied()
     }
 
-    fn remove_peer(&mut self, peer_id: u64) {
-        if let Some(peer) = self.peers.remove(&peer_id)
-            && self.identity_to_peer.get(&peer.identity) == Some(&peer_id)
-        {
+    /// Returns the peer, to be dropped without the lock. Its messages end with
+    /// it, which can run code of the application.
+    #[must_use]
+    fn remove_peer(&mut self, peer_id: u64) -> Option<IdentityPeer> {
+        let peer = self.peers.remove(&peer_id)?;
+        if self.identity_to_peer.get(&peer.identity) == Some(&peer_id) {
             self.identity_to_peer.remove(&peer.identity);
         }
+
+        Some(peer)
+    }
+
+    /// Take no more messages. Returns the peers, as [`Self::remove_peer`].
+    #[must_use]
+    fn close(&mut self) -> FxHashMap<u64, IdentityPeer> {
+        self.closed = true;
+        self.identity_to_peer.clear();
+        std::mem::take(&mut self.peers)
     }
 }
 
@@ -478,6 +517,7 @@ impl IdentitySend {
                 peers: FxHashMap::default(),
                 identity_to_peer: FxHashMap::default(),
                 closed: false,
+                discards: false,
             })),
             changed: Arc::new(StateSignal::new()),
             router_mandatory: options.router_mandatory,
@@ -561,6 +601,7 @@ impl IdentitySend {
             target = pending.target;
         }
 
+        g.discards |= target.discards();
         g.peers.insert(
             peer_id,
             IdentityPeer {
@@ -590,9 +631,10 @@ impl IdentitySend {
         }
 
         let mut g = self.inner.lock().expect("identity inner poisoned");
-        g.remove_peer(peer_id);
+        let removed = g.remove_peer(peer_id);
         drop(g);
         self.changed.notify_changed();
+        drop(removed);
     }
 
     pub(crate) fn peer_for_identity(&self, identity: &Bytes) -> Option<u64> {
@@ -610,12 +652,9 @@ impl IdentitySend {
             return;
         }
 
-        let mut g = self.inner.lock().expect("identity inner poisoned");
-        g.closed = true;
-        g.peers.clear();
-        g.identity_to_peer.clear();
-        drop(g);
+        let peers = self.inner.lock().expect("identity inner poisoned").close();
         self.changed.notify_changed();
+        drop(peers);
     }
 
     pub(crate) fn stop_admission(&self) {

@@ -285,6 +285,41 @@ fn fanout_drop_oldest_shares_large_bodies_and_evicts_whole_messages() {
     );
 }
 
+#[test]
+fn fanout_drop_oldest_drops_a_body_without_the_lock() {
+    static BYTES: [u8; 64 * 1024] = [7; 64 * 1024];
+    struct Body(std::sync::Weak<PeerTransmitSlot>);
+
+    impl AsRef<[u8]> for Body {
+        fn as_ref(&self) -> &[u8] {
+            &BYTES
+        }
+    }
+
+    impl Drop for Body {
+        fn drop(&mut self) {
+            if let Some(slot) = self.0.upgrade() {
+                assert!(slot.eq.try_lock().is_ok());
+            }
+        }
+    }
+
+    let slot = PeerTransmitSlot::with_config(
+        1,
+        SlotConfig {
+            msg_cap: 1,
+            ..SlotConfig::default()
+        },
+    );
+    let mut encoder = FanOutEncoder::new();
+    for _ in 0..2 {
+        let msg = Message::single(Bytes::from_owner(Body(Arc::downgrade(&slot))));
+        let frame = encoder.build(&msg, ONE_PEER);
+        assert_eq!(slot.try_push_fanout_drop_oldest(&frame), TryFrameResult::Ok);
+        encoder.clear();
+    }
+}
+
 /// A lane may publish to a peer before its driver starts the data plane. The
 /// slot keeps SHM records until then, as it does the frames of other carriers.
 #[cfg(target_os = "linux")]

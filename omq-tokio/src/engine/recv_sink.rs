@@ -56,6 +56,24 @@ pub enum RecvSink {
     Peer(crate::socket::peer_recv::PeerRecvSink),
 }
 
+/// A message that a sink did not take.
+#[derive(Debug)]
+pub(crate) enum Refused {
+    Full(Message),
+    /// The socket closed the queue. With the message, unless the sink dropped
+    /// it: an inproc sender must not do that under its locks.
+    Closed(Option<Message>),
+}
+
+impl From<Refused> for TrySendError {
+    fn from(refused: Refused) -> Self {
+        match refused {
+            Refused::Full(message) => Self::Full(message),
+            Refused::Closed(_) => Self::Closed,
+        }
+    }
+}
+
 /// Keep the peer route attached to the complete request until application
 /// receive. No envelope side queue may depend on receive-source ordering.
 #[derive(Debug)]
@@ -69,7 +87,7 @@ impl RepRecvSink {
         &mut self,
         message: Message,
         pending_flush: &mut bool,
-    ) -> core::result::Result<(), TrySendError> {
+    ) -> core::result::Result<(), Refused> {
         let original_routing_id = message.routing_id();
         let result = self.sink.try_send_unwrapped(
             message.with_routing_id(self.routing_id),
@@ -78,7 +96,7 @@ impl RepRecvSink {
         );
 
         match result {
-            Err(TrySendError::Full(returned)) => Err(TrySendError::Full(restore_routing_id(
+            Err(Refused::Full(returned)) => Err(Refused::Full(restore_routing_id(
                 returned,
                 original_routing_id,
             ))),
@@ -192,7 +210,7 @@ impl YringSink {
         &mut self,
         m: Message,
         pending: &mut bool,
-    ) -> core::result::Result<(), TrySendError> {
+    ) -> core::result::Result<(), Refused> {
         match self.producer.push(m) {
             Ok(()) => {
                 *pending = true;
@@ -201,9 +219,9 @@ impl YringSink {
             Err(message) => {
                 self.flush_pending(pending);
                 if self.producer.is_consumer_dropped() {
-                    Err(TrySendError::Closed)
+                    Err(Refused::Closed(Some(message)))
                 } else {
-                    Err(TrySendError::Full(message))
+                    Err(Refused::Full(message))
                 }
             }
         }
@@ -258,7 +276,7 @@ impl RecvSink {
         &self,
         message: Message,
         peer_properties: Arc<omq_proto::proto::command::PeerProperties>,
-    ) -> core::result::Result<(), omq_proto::error::TrySendError> {
+    ) -> core::result::Result<(), Refused> {
         let Self::Authenticated(sink) = self else {
             unreachable!("actor authentication sink is unwrapped");
         };
@@ -268,11 +286,9 @@ impl RecvSink {
             peer_properties,
         }) {
             Ok(()) => Ok(()),
-            Err(mpsc::error::TrySendError::Full(item)) => {
-                Err(omq_proto::error::TrySendError::Full(item.message))
-            }
-            Err(mpsc::error::TrySendError::Closed(_)) => {
-                Err(omq_proto::error::TrySendError::Closed)
+            Err(mpsc::error::TrySendError::Full(item)) => Err(Refused::Full(item.message)),
+            Err(mpsc::error::TrySendError::Closed(item)) => {
+                Err(Refused::Closed(Some(item.message)))
             }
         }
     }
@@ -352,7 +368,7 @@ impl RecvSink {
         loop {
             match self.try_send_with_flush_mode(message, false, &mut false) {
                 Ok(()) => return true,
-                Err(TrySendError::Full(returned)) => message = returned,
+                Err(Refused::Full(returned)) => message = returned,
                 Err(_) => return false,
             }
 
@@ -373,7 +389,7 @@ impl RecvSink {
         m: Message,
         defer_yring_flush: bool,
         pending_yring_flush: &mut bool,
-    ) -> core::result::Result<(), TrySendError> {
+    ) -> core::result::Result<(), Refused> {
         if let Self::Rep(rep) = self {
             return rep.try_send(m, pending_yring_flush);
         }
@@ -395,15 +411,21 @@ impl RecvSink {
         message: Message,
         defer: bool,
         pending: &mut bool,
-    ) -> core::result::Result<(), TrySendError> {
+    ) -> core::result::Result<(), Refused> {
         let alive = match self {
             Self::Fanin(sink) => {
-                if defer {
+                let alive = if defer {
                     *pending = true;
                     sink.push_deferred(message)
                 } else {
                     sink.push(message)
+                };
+
+                if !alive {
+                    return Err(Refused::Closed(sink.take_pending()));
                 }
+
+                alive
             }
             Self::Peer(sink) => {
                 let alive = sink.push(message);
@@ -437,7 +459,7 @@ impl RecvSink {
         if alive {
             Ok(())
         } else {
-            Err(TrySendError::Closed)
+            Err(Refused::Closed(None))
         }
     }
 
@@ -455,10 +477,7 @@ impl RecvSink {
 
     /// Deliver without waiting. PEER retains one blocked delivery for its
     /// budget-aware waiter; other full queues return the original message.
-    pub(crate) fn try_deliver(
-        &mut self,
-        message: Message,
-    ) -> core::result::Result<(), TrySendError> {
+    pub(crate) fn try_deliver(&mut self, message: Message) -> core::result::Result<(), Refused> {
         self.try_deliver_inner(message, false, &mut false)
     }
 
@@ -468,7 +487,7 @@ impl RecvSink {
         &mut self,
         message: Message,
         pending: &mut bool,
-    ) -> core::result::Result<(), TrySendError> {
+    ) -> core::result::Result<(), Refused> {
         self.try_deliver_inner(message, true, pending)
     }
 
@@ -477,14 +496,14 @@ impl RecvSink {
         message: Message,
         defer: bool,
         pending: &mut bool,
-    ) -> core::result::Result<(), TrySendError> {
+    ) -> core::result::Result<(), Refused> {
         let routing_id = message.routing_id();
         let wrapped = matches!(self, Self::Server(_));
 
         match self.try_send_with_flush_mode(message, defer, pending) {
             Ok(()) => {}
-            Err(TrySendError::Full(message)) => {
-                return Err(TrySendError::Full(if wrapped {
+            Err(Refused::Full(message)) => {
+                return Err(Refused::Full(if wrapped {
                     restore_routing_id(message, routing_id)
                 } else {
                     message
@@ -517,7 +536,7 @@ impl RecvSink {
         };
 
         if let Some(message) = returned {
-            return Err(TrySendError::Full(if wrapped {
+            return Err(Refused::Full(if wrapped {
                 restore_routing_id(message, routing_id)
             } else {
                 message

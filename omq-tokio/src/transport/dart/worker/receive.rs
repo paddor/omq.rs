@@ -5,11 +5,13 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use omq_proto::dart::{self, Admission, Ecn, PackedMessages, Packet, Receipt};
-use omq_proto::{Message, SocketType, TrySendError};
+use omq_proto::{Message, SocketType};
 use quinn_udp::EcnCodepoint;
 
 use super::super::pool::ReceiveBody;
 use super::super::{DartStats, ReceiveBatch, ReceivedDatagram};
+use crate::engine::Refused;
+
 use super::{
     BYTES, EndpointWorker, MESSAGES, Peer, RECEIVE_MESSAGES, Routes, TURN, TaskState, Timestamp,
 };
@@ -555,7 +557,7 @@ impl Peer {
             let delivered = session.commit_receive_with_delivery(receipt, message, |message| {
                 match sink.try_deliver_deferred(message, &mut io.pending_flush) {
                     Ok(()) => Ok(()),
-                    Err(TrySendError::Full(message)) => Err(message),
+                    Err(Refused::Full(message)) => Err(message),
                     // A closed receiver consumed the value; retain a rebuilt copy.
                     Err(_) => {
                         closed = true;

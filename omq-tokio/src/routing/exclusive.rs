@@ -23,8 +23,9 @@ impl Submitter {
 
     pub(crate) fn shutdown(&self) {
         self.closed.store(true, Ordering::Release);
-        *self.lock_pipe() = None;
+        let pipe = self.lock_pipe().take();
         self.peer_ready.notify_changed();
+        drop(pipe);
     }
 
     pub(crate) async fn send(&self, mut msg: Message) -> Result<()> {
@@ -88,8 +89,12 @@ impl Submitter {
                 Err(SendPipeError::Invalid(error)) => Err(omq_proto::TrySendError::Error(error)),
                 Err(SendPipeError::Full(m)) => Err(omq_proto::error::TrySendError::Full(m)),
                 Err(SendPipeError::Closed(m)) => {
-                    *guard = None;
+                    let pipe = guard.take();
+                    drop(guard);
                     self.peer_ready.notify_changed();
+                    // Its messages end with it, which can run code of the
+                    // application, so not under the lock.
+                    drop(pipe);
                     Err(omq_proto::error::TrySendError::Full(m))
                 }
             },

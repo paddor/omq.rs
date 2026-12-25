@@ -76,6 +76,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Windows too. A pending receive or send there is no longer an
   `asyncio.Future`, so `asyncio.wait()` needs `asyncio.ensure_future()` around
   it, as on the other platforms.
+- A `poll()` on asyncio sockets without its own timeout that was canceled or
+  timed out by `asyncio.wait_for()` kept a thread waiting. Later polls hung once
+  all threads of the event loop were taken, and the program did not end. The
+  same happened if a socket was closed during the poll, which now raises
+  `ZMQError`.
 - `.result()` of an asyncio send could block forever when the queue got space
   between the full send and the wait.
 - With several receives or sends waiting on one asyncio socket, a finished

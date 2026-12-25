@@ -541,7 +541,7 @@ impl SocketInner {
         let timeout = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
         let pollout = vec![(0, self.clone())];
         if py
-            .detach(|| runtime::wait_ready(vec![], pollout, Some(timeout)))
+            .detach(|| runtime::wait_ready(vec![], pollout, Some(timeout), None))
             .is_empty()
         {
             return Err(timeout_err());

@@ -283,6 +283,7 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
 
     _closed: bool
     _loop: asyncio.AbstractEventLoop | None
+    _polls: set[_native.PollCancel]
     _recv_waits: _Waits
     _send_waits: _Waits
     _recv_wakeup_event: threading.Event
@@ -294,6 +295,7 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
         self._context = _context
         self._closed = False
         self._last_endpoint = b""
+        self._polls = set()
         if sys.platform == "win32":
             self._loop = None
             clear = _sock._clear_wakeup_modes
@@ -315,6 +317,8 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
 
     def close(self, linger: int | None = None) -> None:
         super().close(linger)
+        for poll in tuple(self._polls):
+            poll.cancel()
         if sys.platform == "win32" and self._loop is not None:
             # The tasks look again and find the socket closed.
             self._recv_waits.wake(self._loop)
@@ -829,9 +833,22 @@ class Poller:
         ready = _native.wait_ready(pollin, pollout, 0)
         if not ready and t != 0:
             loop = asyncio.get_running_loop()
-            ready = await loop.run_in_executor(
-                None, _native.wait_ready, pollin, pollout, t
-            )
+            cancel = _native.PollCancel()
+            polls = [s._polls for s, _ in self._sockets.values()]
+            for of_socket in polls:
+                of_socket.add(cancel)
+            try:
+                ready = await loop.run_in_executor(
+                    None, _native.wait_ready, pollin, pollout, t, cancel
+                )
+            finally:
+                # The thread waits on after a cancellation of this task.
+                cancel.cancel()
+                for of_socket in polls:
+                    of_socket.discard(cancel)
+            if not ready:
+                # Raises if close() ended the wait.
+                ready = _native.wait_ready(pollin, pollout, 0)
         events = dict(ready)
         return [
             (s, events[k] & f)

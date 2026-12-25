@@ -32,6 +32,7 @@ src/
   context.rs        Context / AsyncContext (stateless factories)
   options.rs        setsockopt/getsockopt: Overlay cache, option dispatch
   fd.rs             FD and EVENTS options of synchronous sockets
+  poll_cancel.rs    ends the readiness wait of an asyncio poll
   dispatch.rs       shared bind/connect/subscribe dispatch helpers
   constants.rs      libzmq-compatible socket type + option constants
   conversions.rs    zero-copy PyBytes via PyBytesOwner + Bytes::from_owner
@@ -286,6 +287,9 @@ canceled between the wake and its run has taken nothing.
 On Unix each waiting task watches its own duplicate of the readiness fd. It
 drains the fd only when it finds nothing. So the fd stays readable for other
 event loops and blocking waits.
+
+`poll()` waits in a thread instead, because it can watch several sockets. A
+`PollCancel` ends that wait when the task is canceled or a socket closes.
 
 ## Zero-copy conversions
 

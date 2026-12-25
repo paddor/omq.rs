@@ -13,6 +13,7 @@ mod notify;
 mod options;
 mod outbound;
 mod peer_info;
+mod poll_cancel;
 mod recv;
 mod runtime;
 mod send;
@@ -61,6 +62,7 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<socket::Socket>()?;
     m.add_class::<socket_async::AsyncSocket>()?;
     m.add_class::<socket_async::PendingSend>()?;
+    m.add_class::<poll_cancel::PollCancel>()?;
     m.add_class::<tracker::ReleaseToken>()?;
     m.add_function(wrap_pyfunction!(backend_name, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
@@ -123,14 +125,16 @@ fn wait_any(
 }
 
 /// Wait until a socket in `pollin` can receive or one in `pollout` can send.
-/// Returns `(socket id, events)` pairs with `POLLIN`/`POLLOUT` bits.
+/// Returns `(socket id, events)` pairs with `POLLIN`/`POLLOUT` bits. `cancel`
+/// lets another thread end the wait.
 #[pyfunction]
-#[pyo3(signature = (pollin, pollout, timeout_ms=None))]
+#[pyo3(signature = (pollin, pollout, timeout_ms=None, cancel=None))]
 fn wait_ready(
     py: Python<'_>,
     pollin: &Bound<'_, pyo3::types::PySequence>,
     pollout: &Bound<'_, pyo3::types::PySequence>,
     timeout_ms: Option<u64>,
+    cancel: Option<&Bound<'_, poll_cancel::PollCancel>>,
 ) -> PyResult<Vec<(u64, i32)>> {
     let entries = |sockets: &Bound<'_, pyo3::types::PySequence>| -> PyResult<Vec<_>> {
         let mut entries = Vec::with_capacity(sockets.len()?);
@@ -142,7 +146,8 @@ fn wait_ready(
         Ok(entries)
     };
     let (pollin, pollout) = (entries(pollin)?, entries(pollout)?);
-    Ok(py.detach(|| runtime::wait_ready(pollin, pollout, timeout_ms)))
+    let cancel = cancel.map(Bound::get);
+    Ok(py.detach(|| runtime::wait_ready(pollin, pollout, timeout_ms, cancel)))
 }
 
 #[pyfunction]

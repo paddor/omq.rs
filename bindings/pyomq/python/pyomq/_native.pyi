@@ -171,6 +171,7 @@ def wait_ready(
     pollin: Sequence[Socket | AsyncSocket],
     pollout: Sequence[Socket | AsyncSocket],
     timeout_ms: int | None = ...,
+    cancel: PollCancel | None = ...,
 ) -> list[tuple[int, int]]: ...
 def rust_thread_send_via_share_key(
     share_key: int, endpoint: str, payload: bytes
@@ -189,6 +190,11 @@ class ReleaseToken:
     @property
     def done(self) -> bool: ...
     def wait(self, timeout: float | None = None) -> bool: ...
+
+@final
+class PollCancel:
+    def __new__(cls) -> Self: ...
+    def cancel(self) -> None: ...
 
 @final
 class PendingSend:
@@ -580,6 +586,7 @@ __all__ = [
     "PeerDiagnostics",
     "PeerInfo",
     "PendingSend",
+    "PollCancel",
     "ReleaseToken",
     "Socket",
     "ZMQBaseError",

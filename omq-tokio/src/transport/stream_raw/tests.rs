@@ -1,6 +1,11 @@
 use super::*;
 use crate::engine::PeerEvent;
+use crate::socket::recv::{BlockingRecvWaker, recv_pipe};
 use std::time::{Duration, Instant};
+
+pub(super) fn open_socket() -> Arc<SharedRecvPipe> {
+    recv_pipe(1, BlockingRecvWaker::new()).0
+}
 
 #[tokio::test]
 async fn stream_linger_drains_connect_pipe_before_shutdown() {
@@ -159,4 +164,122 @@ async fn close_with_full_mailbox(
     }
 
     admitted
+}
+
+/// The peer sends without end and doesn't read, so output waits. Once the
+/// socket is closed, the input stays with the peer.
+#[tokio::test(start_paused = true)]
+async fn a_closed_socket_does_not_read_on_while_its_output_waits() {
+    const CAPACITY: usize = 1024;
+
+    let (stream, mut remote) = tokio::io::duplex(CAPACITY);
+    let (events, mut event_inbox) = mpsc::channel(1);
+    // The actor discards what a closed socket receives.
+    tokio::spawn(async move { while event_inbox.recv().await.is_some() {} });
+    let (completion, _finished) = CompletionProgress::reserve(7);
+    let (io, cancel) = (
+        crate::context::IoPoolHandle::none(),
+        CancellationToken::new(),
+    );
+    let socket = open_socket();
+    let peer = RawPeer {
+        peer_id: 7,
+        peer_out: events.into(),
+        cancel: &cancel,
+        completion,
+        capacity: 2,
+        pool: None,
+        send_pipe: None,
+        socket: socket.clone(),
+    };
+    let (handle, _task) = spawn_on(stream, peer, &io, io.reserve_thread(), Ok);
+    let inbox = crate::engine::data_inbox::SenderLanes::default().bind(&handle.data_inbox);
+    let output = Message::single(vec![1; 2 * CAPACITY]);
+    let output = PeerDriverData::SendMessage(output);
+    inbox.send(output).await.unwrap();
+    remote.write_all(&[7; 10 * CAPACITY]).await.unwrap();
+
+    socket.close();
+    let flood = remote.write_all(&[7; 10 * CAPACITY]);
+    let taken = tokio::time::timeout(Duration::from_secs(1), flood).await;
+    assert!(taken.is_err(), "reads on");
+
+    let mut received = [0; 2 * CAPACITY];
+    remote.read_exact(&mut received).await.unwrap();
+    assert_eq!(received, [1; 2 * CAPACITY]);
+}
+
+/// A STREAM connection that has sent `output` and closes, and its peer.
+fn closing(
+    output: Option<&'static str>,
+    linger: Option<Duration>,
+) -> (tokio::io::DuplexStream, tokio::task::JoinHandle<()>) {
+    let (stream, remote) = tokio::io::duplex(16);
+    let (events, mut event_inbox) = mpsc::channel(1);
+    let (completion, finished) = CompletionProgress::reserve(7);
+    let (mut producer, consumer) = crate::engine::send_pipe(2);
+    if let Some(output) = output {
+        producer.try_send(Message::single(output)).unwrap();
+    }
+    let (handle, task) = spawn(stream, events.into(), completion, 2, Some(consumer));
+    let deadline = linger.map(|linger| (tokio::time::Instant::now() + linger).into_std());
+    let drain = PeerDriverCommand::DrainAndClose { deadline };
+    handle.inbox.try_send(drain).unwrap();
+
+    // The actor's side stays until the connection has ended.
+    tokio::spawn(async move {
+        while event_inbox.recv().await.is_some() {}
+        drop((handle, finished));
+    });
+
+    (remote, task)
+}
+
+async fn assert_ends_within(limit: Duration, task: &mut tokio::task::JoinHandle<()>) {
+    let ended = tokio::time::timeout(limit, task).await;
+    ended.expect("waits for its peer").unwrap();
+}
+
+/// The peer may still send when it gets the end of the output. An end that is
+/// gone by then would reset the connection.
+#[tokio::test(start_paused = true)]
+async fn a_closing_stream_discards_input_until_its_peer_closes() {
+    let (mut remote, mut task) = closing(Some("last"), None);
+    let mut received = Vec::new();
+    remote.read_to_end(&mut received).await.unwrap();
+    assert_eq!(received, b"last");
+
+    remote.write_all(&[7; 1000]).await.unwrap();
+    assert!(!task.is_finished());
+    drop(remote);
+    assert_ends_within(Duration::from_millis(1), &mut task).await;
+}
+
+/// It waits only for a peer that goes on sending, for some seconds, and no
+/// longer than a shorter linger.
+#[tokio::test(start_paused = true)]
+async fn a_closing_stream_does_not_wait_for_ever_for_its_peer() {
+    let (_silent, mut task) = closing(Some("last"), None);
+    assert_ends_within(Duration::from_secs(1), &mut task).await;
+
+    for (linger, limit) in [(None, 10_000), (Some(1), 1_000), (Some(1000), 10_000)] {
+        let (mut busy, mut task) = closing(Some("last"), linger.map(Duration::from_secs));
+        tokio::spawn(async move {
+            while busy.write_all(b"input").await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(limit - 100)).await;
+        assert!(!task.is_finished(), "{linger:?}");
+        assert_ends_within(Duration::from_millis(200), &mut task).await;
+    }
+}
+
+/// There is no output to protect, and the peer should hear at once that nobody
+/// takes its input.
+#[tokio::test(start_paused = true)]
+async fn a_closing_stream_that_sent_nothing_does_not_wait() {
+    let (mut remote, mut task) = closing(None, None);
+    let _ = remote.write_all(b"input").await;
+    assert_ends_within(Duration::from_millis(1), &mut task).await;
 }

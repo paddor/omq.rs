@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 pub(super) const COMMAND_DRAIN_BUDGET: DrainBudget = DrainBudget::new(64, 64 * 1024);
-const PEER_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long to wait for the end of a peer that has our last byte, without a
+/// linger deadline.
+pub(crate) const PEER_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Silence after our WS CLOSE that ends a close with unlimited linger. The peer
 /// may be busy for long before it reads that far. It loses the rest if it finds
 /// the transport gone when it sends again.

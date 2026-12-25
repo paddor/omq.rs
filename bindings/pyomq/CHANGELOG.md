@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and sends nothing for the heartbeat timeout, but at least 10 seconds.
 - A PUB, XPUB or RADIO that closes no longer takes the whole linger time while
   several peers go on sending subscriptions or joins without a pause.
+- A closing STREAM reads no more input while its output waits. After the output,
+  it discards what the peer still sends until that closes too or has sent nothing
+  for 200 ms, for the linger time but at most 10 seconds. A busy peer could lose
+  the end of the output. A client that writes a large request to the end before it
+  reads can still lose the reply when the socket closes.
 - A message that a peer sends over `ws://` or `wss://` right before it closes is
   received. It was lost when the application took more than 10 seconds for the
   messages before it. The connection now ends only when the application has

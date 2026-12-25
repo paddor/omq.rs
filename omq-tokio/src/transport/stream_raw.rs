@@ -4,6 +4,9 @@
 //! cancellation, and linger remain selected. The actor delivers the terminal
 //! empty receive after the admitted prefix, using the reserved closure slot.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use bytes::Bytes;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 #[cfg(test)]
@@ -17,12 +20,17 @@ use omq_proto::message::Message;
 #[cfg(test)]
 use omq_proto::proto::Event as ZmtpEvent;
 
-use crate::engine::driver::{DriverStream, DriverWrite};
+use crate::engine::driver::{DriverStream, DriverWrite, PEER_CLOSE_TIMEOUT};
 use crate::engine::peer_completion::CompletionProgress;
 use crate::engine::{
     ActorPeerDriverHandle, PeerDriverCommand, PeerDriverData, SendPipeConsumer, control_inbox,
     data_inbox,
 };
+use crate::socket::recv::SharedRecvPipe;
+
+/// Silence of a peer that has our last byte. The kernel goes on delivering
+/// after a close, as long as there is no input.
+const SILENT_AFTER: Duration = Duration::from_millis(200);
 
 /// Actor-side inputs for one STREAM peer driver.
 pub(crate) struct RawPeer<'a> {
@@ -35,6 +43,8 @@ pub(crate) struct RawPeer<'a> {
     pub(crate) capacity: usize,
     pub(crate) pool: Option<crate::PayloadPool>,
     pub(crate) send_pipe: Option<SendPipeConsumer>,
+    /// Closed once the socket receives no more.
+    pub(crate) socket: Arc<SharedRecvPipe>,
 }
 
 pub(crate) fn spawn_on<T: DriverStream + Send + 'static>(
@@ -52,6 +62,7 @@ pub(crate) fn spawn_on<T: DriverStream + Send + 'static>(
         capacity,
         pool,
         send_pipe,
+        socket,
     } = peer;
 
     let (inbox_tx, inbox_rx) = control_inbox::channel(64);
@@ -68,6 +79,7 @@ pub(crate) fn spawn_on<T: DriverStream + Send + 'static>(
         inbox: inbox_rx,
         peer_out,
         peer_id,
+        socket,
     };
 
     let task = io_pool.spawn_leased(assignment, async move {
@@ -106,6 +118,7 @@ fn spawn<T: DriverStream + Send + 'static>(
         capacity,
         pool: None,
         send_pipe,
+        socket: tests::open_socket(),
     };
 
     spawn_on(stream, peer, &io, io.reserve_thread(), Ok)
@@ -119,6 +132,7 @@ struct RawLink {
     inbox: control_inbox::Receiver,
     peer_out: PeerOutput,
     peer_id: u64,
+    socket: Arc<SharedRecvPipe>,
 }
 
 /// Outbound bytes not yet fully written.
@@ -147,6 +161,8 @@ struct RawDriver<R, W> {
     /// connect notification.
     pending_event: Option<Message>,
     pending: Option<PendingWrite>,
+    /// The peer has got some output.
+    wrote: bool,
     linger: Option<Linger>,
     budget: DrainBudget,
     buf: Vec<u8>,
@@ -165,6 +181,7 @@ impl<R, W> RawDriver<R, W> {
         Self {
             pending_event: Some(Message::single(Bytes::new())),
             pending: None,
+            wrote: false,
             linger: None,
             budget: DrainBudget::new(64, 64 * 1024),
             buf: vec![0u8; 64 * 1024],
@@ -195,7 +212,7 @@ where
             let _ = self.budget.account(0);
 
             // Release pacing reservations for directions this turn skips.
-            if self.linger.is_some() || self.pending_event.is_some() {
+            if !self.reads() {
                 self.reader.cancel_wait();
             }
 
@@ -244,6 +261,12 @@ where
         true
     }
 
+    /// Nobody gets the input of a closed socket. It stays with the peer, so
+    /// that it takes no time from the output that still waits.
+    fn reads(&self) -> bool {
+        self.linger.is_none() && self.pending_event.is_none() && !self.link.socket.is_closed()
+    }
+
     /// A draining close has written every accepted output.
     fn drained(&self) -> bool {
         self.linger.is_some()
@@ -257,15 +280,32 @@ where
                 .is_none_or(SendPipeConsumer::is_empty)
     }
 
-    /// Shut the write side down, bounded by cancellation and linger.
+    /// Shut the write side down. If the peer has got output, discard input until
+    /// it closes too or sends no more: to close with unread input resets the
+    /// connection, and costs the peer the end of the output. A peer that goes
+    /// on sending holds this up for at most `PEER_CLOSE_TIMEOUT`.
     async fn shutdown(&mut self, cancel: &CancellationToken) {
-        let deadline = self.linger_deadline();
+        let limit = tokio::time::Instant::now() + PEER_CLOSE_TIMEOUT;
+        let deadline = self
+            .linger_deadline()
+            .map_or(limit, |deadline| limit.min(deadline.into()));
+        let finish = async {
+            if self.writer.shutdown().await.is_err() || !self.wrote {
+                return;
+            }
+
+            while let Ok(Ok(1..)) =
+                tokio::time::timeout(SILENT_AFTER, self.reader.read(&mut self.buf)).await
+            {
+                // The peer may send without end. Let the others have a turn.
+                tokio::task::yield_now().await;
+            }
+        };
+
         tokio::select! {
             biased;
             () = cancel.cancelled() => {},
-            () = async { tokio::time::sleep_until(deadline.unwrap().into()).await; },
-                if deadline.is_some() => {},
-            _ = self.writer.shutdown() => {},
+            _ = tokio::time::timeout_at(deadline, finish) => {},
         }
     }
 
@@ -276,6 +316,7 @@ where
     /// Wait for one event and serve it. Returns `false` to stop the driver.
     async fn serve(&mut self, cancel: &CancellationToken) -> bool {
         let deadline = self.linger_deadline();
+        let reads = self.reads();
         tokio::select! {
             biased;
             () = cancel.cancelled() => false,
@@ -286,9 +327,7 @@ where
             written = async {
                 self.writer.write(self.pending.as_ref().unwrap().remaining()).await
             }, if self.pending.is_some() => self.on_written(written.ok()),
-            n = self.reader.read(&mut self.buf), if self.linger.is_none() && self.pending_event.is_none() => {
-                self.on_read(n.ok())
-            },
+            n = self.reader.read(&mut self.buf), if reads => self.on_read(n.ok()),
             data = self.link.data_inbox.recv(),
                 if self.pending.is_none() && (self.linger.is_none() || !self.link.data_inbox.is_empty()) => {
                 self.on_data(data)
@@ -330,6 +369,7 @@ where
 
         let pending = self.pending.as_mut().unwrap();
         pending.offset += written;
+        self.wrote = true;
 
         if pending.offset == pending.bytes.len() {
             self.pending = None;

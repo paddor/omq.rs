@@ -101,6 +101,7 @@ impl SocketDriver {
                 .send_pipe_rx
                 .take()
                 .and_then(crate::engine::SendPipeLease::detach),
+            socket: self.link.recv_tx.clone(),
         };
 
         let (handle, task) = crate::transport::stream_raw::spawn_on(

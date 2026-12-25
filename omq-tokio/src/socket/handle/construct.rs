@@ -142,6 +142,10 @@ impl Socket {
             .with_compatibility(build.compatibility);
         let send_submitter = send_strategy.submitter();
 
+        if let Some(config) = build.recv_sink_config.as_ref().filter(|_| tuning.one_peer) {
+            config.serve_one_peer();
+        }
+
         // A caller-provided sink replaces the native receive fast paths.
         let recv = ReceiveParts::new(socket_type, &options, build.recv_sink_config.is_none());
         let shared = HandleShared::new();
@@ -264,6 +268,7 @@ fn recv_tuning(socket_type: SocketType, options: &Options) -> RecvTuning {
         latency_profile: crate::socket::latency_profile(socket_type, options)
             || socket_type == SocketType::Rep,
         batching: options.recv_batching && supports_recv_batching(socket_type),
+        one_peer: crate::routing::max_peer_count(socket_type) == Some(1),
         spin: options.recv_spin,
     }
 }

@@ -66,24 +66,48 @@ fn churn_retires_empty_lanes_but_preserves_queued_messages_after_sender_drop() {
     let (config, mut receiver) = configured(1);
     let mut retained = peer(&config, 1, b"retained");
     retained.try_deliver(Message::single("retained")).unwrap();
-    assert_eq!(config.departed_authenticated_lanes(), 0);
+    assert_eq!(config.departed_queues(), 0);
     drop(retained);
-    assert_eq!(config.departed_authenticated_lanes(), 1);
+    assert_eq!(config.departed_queues(), 1);
     for id in 2..1002 {
         drop(peer(&config, id, b"empty"));
     }
     // Root registration, retained message, and the most recent departed lane.
-    assert_eq!(receiver.lanes.lock().len(), 3);
+    assert_eq!(receiver.lanes.lock().lanes.len(), 3);
     assert_eq!(
         receiver.try_recv().unwrap().into_parts().0,
         Message::single("retained")
     );
-    assert_eq!(config.departed_authenticated_lanes(), 0);
+    assert_eq!(config.departed_queues(), 0);
     drop(config);
     assert!(matches!(
         receiver.try_recv(),
         Err(mpsc::error::TryRecvError::Disconnected)
     ));
+    assert!(receiver.is_empty());
+}
+
+/// PAIR and CHANNEL have one peer at a time. What earlier ones left comes first,
+/// whatever order their handshakes began in.
+#[test]
+fn a_one_peer_socket_empties_the_lanes_of_earlier_peers_first() {
+    let (config, mut receiver) = configured(2);
+    config.serve_one_peer();
+    let mut sinks = [0, 1, 2].map(|id| Some(peer(&config, id, b"peer")));
+
+    for (id, bodies) in [(1, ["a", "b"]), (0, ["c", "d"]), (2, ["e", "f"])] {
+        config.peer_ready(id);
+        let mut sink = sinks[usize::try_from(id).unwrap()].take().unwrap();
+        for body in bodies {
+            sink.try_deliver(Message::single(body)).unwrap();
+        }
+    }
+    assert_eq!(config.departed_queues(), 3);
+
+    for body in ["a", "b", "c", "d", "e", "f"] {
+        let (message, _) = receiver.try_recv().unwrap().into_parts();
+        assert_eq!(message, Message::single(body));
+    }
     assert!(receiver.is_empty());
 }
 

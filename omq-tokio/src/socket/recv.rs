@@ -88,6 +88,9 @@ pub(crate) struct RecvTuning {
     /// Hand out one message per receive instead of draining batches.
     pub(crate) latency_profile: bool,
     pub(crate) batching: bool,
+    /// PAIR and CHANNEL: read what earlier peers left before the messages of
+    /// the current one, not in turn.
+    pub(crate) one_peer: bool,
     pub(crate) spin: Duration,
 }
 
@@ -156,6 +159,22 @@ impl SpscHandles {
             blocking_recv_waker,
             conflate_slot,
         }
+    }
+
+    /// Move the ring of a peer that is ready now behind those of earlier ones.
+    /// It exists since the peer's handshake began, and another peer may have
+    /// come and gone in the meantime.
+    pub(crate) fn queue_ring_last(&self, peer_id: u64) {
+        let mut rings = self.tcp_consumers.write().unwrap();
+        let index = rings.iter().position(|ring| ring.peer_id == peer_id);
+        let Some(index) = index.filter(|index| index + 1 < rings.len()) else {
+            return;
+        };
+
+        let ring = rings.remove(index);
+        rings.push(ring);
+        drop(rings);
+        self.consumer_generation.fetch_add(1, Ordering::Release);
     }
 
     pub(crate) fn remove_empty_tcp_consumer(&self, peer_id: u64) {

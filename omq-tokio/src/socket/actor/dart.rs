@@ -366,9 +366,24 @@ impl SocketDriver {
         (commands, io)
     }
 
+    /// The ring that a binding reads itself. The connections of a CHANNEL share
+    /// one order, whatever transport each uses. Other sockets keep DART peers
+    /// on their own receive path.
+    fn one_peer_ring(&self, peer_id: u64) -> Option<RecvSink> {
+        let one_peer = crate::routing::max_peer_count(self.socket_type) == Some(1);
+        let resources = &self.resources;
+        let config = resources.recv_sink_config.as_ref()?;
+        if !one_peer || resources.authenticated_recv_sink.is_some() {
+            return None;
+        }
+
+        config.take_sink_for_peer(peer_id)
+    }
+
     fn dart_recv_sink(&mut self, peer_id: u64) -> RecvSink {
         let capacity = self.options.recv_queue_capacity();
-        let sink = if let Some(sink) = self.conflate_sink() {
+        let ring = self.one_peer_ring(peer_id);
+        let sink = if let Some(sink) = ring.or_else(|| self.conflate_sink()) {
             sink
         } else if let Some(fanin) = &self.link.spsc.fanin {
             fanin_recv_sink(fanin, &self.link.recv_tx, FaninProducer::Dart(capacity))

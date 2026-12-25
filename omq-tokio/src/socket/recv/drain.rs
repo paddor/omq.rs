@@ -348,9 +348,13 @@ impl SpscAwareRecv {
         bulk: bool,
         batch: &mut Vec<Message>,
     ) -> (Option<Message>, bool) {
+        let latency = state.latency && !bulk;
+        if self.tuning.one_peer && state.tcp.len() > 1 {
+            return self.drain_oldest_first(state, budget, latency, batch);
+        }
+
         let mut result = None;
         let mut has_disconnected = false;
-        let latency = state.latency && !bulk;
         let tcp_len = state.tcp.len();
         let source_count = tcp_len + 1;
         let peer_source_count = tcp_len;
@@ -397,6 +401,62 @@ impl SpscAwareRecv {
         }
 
         (result, has_disconnected)
+    }
+
+    /// Empty the rings of earlier peers before the current one's. Nothing but
+    /// such leftovers makes a PAIR or CHANNEL have several rings with messages.
+    fn drain_oldest_first(
+        &self,
+        state: &mut DrainState,
+        budget: &mut DrainBudget,
+        latency: bool,
+        batch: &mut Vec<Message>,
+    ) -> (Option<Message>, bool) {
+        let mut has_disconnected = false;
+        while let Some(index) = self.oldest_ready_ring(state) {
+            let before = budget.msgs();
+            let ring = &state.tcp[index];
+            let outcome = drain_peer_source(ring, latency, batch, budget, DrainLimit::Budget);
+            has_disconnected |= outcome.disconnected;
+            if outcome.message.is_some() || budget.exhausted() || budget.msgs() == before {
+                return (outcome.message, has_disconnected);
+            }
+        }
+
+        // An empty ring whose sender ended since shows only here.
+        let mut rings = state.tcp.iter();
+        has_disconnected |= rings.any(|ring| ring.consumer.lock().is_disconnected());
+
+        let outcome = if latency {
+            self.drain_shared_one(state)
+        } else {
+            self.drain_shared_batch(state, budget, DrainLimit::Budget, batch)
+        };
+
+        (outcome.message, has_disconnected)
+    }
+
+    /// The first ring with messages. A peer is ready only after the one before
+    /// it left. So once a ring has messages, a second look at the rings ahead
+    /// of it finds whatever arrived there since the first.
+    fn oldest_ready_ring(&self, state: &mut DrainState) -> Option<usize> {
+        loop {
+            let mut oldest = None;
+            let mut end = state.tcp.len();
+            while let Some(index) = state.tcp[..end]
+                .iter()
+                .position(|ring| !ring.consumer.lock().is_empty())
+            {
+                oldest = Some(index);
+                end = index;
+            }
+
+            let generation = state.generation;
+            self.refresh_snapshot(state);
+            if state.generation == generation {
+                return oldest;
+            }
+        }
     }
 
     /// Latency path: take one message from the shared pipe straight to the

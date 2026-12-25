@@ -91,6 +91,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   5 kB from the first message on, and more only with a `send_hwm` and a backlog
   above 1024. A smaller `send_hwm` lowers that, and so does sending through one
   shared handle instead of many clones.
+- PAIR and CHANNEL deliver what an earlier connection left unread before the
+  messages of the next one. They took messages from both in turn.
 - A PAIR or CHANNEL socket takes a peer that connects again right after its last
   connection ended. Before, it sometimes refused the new connection with "socket
   peer limit reached", and the first messages on it were lost. Over `ws://` and
@@ -101,6 +103,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   under the same identity when the socket's authenticator assigns user IDs.
   Before, it was refused as another principal for as long as the first
   connection lived.
+- PAIR and CHANNEL sockets with a `RecvSinkConfig`, which omq-libzmq and PyOMQ
+  use, hand over one receive ring per connection, in the order in which the
+  peers became ready. The messages of the third and later connections came
+  mixed with those of earlier ones when the application read late.
 
 ## [0.45.0] - 2026-12-24
 

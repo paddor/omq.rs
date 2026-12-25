@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- PAIR and CHANNEL sockets of `pyomq.asyncio` return the messages of successive
+  connections in order. When the application read late, the messages of the
+  third and later connections came mixed with those of earlier ones.
 - A message that a peer sends over `ws://` or `wss://` right before it closes is
   received. It was lost when the application took more than 10 seconds for the
   messages before it. The connection now ends only when the application has

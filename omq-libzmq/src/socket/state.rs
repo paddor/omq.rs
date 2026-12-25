@@ -52,8 +52,8 @@ pub(crate) struct RecvState {
     /// True when `drain` is non-empty. Checked without the lock so the
     /// mutex is skipped entirely on the common single-frame recv path.
     pub drain_nonempty: AtomicBool,
-    /// Dual yring consumers. `fast` is filled directly by the first
-    /// peer's `ConnectionDriver` (bypasses `async_channel` + recv pump).
+    /// Dual yring consumers. `fast` is filled directly by one peer's
+    /// `ConnectionDriver` (bypasses `async_channel` + recv pump).
     /// `pump` is filled by the recv pump task for second+ peers.
     /// Accessed only from the `zmq_recv` caller thread.
     pub consumers: LocalCell<Option<RecvConsumers>>,

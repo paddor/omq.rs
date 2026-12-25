@@ -4,9 +4,11 @@
 mod test_support;
 
 use std::net::Ipv4Addr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use omq_tokio::endpoint::Host;
+use omq_tokio::engine::{RecvSink, RecvSinkConfig, StateSignal, YringSink};
 use omq_tokio::options::ReconnectPolicy;
 use omq_tokio::{Endpoint, Message, MonitorEvent, OnMute, Options, Socket, SocketType};
 
@@ -970,4 +972,150 @@ async fn peer_that_a_close_released_gets_its_accepted_messages() {
         .expect("close hung")
         .unwrap()
         .unwrap();
+}
+
+/// PAIR and CHANNEL have one peer at a time. An application that lags behind
+/// gets the messages of the earlier one before those of its successor.
+#[tokio::test]
+async fn one_peer_sockets_keep_the_order_over_two_connections() {
+    const EACH: u32 = 50;
+    const LIMIT: Duration = Duration::from_secs(10);
+
+    for endpoint in ["tcp://127.0.0.1:0", "inproc://one-peer-order"] {
+        for kind in [SocketType::Pair, SocketType::Channel] {
+            let receiver = Socket::new(kind, Options::default());
+            let mut monitor = receiver.monitor();
+            let bound = receiver.bind(endpoint).await.unwrap();
+
+            for connection in 0..2 {
+                let sender = Socket::new(kind, Options::default().linger(LIMIT));
+                sender.connect(bound.clone()).await.unwrap();
+                for sequence in connection * EACH..(connection + 1) * EACH {
+                    let body = sequence.to_be_bytes().to_vec();
+                    sender.send(Message::single(body)).await.unwrap();
+                }
+                sender.close().await.unwrap();
+
+                // The receiver has room for the next peer.
+                let left = async {
+                    while !matches!(
+                        monitor.recv().await.unwrap(),
+                        MonitorEvent::Disconnected { .. }
+                    ) {}
+                };
+                tokio::time::timeout(LIMIT, left)
+                    .await
+                    .expect("the end of the connection");
+            }
+
+            for expected in 0..2 * EACH {
+                let message = tokio::time::timeout(LIMIT, receiver.recv()).await;
+                let message = message.expect("every message").unwrap();
+                let sequence = message.part_slice(0).unwrap();
+                assert_eq!(sequence, expected.to_be_bytes(), "{kind:?} {endpoint}");
+            }
+            receiver.close().await.unwrap();
+        }
+    }
+}
+
+/// The receive side of a language binding, which reads the rings itself.
+struct BindingReceiver {
+    socket: Socket,
+    config: Arc<RecvSinkConfig>,
+    ring: yring::Consumer<Message>,
+    arrived: Arc<tokio::sync::Notify>,
+}
+
+impl BindingReceiver {
+    fn new(kind: SocketType) -> Self {
+        let (producer, ring) = omq_tokio::engine::queue_ring(1000);
+        let arrived = Arc::new(tokio::sync::Notify::new());
+        let space = Arc::new(StateSignal::new());
+        let signal: Arc<dyn Fn() + Send + Sync> = {
+            let arrived = arrived.clone();
+            Arc::new(move || arrived.notify_one())
+        };
+        let sink = RecvSink::Yring(YringSink {
+            producer,
+            signal: Box::new({
+                let signal = signal.clone();
+                move || signal()
+            }),
+            space: space.clone(),
+        });
+        let config = Arc::new(RecvSinkConfig::new(sink, signal, space, 1000));
+
+        Self {
+            socket: Socket::new_with_recv_sink_config(kind, Options::default(), config.clone()),
+            config,
+            ring,
+            arrived,
+        }
+    }
+
+    async fn recv(&mut self) -> Message {
+        loop {
+            while self.ring.is_disconnected()
+                && let Some(next) = self.config.try_take_pending_consumer()
+            {
+                self.ring = next;
+            }
+            if let Some(message) = self.ring.prefetch_and_pop() {
+                return message;
+            }
+            self.arrived.notified().await;
+        }
+    }
+}
+
+/// As above for a binding and any number of connections, whatever transport
+/// each one uses.
+#[tokio::test]
+async fn one_peer_bindings_keep_the_order_over_many_connections() {
+    const EACH: u32 = 5;
+    const LIMIT: Duration = Duration::from_secs(10);
+
+    for kind in [SocketType::Pair, SocketType::Channel] {
+        let mut receiver = BindingReceiver::new(kind);
+        let mut monitor = receiver.socket.monitor();
+        let mut endpoints = vec!["inproc://one-peer-binding", "tcp://127.0.0.1:0"];
+        if cfg!(feature = "dart") && kind == SocketType::Channel {
+            endpoints.push("dart://127.0.0.1:0");
+        }
+
+        let mut bound = Vec::new();
+        for endpoint in endpoints {
+            bound.push(receiver.socket.bind(endpoint).await.unwrap());
+        }
+
+        let mut sequence = 0_u32;
+        for endpoint in bound.iter().cycle().take(5) {
+            let sender = Socket::new(kind, Options::default().linger(LIMIT));
+            sender.connect(endpoint.clone()).await.unwrap();
+            for _ in 0..EACH {
+                let body = sequence.to_be_bytes().to_vec();
+                sender.send(Message::single(body)).await.unwrap();
+                sequence += 1;
+            }
+            sender.close().await.unwrap();
+
+            let left = async {
+                while !matches!(
+                    monitor.recv().await.unwrap(),
+                    MonitorEvent::Disconnected { .. }
+                ) {}
+            };
+            let left = tokio::time::timeout(LIMIT, left).await;
+            left.expect("the end of the connection");
+        }
+
+        for expected in 0..sequence {
+            let message = tokio::time::timeout(LIMIT, receiver.recv()).await;
+            let message = message.expect("every message");
+            let body = message.part_slice(0).unwrap();
+            assert_eq!(body, expected.to_be_bytes(), "{kind:?}");
+        }
+        receiver.socket.close().await.unwrap();
+    }
 }

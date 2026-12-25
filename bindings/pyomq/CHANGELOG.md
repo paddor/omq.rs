@@ -38,6 +38,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `CONFLATE` has an effect only on DEALER, PULL, PUSH, PUB and SUB, as in pyzmq,
   and on RADIO, DISH, SCATTER and GATHER. An XSUB with the option kept only the
   latest message.
+- `CONFLATE` on a receiving socket keeps only the last message of each peer, as
+  in pyzmq. A `pyomq.asyncio` socket kept all that did not arrive together, up to
+  its HWM. A synchronous one kept a single message for all peers, so a busy peer
+  made the last message of a quiet one vanish.
+- A receiving socket with `CONFLATE` returns the last message after a `poll()`
+  too, and no longer the one that the poll saw.
+- A socket no longer hangs the process when it frees a message that was sent from
+  a Python buffer with `copy=False`. It could happen when `CONFLATE` on either
+  side replaced such a message, and when a peer closed. `getsockopt(EVENTS)`
+  releases the GIL while it looks at the socket.
 
 ## [0.32.0] - 2026-12-13
 

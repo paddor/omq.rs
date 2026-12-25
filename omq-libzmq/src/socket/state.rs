@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use bytes::Bytes;
 use omq_tokio::engine::StateSignal;
 
-use super::RecvConsumers;
+use super::{AuthenticatedMessages, RecvConsumers};
 use crate::local_cell::LocalCell;
 
 #[derive(Debug)]
@@ -59,7 +59,7 @@ pub(crate) struct RecvState {
     pub consumers: LocalCell<Option<RecvConsumers>>,
     /// Dedicated receive queue for ZAP-authenticated sockets. Each item keeps
     /// the authenticated peer properties attached to its message.
-    pub authenticated: LocalCell<Option<omq_tokio::engine::AuthenticatedRecvReceiver>>,
+    pub authenticated: LocalCell<Option<AuthenticatedMessages>>,
     /// Remaining frames and properties from a partially received
     /// authenticated multipart message.
     pub authenticated_drain: LocalCell<VecDeque<(Bytes, Arc<omq_tokio::proto::PeerProperties>)>>,

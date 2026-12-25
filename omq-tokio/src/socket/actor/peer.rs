@@ -8,6 +8,7 @@ use crate::socket::actor::lifecycle::PeerLifecycle;
 use crate::socket::actor::peer_entry::Ending;
 use crate::socket::actor::peer_materialize::{ByteStreamConnection, PeerSetup};
 use crate::socket::dispatch::InprocSetup;
+use crate::socket::recv::latest::{Lane, LatestMessage};
 use omq_proto::backoff::next_delay;
 use omq_proto::proto::command::PeerProperties;
 use std::sync::Arc;
@@ -36,6 +37,7 @@ impl SocketDriver {
                     options,
                     side: Side::Bind,
                     route_id: self.next_peer_id,
+                    lane: Lane::Accepted(self.next_peer_id),
                     send_pipe_rx: None,
                 };
 
@@ -49,11 +51,11 @@ impl SocketDriver {
                 // The route owns its original options even when a completed
                 // transport waits behind newer endpoint operations. A route
                 // that waits since this dial takes no connection.
-                let Some(options) = self
+                let Some((options, first_route)) = self
                     .endpoints
                     .dialer(route_id)
                     .filter(|dialer| dialer.waits_for().is_none())
-                    .map(|dialer| dialer.options.clone())
+                    .map(|dialer| (dialer.options.clone(), dialer.first_route))
                 else {
                     return;
                 };
@@ -64,6 +66,7 @@ impl SocketDriver {
                     options,
                     side: Side::Connect,
                     route_id,
+                    lane: Lane::Dialed(first_route),
                     send_pipe_rx: self.lend_route_queue(route_id),
                 };
 
@@ -208,6 +211,7 @@ impl SocketDriver {
         #[cfg(feature = "iroh")]
         let iroh_node = dialer.iroh_node.clone();
         let contested = dialer.contested.clone();
+        let first_route = Some(dialer.first_route);
         // Local admission limits can clear. No peer handshake has failed.
         let redial = !matches!(options.reconnect, ReconnectPolicy::Disabled);
         // Nothing took from the queue: the connection never became a peer.
@@ -221,6 +225,7 @@ impl SocketDriver {
                     #[cfg(feature = "iroh")]
                     iroh_node,
                     failed_attempts,
+                    first_route,
                     queue,
                     contested,
                     ..Default::default()
@@ -301,6 +306,8 @@ impl SocketDriver {
             .dialer(route_id)
             .and_then(|dialer| dialer.contested.clone())
             .map(ContestedIdentity::dialing);
+        let first_route = self.endpoints.dialer(route_id);
+        let first_route = first_route.map(|dialer| dialer.first_route);
         let first_delay = delay.or_else(|| {
             if head_start.is_zero() {
                 return None;
@@ -318,6 +325,7 @@ impl SocketDriver {
                 iroh_node,
                 failed_attempts,
                 first_delay,
+                first_route,
                 queue,
                 contested,
                 ..Default::default()
@@ -468,7 +476,7 @@ impl SocketDriver {
     }
 
     /// Receive queues of departed peers that the application has not
-    /// drained. Each holds up to `recv_hwm` messages.
+    /// drained. Each holds up to `recv_hwm` messages, or one with `conflate`.
     fn departed_rings(&self) -> usize {
         let lanes = self
             .link
@@ -491,7 +499,10 @@ impl SocketDriver {
             .recv_sink_config
             .as_ref()
             .map_or(0, |config| config.departed_queues());
-        lanes + rings + external
+        let latest = self.link.spsc.conflate_slot.as_ref().map_or(0, |slot| {
+            slot.departed(|peer_id| self.peers.contains_key(&peer_id))
+        });
+        lanes + rings + external + latest
     }
 
     /// Dispatch on transport type: byte-stream conns get the full
@@ -612,6 +623,18 @@ impl SocketDriver {
         let Some(mut pending) = self.pending_receive.take() else {
             return;
         };
+
+        if let Some(latest) = &self.link.spsc.conflate_slot {
+            let peer = self.peers.get(&pending.peer_id);
+            let lane = peer.map_or(Lane::Accepted(pending.peer_id), |peer| peer.origin.lane);
+            let message = LatestMessage {
+                message: pending.message,
+                properties: pending.properties,
+                connection: pending.peer_id,
+            };
+            latest.send_latest(lane, message);
+            return;
+        }
 
         let result = if let Some(properties) = &pending.properties {
             self.resources

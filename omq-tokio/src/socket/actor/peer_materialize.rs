@@ -12,6 +12,7 @@ use crate::engine::driver::{ActorLink, ReceiveProfile};
 use crate::engine::framing::WireFraming;
 use crate::engine::send_pipe::SendPipeProducerHandle;
 use crate::engine::{SendPipeConsumer, SendPipeLease, SendPipeMode, SendPipeProducer};
+use crate::socket::recv::latest::Lane;
 use omq_proto::Options;
 use omq_proto::options::ReconnectPolicy;
 
@@ -63,6 +64,8 @@ pub(super) struct PeerSetup {
     pub(super) ident: PeerIdent,
     pub(super) side: Side,
     pub(super) route_id: u64,
+    /// Whose latest message one of this connection replaces.
+    pub(super) lane: Lane,
     /// The connect route's queue, lent to this connection.
     pub(super) send_pipe_rx: Option<SendPipeLease>,
     pub(super) options: Arc<Options>,
@@ -81,6 +84,7 @@ impl PeerSetup {
             endpoint: self.endpoint,
             side: self.side,
             route_id: self.route_id,
+            lane: self.lane,
             ident: self.ident,
             local_address: None,
             remote_address: None,
@@ -274,7 +278,7 @@ fn prepare_wire_driver(
         send_pipe_rx: peer.send_pipe_rx.take(),
     };
     let peer_driver = attach_wire_send_path(socket, peer_id, peer_driver, send, &mut handle);
-    let peer_driver = attach_recv_bypass(socket, peer_driver, peer_id);
+    let peer_driver = attach_recv_bypass(socket, peer_driver, peer_id, peer.lane);
     let peer_driver = peer_driver.with_network(peer_network(socket, &peer.endpoint, io_thread));
 
     // spawn_on_handshake gave every ZMTP byte stream a handshake admission.

@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use omq_tokio::{Endpoint, Message, Options, Socket, SocketType};
 
+const DEADLINE: Duration = Duration::from_secs(20);
+
 fn inproc(name: &str) -> Endpoint {
     Endpoint::Inproc { name: name.into() }
 }
@@ -104,6 +106,77 @@ async fn pull_conflate_keeps_only_latest() {
         "latest message must be visible; got {received:?}"
     );
     push.close().await.unwrap();
+}
+
+/// A DISH takes its groups on different paths: over streams through the socket's
+/// driver, over UDP and DART from their own tasks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dish_conflate_keeps_only_latest() {
+    const N: u32 = 100;
+
+    #[allow(unused_mut)]
+    let mut endpoints = vec![
+        inproc("conflate-dish"),
+        test_support::ipc_endpoint("conflate-dish"),
+        "tcp://127.0.0.1:0".parse().unwrap(),
+        "udp://127.0.0.1:0".parse().unwrap(),
+    ];
+    #[cfg(target_os = "linux")]
+    endpoints.push(
+        format!("shm:///tmp/omq-conflate-dish-{}.sock", std::process::id())
+            .parse()
+            .unwrap(),
+    );
+    #[cfg(feature = "ws")]
+    endpoints.push("ws://127.0.0.1:0/".parse().unwrap());
+    #[cfg(feature = "dart")]
+    endpoints.push("dart://127.0.0.1:0".parse().unwrap());
+
+    for endpoint in endpoints {
+        let is_udp = matches!(endpoint, Endpoint::Udp { .. });
+        let dish = Socket::new(SocketType::Dish, Options::default().conflate(true));
+        dish.join("t").await.unwrap();
+        let endpoint = dish.bind(endpoint).await.unwrap();
+        let radio = Socket::new(SocketType::Radio, Options::default());
+        radio.connect(endpoint.clone()).await.unwrap();
+        if !is_udp {
+            radio.wait_connected(1, DEADLINE).await.unwrap();
+            dish.wait_connected(1, DEADLINE).await.unwrap();
+        }
+
+        // The DISH's groups may reach the RADIO after its connection.
+        let mut first = None;
+        while first.is_none() {
+            radio.send(numbered(u32::MAX)).await.unwrap();
+            let received = tokio::time::timeout(Duration::from_millis(50), dish.recv());
+            first = received.await.ok();
+        }
+
+        for number in 0..N {
+            radio.send(numbered(number)).await.unwrap();
+        }
+        // Time for all of them to reach the DISH, which must not keep them.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let mut received = Vec::new();
+        while received.last() != Some(&(N - 1)) {
+            let message = tokio::time::timeout(DEADLINE, dish.recv()).await;
+            let message = message.unwrap_or_else(|_| panic!("{endpoint}: {received:?}"));
+            let body = message.unwrap().part_bytes(1).unwrap();
+            received.push(u32::from_le_bytes(body[..].try_into().unwrap()));
+        }
+        assert!(received.len() < 10, "{endpoint}: kept {received:?}");
+
+        radio.close().await.unwrap();
+        dish.close().await.unwrap();
+    }
+}
+
+fn numbered(number: u32) -> Message {
+    Message::multipart([
+        bytes::Bytes::from_static(b"t"),
+        bytes::Bytes::copy_from_slice(&number.to_le_bytes()),
+    ])
 }
 
 #[test]

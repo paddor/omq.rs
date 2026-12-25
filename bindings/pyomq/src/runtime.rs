@@ -223,7 +223,12 @@ impl ContextInner {
         options: omq_tokio::Options,
         send: SendPlumbing,
         recv: RecvPlumbing,
-    ) -> PyResult<(u64, Arc<InnerSocket>, JoinHandle<()>, JoinHandle<()>)> {
+    ) -> PyResult<(
+        u64,
+        Arc<InnerSocket>,
+        JoinHandle<()>,
+        Option<JoinHandle<()>>,
+    )> {
         let ctx = self.runtime_context()?;
         let handle = ctx.handle().clone();
         let (otx, orx) = flume::bounded(1);
@@ -239,13 +244,17 @@ impl ContextInner {
                 recv.ready.clone(),
                 recv_all_signal.clone(),
             ));
-            let recv_pump = tokio::spawn(run_recv_pump(
-                sock.clone(),
-                recv.pump_prod,
-                recv.ready,
-                recv.space,
-                recv_all_signal,
-            ));
+            // The application takes the messages of a conflating socket itself.
+            let conflates = sock.latest_waits().is_some();
+            let recv_pump = (!conflates).then(|| {
+                tokio::spawn(run_recv_pump(
+                    sock.clone(),
+                    recv.pump_prod,
+                    recv.ready,
+                    recv.space,
+                    recv_all_signal,
+                ))
+            });
 
             let _ = otx.send((id, sock, send_pump, recv_pump));
         });
@@ -280,7 +289,9 @@ impl ContextInner {
         sock.close_external_recv();
         drop(recv_cons);
         recv_space.notify_changed();
-        recv_pump.abort();
+        if let Some(pump) = &recv_pump {
+            pump.abort();
+        }
         if let Some(wakeup) = recv_wakeup {
             wakeup.abort();
         }
@@ -295,7 +306,9 @@ impl ContextInner {
         let (otx, orx) = flume::bounded(1);
         handle.spawn(async move {
             let started = tokio::time::Instant::now();
-            let _ = recv_pump.await;
+            if let Some(pump) = recv_pump {
+                let _ = pump.await;
+            }
             let mut send_pump = send_pump;
             match linger {
                 Some(Duration::ZERO) => {
@@ -659,7 +672,8 @@ pub(crate) const POLLIN: i32 = 1;
 pub(crate) const POLLOUT: i32 = 2;
 
 /// Whether a receive would find a message now. Probing a blocking socket
-/// moves one message into `rxmsgs`, where the next receive takes it.
+/// moves one message into `rxmsgs`, where the next receive takes it. With
+/// `CONFLATE`, it stays where a newer one can replace it.
 pub(crate) fn recv_ready(inner: &crate::socket::SocketInner) -> bool {
     if !inner.rxbuf.lock().unwrap().is_empty() || !inner.rxmsgs.lock().unwrap().is_empty() {
         return true;
@@ -674,7 +688,11 @@ pub(crate) fn recv_ready(inner: &crate::socket::SocketInner) -> bool {
     let Ok(sock) = inner.ensure_blocking_socket() else {
         return false;
     };
-    match sock.into_async().try_recv_for_external_recv() {
+    let sock = sock.into_async();
+    if let Some(waits) = sock.latest_waits() {
+        return waits;
+    }
+    match sock.try_recv_for_external_recv() {
         Ok(msg) => {
             inner.rxmsgs.lock().unwrap().push(msg);
             true

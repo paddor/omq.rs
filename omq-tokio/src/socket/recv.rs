@@ -16,11 +16,13 @@ use crate::engine::signal::{DataSignal, StateSignal};
 
 mod blocking;
 mod drain;
+pub(crate) mod latest;
 mod pipe;
 mod turns;
 
 use crate::engine::RingDrain;
 use drain::{DrainLimit, DrainResult, DrainState, drain_peer_source};
+use latest::LatestReceiver;
 pub(crate) use pipe::{
     ABANDONED_AFTER, ConflateRecvSlot, ReceiveHandle, ReceiveNotes, RecvPipeEnds, SharedRecvPipe,
     recv_pipe,
@@ -114,7 +116,7 @@ pub(crate) struct SpscHandles {
     /// Generation counter. Bumped by the actor on any consumer add/remove
     /// (inproc or TCP).
     pub consumer_generation: SpscConsumerGeneration,
-    /// Marked for messages in the per-peer rings, the conflate slot and PEER's
+    /// Marked for messages in the per-peer rings, the conflate slots and PEER's
     /// queues. The fan-in queue has its own.
     pub recv_signal: SpscRecvSignal,
     /// Notified when consumers Vec changes (new peer added).
@@ -124,7 +126,8 @@ pub(crate) struct SpscHandles {
     pub tcp_consumers: TcpConsumers,
     /// Waker for blocking `recv()` callers.
     pub blocking_recv_waker: Arc<BlockingRecvWaker>,
-    /// Optional receive-side conflate slot.
+    /// The latest message of each peer, on a conflating socket. Nothing goes
+    /// into the other queues then.
     pub conflate_slot: Option<Arc<ConflateRecvSlot>>,
 }
 
@@ -395,6 +398,24 @@ impl SpscAwareRecv {
             .conflate_slot
             .as_ref()
             .and_then(|slot| slot.take())
+            .map(|latest| latest.message)
+    }
+
+    /// The receiving end for a binding, if the socket conflates. `signal` runs
+    /// whenever a peer without a waiting message sent one.
+    pub(crate) fn latest_receiver(
+        &self,
+        signal: Arc<dyn Fn() + Send + Sync>,
+    ) -> Option<LatestReceiver> {
+        let slot = self.handles.conflate_slot.as_ref()?;
+        slot.signal_external(signal);
+        Some(LatestReceiver(slot.clone()))
+    }
+
+    /// Whether a message waits, if the socket conflates.
+    pub(crate) fn latest_waits(&self) -> Option<bool> {
+        let slot = self.handles.conflate_slot.as_ref()?;
+        Some(!slot.is_empty())
     }
 
     fn conflate_slot_empty(&self) -> bool {
@@ -489,7 +510,7 @@ impl SpscAwareRecv {
         }
     }
 
-    /// Fan-in, PEER, per-peer rings, and the conflate slot have signals besides
+    /// Fan-in, PEER, per-peer rings, and the conflate slots have signals besides
     /// the one of the shared pipe. Without them only that can wake a receive.
     #[inline]
     fn has_signaled_sources(&self) -> bool {
@@ -540,6 +561,9 @@ impl SpscAwareRecv {
     ) -> Result<usize> {
         if let Some(peer) = &self.handles.peer_recv {
             return peer.lock().try_recv_many_after_first(max, out);
+        }
+        if self.handles.conflate_slot.is_some() {
+            return Ok(0);
         }
 
         let mut budget = DrainBudget::new(max.min(RECV_BATCH_MESSAGES), RECV_BATCH_BYTES);
@@ -645,13 +669,11 @@ impl SpscAwareRecv {
             return Ok(0);
         }
 
-        if let Some(msg) = self.take_conflate_message() {
-            let _ = budget.account(recv_budget_bytes(&msg));
-            out.push(msg);
-
-            if budget.exhausted() {
-                return Ok(out.len() - start_len);
-            }
+        // One at a time. The others would get old while the application handles
+        // the first.
+        if self.handles.conflate_slot.is_some() {
+            out.push(self.try_recv()?);
+            return Ok(1);
         }
 
         let mut guard = self.drain_state.lock();
@@ -673,17 +695,12 @@ impl SpscAwareRecv {
         self.recv_pipe_notify.begin_drain();
         self.refresh_snapshot(&mut guard);
 
-        if let Some(msg) = self.take_conflate_message() {
-            let _ = budget.account(recv_budget_bytes(&msg));
-            out.push(msg);
-        }
-
         let state = &mut *guard;
         let (_, has_disconnected) = self.drain_sources(state, &mut budget, true, out);
         self.release_partial_batches(state);
 
         let pipe_disconnected = state.recv_consumer.is_disconnected();
-        let all_empty = Self::state_is_empty(state) && self.conflate_slot_empty();
+        let all_empty = Self::state_is_empty(state);
 
         if out.len() == start_len
             && all_empty

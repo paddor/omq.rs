@@ -96,6 +96,7 @@ impl SocketDriver {
         let cancel = self.link.cancel.child_token();
         let delivery = crate::socket::udp::DishDelivery {
             recv_tx: self.link.recv_tx.clone(),
+            latest: self.link.spsc.conflate_slot.clone(),
             joined: self.routing.joined_groups.clone(),
             pool: self.resources.payload_pools.receive(),
             allowlist,

@@ -28,6 +28,7 @@ pub(crate) mod receive_cell;
 mod recv_sink;
 mod ring_drain;
 
+pub use crate::socket::recv::latest::LatestReceiver;
 pub use recv_sink::AuthenticatedRecvReceiver;
 pub(crate) use recv_sink::{AuthenticatedPermit, AuthenticatedSender, reserve_authenticated};
 

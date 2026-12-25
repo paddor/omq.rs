@@ -4,7 +4,7 @@ use super::{ZmqIovec, checked_c_int_len};
 use crate::consts::ZMQ_DONTWAIT;
 use crate::error::{ETERM, c_try, fail};
 use crate::notify::NotifyHandle;
-use crate::socket::OmqSocket;
+use crate::socket::{AuthenticatedMessages, OmqSocket};
 use bytes::Bytes;
 use omq_tokio::flow::DrainBudget;
 use std::ffi::c_int;
@@ -236,21 +236,15 @@ pub(super) fn try_recv_authenticated_message(
 
     let mut budget = DrainBudget::WORKER;
     while !budget.exhausted() {
-        match receiver.try_recv() {
-            Ok(item) => {
-                let (message, properties) = item.into_parts();
-                let _ = budget.account(message.byte_len());
+        let item = receiver.try_recv()?;
+        settle_authenticated_fd(sock, receiver);
+        let Some((message, properties)) = item else {
+            return Ok(None);
+        };
 
-                settle_authenticated_fd(sock, receiver);
-                if let Some(message) = prepare_external_recv(sock, message) {
-                    return Ok(Some((message, properties)));
-                }
-            }
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
-                settle_authenticated_fd(sock, receiver);
-                return Ok(None);
-            }
-            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => return Err(ETERM),
+        let _ = budget.account(message.byte_len());
+        if let Some(message) = prepare_external_recv(sock, message) {
+            return Ok(Some((message, properties)));
         }
     }
 
@@ -262,10 +256,7 @@ pub(super) fn try_recv_authenticated_message(
 
 /// Reset readiness only when all metadata lanes are empty. Recheck after
 /// draining the descriptor to preserve concurrent arrivals.
-fn settle_authenticated_fd(
-    sock: &OmqSocket,
-    receiver: &omq_tokio::engine::AuthenticatedRecvReceiver,
-) {
+fn settle_authenticated_fd(sock: &OmqSocket, receiver: &AuthenticatedMessages) {
     if !receiver.is_empty() {
         return;
     }
@@ -437,7 +428,7 @@ pub(super) fn try_pop_dual(
     }
 
     signal_recv_space_if_full(sock, released_full_slot);
-    if !cons.fast.is_empty() || !cons.pump.is_empty() {
+    if !cons.is_empty() {
         sock.notify.recv_notifier().signal();
     }
 
@@ -454,7 +445,7 @@ fn prepare_external_recv(
 /// Keep `ZMQ_FD` level-triggered: once both rings are empty, reset the
 /// readiness counter. A message that lands in between is signaled again.
 pub(super) fn settle_recv_fd(sock: &OmqSocket, cons: &mut crate::socket::RecvConsumers) {
-    if !cons.fast.is_empty() || !cons.pump.is_empty() {
+    if !cons.is_empty() {
         return;
     }
 
@@ -463,7 +454,7 @@ pub(super) fn settle_recv_fd(sock: &OmqSocket, cons: &mut crate::socket::RecvCon
     // A new peer's ring may have replaced the empty one and signaled already.
     cons.refresh(sock.recv.sink_config.get());
 
-    if !cons.fast.is_empty() || !cons.pump.is_empty() {
+    if !cons.is_empty() {
         notify.signal();
     }
 }

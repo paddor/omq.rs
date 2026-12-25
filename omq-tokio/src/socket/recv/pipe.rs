@@ -1,26 +1,29 @@
-//! The shared receive pipe and the receive-side conflate slot.
+//! The shared receive pipe and the receive-side conflate slots.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use omq_proto::error::{Error, Result, TrySendError};
 use omq_proto::message::Message;
 
 use super::BlockingRecvWaker;
+use super::latest::{Lane, LatestMessage, Waiting};
 use crate::engine::signal::{DataSignal, StateSignal};
 
 /// How long a closed socket keeps what it has received while no other handle
 /// receives, or while nobody can and the peer takes no output.
 pub(crate) const ABANDONED_AFTER: Duration = Duration::from_secs(10);
 
-/// Receive-side conflate storage. Producers overwrite the single slot;
-/// the socket recv path observes only the latest unread message.
+/// Receive-side conflate storage. Each peer overwrites its own message; the
+/// socket recv path observes only the latest unread one of each.
 pub(crate) struct ConflateRecvSlot {
-    slot: Mutex<Option<Message>>,
+    waiting: Mutex<Waiting>,
     notify: Arc<DataSignal>,
     closed: AtomicBool,
     blocking_waker: Arc<BlockingRecvWaker>,
+    /// Wakes a binding that takes the messages itself.
+    external: OnceLock<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl std::fmt::Debug for ConflateRecvSlot {
@@ -37,36 +40,54 @@ impl ConflateRecvSlot {
         blocking_waker: Arc<BlockingRecvWaker>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            slot: Mutex::new(None),
+            waiting: Mutex::default(),
             notify,
             closed: AtomicBool::new(false),
             blocking_waker,
+            external: OnceLock::new(),
         })
     }
 
-    pub(crate) fn send_latest(&self, msg: Message) -> bool {
+    pub(crate) fn send_latest(&self, lane: Lane, msg: LatestMessage) -> bool {
         if self.closed.load(Ordering::Acquire) {
             return false;
         }
 
-        *self.slot.lock().unwrap() = Some(msg);
+        // Not dropped under the lock: that can run code of the application.
+        let replaced = self.waiting.lock().unwrap().put(lane, msg);
+        let is_first = replaced.is_none();
+        drop(replaced);
         self.notify.mark();
         self.blocking_waker.wake_after_fence();
+        if is_first && let Some(signal) = self.external.get() {
+            signal();
+        }
 
         true
     }
 
-    pub(super) fn take(&self) -> Option<Message> {
-        self.slot.lock().unwrap().take()
+    /// Call `signal` once a message waits where none of its peer did.
+    pub(super) fn signal_external(&self, signal: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.external.set(signal);
+    }
+
+    pub(super) fn take(&self) -> Option<LatestMessage> {
+        self.waiting.lock().unwrap().take()
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.slot.lock().unwrap().is_none()
+        self.waiting.lock().unwrap().is_empty()
+    }
+
+    /// See [`Waiting::departed`].
+    pub(crate) fn departed(&self, is_connected: impl Fn(u64) -> bool) -> usize {
+        self.waiting.lock().unwrap().departed(is_connected)
     }
 
     pub(super) fn close(&self) {
         self.closed.store(true, Ordering::Release);
-        self.slot.lock().unwrap().take();
+        let unread = std::mem::take(&mut *self.waiting.lock().unwrap());
+        drop(unread);
         self.notify.wake_all();
         self.blocking_waker.wake();
     }

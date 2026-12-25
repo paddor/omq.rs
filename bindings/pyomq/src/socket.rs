@@ -89,7 +89,8 @@ pub(crate) struct Materialized {
     pub recv_ready: Arc<ReadinessSignal>,
     pub send_ready: Arc<ReadinessSignal>,
     pub recv_space: Arc<omq_tokio::engine::StateSignal>,
-    pub recv_pump: JoinHandle<()>,
+    /// `None` with `CONFLATE`.
+    pub recv_pump: Option<JoinHandle<()>>,
 }
 
 pub(crate) struct BlockingMaterialized {
@@ -192,7 +193,8 @@ impl SocketInner {
                 | omq_tokio::SocketType::Pair
                 | omq_tokio::SocketType::Channel
         );
-        let recv_config = (!opts.conflate && (latency || recv_cap >= 256)).then(|| {
+        let signal_latest = callback.clone();
+        let recv_config = (latency || recv_cap >= 256).then(|| {
             let signal = callback.clone();
             Arc::new(omq_tokio::engine::RecvSinkConfig::new(
                 omq_tokio::engine::RecvSink::Yring(omq_tokio::engine::YringSink {
@@ -219,6 +221,7 @@ impl SocketInner {
         };
         let (id, socket, send_pump, recv_pump) =
             self.ctx.materialize(socket_type, opts, send, recv)?;
+        let latest = socket.latest_receiver(signal_latest);
         *slot = Some(Materialized {
             id,
             fork_gen,
@@ -226,7 +229,7 @@ impl SocketInner {
             send_queue,
             send_pump,
             recv_cons: Arc::new(Mutex::new(crate::recv::RecvConsumers::new(
-                fast_cons, pump_cons,
+                fast_cons, pump_cons, latest,
             ))),
             recv_config,
             recv_wakeup,

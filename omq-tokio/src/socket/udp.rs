@@ -10,6 +10,7 @@
 //! - **RADIO** connects, sends every datagram unfiltered (the receiver
 //!   does the filter).
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
@@ -21,6 +22,8 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::engine::{PeerDriverCommand, PeerDriverData, SendPipeConsumer};
+use crate::socket::recv::latest::{Lane, LatestMessage};
+use crate::socket::recv::{ConflateRecvSlot, SharedRecvPipe};
 use crate::transport::setup::ip_admitted;
 use crate::transport::udp;
 use omq_proto::message::Message;
@@ -36,12 +39,30 @@ pub(crate) fn new_joined_groups() -> JoinedGroups {
 
 /// Where a DISH listener delivers matching datagrams.
 pub(crate) struct DishDelivery {
-    pub(crate) recv_tx: std::sync::Arc<crate::socket::recv::SharedRecvPipe>,
+    pub(crate) recv_tx: Arc<SharedRecvPipe>,
+    /// Takes the messages instead, if the socket keeps only the latest ones.
+    pub(crate) latest: Option<Arc<ConflateRecvSlot>>,
     /// Groups this socket joined. Other datagrams are dropped here.
     pub(crate) joined: JoinedGroups,
     pub(crate) pool: Option<crate::PayloadPool>,
     /// Source addresses this listener accepts. `None` accepts every source.
     pub(crate) allowlist: Option<omq_proto::IpAllowlist>,
+}
+
+impl DishDelivery {
+    /// Returns whether the socket is still open.
+    async fn deliver(&self, message: Message, from: SocketAddr) -> bool {
+        let Some(latest) = &self.latest else {
+            return self.recv_tx.send(message).await.is_ok();
+        };
+
+        let message = LatestMessage {
+            message,
+            properties: None,
+            connection: 0,
+        };
+        latest.send_latest(Lane::Datagrams(from), message)
+    }
 }
 
 /// Spawn a DISH listener task. Reads datagrams, applies the local
@@ -94,7 +115,7 @@ async fn run_dish_listener(
                     let Some(msg) = dish_message(&buf[..n], delivery) else {
                         continue;
                     };
-                    if delivery.recv_tx.send(msg).await.is_err() {
+                    if !delivery.deliver(msg, from).await {
                         break;
                     }
                 }
@@ -111,7 +132,7 @@ async fn recv_datagram(
     sock: &UdpSocket,
     buf: &mut [u8],
     ingress: Option<&mut crate::network_limit::Gate>,
-) -> std::io::Result<(usize, std::net::SocketAddr)> {
+) -> std::io::Result<(usize, SocketAddr)> {
     let Some(gate) = ingress else {
         return sock.recv_from(buf).await;
     };

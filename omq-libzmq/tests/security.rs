@@ -34,6 +34,8 @@ const ZMQ_ZAP_DOMAIN: i32 = 55;
 const ZMQ_RCVMORE: i32 = 13;
 const ZMQ_SNDMORE: i32 = 2;
 const ZMQ_LINGER: i32 = 17;
+const ZMQ_RCVHWM: i32 = 24;
+const ZMQ_CONFLATE: i32 = 54;
 const ZMQ_IDENTITY: i32 = 5;
 const ZMQ_ZAP_ENFORCE_DOMAIN: i32 = 93;
 const ZMQ_IO_THREADS: i32 = 1;
@@ -723,6 +725,48 @@ fn recv_into_overflow_keeps_zap_properties() {
     assert_eq!(msg_property(&overflow, c"User-Id"), Some(b"alice".to_vec()));
 
     zmq_msg_close(overflow.0.as_mut_ptr().cast());
+    zmq_close(push);
+    zmq_close(pull);
+    zmq_ctx_term(ctx);
+}
+
+/// With ZAP, each peer has a receive queue of its own. It keeps the latest
+/// message together with the properties of its sender.
+#[test]
+fn conflating_pull_with_zap_keeps_the_last_message() {
+    const LAST: u8 = 100;
+    let ctx = zmq_ctx_new();
+    let zap = start_plain_zap_handler(ctx);
+    let pull = zmq_socket(ctx, ZMQ_PULL);
+    for (option, value) in [(ZMQ_PLAIN_SERVER, 1), (ZMQ_CONFLATE, 1), (ZMQ_RCVHWM, 8)] {
+        helpers::set_int_opt(pull, option, value);
+    }
+    set_bytes(pull, ZMQ_ZAP_DOMAIN, b"global");
+    helpers::set_timeouts(pull, 20_000);
+    let addr = helpers::bind_random_tcp(pull);
+
+    let push = zmq_socket(ctx, ZMQ_PUSH);
+    set_bytes(push, ZMQ_PLAIN_USERNAME, b"alice");
+    set_bytes(push, ZMQ_PLAIN_PASSWORD, b"secret");
+    helpers::set_timeouts(push, 20_000);
+    assert_eq!(zmq_connect(push, addr.as_ptr()), 0);
+    for number in 1..=LAST {
+        send_multipart(push, &[&[number]]);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    zap.join().unwrap();
+
+    let mut received = Vec::new();
+    while received.last() != Some(&LAST) {
+        let mut message = ZmqMsg::new();
+        assert_eq!(zmq_msg_recv(message.0.as_mut_ptr().cast(), pull, 0), 1);
+        assert_eq!(msg_property(&message, c"User-Id"), Some(b"alice".to_vec()));
+        received.push(msg_bytes(&mut message)[0]);
+        zmq_msg_close(message.0.as_mut_ptr().cast());
+    }
+    // The last ones may come while this reads.
+    assert!(received.len() < 50, "{received:?}");
+
     zmq_close(push);
     zmq_close(pull);
     zmq_ctx_term(ctx);

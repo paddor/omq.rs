@@ -75,6 +75,10 @@ name = "omq_libzmq_conflate"
 path = "tests/conflate.rs"
 
 [[test]]
+name = "omq_libzmq_conflate_receive"
+path = "tests/conflate_receive.rs"
+
+[[test]]
 name = "omq_libzmq_ctx"
 path = "tests/ctx.rs"
 

@@ -206,6 +206,7 @@ fn configured_peer(endpoint: &str, options: Options) -> PeerSetup {
         ident: PeerIdent::Path("config-test".into()),
         side: Side::Connect,
         route_id: 1,
+        lane: Lane::Dialed(1),
         send_pipe_rx: None,
         options: Arc::new(options),
     }

@@ -244,6 +244,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Over inproc, a conflating PUSH, DEALER, or SCATTER no longer keeps thousands
   of old messages for a slow peer. They wait in the socket, where the next one
   replaces them.
+- `Options::conflate(true)` on a receiver keeps the latest message of each peer.
+  It kept a single one for the whole socket, so a busy peer made the last message
+  of a quiet one vanish. A socket with several peers can now get one message from
+  each. They take turns, and `recv_many()` returns one message per call. The
+  message of a peer that has left still arrives. An endpoint that the socket
+  connects to stays the same peer when it reconnects.
+- A conflating receiver no longer holds up its peers over `shm://`. The message
+  that waited kept memory that the sender needs for the next ones. With a small
+  send HWM, sends then waited for the next receive, or a PUB dropped its newest
+  messages, and the receiver ended on an old one.
+- `Options::conflate(true)` works on a DISH over every transport. It had an
+  effect only over inproc and DART. Over the others, the DISH kept all messages,
+  up to its HWM.
 
 ## [0.45.0] - 2026-12-24
 

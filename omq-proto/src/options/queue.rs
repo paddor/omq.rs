@@ -131,8 +131,8 @@ impl Options {
     }
 
     #[must_use]
-    /// Keep only the latest message: per peer when sending, per socket when
-    /// receiving. See [`Options::conflate`](field@Options::conflate).
+    /// Keep only the latest message to or from each peer. See
+    /// [`Options::conflate`](field@Options::conflate).
     pub fn conflate(mut self, c: bool) -> Self {
         self.conflate = c;
         self

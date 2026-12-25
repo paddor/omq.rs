@@ -145,7 +145,8 @@ impl Socket {
     /// socket to reach servers with different keys, or on a
     /// [`CurveServer`](omq_proto::MechanismSetup::CurveServer) socket that
     /// also connects. A socket type that ignores a repeated connect to one
-    /// endpoint keeps the first key.
+    /// endpoint keeps the first key. If the server connects back with the same
+    /// key, it is the same peer, whatever user ID an authenticator gives it.
     ///
     /// # Errors
     /// Returns [`Error::Config`] when the socket's mechanism is not CURVE or

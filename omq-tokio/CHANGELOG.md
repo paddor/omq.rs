@@ -89,6 +89,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `wss://`, a connection ends only once the application has read everything.
 - With `ReconnectPolicy::Disabled`, a `connect()` that the peer refuses reports
   `ConnectStopped` also when `Options::reconnect_after_refusal` is set.
+- A CURVE server reached with `connect_with_curve_server_key` can connect back
+  under the same identity when the socket's authenticator assigns user IDs.
+  Before, it was refused as another principal for as long as the first
+  connection lived.
 
 ## [0.45.0] - 2026-12-24
 

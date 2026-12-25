@@ -2,9 +2,11 @@
 //! activation.
 
 use super::{
-    MonitorEvent, PeerHandshake, PeerIdent, PeerInfo, SocketDriver, SocketType, generated_identity,
+    MonitorEvent, PeerHandshake, PeerIdent, PeerInfo, PeerOrigin, SocketDriver, SocketType,
+    generated_identity,
 };
 use crate::routing::AddedPeer;
+use omq_proto::PeerAuthentication;
 #[cfg(any(feature = "ws", feature = "quic"))]
 use omq_proto::endpoint::Endpoint;
 
@@ -18,6 +20,43 @@ struct ReadiedPeer {
     io_thread: usize,
     became_ready: bool,
     event: MonitorEvent,
+}
+
+/// Who is at the other end of a connection.
+#[derive(Clone, Copy)]
+struct Principal<'a> {
+    authentication: &'a PeerAuthentication,
+    origin: &'a PeerOrigin,
+}
+
+impl Principal<'_> {
+    /// The same principal has the same mechanism, CURVE key, PLAIN username,
+    /// and authenticator user ID.
+    fn is(self, other: Self) -> bool {
+        let (ours, theirs) = (self.authentication, other.authentication);
+        ours.mechanism == theirs.mechanism
+            && ours.public_key == theirs.public_key
+            && ours.username == theirs.username
+            && (ours.user_id == theirs.user_id
+                || self.named_by_server_key()
+                || other.named_by_server_key())
+    }
+
+    /// Whether this socket dialed a CURVE server by its key. No authenticator
+    /// runs for it, so it never has a user ID. It proved that it owns the key
+    /// that the application asked for, so the key alone names it.
+    fn named_by_server_key(self) -> bool {
+        match &self.origin.options.mechanism {
+            #[cfg(feature = "curve")]
+            omq_proto::MechanismSetup::CurveClient { server_public, .. } => {
+                let dialed = omq_proto::PeerPublicKey::Curve(server_public.0);
+                self.origin.side.is_connect()
+                    && self.authentication.user_id.is_none()
+                    && self.authentication.public_key == Some(dialed)
+            }
+            _ => false,
+        }
+    }
 }
 
 impl SocketDriver {
@@ -39,26 +78,32 @@ impl SocketDriver {
             })
     }
 
-    /// A routing identity in use stays with its principal. Handover needs the
-    /// same mechanism, CURVE key, PLAIN username, and authenticator user ID.
+    /// A routing identity in use stays with its principal.
     fn identity_held_by_other_principal(
         &self,
         peer_id: u64,
         identity: &bytes::Bytes,
-        authentication: &omq_proto::PeerAuthentication,
+        authentication: &PeerAuthentication,
     ) -> bool {
-        let Some(held) = self
+        let Some(holder) = self
             .identity_holder(peer_id, identity)
-            .and_then(|old_id| self.peers.get(&old_id)?.handshake.info.as_ref())
+            .and_then(|old_id| self.peers.get(&old_id))
+        else {
+            return false;
+        };
+        let (Some(held), Some(claimant)) = (&holder.handshake.info, self.peers.get(&peer_id))
         else {
             return false;
         };
 
-        let held = &held.authentication;
-        held.mechanism != authentication.mechanism
-            || held.public_key != authentication.public_key
-            || held.username != authentication.username
-            || held.user_id != authentication.user_id
+        let held = Principal {
+            authentication: &held.authentication,
+            origin: &holder.origin,
+        };
+        !held.is(Principal {
+            authentication,
+            origin: &claimant.origin,
+        })
     }
 
     #[cfg_attr(
@@ -196,7 +241,7 @@ impl SocketDriver {
         &self,
         peer_id: u64,
         identity: &bytes::Bytes,
-        authentication: &omq_proto::PeerAuthentication,
+        authentication: &PeerAuthentication,
     ) -> Option<&'static str> {
         if self.socket_type == SocketType::Router {
             let policy = self
@@ -380,3 +425,6 @@ impl SocketDriver {
         }
     }
 }
+
+#[cfg(all(test, feature = "curve"))]
+mod tests;

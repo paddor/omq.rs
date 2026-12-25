@@ -100,7 +100,7 @@ impl Session<'_> {
 
             // OPTIMIZE: gate this arm like the control inbox (`WakeGate`) to skip
             // the empty fanring scan on idle turns. `poll_recv` also retires
-            // empty lanes for registration waiters, so check that they wake it.
+            // the lanes of dropped clones, so their places depend on this poll.
             data = next_data(self.output.data.as_mut()),
                 if turn.can_accept_data && self.output.inbox_ready() => Ok(self.on_data(data)),
 

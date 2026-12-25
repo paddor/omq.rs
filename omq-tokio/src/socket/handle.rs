@@ -57,11 +57,13 @@ pub(crate) use send::ReqAwaitingReply;
 /// message is delivered to exactly one caller. `send` goes through
 /// a per-socket `SendSubmitter` that serializes internally, so
 /// concurrent `send` calls are also safe. Fallback data inboxes and PEER sends
-/// use separate producer lanes per destination for each socket clone. Sequential sends through one clone preserve
-/// FIFO per destination; concurrent sends and distinct clones have no relative
-/// order. Fallback inboxes bound producer registrations and capacity per lane.
-/// PEER bounds producer registrations and aggregate per-connection queued
-/// payloads. PEER receives share one fair fan-in across all socket clones.
+/// use separate producer lanes per destination for each socket clone. Sequential
+/// sends through one clone preserve FIFO per destination; concurrent sends and
+/// distinct clones have no relative order. Fallback inboxes bound the capacity
+/// of each lane. Any number of clones can send: at most 64 have a lane of their
+/// own per destination, and all others share one. PEER bounds its sending clones
+/// with `Options::peer_max_senders`, and the queued payloads per connection. PEER
+/// receives share one fair fan-in across all socket clones.
 #[derive(Clone, Debug)]
 pub struct Socket {
     inner: Arc<Inner>,

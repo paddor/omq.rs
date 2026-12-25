@@ -1,6 +1,9 @@
 //! Fallback data lanes. A socket clone registers one producer per destination.
 //! Reservations serialize that producer through publication; other clones
 //! cannot take its capacity. Closing admission still drains accepted values.
+//!
+//! Once [`MAX_LANES`] clones have a lane at a destination, all further ones
+//! share one more lane there, with one capacity between them.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -14,6 +17,8 @@ use tokio::sync::mpsc as legacy;
 use super::PeerDriverData;
 use super::signal::StateSignal;
 
+/// At most this many clones have a lane of their own per destination. The lane
+/// of a dropped clone counts until the receiver has found it empty.
 const MAX_LANES: usize = 64;
 const CLOSED: usize = 1 << (usize::BITS - 1);
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -23,8 +28,8 @@ type ReserveError = legacy::error::TrySendError<()>;
 struct Shared {
     admitted: AtomicUsize,
     drained: futures::task::AtomicWaker,
-    registration: Arc<StateSignal>,
-    registration_hints: AtomicBool,
+    /// Freed capacity in any lane, or a close.
+    space: Arc<StateSignal>,
     close_progress: std::sync::OnceLock<Arc<StateSignal>>,
     #[cfg(feature = "dart")]
     native_progress: std::sync::OnceLock<Arc<StateSignal>>,
@@ -69,6 +74,9 @@ impl Shared {
 pub(crate) struct Template {
     id: u64,
     registrar: Mutex<mpsc::Sender<Queued, Coordinated>>,
+    /// Shared by the clones beyond [`MAX_LANES`]. It refers back to this
+    /// template, so the receiver's close has to take it out.
+    overflow: Mutex<Option<Arc<Lane>>>,
     shared: Arc<Shared>,
     capacity: usize,
     #[cfg(feature = "dart")]
@@ -78,9 +86,9 @@ pub(crate) struct Template {
 #[derive(Debug)]
 pub(crate) struct Lane {
     template: Arc<Template>,
+    /// `None` only in a lane bound after the receiver closed.
     producer: Mutex<Option<Producer>>,
     queued: AtomicUsize,
-    space: Arc<StateSignal>,
     wake: Arc<SpaceWake>,
 }
 
@@ -145,21 +153,7 @@ impl SenderLanes {
             return sender.clone();
         }
 
-        let space = template.shared.registration.clone();
-        let lane = Arc::new(Lane {
-            template: template.clone(),
-            producer: Mutex::new(None),
-            queued: AtomicUsize::new(0),
-            wake: Arc::new(SpaceWake {
-                signal: space.clone(),
-                waiting: AtomicBool::new(false),
-                #[cfg(feature = "dart")]
-                shared: Arc::downgrade(&template.shared),
-            }),
-            space,
-        });
-
-        let sender = Sender::Lane(lane);
+        let sender = Sender::Lane(template.bind_lane());
         let mut next = (**self.0.table.load()).clone();
         next.retain(|_, sender| !sender.is_closed());
         next.insert(template.id, sender.clone());
@@ -220,7 +214,7 @@ impl Admission {
             self.lane.queued.fetch_sub(count, Ordering::AcqRel) == self.lane.template.capacity;
 
         if full {
-            self.lane.space.notify_changed();
+            self.lane.template.shared.space.notify_changed();
             #[cfg(feature = "dart")]
             self.lane.template.shared.notify_native_progress();
         }
@@ -418,11 +412,11 @@ fn channel_inner(
     let template = Arc::new(Template {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         registrar: Mutex::new(registrar),
+        overflow: Mutex::new(None),
         shared: Arc::new(Shared {
             admitted: AtomicUsize::new(0),
             drained: futures::task::AtomicWaker::new(),
-            registration: Arc::new(StateSignal::new()),
-            registration_hints: AtomicBool::new(false),
+            space: Arc::new(StateSignal::new()),
             close_progress: std::sync::OnceLock::new(),
             #[cfg(feature = "dart")]
             native_progress: std::sync::OnceLock::new(),
@@ -441,66 +435,79 @@ fn channel_inner(
 }
 
 impl Template {
-    fn notify_registration(&self) {
-        if self.shared.registration_hints.load(Ordering::Acquire)
-            && self
-                .registrar
-                .lock()
-                .expect("data registrar poisoned")
-                .registered_lanes()
-                < MAX_LANES + 1
-        {
-            self.shared.registration.notify_changed();
-            #[cfg(feature = "dart")]
-            self.shared.notify_native_progress();
+    /// The lane of a further clone: its own, or the shared one once
+    /// [`MAX_LANES`] others have theirs.
+    fn bind_lane(self: &Arc<Self>) -> Arc<Lane> {
+        // The registrar holds one lane itself.
+        match self.register(MAX_LANES + 1) {
+            Ok(producer) => self.lane(Some(producer)),
+            Err(mpsc::TryRegisterBoundedError::AtCapacity) => self.overflow_lane(),
+            Err(mpsc::TryRegisterBoundedError::Disconnected) => self.lane(None),
         }
+    }
+
+    fn overflow_lane(self: &Arc<Self>) -> Arc<Lane> {
+        let mut overflow = self.overflow.lock().expect("data overflow poisoned");
+        if let Some(lane) = overflow.as_ref() {
+            return lane.clone();
+        }
+
+        // A close takes the lane out after it closed admission. Leaving one
+        // here later would keep the template alive for ever.
+        if self.shared.is_closed() {
+            return self.lane(None);
+        }
+
+        let lane = self.lane(self.register(MAX_LANES + 2).ok());
+        *overflow = Some(lane.clone());
+        lane
+    }
+
+    fn register(
+        &self,
+        max_lanes: usize,
+    ) -> Result<mpsc::Sender<Queued, Coordinated>, mpsc::TryRegisterBoundedError> {
+        self.registrar
+            .lock()
+            .expect("data registrar poisoned")
+            .try_register_bounded(max_lanes)
+    }
+
+    fn lane(self: &Arc<Self>, sender: Option<mpsc::Sender<Queued, Coordinated>>) -> Arc<Lane> {
+        let wake = Arc::new(SpaceWake {
+            signal: self.shared.space.clone(),
+            waiting: AtomicBool::new(false),
+            #[cfg(feature = "dart")]
+            shared: Arc::downgrade(&self.shared),
+        });
+
+        Arc::new(Lane {
+            template: self.clone(),
+            producer: Mutex::new(sender.map(|sender| Producer {
+                sender,
+                waker: Waker::from(wake.clone()),
+            })),
+            queued: AtomicUsize::new(0),
+            wake,
+        })
     }
 }
 
 impl Lane {
     fn ready(&self, producer: &mut Option<Producer>) -> Result<bool, ReserveError> {
-        if self.template.shared.is_closed() {
+        let Some(producer) = producer
+            .as_mut()
+            .filter(|_| !self.template.shared.is_closed())
+        else {
             return Err(ReserveError::Closed(()));
-        }
+        };
 
-        if producer.is_none() {
-            let root = self
-                .template
-                .registrar
-                .lock()
-                .expect("data registrar poisoned");
-
-            let registered = match root.try_register_bounded(MAX_LANES + 1) {
-                Err(mpsc::TryRegisterBoundedError::AtCapacity) => {
-                    // Enable maintenance wakes lazily. Recheck after enabling
-                    // so an earlier consumer reclamation cannot be missed.
-                    self.template
-                        .shared
-                        .registration_hints
-                        .store(true, Ordering::Release);
-
-                    root.try_register_bounded(MAX_LANES + 1)
-                }
-                result => result,
-            };
-
-            let sender = registered.map_err(|error| match error {
-                mpsc::TryRegisterBoundedError::AtCapacity => ReserveError::Full(()),
-                mpsc::TryRegisterBoundedError::Disconnected => ReserveError::Closed(()),
-            })?;
-            *producer = Some(Producer {
-                sender,
-                waker: Waker::from(self.wake.clone()),
-            });
-        }
-
-        let producer = producer.as_mut().expect("registered producer");
         let ready = super::producer_ready::ready(
             &mut producer.sender,
             &self.wake.waiting,
             &producer.waker,
             || {
-                self.space.notify_changed();
+                self.template.shared.space.notify_changed();
                 #[cfg(feature = "dart")]
                 self.template.shared.notify_native_progress();
             },
@@ -641,23 +648,10 @@ impl Sender {
         }
     }
 
+    /// Signals freed capacity and a close; `None` for a legacy channel.
     pub(crate) fn space(&self) -> Option<Arc<StateSignal>> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Template(template) => Some(template.shared.registration.clone()),
-            Self::Lane(lane) => {
-                if lane
-                    .producer
-                    .lock()
-                    .expect("data producer poisoned")
-                    .is_none()
-                {
-                    Some(lane.template.shared.registration.clone())
-                } else {
-                    Some(lane.space.clone())
-                }
-            }
-        }
+        self.template()
+            .map(|template| template.shared.space.clone())
     }
 
     pub(crate) async fn wait_capacity(&self) {
@@ -666,24 +660,14 @@ impl Sender {
             return;
         }
 
+        let space = self.space().expect("owned data signal");
         loop {
+            let seen = space.generation();
             if self.send_ready() {
                 return;
             }
 
-            let signal = self.space().expect("owned data signal");
-            let seen = signal.generation();
-
-            if self.send_ready() {
-                return;
-            }
-
-            // Successful registration changes the signal used for capacity.
-            if self.space().is_none_or(|next| !Arc::ptr_eq(&signal, &next)) {
-                continue;
-            }
-
-            signal.changed_after(seen).await;
+            space.changed_after(seen).await;
         }
     }
 
@@ -737,7 +721,14 @@ impl Receiver {
             Self::Legacy(receiver) => receiver.close(),
             Self::Owned { template, .. } => {
                 template.shared.admitted.fetch_or(CLOSED, Ordering::AcqRel);
-                template.shared.registration.notify_changed();
+                // Dropped after the lock is released.
+                let overflow = template
+                    .overflow
+                    .lock()
+                    .expect("data overflow poisoned")
+                    .take();
+                drop(overflow);
+                template.shared.space.notify_changed();
                 #[cfg(feature = "dart")]
                 template.shared.notify_native_progress();
                 template.shared.drained.wake();
@@ -761,21 +752,16 @@ impl Receiver {
     ) -> Result<(PeerDriverData, Option<Admission>), legacy::error::TryRecvError> {
         match self {
             Self::Legacy(receiver) => receiver.try_recv().map(|data| (data, None)),
-            Self::Owned { receiver, template } => {
-                let result = receiver
-                    .try_recv()
-                    .map(|queued| (queued.data, Some(queued.admission)))
-                    .map_err(|_| {
-                        if template.shared.is_drained() {
-                            legacy::error::TryRecvError::Disconnected
-                        } else {
-                            legacy::error::TryRecvError::Empty
-                        }
-                    });
-
-                template.notify_registration();
-                result
-            }
+            Self::Owned { receiver, template } => receiver
+                .try_recv()
+                .map(|queued| (queued.data, Some(queued.admission)))
+                .map_err(|_| {
+                    if template.shared.is_drained() {
+                        legacy::error::TryRecvError::Disconnected
+                    } else {
+                        legacy::error::TryRecvError::Empty
+                    }
+                }),
         }
     }
 
@@ -796,14 +782,9 @@ impl Receiver {
                     return Poll::Ready(None);
                 }
 
-                let result = receiver
+                receiver
                     .poll_recv(cx)
-                    .map(|result| result.ok().map(|queued| queued.data));
-                // poll_recv may retire empty lanes while returning Pending.
-                // Registration waiters must observe that maintenance too.
-                template.notify_registration();
-
-                result
+                    .map(|result| result.ok().map(|queued| queued.data))
             }
         })
         .await

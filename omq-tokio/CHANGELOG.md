@@ -134,6 +134,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the peer's application stopped receiving. It still waits for a peer that sends
   heartbeats or messages at least once a minute, until that one has read
   everything. A peer that is silent for longer can lose what it has not read.
+- Any number of clones of a socket can send to one peer. The first 64 that sent
+  to it each kept a queue there for as long as they lived, and no further clone
+  got one. A REQ then waited in `send()` for ever, beside an empty queue. So did
+  a DEALER, CLIENT, SERVER or ROUTER with the latency profile. A ROUTER without
+  `router_mandatory` lost the message instead, and so did PUB, XPUB and RADIO to
+  a peer over `ws://`, `wss://`, `udp://`, `dart://` or CURVE. A burst of clones
+  that send one message each could use up the 64 places too. All further clones
+  now share one queue per peer. PEER still limits its sending clones with
+  `peer_max_senders`.
 - PUB, XPUB and RADIO over `ws://` and `wss://` drop messages only for a
   subscriber that is a whole `send_hwm` behind. They dropped after 64 queued
   messages, whatever the option said. The same goes for RADIO over `udp://`, and

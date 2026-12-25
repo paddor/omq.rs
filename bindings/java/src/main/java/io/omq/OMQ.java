@@ -56,7 +56,11 @@ public final class OMQ {
                     }
                 }
                 long[] handles = nativeHandles(copy);
-                return Native.receiveAnyAsync(copy, handles, future);
+                long started = Native.receiveAnyAsync(copy, handles, future);
+                for (Socket socket : copy) {
+                    socket.leaveMessagesTo(future);
+                }
+                return started;
             });
             if (task != 0) {
                 future.setNativeTask(task);
@@ -83,7 +87,11 @@ public final class OMQ {
                     }
                 }
                 long[] handles = nativeHandles(copy);
-                return Native.receiveAnyAsyncOptional(copy, handles, timeoutMillis, future);
+                long started = Native.receiveAnyAsyncOptional(copy, handles, timeoutMillis, future);
+                for (Socket socket : copy) {
+                    socket.leaveMessagesTo(future);
+                }
+                return started;
             });
             if (task != 0) {
                 future.setNativeTask(task);

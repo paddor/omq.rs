@@ -117,6 +117,7 @@ impl Sender {
 
 #[derive(Debug)]
 pub(super) struct Receiver {
+    peer_id: Option<u64>,
     ring: yring::Consumer<AuthenticatedRecvItem>,
     producer: Weak<Producer>,
     watermark: usize,
@@ -127,6 +128,10 @@ pub(super) struct Receiver {
 }
 
 impl Receiver {
+    pub(super) fn belongs_to(&self, peer_id: u64) -> bool {
+        self.peer_id == Some(peer_id)
+    }
+
     pub(super) fn is_closed(&self) -> bool {
         self.producer.strong_count() == 0
     }
@@ -162,7 +167,11 @@ impl Drop for Receiver {
     }
 }
 
-pub(super) fn channel(capacity: usize, signal: Arc<dyn Fn() + Send + Sync>) -> (Sender, Receiver) {
+pub(super) fn channel(
+    peer_id: Option<u64>,
+    capacity: usize,
+    signal: Arc<dyn Fn() + Send + Sync>,
+) -> (Sender, Receiver) {
     let (producer, consumer) = crate::engine::queue_ring(capacity);
     let credit = Arc::new(Semaphore::new(capacity));
     let space = Arc::new(StateSignal::new());
@@ -175,6 +184,7 @@ pub(super) fn channel(capacity: usize, signal: Arc<dyn Fn() + Send + Sync>) -> (
         waiting: waiting.clone(),
     });
     let receiver = Receiver {
+        peer_id,
         ring: consumer,
         producer: Arc::downgrade(&producer),
         watermark: RingDrain::lwm(capacity),

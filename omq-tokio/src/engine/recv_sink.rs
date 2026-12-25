@@ -14,10 +14,12 @@ use tokio::sync::mpsc;
 use super::signal::StateSignal;
 
 mod authenticated_queue;
+mod config;
 pub use authenticated_queue::AuthenticatedRecvReceiver;
 pub(crate) use authenticated_queue::{
     Permit as AuthenticatedPermit, Sender as AuthenticatedSender,
 };
+pub use config::RecvSinkConfig;
 
 pub(crate) async fn reserve_authenticated(
     sender: Option<&AuthenticatedSender>,
@@ -134,184 +136,6 @@ impl std::fmt::Debug for AuthenticatedRecvSink {
         f.debug_struct("AuthenticatedRecvSink")
             .field("peer_properties", &self.peer_properties)
             .finish_non_exhaustive()
-    }
-}
-
-/// Shared config for creating and recycling [`RecvSink::Yring`] instances.
-/// Only the peer owning the direct sink may trigger its replacement.
-/// Unadopted replacement consumers retain queued messages across churn.
-pub struct RecvSinkConfig {
-    slot: std::sync::Mutex<SinkSlot>,
-    pending_consumer: std::sync::Mutex<Option<yring::Consumer<Message>>>,
-    signal: Arc<dyn Fn() + Send + Sync>,
-    space: Arc<StateSignal>,
-    cap: usize,
-}
-
-#[derive(Debug)]
-struct SinkSlot {
-    sink: Option<RecvSink>,
-    owner_peer: Option<u64>,
-}
-
-impl std::fmt::Debug for RecvSinkConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RecvSinkConfig")
-            .field("cap", &self.cap)
-            .finish_non_exhaustive()
-    }
-}
-
-impl RecvSinkConfig {
-    /// Configure the initial sink and capacity for replacement receive rings.
-    pub fn new(
-        mut initial_sink: RecvSink,
-        signal: Arc<dyn Fn() + Send + Sync>,
-        space: Arc<StateSignal>,
-        cap: usize,
-    ) -> Self {
-        if let RecvSink::Authenticated(sink) = &mut initial_sink {
-            sink.space = Some(space.clone());
-        }
-        Self {
-            slot: std::sync::Mutex::new(SinkSlot {
-                sink: Some(initial_sink),
-                owner_peer: None,
-            }),
-            pending_consumer: std::sync::Mutex::new(None),
-            signal,
-            space,
-            cap,
-        }
-    }
-
-    /// Refill an unowned sink if its previous replacement was adopted.
-    pub fn refill_sink(&self) {
-        let mut slot = self.slot.lock().unwrap();
-        if slot.owner_peer.is_none() {
-            self.refill_unowned(&mut slot);
-        }
-    }
-
-    fn refill_unowned(&self, slot: &mut SinkSlot) {
-        if slot.sink.is_some() {
-            return;
-        }
-
-        let mut pending = self.pending_consumer.lock().unwrap();
-        if pending.is_some() {
-            // Never discard a replacement ring before application adoption.
-            // New peers can use the bounded fallback receive path meanwhile.
-            return;
-        }
-
-        let (sink, consumer) = self.new_ring(self.cap);
-        slot.sink = Some(sink);
-        *pending = Some(consumer);
-    }
-
-    fn new_ring(&self, capacity: usize) -> (RecvSink, yring::Consumer<Message>) {
-        let (producer, consumer) = super::queue_ring(capacity);
-        let signal = self.signal.clone();
-        let sink = RecvSink::Yring(YringSink {
-            producer,
-            signal: Box::new(move || signal()),
-            space: self.space.clone(),
-        });
-
-        (sink, consumer)
-    }
-
-    /// Replace a sink that no peer has used with one over a ring of
-    /// `capacity`. The application adopts the new ring once it sees that
-    /// the old one lost its producer.
-    fn resize_unused(&self, sink: RecvSink, capacity: usize) -> RecvSink {
-        if capacity == self.cap || !matches!(sink, RecvSink::Yring(_)) {
-            return sink;
-        }
-
-        let (resized, consumer) = self.new_ring(capacity);
-        // A ring still pending here is the unused sink's own, so it is empty.
-        // Publish the new one before the old producer drops with `sink`.
-        *self.pending_consumer.lock().unwrap() = Some(consumer);
-        resized
-    }
-
-    /// Take the current sink, or register a separate authenticated peer lane.
-    pub fn take_sink(&self) -> Option<RecvSink> {
-        self.take_for_owner(None, self.cap)
-    }
-
-    pub(crate) fn take_sink_for_peer(&self, peer_id: u64) -> Option<RecvSink> {
-        self.take_for_owner(Some(peer_id), self.cap)
-    }
-
-    /// Take a sink for an inproc peer. Its queue is the whole pipe between
-    /// both sockets, so it also holds the peer's send HWM, as in libzmq.
-    pub(crate) fn take_sink_for_inproc_peer(
-        &self,
-        peer_id: u64,
-        peer_send_hwm: usize,
-    ) -> Option<RecvSink> {
-        self.take_for_owner(Some(peer_id), self.cap.saturating_add(peer_send_hwm))
-    }
-
-    fn take_for_owner(&self, peer_id: Option<u64>, capacity: usize) -> Option<RecvSink> {
-        let mut slot = self.slot.lock().unwrap();
-        if let Some(RecvSink::Authenticated(sink)) = slot.sink.as_ref() {
-            let mut peer = sink.clone();
-            peer.sender = sink.registration.register(capacity);
-            return Some(RecvSink::Authenticated(peer));
-        }
-
-        if slot.owner_peer.is_none() {
-            self.refill_unowned(&mut slot);
-        }
-
-        let sink = slot.sink.take()?;
-        slot.owner_peer = peer_id;
-        Some(self.resize_unused(sink, capacity))
-    }
-
-    pub(crate) fn peer_disconnected(&self, peer_id: u64) {
-        let mut slot = self.slot.lock().unwrap();
-        if slot.owner_peer != Some(peer_id) {
-            return;
-        }
-
-        slot.owner_peer = None;
-        self.refill_unowned(&mut slot);
-    }
-
-    pub(crate) fn authenticated_sink(&self) -> Option<RecvSink> {
-        let slot = self.slot.lock().unwrap();
-        let RecvSink::Authenticated(sink) = slot.sink.as_ref()? else {
-            return None;
-        };
-
-        Some(RecvSink::Authenticated(sink.clone()))
-    }
-
-    pub(crate) fn departed_authenticated_lanes(&self) -> usize {
-        // Registration and receive take only the lane lock, never this slot lock.
-        let slot = self.slot.lock().unwrap();
-        match slot.sink.as_ref() {
-            Some(RecvSink::Authenticated(sink)) => sink.registration.departed_lanes(),
-            _ => 0,
-        }
-    }
-
-    /// Take the replacement ring consumer, if one is pending. Never waits for
-    /// a ring, only for a driver that holds the lock at this moment: a caller
-    /// that got `None` instead would sleep with messages in the ring.
-    #[allow(private_interfaces)]
-    pub fn try_take_pending_consumer(&self) -> Option<yring::Consumer<Message>> {
-        self.pending_consumer.lock().unwrap().take()
-    }
-
-    /// Wake drivers waiting for receive capacity.
-    pub fn notify_space(&self) {
-        self.space.notify_changed();
     }
 }
 

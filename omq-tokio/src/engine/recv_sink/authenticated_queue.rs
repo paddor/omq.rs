@@ -1,4 +1,4 @@
-//! Per-peer bounded metadata queues, rotated by the single application receiver.
+//! Per-peer bounded metadata queues, drained by the single application receiver.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Weak};
@@ -13,7 +13,67 @@ use super::{AuthenticatedRecvItem, AuthenticatedRecvSink, RecvSink};
 mod lane;
 pub(crate) use lane::{Permit, Sender};
 
-type Lanes = Mutex<VecDeque<lane::Receiver>>;
+type Lanes = Mutex<LaneQueue>;
+
+#[derive(Debug, Default)]
+struct LaneQueue {
+    lanes: VecDeque<lane::Receiver>,
+    /// PAIR and CHANNEL: empty the lanes of earlier peers first instead of
+    /// taking a message from each lane in turn.
+    one_peer: bool,
+}
+
+impl LaneQueue {
+    fn try_recv(&mut self) -> Result<AuthenticatedRecvItem, mpsc::error::TryRecvError> {
+        let received = if self.one_peer {
+            self.recv_oldest_first()
+        } else {
+            self.recv_in_turn()
+        };
+
+        received.ok_or(if self.lanes.is_empty() {
+            mpsc::error::TryRecvError::Disconnected
+        } else {
+            mpsc::error::TryRecvError::Empty
+        })
+    }
+
+    /// Inspect each currently registered lane at most once and return at
+    /// most one message. Never miss a ready peer behind an uninspected lane.
+    fn recv_in_turn(&mut self) -> Option<AuthenticatedRecvItem> {
+        for _ in 0..self.lanes.len() {
+            let mut lane = self.lanes.pop_front()?;
+            match lane.try_recv() {
+                Ok(item) => {
+                    self.lanes.push_back(lane);
+                    return Some(item);
+                }
+                Err(mpsc::error::TryRecvError::Empty) => self.lanes.push_back(lane),
+                Err(mpsc::error::TryRecvError::Disconnected) => {}
+            }
+        }
+
+        None
+    }
+
+    /// A peer gets ready only after the one before it ended, and `peer_ready`
+    /// takes the lock that the caller holds. So once this finds a message,
+    /// nothing more can arrive in the lanes ahead of it.
+    fn recv_oldest_first(&mut self) -> Option<AuthenticatedRecvItem> {
+        let mut index = 0;
+        while let Some(lane) = self.lanes.get_mut(index) {
+            match lane.try_recv() {
+                Ok(item) => return Some(item),
+                Err(mpsc::error::TryRecvError::Empty) => index += 1,
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    self.lanes.remove(index);
+                }
+            }
+        }
+
+        None
+    }
+}
 
 #[cfg(test)]
 mod tests;
@@ -27,18 +87,38 @@ pub(super) struct Registration {
 impl Registration {
     pub(super) fn departed_lanes(&self) -> usize {
         self.lanes.upgrade().map_or(0, |lanes| {
+            let lanes = &lanes.lock().lanes;
             lanes
-                .lock()
                 .iter()
                 .filter(|lane| lane.is_closed() && !lane.is_empty())
                 .count()
         })
     }
 
-    pub(super) fn register(&self, capacity: usize) -> Sender {
-        let (sender, receiver) = lane::channel(capacity, self.signal.clone());
+    pub(super) fn serve_one_peer(&self) {
         if let Some(lanes) = self.lanes.upgrade() {
-            let mut lanes = lanes.lock();
+            lanes.lock().one_peer = true;
+        }
+    }
+
+    /// Move the lane of a peer that is ready now behind those of earlier ones.
+    /// It exists since the peer's handshake began.
+    pub(super) fn peer_ready(&self, peer_id: u64) {
+        let Some(queue) = self.lanes.upgrade() else {
+            return;
+        };
+
+        let lanes = &mut queue.lock().lanes;
+        let index = lanes.iter().position(|lane| lane.belongs_to(peer_id));
+        if let Some(lane) = index.and_then(|index| lanes.remove(index)) {
+            lanes.push_back(lane);
+        }
+    }
+
+    pub(super) fn register(&self, peer_id: Option<u64>, capacity: usize) -> Sender {
+        let (sender, receiver) = lane::channel(peer_id, capacity, self.signal.clone());
+        if let Some(lanes) = self.lanes.upgrade() {
+            let lanes = &mut lanes.lock().lanes;
             // Churn without application receives must not retain empty dead lanes.
             lanes.retain(|lane| !lane.is_closed() || !lane.is_empty());
             lanes.push_back(receiver);
@@ -51,6 +131,7 @@ impl Registration {
 
 /// Single-consumer receive queues retaining each peer's authenticated metadata.
 /// Ready peers are served round-robin; each peer has its own bounded capacity.
+/// A PAIR or CHANNEL socket empties the queues of earlier peers first.
 #[derive(Debug)]
 pub struct AuthenticatedRecvReceiver {
     lanes: Arc<Lanes>,
@@ -65,33 +146,14 @@ impl AuthenticatedRecvReceiver {
     /// Returns `Empty` when no inspected lane is ready and `Disconnected` when
     /// all senders have closed and their queued messages have been consumed.
     pub fn try_recv(&mut self) -> Result<AuthenticatedRecvItem, mpsc::error::TryRecvError> {
-        let mut lanes = self.lanes.lock();
-        // Inspect each currently registered lane at most once and return at
-        // most one message. Never report Empty while an uninspected peer is ready.
-        for _ in 0..lanes.len() {
-            let Some(mut lane) = lanes.pop_front() else {
-                break;
-            };
-            match lane.try_recv() {
-                Ok(item) => {
-                    lanes.push_back(lane);
-                    return Ok(item);
-                }
-                Err(mpsc::error::TryRecvError::Empty) => lanes.push_back(lane),
-                Err(mpsc::error::TryRecvError::Disconnected) => {}
-            }
-        }
-        if lanes.is_empty() {
-            Err(mpsc::error::TryRecvError::Disconnected)
-        } else {
-            Err(mpsc::error::TryRecvError::Empty)
-        }
+        self.lanes.lock().try_recv()
     }
 
     /// Whether all peer queues currently contain no messages.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.lanes.lock().iter().all(lane::Receiver::is_empty)
+        let queue = self.lanes.lock();
+        queue.lanes.iter().all(lane::Receiver::is_empty)
     }
 
     #[cfg(test)]
@@ -116,7 +178,7 @@ pub(super) fn channel(
     capacity: usize,
     signal: Arc<dyn Fn() + Send + Sync>,
 ) -> (RecvSink, AuthenticatedRecvReceiver) {
-    let lanes = Arc::new(Mutex::new(VecDeque::new()));
+    let lanes = Arc::new(Mutex::new(LaneQueue::default()));
     #[cfg(test)]
     let available = Arc::new(StateSignal::new());
     #[cfg(test)]
@@ -131,7 +193,7 @@ pub(super) fn channel(
         lanes: Arc::downgrade(&lanes),
         signal,
     };
-    let sender = registration.register(capacity);
+    let sender = registration.register(None, capacity);
     (
         RecvSink::Authenticated(AuthenticatedRecvSink {
             registration,

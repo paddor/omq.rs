@@ -126,6 +126,10 @@ impl SocketDriver {
             routes.close_receive();
         }
 
+        if let Some(config) = &self.resources.recv_sink_config {
+            config.close_receive();
+        }
+
         // close() sets the closed flag; existing ring data can still be drained.
         // Non-zero linger keeps endpoints alive so late peers can take queued
         // sends before the deadline.

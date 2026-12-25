@@ -20,8 +20,10 @@ impl RecvConsumers {
         }
     }
 
+    /// Move on to the next ring once a departed peer's is empty. PAIR and
+    /// CHANNEL connections all have a ring, and some stay empty.
     pub(crate) fn refresh(&mut self, config: Option<&Arc<RecvSinkConfig>>) {
-        if self.fast.is_disconnected()
+        while self.fast.is_disconnected()
             && let Some(consumer) = config.and_then(|config| config.try_take_pending_consumer())
         {
             self.fast = consumer;

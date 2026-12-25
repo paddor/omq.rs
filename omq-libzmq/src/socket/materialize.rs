@@ -15,9 +15,11 @@ use crate::opts::{MechanismOverlay, SocketOverlay, ZapOverlay};
 /// Dual yring consumers for the recv path.
 #[derive(Debug)]
 pub(crate) struct RecvConsumers {
-    /// Filled directly by the first peer's `ConnectionDriver`.
+    /// Filled directly by one peer's `ConnectionDriver`.
     pub fast: yring::Consumer<omq_tokio::Message>,
-    /// Filled by the recv pump task (fallback for second+ peers).
+    /// Filled by the recv pump task (fallback for second+ peers). Stays empty
+    /// for `ZMQ_PAIR` and `ZMQ_CHANNEL`: their connections all get a ring of
+    /// their own, which takes the place of `fast` when its turn comes.
     pub pump: yring::Consumer<omq_tokio::Message>,
     fast_drain: RingDrain,
     pump_drain: RingDrain,
@@ -72,8 +74,10 @@ impl RecvConsumers {
         (message, wake | released)
     }
 
+    /// Move on to the next ring once a departed peer's is empty. Rings that
+    /// stayed empty are skipped.
     pub(crate) fn refresh(&mut self, config: Option<&Arc<omq_tokio::engine::RecvSinkConfig>>) {
-        if self.fast.is_disconnected()
+        while self.fast.is_disconnected()
             && let Some(config) = config
             && let Some(consumer) = config.try_take_pending_consumer()
         {

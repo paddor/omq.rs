@@ -396,6 +396,13 @@ impl SocketDriver {
         identity: &omq_proto::Identity,
     ) -> Option<crate::engine::PeerDriverCommand> {
         let Some(routes) = &mut self.link.peer_recv_routes else {
+            if crate::routing::max_peer_count(self.socket_type) == Some(1) {
+                self.link.spsc.queue_ring_last(peer_id);
+                if let Some(config) = &self.resources.recv_sink_config {
+                    config.peer_ready(peer_id);
+                }
+            }
+
             return Some(crate::engine::PeerDriverCommand::ActivateDataPlane);
         };
 

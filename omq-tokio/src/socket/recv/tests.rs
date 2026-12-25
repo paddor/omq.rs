@@ -1273,3 +1273,94 @@ fn the_first_receive_and_each_on_a_closed_socket_show_before_they_make_room() {
         assert_ne!(pipe.uses(), seen);
     }
 }
+
+/// The producer number and sequence number that each message carries.
+fn numbered(producer: u8, sequence: u8) -> Message {
+    Message::single(vec![producer, sequence])
+}
+
+fn number(message: &Message) -> [u8; 2] {
+    message.part_slice(0).unwrap().try_into().unwrap()
+}
+
+/// A PAIR has one peer at a time. What earlier ones left comes first, by
+/// single and by bulk receives, whatever order the rings were created in.
+#[test]
+fn a_one_peer_socket_empties_the_rings_of_earlier_peers_first() {
+    for latency in [false, true] {
+        for bulk in [false, true] {
+            let (mut recv, mut producers, _pipe) = bulk_receiver(3, 1024, latency);
+            recv.tuning.one_peer = true;
+            // Peer 0 was in its handshake while the others came and went.
+            recv.handles.queue_ring_last(0);
+            let mut expected = Vec::new();
+            for producer in [1_u8, 2, 0] {
+                for sequence in 0..100 {
+                    let ring = &mut producers[usize::from(producer)];
+                    ring.push(numbered(producer, sequence)).unwrap();
+                    ring.flush();
+                    expected.push([producer, sequence]);
+                }
+            }
+
+            let mut messages = Vec::new();
+            while messages.len() < expected.len() {
+                if bulk {
+                    recv.try_recv_many_into(7, &mut messages).unwrap();
+                } else {
+                    messages.push(recv.try_recv().unwrap());
+                }
+            }
+            let received: Vec<_> = messages.iter().map(number).collect();
+            assert_eq!(received, expected, "latency {latency}, bulk {bulk}");
+            assert!(recv.try_recv().is_err());
+        }
+    }
+}
+
+/// A sender can let go of its ring after the last message was received.
+#[test]
+fn a_one_peer_socket_drops_an_empty_ring_once_its_sender_ends() {
+    let (mut recv, mut producers, _pipe) = bulk_receiver(2, 16, false);
+    recv.tuning.one_peer = true;
+    producers[0].push(numbered(0, 0)).unwrap();
+    producers[0].flush();
+    assert_eq!(number(&recv.try_recv().unwrap()), [0, 0]);
+
+    drop(producers.remove(0));
+    assert!(recv.try_recv().is_err());
+    assert_eq!(recv.handles.tcp_consumers.read().unwrap().len(), 1);
+}
+
+/// The last messages of the earlier peer can arrive after a look at its ring.
+#[test]
+fn a_one_peer_socket_keeps_the_order_while_peers_change() {
+    const PEERS: u8 = 2;
+    const EACH: u8 = 200;
+
+    for _ in 0..200 {
+        let (mut recv, producers, _pipe) = bulk_receiver(usize::from(PEERS), 1024, false);
+        recv.tuning.one_peer = true;
+        let sender = std::thread::spawn(move || {
+            for (producer, mut ring) in (0..PEERS).zip(producers) {
+                for sequence in 0..EACH {
+                    ring.push(numbered(producer, sequence)).unwrap();
+                    ring.flush();
+                }
+            }
+        });
+
+        for producer in 0..PEERS {
+            for sequence in 0..EACH {
+                let message = loop {
+                    if let Ok(message) = recv.try_recv() {
+                        break message;
+                    }
+                    std::thread::yield_now();
+                };
+                assert_eq!(number(&message), [producer, sequence]);
+            }
+        }
+        sender.join().unwrap();
+    }
+}

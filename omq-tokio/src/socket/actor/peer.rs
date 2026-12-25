@@ -480,12 +480,12 @@ impl SocketDriver {
             .filter(|ring| !self.peers.contains_key(&ring.peer_id))
             .count();
 
-        let authenticated = self
+        let external = self
             .resources
             .recv_sink_config
             .as_ref()
-            .map_or(0, |config| config.departed_authenticated_lanes());
-        lanes + rings + authenticated
+            .map_or(0, |config| config.departed_queues());
+        lanes + rings + external
     }
 
     /// Dispatch on transport type: byte-stream conns get the full

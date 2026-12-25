@@ -360,6 +360,7 @@ impl SocketDriver {
             recv: crate::transport::inproc::RecvConfig {
                 direct: self.inproc_direct_inbound(),
                 send_hwm: options.send_queue_capacity(),
+                recv_hwm: self.options.recv_queue_capacity(),
             },
         }
     }

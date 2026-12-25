@@ -110,6 +110,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   use, hand over one receive ring per connection, in the order in which the
   peers became ready. The messages of the third and later connections came
   mixed with those of earlier ones when the application read late.
+- A ROUTER without `router_mandatory` no longer loses its first messages to an
+  inproc peer. Each side of the connection becomes ready on its own, and the
+  ROUTER dropped what it sent before the peer was ready too, also after
+  `wait_connected()` had returned or the monitor had reported
+  `HandshakeSucceeded`. These messages now wait for the peer.
 
 ## [0.45.0] - 2026-12-24
 

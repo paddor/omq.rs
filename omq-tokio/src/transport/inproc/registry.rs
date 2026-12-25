@@ -30,6 +30,8 @@ pub struct InprocConn {
     pub peer: InprocPeerSnapshot,
     /// The peer's send HWM, for sizing this socket's receive ring.
     pub(crate) peer_send_hwm: usize,
+    /// The peer's receive HWM, its part of the ring for this socket's sends.
+    pub(crate) peer_recv_hwm: usize,
     /// Port this socket opens for the peer's direct sends.
     pub(crate) inbound: Option<Arc<InprocPort>>,
     /// Port the peer opens for this socket's direct sends.
@@ -205,6 +207,7 @@ pub(super) async fn request_connection(
         in_rx: l2c_rx,
         peer: ack.listener,
         peer_send_hwm: ack.listener_config.send_hwm,
+        peer_recv_hwm: ack.listener_config.recv_hwm,
         inbound: config.direct.then_some(l2c_port),
         outbound: ack.listener_config.direct.then_some(c2l_port),
         settle: connector_settle,
@@ -261,6 +264,7 @@ impl InprocListener {
             in_rx: connector_to_listener_rx,
             peer: connector,
             peer_send_hwm: connector_config.send_hwm,
+            peer_recv_hwm: connector_config.recv_hwm,
             inbound: self.config.direct.then_some(connector_to_listener_port),
             outbound: connector_config
                 .direct

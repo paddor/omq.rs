@@ -510,7 +510,8 @@ pub struct Options {
     pub reconnect_stop_handshake_failed: bool,
     /// Wait this long, then reconnect, after a peer refused the handshake
     /// with an ERROR. By default a refusal stops the reconnects: the peer
-    /// would decide the same again. Default `None`.
+    /// would decide the same again. No effect with
+    /// [`ReconnectPolicy::Disabled`]. Default `None`.
     pub reconnect_after_refusal: Option<Duration>,
 
     /// Monitor event queue capacity, shared by all monitors of this socket.

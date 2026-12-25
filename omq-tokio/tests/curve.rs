@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use omq_tokio::endpoint::Host;
 use omq_tokio::{
-    CurveKeypair, CurvePublicKey, CurveServerOptions, Endpoint, Message, Options, Socket,
-    SocketType,
+    CurveKeypair, CurvePublicKey, CurveServerOptions, Endpoint, Message, Options, ReconnectPolicy,
+    Socket, SocketType,
 };
 
 fn tcp_ep(port: u16) -> Endpoint {
@@ -90,6 +90,23 @@ fn auth_ep(_name: &str) -> Endpoint {
 
 #[tokio::test]
 async fn curve_refusal_stops_automatic_reconnect() {
+    let retry = ReconnectPolicy::Fixed(Duration::from_millis(10));
+    check_refusal_ends_connect("refusal-reconnect", Options::default().reconnect(retry)).await;
+}
+
+#[tokio::test]
+async fn curve_refusal_ends_a_connect_that_never_reconnects() {
+    let options = Options::default().reconnect(ReconnectPolicy::Disabled);
+    check_refusal_ends_connect("refusal-disabled", options.clone()).await;
+
+    // The policy wins over the option.
+    let options = options.reconnect_after_refusal(Duration::from_millis(10));
+    check_refusal_ends_connect("refusal-disabled-delay", options).await;
+}
+
+/// A refused client with `options` reports the end of its connect, and does
+/// not dial again.
+async fn check_refusal_ends_connect(name: &str, options: Options) {
     let attempts = Arc::new(AtomicUsize::new(0));
     let observed = attempts.clone();
     let server_kp = CurveKeypair::generate();
@@ -106,12 +123,10 @@ async fn curve_refusal_stops_automatic_reconnect() {
         ),
     );
 
-    let endpoint = server.bind(auth_ep("refusal-reconnect")).await.unwrap();
+    let endpoint = server.bind(auth_ep(name)).await.unwrap();
     let client = Socket::new(
         SocketType::Dealer,
-        Options::default()
-            .curve_client(CurveKeypair::generate(), server_pub)
-            .reconnect(omq_tokio::ReconnectPolicy::Fixed(Duration::from_millis(10))),
+        options.curve_client(CurveKeypair::generate(), server_pub),
     );
     let mut monitor = client.monitor();
     client.connect(endpoint).await.unwrap();
@@ -128,7 +143,7 @@ async fn curve_refusal_stops_automatic_reconnect() {
         }
     })
     .await
-    .unwrap();
+    .expect("no ConnectStopped event");
 
     assert_eq!(
         refusal.mechanism,
@@ -164,7 +179,7 @@ async fn a_refused_key_connects_once_the_server_learns_of_it() {
         SocketType::Dealer,
         Options::default()
             .curve_client(CurveKeypair::generate(), server_pub)
-            .reconnect(omq_tokio::ReconnectPolicy::Fixed(Duration::from_millis(1)))
+            .reconnect(ReconnectPolicy::Fixed(Duration::from_millis(1)))
             .reconnect_after_refusal(Duration::from_millis(200)),
     );
     let mut monitor = client.monitor();

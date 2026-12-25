@@ -88,7 +88,7 @@ impl Options {
     /// `delay` after each refusal. For peers that change their mind, such as
     /// a CURVE server whose authenticator learns of keys while it runs. A
     /// refusal still counts as a failure that `reconnect_stop_handshake_failed`
-    /// stops at.
+    /// stops at. No effect with [`ReconnectPolicy::Disabled`].
     #[must_use]
     pub fn reconnect_after_refusal(mut self, delay: Duration) -> Self {
         self.reconnect_after_refusal = Some(delay);

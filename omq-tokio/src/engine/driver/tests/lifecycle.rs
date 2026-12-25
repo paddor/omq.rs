@@ -233,6 +233,125 @@ async fn close_interrupts_stalled_outbound_write() {
         .expect("server driver panicked");
 }
 
+/// A stream whose writer notes, when it ends, whether the driver had reported
+/// the end of the connection by then.
+struct EndObserver {
+    stream: DuplexStream,
+    completion: tokio::sync::oneshot::Receiver<crate::engine::peer_completion::PeerCompletion>,
+    reported: Arc<std::sync::OnceLock<bool>>,
+}
+
+struct EndObserverWriter {
+    writer: tokio::io::WriteHalf<DuplexStream>,
+    completion: tokio::sync::oneshot::Receiver<crate::engine::peer_completion::PeerCompletion>,
+    reported: Arc<std::sync::OnceLock<bool>>,
+}
+
+impl EndObserverWriter {
+    fn note_end(&mut self) {
+        let Self {
+            completion,
+            reported,
+            ..
+        } = self;
+        reported.get_or_init(|| completion.try_recv().is_ok());
+    }
+}
+
+impl DriverStream for EndObserver {
+    type Reader = tokio::io::ReadHalf<DuplexStream>;
+    type Writer = EndObserverWriter;
+
+    fn split(self, _fast_write: bool) -> (Self::Reader, Self::Writer) {
+        let (reader, writer) = tokio::io::split(self.stream);
+        let writer = EndObserverWriter {
+            writer,
+            completion: self.completion,
+            reported: self.reported,
+        };
+        (reader, writer)
+    }
+}
+
+impl Drop for EndObserverWriter {
+    fn drop(&mut self) {
+        self.note_end();
+    }
+}
+
+impl DriverWrite for EndObserverWriter {}
+
+impl AsyncWrite for EndObserverWriter {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.writer).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.writer).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.note_end();
+        Pin::new(&mut self.writer).poll_shutdown(cx)
+    }
+}
+
+/// A peer that sees the transport end may connect again at once. A socket
+/// that takes one peer refuses it unless it knows by then that the first
+/// connection is over.
+#[tokio::test]
+async fn the_end_is_reported_before_the_transport_closes() {
+    let (_push, pull) = ready_push_pull_connections();
+    let (stream, remote) = tokio::io::duplex(64);
+    drop(remote);
+    assert!(reports_before_the_end(pull, stream).await);
+}
+
+/// The peer that sent CLOSE first waits for the end of the transport.
+#[cfg(feature = "ws")]
+#[tokio::test]
+async fn a_ws_close_is_reported_before_the_transport_closes() {
+    let (mut push, pull) = ready_ws_push_pull();
+    let (stream, mut remote) = tokio::io::duplex(4096);
+    push.send_ws_close(1000);
+    remote.write_all(&drain_transmit(&mut push)).await.unwrap();
+    assert!(reports_before_the_end(pull, stream).await);
+
+    // The reply arrives first.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    read_until_ws_close(&mut remote, &mut push, deadline).await;
+    let end = tokio::time::timeout_at(deadline.into(), remote.read(&mut [0; 16])).await;
+    assert_eq!(end.unwrap().unwrap(), 0);
+}
+
+/// Run a driver until it ends. Whether it reported that before its transport
+/// ended.
+async fn reports_before_the_end(connection: Connection, stream: DuplexStream) -> bool {
+    let (progress, completion) = CompletionProgress::reserve(1);
+    let reported = Arc::new(std::sync::OnceLock::new());
+    let stream = EndObserver {
+        stream,
+        completion,
+        reported: reported.clone(),
+    };
+    let (commands, inbox) = mpsc::channel(4);
+    let (events, _event_inbox) = mpsc::channel(4);
+    let cancel = CancellationToken::new();
+    let driver = ConnectionDriver::new(stream, connection, inbox, events, 1, cancel)
+        .with_completion(progress);
+    commands
+        .send(PeerDriverCommand::ActivateDataPlane)
+        .await
+        .unwrap();
+
+    Box::pin(driver.run()).await.unwrap();
+    *reported.get().expect("the writer ended")
+}
+
 async fn send_copies(data: &mpsc::Sender<PeerDriverData>, message: &Message, count: usize) {
     for _ in 0..count {
         data.send(PeerDriverData::SendMessage(message.clone()))

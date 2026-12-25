@@ -62,6 +62,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - XPUB reports the unsubscribes of a subscriber that it drops itself, with
   `disconnect_peer()` or `disconnect()`, like those of a lost one. Before, a
   proxy kept such subscriptions upstream forever.
+- A PAIR or CHANNEL socket takes a peer that connects again right after its last
+  connection ended. Before, it sometimes refused the new connection with "socket
+  peer limit reached", and the first messages on it were lost. Over `ws://` and
+  `wss://`, a connection ends only once the application has read everything.
 
 ## [0.45.0] - 2026-12-24
 

@@ -25,7 +25,6 @@ use crate::engine::{
     signal::{WakeGate, WokenGate},
     transmit_slot::PeerTransmitSlot,
 };
-use crate::network_limit::{PacedRead, PacedWrite};
 use omq_proto::{
     DisconnectReason, Message, PayloadPool,
     error::{Error, Result},
@@ -47,10 +46,12 @@ use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
 mod activation;
 mod closed_queue;
+mod paced_io;
 mod wait;
 
 use activation::{Activation, ControlCredit, ControlPermit};
 use closed_queue::ClosedQueue;
+use paced_io::{PacedIo, end_output};
 
 /// Outcome of reserving one slot on the authenticated receive queue.
 type AuthenticatedPermit<'a> =
@@ -84,22 +85,6 @@ struct Wiring<R, W> {
     network: crate::network_limit::Lane,
     peer_control: Option<mpsc::Sender<(u64, PeerEvent)>>,
     setup_cancel: Option<CancellationToken>,
-}
-
-/// Stream halves after activation, paced by the context's network limits.
-/// The writer is declared first so it drops first, as the old locals did.
-struct PacedIo<R, W> {
-    writer: PacedWrite<W>,
-    reader: PacedRead<R>,
-}
-
-impl<R, W> PacedIo<R, W> {
-    fn new(reader: R, writer: W, network: &crate::network_limit::Lane) -> Self {
-        Self {
-            writer: PacedWrite::new(writer, network.egress()),
-            reader: PacedRead::new(reader, network.ingress()),
-        }
-    }
 }
 
 /// Pinned waits and event routes that borrow locals of `run_inner_body`.
@@ -388,7 +373,8 @@ where
         let peer_out = self.peer_out.legacy_sender();
         let peer_id = self.peer_id;
         let mut completion = std::mem::take(&mut self.completion);
-        let result = self.run_inner_body(&mut completion).await;
+        let mut transport = None;
+        let result = self.run_inner_body(&mut completion, &mut transport).await;
 
         let reason =
             result
@@ -407,7 +393,14 @@ where
                     error => DisconnectReason::Error(close_error_reason(error)),
                 });
 
-        if completion.complete(reason).is_err() {
+        let reported = completion.complete(reason);
+        // The peer sees this end only now. When it connects again, a socket
+        // that takes one peer knows already that this connection is over.
+        if let Some(transport) = transport {
+            transport.close();
+        }
+
+        if reported.is_err() {
             let error = result.as_ref().err().map(close_error_reason);
             let _ = peer_out
                 .expect("standalone event output")
@@ -418,7 +411,13 @@ where
         result
     }
 
-    async fn run_inner_body(self, completion: &mut CompletionProgress) -> Result<()> {
+    /// Leaves an active connection's stream in `transport`, for the caller to
+    /// close.
+    async fn run_inner_body(
+        self,
+        completion: &mut CompletionProgress,
+        transport: &mut Option<PacedIo<T::Reader, T::Writer>>,
+    ) -> Result<()> {
         // The transport is up; what ran out is the handshake's budget, as
         // when the deadline passes during the handshake.
         if self.setup_expired() {
@@ -464,11 +463,8 @@ where
             io.writer.track_stalls();
         }
 
-        let authenticated_sender = session
-            .delivery
-            .sink
-            .as_ref()
-            .and_then(RecvSink::authenticated_sender);
+        let sink = session.delivery.sink.as_ref();
+        let authenticated_sender = sink.and_then(RecvSink::authenticated_sender);
         let authenticated_credit = reserve_authenticated(authenticated_sender.as_ref());
         tokio::pin!(authenticated_credit);
         let cancelled = std::pin::pin!(session.cancel.clone().cancelled_owned());
@@ -489,7 +485,9 @@ where
             reserved_admission: authenticated_sender.is_some(),
         };
 
-        session.serve(&mut io, &mut waits).await
+        let result = session.serve(&mut io, &mut waits).await;
+        *transport = Some(io);
+        result
     }
 
     fn setup_expired(&self) -> bool {
@@ -689,6 +687,7 @@ impl<'c> Session<'c> {
 
             let (flow, parked) = parked(self.wait(io, waits, &turn)).await;
             if flow? == Flow::Exit {
+                io.owes_shutdown = self.control.peer_closed_first();
                 return Ok(());
             }
 

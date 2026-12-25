@@ -950,6 +950,53 @@ async fn a_receipt_kept_from_a_closed_client_does_not_hold_back_its_next_start()
     }
 }
 
+/// All tasks share one thread, so a receive that never returns to the runtime
+/// stops everything else, timers included.
+#[test]
+fn waits_with_receipts_leave_the_thread_to_others_while_a_receipt_is_held() {
+    const TASKS: u64 = 3;
+    const WAITS: usize = 50;
+    let (ended, all_ended) = std::sync::mpsc::channel();
+
+    let waits = async move {
+        let context = Context::new();
+        let server = context.socket(SocketType::Peer, options("server"));
+        let client = context.socket(SocketType::Peer, options("client"));
+        let endpoint: Endpoint = "inproc://waits-with-receipts".parse().unwrap();
+        server.bind(endpoint.clone()).await.unwrap();
+        client.connect(endpoint).await.unwrap();
+        connected(&client).await;
+        let message = Message::multipart(["server", "held"]);
+        client.send(message).await.unwrap();
+        let _held = server.recv_with_receipt(None).await.unwrap();
+
+        let tasks = (1..=TASKS).map(|milliseconds| {
+            let server = server.clone();
+            tokio::spawn(async move {
+                for _ in 0..WAITS {
+                    let receive = server.recv_with_receipt(None);
+                    let limit = Duration::from_millis(milliseconds);
+                    assert!(tokio::time::timeout(limit, receive).await.is_err());
+                }
+            })
+        });
+        for task in tasks.collect::<Vec<_>>() {
+            task.await.unwrap();
+        }
+        ended.send(()).unwrap();
+    };
+    std::thread::spawn(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(waits);
+    });
+
+    let limit = Duration::from_secs(20);
+    all_ended.recv_timeout(limit).expect("the waits hang");
+}
+
 #[tokio::test]
 async fn reconnect_churn_keeps_unread_messages_and_reclaims_their_queues() {
     for endpoint in [

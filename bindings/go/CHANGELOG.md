@@ -6,6 +6,7 @@
 
 - `Socket.Send` and `SendTimeout` could return `ErrTimeout` or `ErrCanceled`
   for a message that was sent, if the context ended at that moment.
+- `SocketChannels.Close` could drop a received message although `Rx` had room.
 - After a `Socket.Run` that left messages no peer had taken yet, a later
   send or `Close` could wait on after its context or linger had ended.
 - In `Socket.Run`, a PUSH or SCATTER send of 8 to 16 MiB could wait forever

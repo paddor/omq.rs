@@ -38,7 +38,7 @@ impl ListenerTask {
                 () = self.cancel.cancelled() => return,
                 result = listener.accept() => match result {
                     Ok(mut conn) => {
-                        if self.admit(&mut conn) && !self.deliver(conn) {
+                        if self.admit(&mut conn) && !self.deliver(conn).await {
                             return;
                         }
                     }
@@ -113,12 +113,26 @@ impl ListenerTask {
         true
     }
 
-    fn deliver(&self, conn: AnyConn) -> bool {
-        match self.tx.try_send(InternalEvent::Accepted {
+    /// Hand an accepted transport to the actor. Returns `false` once the
+    /// socket is gone.
+    async fn deliver(&self, conn: AnyConn) -> bool {
+        let inproc = matches!(conn, AnyConn::Inproc { .. });
+        let accepted = InternalEvent::Accepted {
             conn: Box::new(conn),
             endpoint: self.endpoint.clone(),
             options: self.options.clone(),
-        }) {
+        };
+        // An inproc client is connected already, and may have sent messages
+        // and left. Dropping this end would lose them.
+        if inproc {
+            return tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => false,
+                sent = self.tx.send(accepted) => sent.is_ok(),
+            };
+        }
+
+        match self.tx.try_send(accepted) {
             Ok(()) => true,
             Err(mpsc::error::TrySendError::Closed(_)) => false,
             Err(mpsc::error::TrySendError::Full(InternalEvent::Accepted { conn, .. })) => {

@@ -1,4 +1,8 @@
 use super::*;
+use crate::transport::inproc::{self, ConnectSettle, InprocConn, RecvConfig};
+use futures::FutureExt as _;
+use omq_proto::SocketType;
+use omq_proto::inproc::InprocPeerSnapshot;
 use tokio::io::AsyncReadExt;
 
 async fn connection() -> (AnyConn, tokio::net::TcpStream) {
@@ -35,14 +39,14 @@ async fn full_mailbox_closes_excess_transport_and_releases_its_admission() {
 
     let (mut first, _first_client) = connection().await;
     assert!(task.admit(&mut first));
-    assert!(task.deliver(first));
+    assert!(task.deliver(first).await);
 
     let (mut excess, mut excess_client) = connection().await;
     assert!(task.admit(&mut excess));
     assert!(admission.try_acquire().is_none());
 
     assert!(
-        task.deliver(excess),
+        task.deliver(excess).await,
         "full mailbox must not stop the listener"
     );
     assert!(admission.try_acquire().is_some());
@@ -60,6 +64,64 @@ async fn full_mailbox_closes_excess_transport_and_releases_its_admission() {
     let _first_slot = admission.try_acquire().unwrap();
     let _second_slot = admission.try_acquire().unwrap();
     assert!(admission.try_acquire().is_none());
+}
+
+/// An inproc client is connected as soon as the listener accepts it.
+async fn inproc_connection(name: &str) -> (AnyConn, InprocConn) {
+    let snapshot = || InprocPeerSnapshot {
+        socket_type: SocketType::Peer,
+        identity: bytes::Bytes::new(),
+    };
+    let config = RecvConfig {
+        direct: false,
+        send_hwm: 1,
+        recv_hwm: 1,
+    };
+    let registry = inproc::standalone_registry();
+    let mut listener = inproc::bind(registry.clone(), name, snapshot(), config).unwrap();
+    let connect = inproc::connect(&registry, name, snapshot(), config, ConnectSettle::None);
+    let (accepted, client) = tokio::join!(listener.accept(), connect);
+
+    (
+        AnyConn::Inproc {
+            conn: accepted.unwrap(),
+            peer_ident: PeerIdent::Inproc(name.into()),
+        },
+        client.unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn full_mailbox_keeps_a_connected_inproc_client() {
+    let (tx, mut rx) = mpsc::channel(1);
+    let task = ListenerTask {
+        options: Arc::new(Options::default()),
+        endpoint: "inproc://full-mailbox".parse().unwrap(),
+        cancel: CancellationToken::new(),
+        tx,
+        admission: None,
+        monitor: MonitorPublisher::new(omq_proto::options::DEFAULT_MONITOR_CAPACITY),
+    };
+    let (first, _first_client) = inproc_connection("full-mailbox-1").await;
+    let (second, _second_client) = inproc_connection("full-mailbox-2").await;
+    assert!(task.deliver(first).await);
+
+    let mut delivery = Box::pin(task.deliver(second));
+    assert!((&mut delivery).now_or_never().is_none());
+
+    drop(rx.recv().await);
+    assert!(delivery.await);
+    assert!(matches!(
+        rx.recv().await,
+        Some(InternalEvent::Accepted { .. })
+    ));
+
+    // Nobody makes room any more once the socket ends.
+    let (third, _third_client) = inproc_connection("full-mailbox-3").await;
+    let (fourth, _fourth_client) = inproc_connection("full-mailbox-4").await;
+    assert!(task.deliver(third).await);
+    task.cancel.cancel();
+    assert!(!task.deliver(fourth).await);
 }
 
 #[tokio::test]

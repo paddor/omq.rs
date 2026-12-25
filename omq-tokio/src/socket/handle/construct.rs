@@ -1,3 +1,4 @@
+use super::close::ReceiveSide;
 use super::{Inner, Socket};
 use crate::routing::{Compatibility, SendStrategy};
 use crate::socket::actor::{DriverEnv, HandleLink, HandleShared, SocketDriver, spawn_driver};
@@ -148,6 +149,7 @@ impl Socket {
 
         // A caller-provided sink replaces the native receive fast paths.
         let recv = ReceiveParts::new(socket_type, &options, build.recv_sink_config.is_none());
+        let receive_side = ReceiveSide::new(&recv.recv_tx, build.recv_sink_config.clone());
         let shared = HandleShared::new();
 
         let link = HandleLink {
@@ -188,6 +190,7 @@ impl Socket {
                 ended,
                 linger: driver_linger,
                 recv_rx: SpscAwareRecv::new(recv.ends, recv.spsc, tuning),
+                receive_side,
                 monitor,
                 send_submitter,
                 rep_current: Arc::new(Mutex::new(None)),

@@ -271,8 +271,15 @@ impl ContextInner {
             recv_pump,
             recv_wakeup,
             send_wakeup,
+            recv_cons,
+            recv_space,
             ..
         } = materialized;
+        // The queued sends below may wait for a peer that waits for us to read.
+        // From here on the connections discard their input.
+        sock.close_external_recv();
+        drop(recv_cons);
+        recv_space.notify_changed();
         recv_pump.abort();
         if let Some(wakeup) = recv_wakeup {
             wakeup.abort();

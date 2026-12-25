@@ -1,7 +1,40 @@
 use super::Socket;
+use crate::engine::RecvSinkConfig;
 use crate::socket::actor::{CloseLinger, SocketCommand};
+use crate::socket::recv::SharedRecvPipe;
 use futures::channel::oneshot;
 use omq_proto::error::Result;
+use std::sync::{Arc, Weak};
+
+/// What tells the connections that the socket receives no more.
+#[derive(Debug)]
+pub(super) struct ReceiveSide {
+    /// The actor owns it.
+    pipe: Weak<SharedRecvPipe>,
+    /// The queues of a binding that drains its own.
+    config: Option<Arc<RecvSinkConfig>>,
+}
+
+impl ReceiveSide {
+    pub(super) fn new(pipe: &Arc<SharedRecvPipe>, config: Option<Arc<RecvSinkConfig>>) -> Self {
+        Self {
+            pipe: Arc::downgrade(pipe),
+            config,
+        }
+    }
+
+    /// Close the pipe, and only then the queues: a connection that loses its
+    /// queue while the socket is open ends, and with it the output that waits.
+    fn close(&self) {
+        if let Some(pipe) = self.pipe.upgrade() {
+            pipe.close();
+        }
+
+        if let Some(config) = &self.config {
+            config.close_receive();
+        }
+    }
+}
 
 impl Socket {
     /// Graceful close. Stops accepting new app work, drains pending sends up
@@ -25,6 +58,15 @@ impl Socket {
     /// layers whose close call accepts a per-call linger value.
     pub async fn close_with_linger(self, linger: Option<std::time::Duration>) -> Result<()> {
         self.close_inner(CloseLinger::Override(linger)).await
+    }
+
+    /// Stop receiving before the close, for a binding that drains its own
+    /// queues and drops them next. Messages that wait are lost, and the
+    /// connections discard their input from now on. They still send.
+    #[doc(hidden)]
+    pub fn close_external_recv(&self) {
+        self.inner.receive_side.close();
+        self.inner.recv_rx.shutdown();
     }
 
     async fn close_inner(mut self, linger: CloseLinger) -> Result<()> {

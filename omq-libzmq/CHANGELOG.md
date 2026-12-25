@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `ZMQ_ROUTER` without `ZMQ_ROUTER_MANDATORY` no longer loses its first
   messages to an inproc peer that is not ready yet when the ROUTER's monitor
   already reported the connection.
+- `zmq_close` sends what the socket has accepted, for as long as
+  `ZMQ_LINGER` allows, also when received messages are still unread. With a
+  full receive queue the connection ended at once and lost the rest. When both
+  sides closed that way with unlimited linger, `zmq_ctx_term` could wait for
+  ever. A closing socket now drops what it still receives. As before, unlimited
+  linger waits for the next peer when the last one left without taking
+  everything.
 - A message that a peer sends over `ws://` or `wss://` right before it closes is
   received. It was lost when the application took more than 10 seconds for the
   messages before it. The connection now ends only when the application has

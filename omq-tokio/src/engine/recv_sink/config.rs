@@ -232,6 +232,11 @@ impl RecvSinkConfig {
             return Some(RecvSink::Authenticated(peer));
         }
 
+        if self.pending.lock().unwrap().closed {
+            // Nobody reads this ring, so the driver discards its input.
+            return Some(self.new_ring(capacity).0);
+        }
+
         if slot.one_peer {
             // The application moves on from the initial ring once that lost
             // its producer.
@@ -283,8 +288,9 @@ impl RecvSinkConfig {
         self.refill_unowned(&mut slot);
     }
 
-    /// The socket closed. Input for a ring that the application has not adopted
-    /// is dropped from now on, so that no driver waits for space there.
+    /// The socket closed its receive side. Input for a ring that the application
+    /// has not adopted is dropped from now on, so that no driver waits for
+    /// space there.
     pub(crate) fn close_receive(&self) {
         let mut pending = self.pending.lock().unwrap();
         pending.closed = true;

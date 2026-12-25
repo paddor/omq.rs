@@ -148,8 +148,11 @@ async fn closing_the_socket_releases_drivers_of_rings_that_nobody_adopted() {
         assert!(!sent.expect("the driver still waits").unwrap());
 
         config.peer_disconnected(1);
-        let mut late = config.take_sink_for_peer(2).unwrap();
-        assert!(late.direct_is_closed());
+        // Two of them, as only one can own the direct sink.
+        for peer_id in [2, 3] {
+            let mut late = config.take_sink_for_peer(peer_id).unwrap();
+            assert!(late.direct_is_closed());
+        }
         assert!(config.try_take_pending_consumer().is_none());
     }
 }

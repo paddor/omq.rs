@@ -216,7 +216,10 @@ Nobody has to empty the receive queue of a closed socket. A protocol error
 that was read waits for the messages before it only while another handle goes
 on receiving. Behind such a queue the driver reads a little ahead to find a
 PONG, and leaves the rest with the peer. Without a PONG, it drops a peer that
-takes no output for the heartbeat timeout, but at least 10 s.
+takes no output for the heartbeat timeout, but at least 10 s. The C API and
+`pyomq.asyncio` have receive queues of their own. They close the socket's
+receive side before they drop those, and its connections then discard their
+input and go on sending.
 
 ## Message storage and wire work
 

@@ -547,7 +547,7 @@ impl SocketDriver {
     }
 
     /// Hand the blocked receive to the authenticated sink with the credit
-    /// reserved for it. A closed sink closes the socket without linger.
+    /// reserved for it. A closed sink only loses the message.
     async fn deliver_authenticated(
         &mut self,
         permit: core::result::Result<
@@ -555,26 +555,18 @@ impl SocketDriver {
             mpsc::error::SendError<()>,
         >,
     ) {
-        match permit {
-            Ok(permit) => {
-                let pending = self.pending_receive.take().unwrap();
-                let peer_id = pending.peer_id;
-
-                // Authenticated receives always carry the peer's properties.
-                self.resources
-                    .authenticated_recv_sink
-                    .as_ref()
-                    .unwrap()
-                    .send_authenticated_reserved(
-                        pending.message,
-                        pending.properties.unwrap(),
-                        permit,
-                    );
-
-                self.retire_completed_peer(peer_id).await;
-            }
-            Err(_) => self.begin_close(None, Some(Duration::ZERO)),
+        let pending = self.pending_receive.take().unwrap();
+        let peer_id = pending.peer_id;
+        if let Ok(permit) = permit {
+            // Authenticated receives always carry the peer's properties.
+            self.resources
+                .authenticated_recv_sink
+                .as_ref()
+                .unwrap()
+                .send_authenticated_reserved(pending.message, pending.properties.unwrap(), permit);
         }
+
+        self.retire_completed_peer(peer_id).await;
     }
 
     /// While closing, queued commands are drained and dropped. A closed

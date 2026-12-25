@@ -28,6 +28,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a `ConnectStopped` event.
 - A `dart://` `connect()` whose connection the socket closes at once starts at
   most one handshake per 100 ms.
+- A PEER socket that only sends takes new clients again after `peer_max_peers`
+  clients, 128 by default, have come and gone. The empty receive queue of a
+  departed client kept its place until the next receive, so the socket refused
+  every later client.
+- PEER keeps the unread messages of a peer that connects again under the same
+  identity, as ROUTER does, and delivers them before the new ones. Before, the
+  new connection made them vanish, also when the peer had closed cleanly and was
+  started again. All connections of an identity share one receive queue, so
+  together they have one place in `peer_max_peers`, one turn per receive round
+  and one `recv_hwm`. The messages behind a claimed one no longer vanish either
+  when the peer disconnects.
+- A message that `unshift()` took back is no longer lost when its peer
+  disconnects or connects again. PEER, PULL and GATHER then deliver it with
+  their ordinary receives, before the other messages that the peer left unread.
 - SUB, XSUB, PULL and GATHER sockets that are not receiving take new
   connections after 1024 earlier ones ended during the handshake, or after the
   application read all that departed peers had left. The limit on unread

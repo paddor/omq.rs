@@ -1,5 +1,5 @@
-//! Per-source receive memory bounds. Ownership returns capacity on cancellation
-//! or queue destruction. Socket-wide message counts are observation only.
+//! Per-source receive memory bounds. Socket-wide message counts are observation
+//! only.
 
 use super::{Arc, Message, Ordering, StateSignal};
 use crate::engine::charges::{self, Charges};
@@ -14,48 +14,6 @@ pub(super) struct Budget {
     max_bytes: usize,
     socket_messages: Arc<AtomicUsize>,
     pub(super) space: StateSignal,
-}
-
-/// One claimed message's charge, held by its receipt or a returned message.
-#[derive(Debug)]
-pub(super) struct Permit {
-    budget: Arc<Budget>,
-    bytes: usize,
-}
-
-#[derive(Debug)]
-pub(super) struct QueuedMessage {
-    message: Message,
-    permit: Permit,
-}
-
-impl QueuedMessage {
-    pub(super) fn into_parts(self) -> (Message, Permit) {
-        (self.message, self.permit)
-    }
-
-    pub(super) fn with_permit(message: Message, permit: Permit) -> Self {
-        Self { message, permit }
-    }
-}
-
-impl Permit {
-    pub(super) fn new(budget: &Arc<Budget>, bytes: usize) -> Self {
-        Self {
-            budget: budget.clone(),
-            bytes,
-        }
-    }
-
-    pub(super) fn fits(&self, message: &Message) -> bool {
-        Budget::charge(message) <= self.bytes
-    }
-}
-
-impl Drop for Permit {
-    fn drop(&mut self) {
-        self.budget.release(1, self.bytes);
-    }
 }
 
 impl Budget {

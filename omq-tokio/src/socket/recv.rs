@@ -134,11 +134,10 @@ impl SpscHandles {
         hwm: usize,
         options: &omq_proto::Options,
     ) -> super::peer_recv::PeerRecvRoutes {
-        let (routes, receive) = super::peer_recv::PeerRecvRoutes::new(hwm, self, options);
-        self.peer_recv = Some(Arc::new(ReceiveCell::new(
-            receive,
-            self.receive_handles.clone(),
-        )));
+        let (mut routes, receive) = super::peer_recv::PeerRecvRoutes::new(hwm, self, options);
+        let receiver = Arc::new(ReceiveCell::new(receive, self.receive_handles.clone()));
+        routes.set_receiver(&receiver);
+        self.peer_recv = Some(receiver);
 
         routes
     }
@@ -337,8 +336,8 @@ impl SpscAwareRecv {
 
         if self.handles.peer_recv.is_some() {
             // The PEER drain clears or rearms its signal before reporting
-            // empty. Its message permits also count held receipts and paused
-            // lanes, which no drain returns, so they must not prevent parking.
+            // empty. Its message count includes claimed messages and paused
+            // lanes, which no drain returns, so it must not prevent parking.
             return true;
         }
 
@@ -399,11 +398,6 @@ impl SpscAwareRecv {
                 return result;
             }
 
-            if self.take_peer_yield_pending() {
-                tokio::task::yield_now().await;
-                continue;
-            }
-
             // Arm the wake futures before the second drain, so a push between
             // that drain and the select still wakes this receiver.
             let recv_ready = self.handles.recv_signal.ready();
@@ -417,11 +411,6 @@ impl SpscAwareRecv {
             if self.has_signaled_sources() {
                 if let Some(result) = self.try_deliver(woken) {
                     return result;
-                }
-
-                if self.take_peer_yield_pending() {
-                    tokio::task::yield_now().await;
-                    continue;
                 }
 
                 let _peer_waiter = self
@@ -484,13 +473,6 @@ impl SpscAwareRecv {
         }
 
         msg
-    }
-
-    fn take_peer_yield_pending(&self) -> bool {
-        self.handles
-            .peer_recv
-            .as_ref()
-            .is_some_and(|peer| peer.lock().take_yield_pending())
     }
 
     #[inline]

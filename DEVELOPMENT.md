@@ -113,8 +113,13 @@ unshift(receipt: ReceiveReceipt, message: Message) -> Result<(), UnshiftError>
   fill. There are no credits and no socket-wide budget.
 - PULL/GATHER lanes hold `recv_hwm` messages; PEER lanes also hold a memory
   permit. Use `max_message_size` to bound single messages.
-- Claims belong to one connection generation. After a disconnect, targeting
-  that lane fails with `Closed`.
+- The connections of one PEER identity fill one lane one after another and share
+  its limits. A replaced connection loses what a full lane kept waiting, except
+  over inproc.
+- Claims belong to one connection generation. After a disconnect or a handover,
+  targeting its `ReceiveLane` and `unshift` fail with `Closed`. Ordinary receives
+  then deliver the message that `unshift` took before, and the unread rest after
+  it. A live receipt keeps its message but holds nothing back any more.
 
 Only PEER, PULL, and GATHER expose lane claims. SUB/XSUB, SERVER,
 DEALER/CLIENT, and ROUTER could reuse the same fanring path. REQ/REP would

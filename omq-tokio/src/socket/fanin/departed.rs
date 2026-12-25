@@ -38,6 +38,8 @@ impl Fanin {
             return;
         };
 
+        // A message that was given back comes before the rest of its lane.
+        state.process_changes(self);
         let heads = state.heads.len();
         for lane in std::mem::take(&mut *self.departed.lock().unwrap()) {
             // An error means that the lane is retired, now or by a receive.
@@ -84,7 +86,8 @@ impl ReceiveState {
     pub(super) fn claim_head(&mut self, owner: &Fanin) -> Result<(ReceiveReceipt, Message)> {
         let (lane, head) = self.take_head(owner).ok_or(Error::WouldBlock)?;
         let source = self.sources.get(&lane).expect("registered source").clone();
-        self.claim(owner, source, head)
+
+        Ok(self.claim(owner, source, head))
     }
 
     /// Take the next head and its lane. The rest of that lane may be empty.

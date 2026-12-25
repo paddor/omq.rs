@@ -184,20 +184,21 @@ immutable `PeerInfo` snapshots.
 
 ## Receive ownership and backpressure
 
-PULL, GATHER, SUB, XSUB, and PEER give each connection a bounded receive lane.
-Receives drain lanes fairly with FIFO order per connection. Socket clones
-share the drain. PEER, PULL, and GATHER can claim a lane with
-`recv_with_receipt` and pause it while the application decides; the claim
-belongs to one connection generation. See the
+PULL, GATHER, SUB, and XSUB give each connection a bounded receive lane; PEER
+gives one to each peer identity. A connection that replaces another one of its
+identity writes to the lane once the older one ended. Receives drain lanes
+fairly with FIFO order per lane. Socket clones share the drain. PEER, PULL, and
+GATHER can claim a lane with `recv_with_receipt` and pause it while the
+application decides; the claim belongs to one connection generation. See the
 [receive backpressure contract](../DEVELOPMENT.md#receive-lane-backpressure).
 
-Backpressure is per connection: a full lane stops reading from that
-connection only, then its transport buffers and the sender's queues fill while
-other peers keep flowing. PULL and GATHER bound each lane by `recv_hwm`
-messages; PEER also bounds each connection by bytes. No socket-wide budget
-couples peers, and transport buffers are outside these budgets. A departed
-peer's lane stays until the application drains it; with 1024 such lanes, a
-socket refuses new TCP, IPC, and other stream peers until it reads.
+Backpressure is per lane: a full lane stops reading from its connection only,
+then the transport buffers and the sender's queues fill while other peers keep
+flowing. PULL and GATHER bound each lane by `recv_hwm` messages, PEER also by
+bytes. No socket-wide budget couples peers, and transport buffers are outside
+these budgets. A departed peer's lane stays until the application drains it;
+with 1024 such lanes, a socket refuses new TCP, IPC, and other stream peers
+until it reads.
 
 Round-robin and exclusive sends wait when mute; nonblocking sends report
 `Full`. Fan-out applies its drop or block policy. Peer loss and slow consumers

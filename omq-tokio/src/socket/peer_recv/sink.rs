@@ -1,33 +1,36 @@
-//! Connection-owned receive producer. A full queue pauses only reading; the
-//! connection driver still services replies, control commands and cancellation.
+//! Connection-owned end of a peer's receive queue. A full queue, or an older
+//! connection that still writes to it, pauses only reading; the connection
+//! driver still services replies, control commands and cancellation.
 
 use std::task::{Context, Waker};
 
+use super::registration::Producer;
 use super::slab::CopySlab;
-use super::{Arc, Coordinated, Message, Ordering, QueueState, RecvItem, RecvShared, mpsc};
+use super::{Arc, Message, Ordering, QueueState, RecvItem, RecvShared, mpsc};
 
 #[derive(Debug)]
 pub(crate) struct PeerRecvSink {
-    producer: Option<mpsc::Sender<RecvItem, Coordinated>>,
+    /// `None` until every older connection of the identity has ended.
+    producer: Option<Producer>,
     waker: Waker,
     state: Arc<QueueState>,
     shared: Arc<RecvShared>,
     pending: Option<Message>,
     /// Messages sent since the last flush, at most one driver batch.
     unflushed: u32,
-    /// The receiver has this lane's source state.
+    /// The receiver knows that the lane's messages are from this connection.
     announced: bool,
     slab: CopySlab,
 }
 
 impl PeerRecvSink {
     pub(super) fn new(
-        producer: mpsc::Sender<RecvItem, Coordinated>,
+        producer: Option<Producer>,
         state: Arc<QueueState>,
         shared: Arc<RecvShared>,
     ) -> Self {
         Self {
-            producer: Some(producer),
+            producer,
             waker: Waker::from(state.clone()),
             state,
             shared,
@@ -38,12 +41,26 @@ impl PeerRecvSink {
         }
     }
 
+    /// The socket still receives. A replaced connection may still deliver: the
+    /// one that replaced it waits for its end.
     fn alive(&self) -> bool {
-        self.state.current()
-            && self
-                .producer
-                .as_ref()
-                .is_some_and(|producer| !producer.is_disconnected())
+        self.producer
+            .as_ref()
+            .is_none_or(|producer| !producer.is_disconnected())
+    }
+
+    /// Whether this connection may write to the queue, after every older one.
+    fn has_producer(&mut self) -> bool {
+        if self.producer.is_none() {
+            self.take_producer();
+        }
+
+        self.producer.is_some()
+    }
+
+    #[cold]
+    fn take_producer(&mut self) {
+        self.producer = self.shared.registration().take_producer(&self.state);
     }
 
     pub(crate) fn blocked(&self) -> bool {
@@ -93,6 +110,11 @@ impl PeerRecvSink {
             return true;
         }
 
+        if !self.has_producer() {
+            self.pending = Some(message);
+            return true;
+        }
+
         let producer = self.producer.as_mut().expect("live receive producer");
         if producer.is_full() {
             self.pending = Some(message);
@@ -104,7 +126,7 @@ impl PeerRecvSink {
             return true;
         };
 
-        // The lane's first item tells the receiver its source.
+        // The connection's first item tells the receiver its source.
         let announce = (!self.announced).then(|| self.state.clone());
         match producer.try_send_deferred(RecvItem {
             message,
@@ -175,7 +197,10 @@ impl PeerRecvSink {
             return;
         }
 
-        if self
+        if !self.has_producer() {
+            // The end of an older connection notifies this one.
+            self.state.space.changed_after(seen).await;
+        } else if self
             .producer
             .as_mut()
             .expect("live receive producer")
@@ -194,16 +219,27 @@ impl PeerRecvSink {
 impl Drop for PeerRecvSink {
     fn drop(&mut self) {
         self.flush();
-        // Publish disconnect before the external wake, so receive can retire
-        // an empty ring without needing another connection to send data.
-        self.producer.take();
+        if let Some(producer) = &mut self.producer {
+            producer.cancel_send_wait();
+        }
         // Release the unqueued payload before waking the application.
         self.pending.take();
 
+        let mut work = 0;
         if self.state.disconnect() {
-            self.shared.source_changed();
+            work |= RecvShared::CLAIM_CHANGED;
+        }
+        // The next connection may write only now, behind every message above.
+        let next = match self.shared.registration.lock() {
+            Ok(mut registration) => registration.disconnect(&self.state, &mut self.producer),
+            Err(_) => None,
+        };
+        match next {
+            Some(next) => next.space.notify_changed(),
+            None => work |= RecvShared::PEER_DEPARTED,
         }
 
+        self.shared.request(work);
         self.state.data.notify_changed();
         self.state.space.notify_changed();
         self.shared.mark();

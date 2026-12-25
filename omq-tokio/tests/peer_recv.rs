@@ -716,9 +716,9 @@ async fn handshake_notification_already_has_a_usable_reply_route() {
 }
 
 #[tokio::test]
-async fn rejected_replacement_does_not_evict_live_identity() {
+async fn a_full_server_refuses_new_peers_but_not_a_client_that_connects_again() {
     let context = Context::with_config(ContextConfig { io_threads: 2 });
-    let server = context.socket(SocketType::Peer, options("server").peer_max_peers(2));
+    let server = context.socket(SocketType::Peer, options("server").peer_max_peers(1));
     let endpoint = server.bind(test_support::tcp_loopback(0)).await.unwrap();
 
     let client_options = options("client").reconnect(omq_tokio::ReconnectPolicy::Disabled);
@@ -727,61 +727,78 @@ async fn rejected_replacement_does_not_evict_live_identity() {
     connected(&original).await;
     connected(&server).await;
 
-    // Fill the configured receive peer slots. Admission must
-    // reject the replacement without invalidating the original identity.
-    let filler = context.socket(SocketType::Peer, options("filler"));
-    filler.connect(endpoint.clone()).await.unwrap();
-    connected(&filler).await;
-    server.wait_connected(2, DEADLINE).await.unwrap();
-
     let mut monitor = server.monitor();
-    let replacement = context.socket(SocketType::Peer, client_options);
-    replacement.connect(endpoint).await.unwrap();
-
-    tokio::time::timeout(DEADLINE, async {
+    let refused = context.socket(SocketType::Peer, options("refused"));
+    refused.connect(endpoint.clone()).await.unwrap();
+    let refusal = async {
         loop {
             match monitor.recv().await.unwrap() {
-                omq_tokio::MonitorEvent::HandshakeFailed { reason, .. } => {
-                    assert!(reason.contains("queue limit"), "{reason}");
-                    break;
-                }
-                omq_tokio::MonitorEvent::Disconnected {
-                    reason: omq_tokio::DisconnectReason::Handover,
-                    ..
-                } => {
-                    panic!("current connection evicted before replacement admission");
-                }
+                omq_tokio::MonitorEvent::HandshakeFailed { reason, .. } => break reason,
+                omq_tokio::MonitorEvent::Disconnected { reason, .. } => panic!("{reason:?}"),
                 _ => {}
             }
         }
-    })
-    .await
-    .unwrap();
+    };
+    let reason = tokio::time::timeout(DEADLINE, refusal).await.unwrap();
+    assert!(reason.contains("queue limit"), "{reason}");
+    refused.close().await.unwrap();
 
-    server
-        .send(Message::multipart(["client", "still current"]))
-        .await
-        .unwrap();
-    let reply = tokio::time::timeout(DEADLINE, original.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(reply.part_slice(1), Some(b"still current".as_slice()));
-
-    original
-        .send(Message::multipart(["server", "still readable"]))
-        .await
-        .unwrap();
-    let message = tokio::time::timeout(DEADLINE, server.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(message.part_slice(1), Some(b"still readable".as_slice()));
+    assert_replies(&server, &original).await;
+    let replacement = connect_replacement(&context, &server, &endpoint, client_options).await;
+    assert_replies(&server, &replacement).await;
 
     original.close().await.unwrap();
     replacement.close().await.unwrap();
-    filler.close().await.unwrap();
     server.close().await.unwrap();
+}
+
+/// `client` gets a message from the server, and the server gets one from it.
+async fn assert_replies(server: &Socket, client: &Socket) {
+    server
+        .send(Message::multipart(["client", "request"]))
+        .await
+        .unwrap();
+    let request = recv_within(client).await;
+    assert_eq!(request.part_slice(1), Some(b"request".as_slice()));
+
+    client
+        .send(Message::multipart(["server", "reply"]))
+        .await
+        .unwrap();
+    let reply = recv_within(server).await;
+    assert_eq!(reply.part_slice(1), Some(b"reply".as_slice()));
+}
+
+#[tokio::test]
+async fn a_server_that_only_sends_takes_new_clients_beyond_its_peer_limit() {
+    for endpoint in [
+        test_support::tcp_loopback(0),
+        Endpoint::Inproc {
+            name: "peer-send-only".into(),
+        },
+    ] {
+        let context = Context::with_config(ContextConfig { io_threads: 2 });
+        let server = context.socket(SocketType::Peer, options("server").peer_max_peers(2));
+        let endpoint = server.bind(endpoint).await.unwrap();
+
+        for _ in 0..6 {
+            let mut monitor = server.monitor();
+            let client = context.socket(SocketType::Peer, options("client"));
+            client.connect(endpoint.clone()).await.unwrap();
+            test_support::wait_for_handshake_on(&mut monitor).await;
+            server
+                .send(Message::multipart(["client", "hello"]))
+                .await
+                .unwrap();
+            let message = recv_within(&client).await;
+            assert_eq!(message.part_slice(1), Some(b"hello".as_slice()));
+
+            client.close().await.unwrap();
+            test_support::wait_for_connection_count(&server, 0, DEADLINE, "departure").await;
+        }
+
+        server.close().await.unwrap();
+    }
 }
 
 /// Sends "before handover" from `client` and returns the sender identity
@@ -814,8 +831,127 @@ async fn connect_replacement(
     replacement
 }
 
+/// The messages the server has, without waiting for more.
+fn drain(server: &Socket) -> Vec<Message> {
+    std::iter::from_fn(|| server.try_recv().ok()).collect()
+}
+
 #[tokio::test]
-async fn reconnect_churn_discards_stale_backlogs_and_reclaims_retired_rings() {
+async fn a_client_that_starts_again_keeps_its_unread_messages_in_order() {
+    for endpoint in [
+        test_support::tcp_loopback(0),
+        Endpoint::Inproc {
+            name: "peer-restart".into(),
+        },
+    ] {
+        let context = Context::with_config(ContextConfig { io_threads: 2 });
+        // One place for the client, however often it starts, and one for `other`.
+        let server = context.socket(SocketType::Peer, options("server").peer_max_peers(2));
+        let endpoint = server.bind(endpoint).await.unwrap();
+
+        for start in 0..4_u8 {
+            let client = context.socket(SocketType::Peer, options("client").linger(DEADLINE));
+            client.connect(endpoint.clone()).await.unwrap();
+            connected(&client).await;
+            connected(&server).await;
+            for message in 0..4 {
+                let body = Bytes::copy_from_slice(&[start * 4 + message]);
+                client
+                    .send(Message::multipart([Bytes::from_static(b"server"), body]))
+                    .await
+                    .unwrap();
+            }
+            client.close().await.unwrap();
+            test_support::wait_for_connection_count(&server, 0, DEADLINE, "departure").await;
+        }
+
+        let other = context.socket(SocketType::Peer, options("other"));
+        other.connect(endpoint.clone()).await.unwrap();
+        connected(&server).await;
+        connected(&other).await;
+
+        let expected = (0..16).map(|body| {
+            Message::multipart([
+                Bytes::from_static(b"client"),
+                Bytes::copy_from_slice(&[body]),
+            ])
+        });
+        let expected: Vec<_> = expected.collect();
+        assert_eq!(drain(&server), expected, "{endpoint}");
+        other.close().await.unwrap();
+        server.close().await.unwrap();
+    }
+}
+
+/// Nobody can target the ended connection, so ordinary receives take the
+/// message that was given back to it, before everything that came later.
+#[tokio::test]
+async fn a_message_given_back_survives_a_client_that_starts_again() {
+    for endpoint in [
+        test_support::tcp_loopback(0),
+        test_support::inproc("peer-given-back"),
+    ] {
+        let context = Context::with_config(ContextConfig { io_threads: 2 });
+        let server = context.socket(SocketType::Peer, options("server"));
+        let endpoint = server.bind(endpoint).await.unwrap();
+
+        for bodies in [["0", "1"], ["2", "3"]] {
+            let client = context.socket(SocketType::Peer, options("client").linger(DEADLINE));
+            client.connect(endpoint.clone()).await.unwrap();
+            connected(&client).await;
+            connected(&server).await;
+            for body in bodies {
+                let message = Message::multipart(["server", body]);
+                client.send(message).await.unwrap();
+            }
+            if bodies[0] == "0" {
+                let claimed = server.recv_with_receipt(None);
+                let (receipt, message) = tokio::time::timeout(DEADLINE, claimed)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                server.unshift(receipt, message).unwrap();
+            }
+            client.close().await.unwrap();
+            test_support::wait_for_connection_count(&server, 0, DEADLINE, "departure").await;
+        }
+
+        for body in ["0", "1", "2", "3"] {
+            assert_eq!(
+                recv_within(&server).await,
+                Message::multipart(["client", body])
+            );
+        }
+        server.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_receipt_kept_from_a_closed_client_does_not_hold_back_its_next_start() {
+    let context = Context::new();
+    let mut limited = options("server");
+    limited.peer_recv_max_messages = 1;
+    let server = context.socket(SocketType::Peer, limited);
+    let endpoint: Endpoint = "inproc://kept-receipt".parse().unwrap();
+    server.bind(endpoint.clone()).await.unwrap();
+
+    let mut kept = Vec::new();
+    for start in ["first", "second", "third"] {
+        let client = context.socket(SocketType::Peer, options("client").linger(DEADLINE));
+        client.connect(endpoint.clone()).await.unwrap();
+        connected(&client).await;
+        let message = Message::multipart(["server", start]);
+        client.send(message).await.unwrap();
+        let receive = tokio::time::timeout(DEADLINE, server.recv_with_receipt(None));
+        let (receipt, message) = receive.await.expect(start).unwrap();
+        assert_eq!(message, Message::single(start));
+        kept.push(receipt);
+        client.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn reconnect_churn_keeps_unread_messages_and_reclaims_their_queues() {
     for endpoint in [
         test_support::tcp_loopback(0),
         Endpoint::Inproc {
@@ -832,34 +968,40 @@ async fn reconnect_churn_discards_stale_backlogs_and_reclaims_retired_rings() {
         connected(&server).await;
 
         let mut snapshots = Vec::new();
+        let mut kept = 0;
         for _ in 0..160 {
             // Each connection generation gets a distinct identity snapshot.
             let snapshot = send_and_snapshot(&current, &server).await;
             assert!(snapshots.iter().all(|old| *old != snapshot));
             snapshots.push(snapshot);
 
-            // Leave a backlog the handover must discard.
+            // Leave a backlog. The server reads what it got of it after the
+            // handover.
             for _ in 0..16 {
                 current
-                    .send(Message::multipart(["server", "stale"]))
+                    .send(Message::multipart(["server", "unread"]))
                     .await
                     .unwrap();
             }
 
             let replacement =
                 connect_replacement(&context, &server, &endpoint, client_options.clone()).await;
+            kept += drain(&server).len();
+            current.close().await.unwrap();
             replacement
                 .send(Message::multipart(["server", "current"]))
                 .await
                 .unwrap();
-            let message = recv_within(&server).await;
-            assert_eq!(message.part_slice(1), Some(b"current".as_slice()));
-            current.close().await.unwrap();
+            // What the server still got of the backlog comes first.
+            while recv_within(&server).await.part_slice(1) != Some(b"current".as_slice()) {
+                kept += 1;
+            }
             // More generations than the 128-slot default prove retired
             // producer rings are reclaimed, not accumulated until rejection.
             assert!(matches!(server.try_recv(), Err(Error::WouldBlock)));
             current = replacement;
         }
+        assert!(kept > 0, "{endpoint}");
 
         current.close().await.unwrap();
         server.close().await.unwrap();

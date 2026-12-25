@@ -122,8 +122,9 @@ struct Paused {
 #[derive(Debug)]
 pub(super) struct ReceiveState {
     pub(super) receiver: super::queue::Queue,
-    /// Next messages of departed lanes, delivered before `receiver`. While
-    /// there are any, `Fanin::source_pending` is set.
+    /// Next messages of departed lanes, given back or taken to see whether
+    /// their lane is empty. Delivered before `receiver`. While there are any,
+    /// `Fanin::source_pending` is set.
     pub(super) heads: VecDeque<(mpsc::LaneId, Message)>,
     pub(super) sources: FxHashMap<mpsc::LaneId, Source>,
     paused: Vec<Paused>,
@@ -172,10 +173,12 @@ impl ReceiveState {
 
     pub(super) fn reclaim_sources(&mut self) {
         let receiver = &mut self.receiver;
+        let heads = &self.heads;
         self.sources.retain(|lane, source| {
             source.state.connected.load(Ordering::Acquire)
                 || source.state.claimed.load(Ordering::Acquire)
                 || receiver.resume(lane).is_ok()
+                || heads.iter().any(|(head, _)| head == lane)
         });
     }
 
@@ -200,7 +203,14 @@ impl ReceiveState {
 
             source.state.claimed.store(false, Ordering::Release);
             let entry = self.paused.swap_remove(index);
-            let _ = self.receiver.resume(&entry.source.state.lane);
+            let lane = entry.source.state.lane;
+            let _ = self.receiver.resume(&lane);
+            // Nobody can target the lane any more. Ordinary receives take the
+            // held message, and the unread rest after it.
+            if let Some((held, _)) = entry.held {
+                self.heads.push_front((lane, held));
+                self.observed_empty = false;
+            }
         }
 
         if !self.heads.is_empty() {
@@ -233,27 +243,28 @@ impl ReceiveState {
         owner: &Fanin,
         source: Source,
         mut message: Message,
-    ) -> Result<(ReceiveReceipt, Message)> {
-        self.receiver
-            .pause(&source.state.lane)
-            .map_err(|_| Error::Closed)?;
-        source.state.claimed.store(true, Ordering::Release);
+    ) -> (ReceiveReceipt, Message) {
+        // A message that was given back can outlive its lane.
+        if self.receiver.pause(&source.state.lane).is_ok() {
+            source.state.claimed.store(true, Ordering::Release);
 
-        if !source.state.connected.load(Ordering::Acquire) {
-            owner.source_changed();
+            if !source.state.connected.load(Ordering::Acquire) {
+                owner.source_changed();
+            }
+
+            self.paused.push(Paused {
+                source: source.clone(),
+                held: None,
+            });
         }
 
-        self.paused.push(Paused {
-            source: source.clone(),
-            held: None,
-        });
         self.observed_empty = false;
         self.until_poll = self.until_poll.saturating_sub(1);
         self.wake_waiter(owner);
         message.bound_storage();
         let bytes = message.retained_size().unwrap_or(usize::MAX);
 
-        Ok((ReceiveReceipt::from_fanin(source, bytes), message))
+        (ReceiveReceipt::from_fanin(source, bytes), message)
     }
 }
 
@@ -326,7 +337,7 @@ impl Fanin {
                 Err(mpsc::TryRecvError::Disconnected) => return Err(Error::Closed),
             };
 
-            return state.claim(self, source.clone(), message);
+            return Ok(state.claim(self, source.clone(), message));
         }
 
         if !state.heads.is_empty() {
@@ -358,7 +369,7 @@ impl Fanin {
         };
 
         let source = state.sources.get(&lane).expect("registered source").clone();
-        state.claim(self, source, message)
+        Ok(state.claim(self, source, message))
     }
 
     pub(crate) async fn recv_with_receipt(

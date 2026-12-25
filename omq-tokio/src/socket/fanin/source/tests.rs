@@ -1,4 +1,5 @@
 use super::*;
+use crate::socket::fanin::Producer;
 use crate::test_util::counting_waker;
 use std::task::{Context, Poll};
 
@@ -79,7 +80,7 @@ fn wrong_socket_and_oversized_returns_preserve_the_message_and_release_the_claim
 }
 
 #[test]
-fn disconnect_retires_held_message_and_fences_reused_lane() {
+fn disconnect_delivers_the_held_message_first_and_fences_reused_lane() {
     let queue = queue();
     let mut sender = queue.register().unwrap();
     sender.try_send(Message::single("held")).unwrap();
@@ -94,7 +95,8 @@ fn disconnect_retires_held_message_and_fences_reused_lane() {
         Err(Error::Closed)
     ));
 
-    // Preserve the previously published prefix under ordinary PULL rules.
+    // Everything that the peer sent follows the ordinary PULL rules now.
+    assert_eq!(queue.try_recv().unwrap(), Message::single("held"));
     assert_eq!(queue.try_recv().unwrap(), Message::single("already queued"));
     assert!(matches!(queue.try_recv(), Err(Error::WouldBlock)));
 
@@ -107,6 +109,88 @@ fn disconnect_retires_held_message_and_fences_reused_lane() {
         queue.try_recv_with_receipt(Some(&source)),
         Err(Error::Closed)
     ));
+}
+
+/// Send "held", which the receiver gives back, and then `behind`.
+fn give_back(queue: &Arc<Fanin>, behind: &[&'static str]) -> Producer {
+    let mut sender = queue.register().unwrap();
+    sender.try_send(Message::single("held")).unwrap();
+    for body in behind {
+        sender.try_send(Message::single(*body)).unwrap();
+    }
+    let (receipt, message) = queue.try_recv_with_receipt(None).unwrap();
+    queue.unshift(receipt, message).unwrap();
+
+    sender
+}
+
+type Receive = fn(&Arc<Fanin>) -> Result<Message>;
+
+const RECEIVES: [Receive; 4] = [
+    |queue| queue.try_recv(),
+    |queue| {
+        let (receipt, message) = queue.try_recv_with_receipt(None)?;
+        // Its lane is gone, so it cannot be given back once more.
+        let error = queue.unshift(receipt, message).unwrap_err();
+        assert!(matches!(error.error, Error::Closed));
+        Ok(error.message)
+    },
+    |queue| receive_one(queue, false),
+    |queue| receive_one(queue, true),
+];
+
+fn receive_one(queue: &Fanin, batching: bool) -> Result<Message> {
+    let mut messages = Vec::new();
+    let one = omq_proto::flow::DrainBudget::new(256, 1);
+    queue.recv_into(&mut messages, one, batching)?;
+    assert_eq!(messages.len(), 1);
+    Ok(messages.remove(0))
+}
+
+/// New connections check the lanes of departed peers and drop what they know
+/// of the retired ones.
+#[test]
+fn a_message_given_back_comes_first_once_its_peer_left() {
+    for receive in RECEIVES {
+        for behind in [&[][..], &["1", "2", "3"][..]] {
+            for registers in [false, true] {
+                let queue = queue();
+                drop(give_back(&queue, behind));
+                let mut received = Vec::new();
+                loop {
+                    if registers {
+                        queue.retire_empty_lanes();
+                        drop(queue.register().unwrap());
+                    }
+                    let Ok(message) = receive(&queue) else { break };
+                    received.push(message);
+                }
+
+                let expected = ["held"].iter().chain(behind);
+                let expected: Vec<_> = expected.map(|body| Message::single(*body)).collect();
+                assert_eq!(received, expected);
+            }
+        }
+    }
+}
+
+/// While it is held, no ordinary receive sees the message. The disconnect has
+/// to wake one for each.
+#[tokio::test]
+async fn messages_given_back_wake_receives_when_their_peers_leave() {
+    let queue = queue();
+    let senders = [give_back(&queue, &[]), give_back(&queue, &[])];
+    let mut first = Box::pin(queue.recv_with_receipt(None));
+    let mut second = Box::pin(queue.recv_with_receipt(None));
+    let mut both = std::pin::pin!(futures::future::join(&mut first, &mut second));
+    assert!(crate::test_util::poll_once(both.as_mut()).is_pending());
+    drop(senders);
+
+    let deadline = std::time::Duration::from_secs(5);
+    let (first, second) = tokio::time::timeout(deadline, both).await.unwrap();
+    for received in [first, second] {
+        assert_eq!(received.unwrap().1, Message::single("held"));
+    }
 }
 
 #[tokio::test]

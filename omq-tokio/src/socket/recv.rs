@@ -2,7 +2,7 @@
 //! yring fast paths. Zero heap allocations per message.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock, Weak};
 use std::time::Duration;
 
@@ -17,12 +17,14 @@ use crate::engine::signal::{DataSignal, StateSignal};
 mod blocking;
 mod drain;
 mod pipe;
+mod turns;
 
 use crate::engine::RingDrain;
 use drain::{DrainLimit, DrainResult, DrainState, drain_peer_source};
 pub(crate) use pipe::{
     ConflateRecvSlot, ReceiveHandle, ReceiveNotes, RecvPipeEnds, SharedRecvPipe, recv_pipe,
 };
+use turns::Turns;
 
 pub use crate::engine::signal::BlockingRecvCancel;
 pub(crate) use crate::engine::signal::BlockingSignal as BlockingRecvWaker;
@@ -225,9 +227,8 @@ pub(crate) struct SpscAwareRecv {
     drain_state: ReceiveCell<DrainState>,
     /// Single-source receives can probe without preparing a signal drain.
     spin_single: bool,
-    /// Fan-in sockets with other queues alternate which source a
-    /// receive tries first.
-    queues_turn: AtomicBool,
+    /// Which queue a receive of a fan-in socket with others tries first.
+    turns: Turns,
 }
 
 impl SpscAwareRecv {
@@ -324,7 +325,7 @@ impl SpscAwareRecv {
             receive_notes: pipe.notes,
             drain_state,
             spin_single,
-            queues_turn: AtomicBool::new(false),
+            turns: Turns::default(),
         }
     }
 
@@ -368,7 +369,7 @@ impl SpscAwareRecv {
     /// queue. They take turns, so that neither starves the other. An idle pipe
     /// can wait until the fan-in queue is empty.
     fn queues_first(&self) -> bool {
-        self.queues_pending() && self.queues_turn.fetch_xor(true, Ordering::Relaxed)
+        self.queues_pending() && self.turns.queues_first()
     }
 
     /// A message in the pipe shows here once its sender has marked the signal,
@@ -594,11 +595,13 @@ impl SpscAwareRecv {
         }
 
         let mut closed = false;
+        let mut from_fanin = 0;
         let taken = out.len() - start_len;
         if taken < limit {
             let rest = DrainBudget::new(limit - taken, RECV_BATCH_BYTES);
             match fanin.recv_into(out, rest, self.tuning.batching) {
-                Ok(_) | Err(Error::WouldBlock) => {}
+                Ok(count) => from_fanin = count,
+                Err(Error::WouldBlock) => {}
                 Err(Error::Closed) => closed = true,
                 Err(error) => return Err(error),
             }
@@ -613,7 +616,13 @@ impl SpscAwareRecv {
             }
         }
 
-        match out.len() - start_len {
+        let taken = out.len() - start_len;
+        if self.queues_pending() {
+            self.turns
+                .took(queues_first, from_fanin, taken - from_fanin);
+        }
+
+        match taken {
             0 if closed => Err(Error::Closed),
             0 => Err(Error::WouldBlock),
             count => Ok(count),

@@ -206,17 +206,25 @@ impl SpscAwareRecv {
     fn try_drain_both(&self, fanin: &Fanin) -> DrainResult {
         let queues_first = self.queues_first();
         if queues_first && let DrainResult::Message(message) = self.try_drain_queues() {
+            self.turns.took(queues_first, 0, 1);
             return DrainResult::Message(message);
         }
 
         let closed = match fanin.try_recv() {
-            Ok(message) => return DrainResult::Message(message),
+            Ok(message) => {
+                if self.queues_pending() {
+                    self.turns.took(queues_first, 1, 0);
+                }
+
+                return DrainResult::Message(message);
+            }
             Err(error) => matches!(error, Error::Closed),
         };
 
         if (closed || (!queues_first && self.queues_pending()))
             && let DrainResult::Message(message) = self.try_drain_queues()
         {
+            self.turns.took(queues_first, 0, 1);
             return DrainResult::Message(message);
         }
 

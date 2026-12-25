@@ -173,13 +173,15 @@ class ZMQStream:
         io_loop = self.io_loop
 
         def _do_add() -> None:
-            if self._closed or self._watching:
+            if self._closed or self._watching or self._recv_callback is None:
                 return
             try:
                 io_loop.add_handler(fd, handler, _get_IOLoop().READ)
                 self._watching = True
-            except Exception:  # noqa S110
-                pass
+            except Exception:
+                return
+            # Nothing signals again for messages that are queued already.
+            self._handle_recv()
 
         try:
             io_loop.add_callback(_do_add)

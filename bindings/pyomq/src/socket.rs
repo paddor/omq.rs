@@ -413,6 +413,13 @@ impl SocketInner {
             .clone_shared())
     }
 
+    /// Whether an open socket has no backend yet, so nothing can be queued.
+    pub fn is_unbuilt(&self) -> bool {
+        self.blocking_materialized.read().unwrap().is_none()
+            && !self.closed.load(Ordering::Relaxed)
+            && !self.ctx.is_terminated()
+    }
+
     /// The state behind `FD`, once the option was read. A forked child has
     /// its own: the parent still waits on the inherited one.
     pub fn blocking_fd(&self) -> Option<Arc<SocketFd>> {
@@ -1480,6 +1487,10 @@ impl Socket {
     }
 
     fn try_recv_message(&self) -> PyResult<omq_tokio::Message> {
+        // Leave later options a chance: they count until the socket is built.
+        if self.inner.is_unbuilt() {
+            return Err(timeout_err());
+        }
         if let Some(msg) = self.take_staged()? {
             return Ok(msg);
         }

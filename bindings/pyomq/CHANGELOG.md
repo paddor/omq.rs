@@ -83,6 +83,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now, as in pyzmq.
 - `stop_on_recv()` in the callback of a `ZMQStream` lost the next message, and
   the callback error stopped the stream.
+- A `ZMQStream` did not hand out messages that were queued before `on_recv()`
+  when it used the shadow of an asyncio socket or had been stopped before.
+  They waited until another message came.
 
 ## [0.32.0] - 2026-12-13
 

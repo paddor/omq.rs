@@ -142,6 +142,10 @@ name = "omq_latency_send"
 path = "tests/latency_send.rs"
 
 [[test]]
+name = "omq_many_clones"
+path = "tests/many_clones.rs"
+
+[[test]]
 name = "peer_recv"
 path = "tests/peer_recv.rs"
 

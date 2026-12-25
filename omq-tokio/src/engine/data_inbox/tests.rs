@@ -194,29 +194,128 @@ fn unwinding_a_batch_returns_credits_without_dropping_queued_data() {
     }
 }
 
-#[tokio::test]
-async fn registration_wait_reclaims_retired_lanes_even_without_data() {
-    let (root, mut receiver) = channel(1);
-    let mut scopes = Vec::new();
+/// Clones that take every place for a lane of their own.
+fn occupy_lanes(root: &Sender) -> Vec<Sender> {
+    (0..MAX_LANES)
+        .map(|_| SenderLanes::default().bind(root))
+        .collect()
+}
 
-    for _ in 0..MAX_LANES {
-        let scope = SenderLanes::default();
-        assert!(scope.bind(&root).send_ready());
-        scopes.push(scope);
+fn lane(sender: &Sender) -> &Arc<Lane> {
+    let Sender::Lane(lane) = sender else {
+        panic!("bound lane")
+    };
+
+    lane
+}
+
+#[tokio::test]
+async fn further_clones_share_one_lane_and_its_capacity() {
+    let (root, mut receiver) = channel(2);
+    let own = occupy_lanes(&root);
+    let first = SenderLanes::default().bind(&root);
+    let second = SenderLanes::default().bind(&root);
+    assert!(Arc::ptr_eq(lane(&first), lane(&second)));
+    assert!(own.iter().all(|own| !Arc::ptr_eq(lane(own), lane(&first))));
+
+    first.try_send(message(0)).unwrap();
+    second.try_send(message(1)).unwrap();
+    for sender in [&first, &second] {
+        assert!(matches!(
+            sender.try_send(message(2)),
+            Err(legacy::error::TrySendError::Full(_))
+        ));
     }
 
-    let waiting = SenderLanes::default().bind(&root);
-    let future = waiting.wait_capacity();
-    tokio::pin!(future);
-    assert!(poll_once(future.as_mut()).is_pending());
-    drop(scopes.pop());
-    // The empty receive poll does registration maintenance.
-    assert!(poll_once(std::pin::pin!(receiver.recv())).is_pending());
-    tokio::time::timeout(Duration::from_secs(1), future)
+    let mut waits = [
+        Box::pin(first.wait_capacity()),
+        Box::pin(second.wait_capacity()),
+    ];
+    for wait in &mut waits {
+        assert!(poll_once(wait.as_mut()).is_pending());
+    }
+
+    // A full shared lane holds nobody else back.
+    own[0].try_send(message(9)).unwrap();
+
+    let mut values: Vec<_> = (0..3)
+        .map(|_| value(receiver.try_recv().unwrap()))
+        .collect();
+    values.retain(|&n| n != 9);
+    assert_eq!(values, [0, 1]);
+    receiver.release_consumed();
+
+    tokio::time::timeout(Duration::from_secs(1), futures::future::join_all(waits))
         .await
         .unwrap();
-    waiting.try_send(message(9)).unwrap();
-    assert_eq!(value(receiver.recv().await.unwrap()), 9);
+}
+
+#[tokio::test]
+async fn dropped_clones_free_their_places_even_without_data() {
+    let (root, mut receiver) = channel(1);
+    let mut own = occupy_lanes(&root);
+    let shared = SenderLanes::default().bind(&root);
+    own.truncate(1);
+
+    // Finding a dropped clone's lane empty retires it.
+    assert!(poll_once(std::pin::pin!(receiver.recv())).is_pending());
+    let next = SenderLanes::default().bind(&root);
+    assert!(!Arc::ptr_eq(lane(&next), lane(&shared)));
+
+    shared.try_send(message(1)).unwrap();
+    next.try_send(message(2)).unwrap();
+    assert!(receiver.recv().await.is_some());
+    assert!(receiver.recv().await.is_some());
+}
+
+#[test]
+fn a_closed_receiver_keeps_no_shared_lane() {
+    let (root, mut receiver) = channel(1);
+    let Sender::Template(template) = &root else {
+        panic!("unbound sender")
+    };
+    let template = Arc::downgrade(template);
+
+    let own = occupy_lanes(&root);
+    let shared = SenderLanes::default().bind(&root);
+    shared.try_send(message(1)).unwrap();
+    receiver.close();
+
+    let late = SenderLanes::default().bind(&root);
+    assert!(!Arc::ptr_eq(lane(&late), lane(&shared)));
+    assert!(matches!(
+        late.try_send(message(2)),
+        Err(legacy::error::TrySendError::Closed(_))
+    ));
+
+    // What it accepted before is still delivered.
+    assert_eq!(value(receiver.try_recv().unwrap()), 1);
+    drop((root, receiver, own, shared, late));
+    assert!(template.upgrade().is_none(), "leaked");
+}
+
+#[test]
+fn a_dropped_receiver_releases_what_the_shared_lane_holds() {
+    let (root, receiver) = channel(1);
+    let own = occupy_lanes(&root);
+    let shared = SenderLanes::default().bind(&root);
+    let bytes = Arc::new([0; 128]);
+    let body = bytes::Bytes::from_owner(ArcBytes(bytes.clone()));
+    shared
+        .try_send(PeerDriverData::SendMessage(Message::single(body)))
+        .unwrap();
+
+    drop(receiver);
+    assert_eq!(Arc::strong_count(&bytes), 1, "idle clones keep the message");
+    drop((own, shared));
+}
+
+struct ArcBytes(Arc<[u8; 128]>);
+
+impl AsRef<[u8]> for ArcBytes {
+    fn as_ref(&self) -> &[u8] {
+        &*self.0
+    }
 }
 
 #[tokio::test]
@@ -367,26 +466,22 @@ async fn native_progress_observes_ring_release_after_admission_release() {
 
 #[cfg(feature = "dart")]
 #[tokio::test]
-async fn native_progress_observes_registration_reclamation() {
+async fn native_progress_observes_space_in_the_shared_lane() {
     let (root, mut receiver) = dart_channel(1, omq_proto::SocketType::Radio);
     let progress = Arc::new(StateSignal::new());
     root.observe_native_progress(&progress);
-    let mut scopes = Vec::new();
-
-    for _ in 0..MAX_LANES {
-        let scope = SenderLanes::default();
-        assert!(scope.bind(&root).send_ready());
-        scopes.push(scope);
-    }
-
+    let _own = occupy_lanes(&root);
+    let first = SenderLanes::default().bind(&root);
     let waiting = SenderLanes::default().bind(&root);
+    first.try_send(message(1)).unwrap();
+
     let seen = progress.generation();
     assert!(matches!(
         waiting.try_reserve_owned(),
         Err(ReserveError::Full(()))
     ));
-    drop(scopes.pop());
-    assert!(poll_once(std::pin::pin!(receiver.recv())).is_pending());
+    assert_eq!(value(receiver.try_recv().unwrap()), 1);
+    receiver.release_consumed();
     tokio::time::timeout(Duration::from_secs(1), progress.changed_after(seen))
         .await
         .unwrap();

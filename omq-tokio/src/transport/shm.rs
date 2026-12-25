@@ -322,3 +322,6 @@ impl AsyncWrite for ShmStream {
         Pin::new(&mut self.get_mut().stream).poll_shutdown(cx)
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -96,6 +96,10 @@ impl PeerTransmitSlot {
         self.msg_cap
     }
 
+    /// Queue one record. A lane learns of a peer once its handshake succeeded,
+    /// but maybe before the driver starts the data plane. As with the other
+    /// carriers, records wait in the slot until then: a refused one would be
+    /// lost for a subscriber that the application already knows of.
     #[cfg_attr(not(target_os = "linux"), expect(clippy::unused_self))]
     fn try_encode_shm_record(
         &self,
@@ -111,10 +115,6 @@ impl PeerTransmitSlot {
 
             if self.is_dead() {
                 return TryFrameResult::Dead;
-            }
-
-            if !self.is_handshake_done() {
-                return TryFrameResult::Ineligible;
             }
 
             // Wire-space wakes do not return borrowed SHM leases. Keep the

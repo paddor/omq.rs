@@ -285,6 +285,49 @@ fn fanout_drop_oldest_shares_large_bodies_and_evicts_whole_messages() {
     );
 }
 
+/// A lane may publish to a peer before its driver starts the data plane. The
+/// slot keeps SHM records until then, as it does the frames of other carriers.
+#[cfg(target_os = "linux")]
+#[test]
+fn shm_records_wait_in_the_slot_for_an_inactive_driver() {
+    let (stream, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    let pool = omq_shm::SendPool::new(16, None);
+    let state = omq_shm::Connection::with_send_pool(&stream, 16, None, pool.clone()).unwrap();
+    let slot = PeerTransmitSlot::with_config(
+        1,
+        SlotConfig {
+            msg_cap: 4,
+            ..SlotConfig::default()
+        },
+    );
+    slot.set_shm(Arc::new(Mutex::new(state)));
+
+    let single = Message::from(vec![1; 256]);
+    let member = Message::multipart([vec![2; 8], vec![3; 256]]);
+    let batch = pool
+        .prepare_batch(&[&member, &member], omq_shm::BatchKind::Copied)
+        .unwrap()
+        .unwrap();
+    let envelope = vec![4; omq_shm::MULTIPART_ENVELOPE_THRESHOLD + 1];
+    let multipart = Message::multipart([envelope, vec![5; 256]]);
+    let multipart = pool.prepare_multipart(&multipart).unwrap().unwrap();
+
+    assert!(!slot.is_handshake_done());
+    assert_eq!(slot.try_encode_shm_no_signal(&single), TryFrameResult::Ok);
+    assert_eq!(
+        slot.try_encode_shm_batch_no_signal(&batch, 2, false),
+        TryFrameResult::Ok
+    );
+    assert_eq!(
+        slot.try_encode_shm_multipart_no_signal(&multipart),
+        TryFrameResult::Ok
+    );
+    assert_eq!(slot.queued_msgs.load(Ordering::Relaxed), 4);
+    // The send HWM bounds them.
+    assert_eq!(slot.try_encode_shm_no_signal(&single), TryFrameResult::Full);
+    assert!(!slot.is_empty());
+}
+
 #[tokio::test]
 async fn transmit_slot_clear_rearms_when_nonempty() {
     let slot = test_slot();

@@ -94,9 +94,9 @@ fn fill(sink: &mut RecvSink) -> usize {
     std::iter::from_fn(|| sink.try_deliver(Message::single("fill")).ok()).count()
 }
 
-#[test]
-fn inproc_ring_holds_both_hwms_and_reaches_the_consumer() {
-    let (producer, mut first) = yring::spsc(1);
+/// A config over a ring of one message, and that ring's consumer.
+fn ring_config() -> (RecvSinkConfig, yring::Consumer<Message>) {
+    let (producer, consumer) = yring::spsc(1);
     let config = RecvSinkConfig::new(
         RecvSink::Yring(YringSink {
             producer,
@@ -107,6 +107,35 @@ fn inproc_ring_holds_both_hwms_and_reaches_the_consumer() {
         Arc::new(StateSignal::new()),
         1,
     );
+
+    (config, consumer)
+}
+
+/// The receiver looks for the pending ring once per wake. A driver that holds
+/// the lock at that moment must not hide the ring from it.
+#[test]
+fn pending_consumer_is_found_while_a_driver_holds_its_lock() {
+    let (config, first) = ring_config();
+    drop(config.take_sink_for_peer(0).unwrap());
+    config.peer_disconnected(0);
+    assert!(first.is_disconnected());
+
+    let driver = config.pending_consumer.lock().unwrap();
+    std::thread::scope(|scope| {
+        let receiver = scope.spawn(|| config.try_take_pending_consumer().is_some());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+        while !receiver.is_finished() && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+
+        drop(driver);
+        assert!(receiver.join().unwrap());
+    });
+}
+
+#[test]
+fn inproc_ring_holds_both_hwms_and_reaches_the_consumer() {
+    let (config, mut first) = ring_config();
 
     // The initial ring, then the replacement a departed peer leaves.
     for peer_id in 0..2 {

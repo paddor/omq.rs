@@ -97,6 +97,8 @@ impl Drop for ReceiveWaiter<'_> {
 struct RecvShared {
     registration: Mutex<Registration>,
     closed: AtomicBool,
+    /// Fires once `closed` is set, for connections that have no other work.
+    receive_ended: CancellationToken,
     data: Arc<DataSignal>,
     blocking: Arc<super::recv::BlockingRecvWaker>,
     // Observation only. One source never consumes another source's capacity.
@@ -158,6 +160,9 @@ impl QueueState {
     /// The connection's lane is paused for one message, which a receipt or
     /// [`PausedSource::held`] has. Whoever clears this returns its charge.
     const CLAIMED: u8 = 4;
+    /// A rival took over the identity, so this connection delivers nothing
+    /// more.
+    const BEATEN: u8 = 8;
     const LIVE: u8 = Self::CURRENT | Self::CONNECTED;
 
     fn live(&self) -> bool {
@@ -166,6 +171,11 @@ impl QueueState {
 
     fn connected(&self) -> bool {
         self.status.load(Ordering::Acquire) & Self::CONNECTED != 0
+    }
+
+    /// Replaced, but free to deliver the rest of its input.
+    fn finishes(&self) -> bool {
+        self.status.load(Ordering::Acquire) & (Self::CURRENT | Self::BEATEN) == 0
     }
 
     fn claim(&self) -> bool {
@@ -178,7 +188,13 @@ impl QueueState {
         self.status.fetch_and(!Self::CLAIMED, Ordering::AcqRel) & Self::CLAIMED != 0
     }
 
-    fn retire(&self) -> bool {
+    /// Another connection takes over the identity, maybe as a rival. Returns
+    /// whether a claim is left.
+    fn retire(&self, by_rival: bool) -> bool {
+        if by_rival {
+            self.status.fetch_or(Self::BEATEN, Ordering::Relaxed);
+        }
+
         self.status.fetch_and(!Self::CURRENT, Ordering::AcqRel) & Self::CLAIMED != 0
     }
 
@@ -372,6 +388,7 @@ impl PeerRecvRoutes {
         let shared = Arc::new(RecvShared {
             registration: Mutex::new(Registration::new(registrar)),
             closed: AtomicBool::new(false),
+            receive_ended: CancellationToken::new(),
             data: handles.recv_signal.clone(),
             blocking: handles.blocking_recv_waker.clone(),
             messages: Arc::new(AtomicUsize::new(0)),
@@ -416,12 +433,23 @@ impl PeerRecvRoutes {
         }
     }
 
+    /// Whether a new connection of `identity` need not wait until older ones
+    /// have delivered the rest of their input.
+    pub(crate) fn may_replace(&self, identity: &Bytes) -> bool {
+        self.shared
+            .registration()
+            .may_replace(identity, self.limits.peers)
+    }
+
     /// Add a connection, which takes over from the current one of its identity.
-    /// Unread messages keep their places in the queue that both share.
+    /// Unread messages keep their places in the queue that both share. The
+    /// current one still delivers the rest of its input, unless the new one is
+    /// its `rival`.
     pub(crate) fn register_peer(
         &mut self,
         identity: omq_proto::Identity,
         cancel: CancellationToken,
+        rival: bool,
     ) -> Result<PeerRecvSink> {
         self.close_departed_queues();
         let mut registration = self.shared.registration();
@@ -443,7 +471,7 @@ impl PeerRecvRoutes {
             replaced,
         } = joined;
         if let Some(replaced) = replaced {
-            let claimed = replaced.retire();
+            let claimed = replaced.retire(rival);
             replaced.cancel.cancel();
             replaced.notify();
 
@@ -457,6 +485,7 @@ impl PeerRecvRoutes {
 
     pub(crate) fn close_receive(&self) {
         self.shared.closed.store(true, Ordering::Release);
+        self.shared.receive_ended.cancel();
         self.shared.wake_all();
 
         for state in self.shared.registration().connections() {
@@ -497,6 +526,7 @@ impl PeerReceiver {
             self.shared.closed.store(true, Ordering::Release);
             registration.connections().cloned().collect()
         };
+        self.shared.receive_ended.cancel();
 
         for state in connections {
             state.cancel.cancel();

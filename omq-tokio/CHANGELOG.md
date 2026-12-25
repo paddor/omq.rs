@@ -45,6 +45,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Several tasks that wait in `recv_with_receipt(None)` on one PEER sleep while a
   receipt holds back the only messages. They woke each other without end, used a
   full core, and could keep the runtime's thread from everything else.
+- Two `inproc://` connections of one identity take over from each other in the
+  order they were made. The older one could come last, end the newer one and
+  lose its messages. This applies to ROUTER and PEER. Over other transports, the
+  order in which the handshakes complete decides, and it can differ when a client
+  connects again within a few milliseconds.
+- A PEER client that sends, closes and starts again under its identity loses
+  nothing, however often it does that and however far behind the application is.
+  When a new connection replaced one that the socket had not read to its end, the
+  rest was lost. The old connection now delivers it first. It ends when the
+  client has closed it or has sent nothing for half a second, so a client that is
+  still there delays the new connection by that. One that goes on sending is cut
+  off after 30 seconds of waiting for its messages, or after 64 MiB. The latter
+  takes long when the application receives slowly. A client that closes with too
+  little linger still loses what it could not send in time. Over `dart://`, the
+  old connection still ends at once, and what the socket had not taken in is
+  lost.
+- While `peer_max_peers` replaced PEER connections still deliver, a client that
+  has more than one connection to end waits before it gets another one. The
+  client is connected already, and its messages wait in the transport.
 - SUB, XSUB, PULL and GATHER sockets that are not receiving take new
   connections after 1024 earlier ones ended during the handshake, or after the
   application read all that departed peers had left. The limit on unread

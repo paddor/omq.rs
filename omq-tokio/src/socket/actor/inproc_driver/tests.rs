@@ -39,8 +39,10 @@ fn pair_ctx(
         send: SendRoutes::new(None, crate::engine::SendPipeLease::default(), None, false),
         outside: RelayOutside {
             peer_control,
-            peer_props: omq_proto::proto::command::PeerProperties::default()
-                .with_socket_type(SocketType::Pair),
+            peer_props: Arc::new(
+                omq_proto::proto::command::PeerProperties::default()
+                    .with_socket_type(SocketType::Pair),
+            ),
             blocking_recv_waker: blocking,
         },
     };
@@ -435,4 +437,216 @@ async fn closed_socket_takes_nothing_more_from_a_live_partner() {
     tokio::time::timeout(Duration::from_secs(5), blocked.port.left())
         .await
         .expect("a full queue of a closed socket is abandoned");
+}
+
+/// The relay of PEER client "client", up to the point where it delivers.
+struct PeerRelay {
+    incoming: crate::transport::inproc::RelaySender,
+    outgoing: crate::transport::inproc::RelayReceiver,
+    task: tokio::task::JoinHandle<()>,
+    commands: crate::engine::control_inbox::Sender,
+    events: mpsc::Receiver<(u64, PeerEvent)>,
+}
+
+const CLIENT: bytes::Bytes = bytes::Bytes::from_static(b"client");
+
+impl PeerRelay {
+    /// Connect, and activate the data plane without letting the relay run.
+    fn connect(routes: &mut crate::socket::peer_recv::PeerRecvRoutes) -> Self {
+        let (commands, inbox) = crate::engine::control_inbox::channel(1);
+        let (_data, data_inbox) = crate::engine::data_inbox::channel(1);
+        let (incoming, in_rx) = crate::transport::inproc::relay_channel(16);
+        let (out, outgoing) = crate::transport::inproc::relay_channel(1);
+        let (peer_out, events) = mpsc::channel(1);
+        let (completion, _) = crate::engine::peer_completion::CompletionProgress::reserve(7);
+        let cancel = CancellationToken::new();
+        let actor = peer_out.clone().into();
+        let (ctx, ..) = pair_ctx(peer_out, actor, completion, cancel.clone());
+
+        let task = spawn_relay(inbox, data_inbox, in_rx, out, ctx);
+        let sink = crate::engine::RecvSink::Peer(routes.register(CLIENT, cancel).unwrap());
+        let activation = PeerDriverCommand::ActivateWithRecvSink(Box::new(sink));
+        commands.try_send(activation).unwrap();
+
+        Self {
+            incoming,
+            outgoing,
+            task,
+            commands,
+            events,
+        }
+    }
+
+    /// The client closed its socket. What it sent waits in the relay.
+    fn close_partner(&mut self) {
+        (self.incoming, _) = crate::transport::inproc::relay_channel(1);
+        (_, self.outgoing) = crate::transport::inproc::relay_channel(1);
+    }
+
+    /// Wait until the relay reported its handshake.
+    async fn reported(mut self) -> Self {
+        self.events.recv().await.unwrap();
+        self
+    }
+
+    fn send(&self, bodies: std::ops::Range<u8>) {
+        for body in bodies {
+            let message = InboundFrame::Message(Message::from_slice(&[body]));
+            self.incoming.try_send(message).unwrap();
+        }
+    }
+}
+
+/// The socket side of `peer_recv` with `recv_hwm` 4.
+fn peer_socket() -> (
+    crate::socket::peer_recv::PeerRecvRoutes,
+    Arc<crate::engine::receive_cell::ReceiveCell<crate::socket::peer_recv::PeerReceiver>>,
+) {
+    let blocking = crate::socket::recv::BlockingRecvWaker::new();
+    let mut handles = crate::socket::recv::SpscHandles::new(blocking, false);
+    let routes = handles.init_peer_recv(4, &omq_proto::Options::default());
+
+    (routes, handles.peer_recv.unwrap())
+}
+
+/// The bodies of the next `count` messages. The relays run while it waits.
+async fn receive_bodies(
+    receiver: &crate::engine::receive_cell::ReceiveCell<crate::socket::peer_recv::PeerReceiver>,
+    count: usize,
+) -> Vec<u8> {
+    let mut bodies = Vec::new();
+    let receive = async {
+        while bodies.len() < count {
+            let message = receiver.lock().try_recv();
+            match message {
+                Ok(message) => bodies.push(message.part_slice(1).unwrap()[0]),
+                Err(_) => tokio::task::yield_now().await,
+            }
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(5), receive).await;
+    bodies
+}
+
+/// A PEER client can close and connect again before the relays of its earlier
+/// connections moved their messages or even reported their handshakes, also
+/// behind a full receive queue.
+#[tokio::test]
+async fn replaced_connections_deliver_what_they_took_in() {
+    for (partner_left, reported) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (mut routes, receiver) = peer_socket();
+        let mut replaced = Vec::new();
+        for connection in 0..3 {
+            let mut relay = PeerRelay::connect(&mut routes);
+            if reported {
+                relay = relay.reported().await;
+            }
+            relay.send(connection * 8..(connection + 1) * 8);
+            replaced.push(relay);
+        }
+        let current = PeerRelay::connect(&mut routes).reported().await;
+        current.send(24..32);
+        if partner_left {
+            replaced.iter_mut().for_each(PeerRelay::close_partner);
+        }
+
+        let bodies = receive_bodies(&receiver, 32).await;
+        assert_eq!(bodies, (0..32).collect::<Vec<_>>());
+        for relay in replaced {
+            tokio::time::timeout(Duration::from_secs(5), relay.task)
+                .await
+                .expect("a replaced connection ends")
+                .unwrap();
+        }
+        assert!(!current.task.is_finished());
+        drop((current.commands, current.events));
+    }
+}
+
+/// A client can start again while its last socket still closes. The rest of its
+/// messages comes after the replacement.
+#[tokio::test]
+async fn a_replaced_connection_waits_for_a_partner_that_still_closes() {
+    let (mut routes, receiver) = peer_socket();
+    let mut replaced = PeerRelay::connect(&mut routes).reported().await;
+    let current = PeerRelay::connect(&mut routes).reported().await;
+    current.send(24..28);
+
+    for part in 0..3 {
+        // Its socket would drop the rest once this side is gone.
+        let ended = futures::FutureExt::now_or_never(replaced.outgoing.recv());
+        assert!(ended.is_none(), "the partner still closes");
+        replaced.send(part * 8..(part + 1) * 8);
+        let expected: Vec<u8> = (part * 8..(part + 1) * 8).collect();
+        assert_eq!(receive_bodies(&receiver, 8).await, expected);
+    }
+    replaced.close_partner();
+
+    assert_eq!(receive_bodies(&receiver, 4).await, [24, 25, 26, 27]);
+}
+
+/// Two live clients with one identity: the first one ends, whether it goes on
+/// sending or not.
+#[tokio::test(start_paused = true)]
+async fn a_replaced_connection_ends_although_its_partner_stays() {
+    for sends in [false, true] {
+        let (mut routes, receiver) = peer_socket();
+        let mut replaced = PeerRelay::connect(&mut routes).reported().await;
+        let current = PeerRelay::connect(&mut routes).reported().await;
+        current.send(1..2);
+
+        let sender = replaced.incoming.clone();
+        let sending = tokio::spawn(async move {
+            let message = || InboundFrame::Message(Message::from_slice(&[0]));
+            while sends && sender.send(message()).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+        let next = async {
+            loop {
+                match receiver.lock().try_recv() {
+                    Ok(message) if message.part_slice(1) == Some([1].as_slice()) => break,
+                    _ => {}
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), next)
+            .await
+            .expect("the new connection waits for ever");
+        assert!(replaced.outgoing.recv().await.is_none());
+        replaced.task.await.unwrap();
+        sending.await.unwrap();
+    }
+}
+
+/// What waits for the receive queue goes with the socket.
+#[tokio::test]
+async fn replaced_connections_end_with_their_socket() {
+    for close in [true, false] {
+        let (mut routes, receiver) = peer_socket();
+        let mut relays = Vec::new();
+        for _ in 0..3 {
+            let relay = PeerRelay::connect(&mut routes).reported().await;
+            relay.send(0..8);
+            relays.push(relay);
+        }
+        for _ in 0..64 {
+            tokio::task::yield_now().await;
+        }
+        assert!(relays.iter().all(|relay| !relay.task.is_finished()));
+
+        if close {
+            routes.close_receive();
+        } else {
+            receiver.lock().shutdown();
+        }
+        relays.pop();
+        for relay in relays {
+            tokio::time::timeout(Duration::from_secs(5), relay.task)
+                .await
+                .expect("the socket is gone")
+                .unwrap();
+        }
+    }
 }

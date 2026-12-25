@@ -2,7 +2,8 @@ use super::*;
 use crate::engine::peer_completion::{PeerCompletion, StreamDisconnect};
 use crate::socket::actor::completion::tests::{fixture_for, insert_peer};
 use crate::socket::actor::endpoints::DialStart;
-use crate::socket::actor::{PeerHandshake, Side, SocketType};
+use crate::socket::actor::{InternalEvent, PeerHandshake, Side, SocketType};
+use crate::socket::dispatch::AnyConn;
 use crate::socket::monitor::MonitorStream;
 use omq_proto::{Options, ReconnectPolicy};
 use std::sync::Arc;
@@ -323,6 +324,79 @@ async fn a_route_back_to_its_own_socket_stops_dialing() {
             .redial_head_start(route_id, &endpoint, &IDENTITY)
             .is_some()
     );
+}
+
+/// Accept inproc connections of two peers with `IDENTITY`. Their relay tasks
+/// have not run yet. Also returns the connections' other ends.
+async fn accept_two_inproc(driver: &mut SocketDriver) -> Vec<crate::transport::InprocConn> {
+    use crate::transport::inproc::{ConnectSettle, RecvConfig, bind, connect};
+
+    let registry = driver.resources.inproc_registry.clone();
+    let snapshot = omq_proto::inproc::InprocPeerSnapshot {
+        socket_type: SocketType::Router,
+        identity: IDENTITY,
+    };
+    let recv = RecvConfig {
+        direct: false,
+        send_hwm: 1,
+        recv_hwm: 1,
+    };
+    let name = "in-order";
+    let mut listener = bind(registry.clone(), name, snapshot.clone(), recv).unwrap();
+
+    let mut clients = Vec::new();
+    for _ in 0..2 {
+        let client = connect(&registry, name, snapshot.clone(), recv, ConnectSettle::None);
+        let (client, accepted) = tokio::join!(client, listener.accept());
+        clients.push(client.unwrap());
+        let conn = AnyConn::Inproc {
+            conn: accepted.unwrap(),
+            peer_ident: crate::transport::PeerIdent::Inproc(name.into()),
+        };
+        let accepted = InternalEvent::Accepted {
+            conn: Box::new(conn),
+            endpoint: listener.local_endpoint().clone(),
+            options: Arc::new(options("self")),
+        };
+        driver.handle_internal_event(accepted).await;
+    }
+    clients
+}
+
+/// The relay tasks run on different threads. An older connection that reports
+/// its handshake last must not take the identity back.
+#[tokio::test]
+async fn inproc_connections_take_an_identity_in_the_order_they_came() {
+    let (mut driver, _receive) = fixture_for(SocketType::Router);
+    let mut monitor = driver.link.monitor.subscribe();
+    let _clients = accept_two_inproc(&mut driver).await;
+    let mut peers: Vec<_> = driver.peers.keys().copied().collect();
+    peers.sort_unstable();
+    let [older, newer] = peers[..] else {
+        panic!("{peers:?}");
+    };
+
+    for reports in [newer, older] {
+        let peer_properties = omq_proto::proto::command::PeerProperties::default()
+            .with_socket_type(SocketType::Router)
+            .with_identity(IDENTITY);
+        let handshake = omq_proto::proto::Event::HandshakeSucceeded {
+            peer_minor: 1,
+            peer_properties: Arc::new(peer_properties),
+        };
+        let handshake = crate::engine::PeerEvent::Event(handshake);
+        driver.handle_peer_control(reports, handshake).await;
+        assert_eq!(driver.peers.keys().collect::<Vec<_>>(), [&newer]);
+        assert!(driver.peers[&newer].handshake.ready);
+    }
+
+    let mut ready = Vec::new();
+    while let Ok(event) = monitor.try_recv() {
+        if let MonitorEvent::HandshakeSucceeded { peer, .. } = event {
+            ready.push(peer.connection_id);
+        }
+    }
+    assert_eq!(ready, [older, newer]);
 }
 
 fn contested(rounds: u32, mutual: bool) -> ContestedIdentity {

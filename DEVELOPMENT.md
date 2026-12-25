@@ -114,8 +114,8 @@ unshift(receipt: ReceiveReceipt, message: Message) -> Result<(), UnshiftError>
 - PULL/GATHER lanes hold `recv_hwm` messages; PEER lanes also hold a memory
   permit. Use `max_message_size` to bound single messages.
 - The connections of one PEER identity fill one lane one after another and share
-  its limits. A replaced connection loses what a full lane kept waiting, except
-  over inproc.
+  its limits. A replaced connection first delivers what its client had sent, and
+  waits for the lane as long as it takes.
 - Claims belong to one connection generation. After a disconnect or a handover,
   targeting its `ReceiveLane` and `unshift` fail with `Closed`. Ordinary receives
   then deliver the message that `unshift` took before, and the unread rest after

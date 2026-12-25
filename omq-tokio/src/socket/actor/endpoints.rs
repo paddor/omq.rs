@@ -427,7 +427,7 @@ impl SocketDriver {
         reject_encrypted_inproc(&endpoint, &options.mechanism)?;
 
         let cancel = self.link.cancel.child_token();
-        let bound = bind_any(
+        let mut bound = bind_any(
             &endpoint,
             &options,
             &self.inproc_setup(&options),
@@ -435,6 +435,11 @@ impl SocketDriver {
             self.carrier_accept(&endpoint, &options, &cancel),
         )
         .await?;
+        // Only a PEER lets inproc clients wait before they are ready.
+        if self.link.peer_recv_routes.is_some() {
+            let limit = self.options.max_pending_handshakes;
+            bound.listener.limit_pending_inproc(limit);
+        }
 
         let resolved = self.start_listener(bound, options, cancel);
         self.endpoints.note_bound(endpoint, &resolved);

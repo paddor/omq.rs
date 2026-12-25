@@ -42,6 +42,7 @@ mod activation;
 mod closing;
 mod full_queue;
 mod paced_io;
+mod replaced;
 mod wait;
 
 use activation::{Activation, ControlCredit, ControlPermit};
@@ -447,6 +448,7 @@ where
             return Ok(());
         }
 
+        session.finish_handshake(&mut writer);
         session.start_data_plane()?;
         let mut io = PacedIo::new(reader, writer, &network);
 
@@ -476,7 +478,7 @@ where
             reserved_admission: authenticated_sender.is_some(),
         };
 
-        let result = session.serve(&mut io, &mut waits).await;
+        let result = session.serve_to_the_end(&mut io, &mut waits).await;
         *transport = Some(io);
         result
     }

@@ -38,6 +38,8 @@ pub(super) struct Joined {
 pub(super) struct Registration {
     pub(super) registrar: Producer,
     queues: FxHashMap<Bytes, PeerQueue>,
+    /// Connections that a newer one replaced and that have not ended.
+    replaced: usize,
     /// Identities without a connection, whose queues close once they are empty.
     departed: Vec<Bytes>,
 }
@@ -47,6 +49,7 @@ impl Registration {
         Self {
             registrar,
             queues: FxHashMap::default(),
+            replaced: 0,
             departed: Vec::new(),
         }
     }
@@ -95,6 +98,7 @@ impl Registration {
                 .retain(|identity| identity != state.identity.as_ref());
             queue.producer.take()
         } else {
+            self.replaced += 1;
             None
         };
 
@@ -131,11 +135,21 @@ impl Registration {
         }
 
         let next = queue.connections.front().cloned();
-        if next.is_none() {
+        if next.is_some() {
+            self.replaced -= 1;
+        } else {
             self.departed.push(state.identity.to_bytes());
         }
 
         next
+    }
+
+    /// Whether a new connection of `identity` may take over now. One replaced
+    /// connection per identity may deliver the rest of its input, and up to
+    /// `limit` in all. That bounds what waits in front of full queues.
+    pub(super) fn may_replace(&self, identity: &Bytes, limit: usize) -> bool {
+        let one_connection = |queue: &PeerQueue| queue.connections.len() < 2;
+        self.replaced < limit || self.queues.get(identity).is_none_or(one_connection)
     }
 
     pub(super) fn has_departed(&self) -> bool {

@@ -33,6 +33,10 @@ const MAX_HEAD_START_DOUBLINGS: u32 = 6;
 /// A contest this long after the last round starts a new series.
 const SERIES_GAP: Duration = Duration::from_secs(30);
 
+/// When two sockets connect to each other at once, their connections become ready
+/// within this time. It has to cover the round trips of a handshake.
+const RIVALRY: Duration = Duration::from_secs(2);
+
 /// The identity that a dialed route reached and another connection claimed.
 /// The routes of a socket to one identity differ only in `waits_for`.
 #[derive(Clone, Debug)]
@@ -299,6 +303,20 @@ impl SocketDriver {
         if let Some(holder) = self.identity_holder(peer_id, identity) {
             self.contest_identity(identity, holder, peer_id, true).await;
         }
+    }
+
+    /// Whether `holder` and `claimant` are the connections of two sockets that
+    /// connected to each other at once. The other socket may keep the one that
+    /// this socket gives up. Both would then go on for as long as either sends,
+    /// so the older one ends at once.
+    pub(super) fn rivals(&self, holder: u64, claimant: u64) -> bool {
+        let since = self
+            .peers
+            .get(&holder)
+            .and_then(|peer| peer.handshake.ready_since);
+
+        self.accepted(holder) != self.accepted(claimant)
+            && since.is_some_and(|since| since.elapsed() < RIVALRY)
     }
 
     fn accepted(&self, peer_id: u64) -> bool {

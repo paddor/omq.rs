@@ -58,6 +58,16 @@ impl QueuedOutput {
         self.writer_closed = true;
     }
 
+    /// Close the writer and drop everything queued for it. The send pipe goes
+    /// back to its route.
+    pub(super) fn abandon(&mut self) {
+        self.close_writer();
+        self.deferred = None;
+        self.pipe_batch.clear();
+        self.pipe = SendPipeLease::default();
+        self.data = None;
+    }
+
     pub(super) fn writer_closed(&self) -> bool {
         self.writer_closed
     }

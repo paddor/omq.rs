@@ -20,7 +20,7 @@ mod recv_bypass;
 mod stream;
 mod wire;
 
-pub(super) use inproc::spawn_inproc_peer;
+pub(super) use inproc::{InprocHandshakes, spawn_inproc_peer};
 use recv_bypass::attach_recv_bypass;
 #[cfg(feature = "dart")]
 pub(super) use recv_bypass::{FaninProducer, fanin_recv_sink, wrap_routed_sink};

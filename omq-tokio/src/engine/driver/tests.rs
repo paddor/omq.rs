@@ -4,6 +4,7 @@ mod delivery;
 mod heartbeat;
 mod lifecycle;
 mod read;
+mod replaced;
 mod write;
 #[cfg(feature = "ws")]
 mod ws_close;

@@ -228,18 +228,21 @@ impl Sender {
         }
     }
 
-    /// Whether protocol commands wait behind a full ring.
-    pub(crate) fn protocol_backlogged(&self) -> bool {
+    /// Whether `limit` or more protocol commands wait behind a full ring of
+    /// an open lane.
+    pub(crate) fn protocol_backlogged(&self, limit: usize) -> bool {
         let Self::Owned { lifecycle, .. } = self else {
             return false;
         };
 
-        !lifecycle.lock().overflow.is_empty()
+        let pending = lifecycle.lock();
+        !pending.closed && pending.overflow.len() >= limit
     }
 
-    /// Wait until no protocol command waits behind a full ring, or the lane
-    /// closed. A caller feels the backpressure that the actor must not.
-    pub(crate) async fn protocol_drained(&self) {
+    /// Wait until fewer than `limit` protocol commands wait behind a full
+    /// ring, or the lane closed. A caller feels the backpressure that the
+    /// actor must not.
+    pub(crate) async fn protocol_drained(&self, limit: usize) {
         let Self::Owned { lifecycle, .. } = self else {
             return;
         };
@@ -248,7 +251,7 @@ impl Sender {
             .changed
             .wait_until(|| {
                 let pending = lifecycle.lock();
-                pending.closed || pending.overflow.is_empty()
+                pending.closed || pending.overflow.len() < limit
             })
             .await;
     }

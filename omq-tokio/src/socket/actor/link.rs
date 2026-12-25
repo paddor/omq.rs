@@ -94,6 +94,12 @@ pub(crate) enum SocketCommand {
         group: bytes::Bytes,
         ack: oneshot::Sender<Result<()>>,
     },
+    /// Subscribe, cancel, join or leave if every peer has room for the change.
+    /// Otherwise nothing changes, and the reply holds the lanes without room.
+    TryChangeTopics {
+        change: omq_proto::proto::Command,
+        ack: oneshot::Sender<Result<super::subscriptions::Backlog>>,
+    },
     /// Tear down a previously-established listener for `endpoint`.
     Unbind {
         endpoint: Endpoint,
@@ -176,6 +182,8 @@ pub(crate) struct HandleShared {
     /// Live peers and UDP dialers with a driver, which make sends spend
     /// their bytes from the send budget.
     pub(crate) wire_routes: Arc<crate::socket::send_budget::WireRoutes>,
+    /// What the last refused subscription change waits for.
+    pub(crate) refused_topics: Arc<std::sync::Mutex<super::subscriptions::Backlog>>,
 }
 
 impl HandleShared {
@@ -185,6 +193,7 @@ impl HandleShared {
             subscribe_count: Arc::new(AtomicU64::new(0)),
             ready_peers: Arc::default(),
             wire_routes: Arc::default(),
+            refused_topics: Arc::default(),
         }
     }
 }

@@ -5,25 +5,54 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::{
-    Error, Message, MonitorEvent, PeerCommandKind, Result, SocketDriver, SocketType,
-    supports_groups, supports_subscribe,
+    Command, Error, Message, MonitorEvent, PeerCommandKind, Result, SocketDriver, SocketType,
+    oneshot, supports_groups, supports_subscribe,
 };
+use crate::engine::control_inbox;
 use crate::engine::peer_events::SubscriptionGate;
 use crate::engine::subscription_ledger::SubscriptionLedger;
 use crate::transport::inproc::SettleWaiter;
+
+/// Protocol lanes with `limit` or more commands behind a full ring.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Backlog {
+    lanes: Vec<control_inbox::Sender>,
+    limit: usize,
+}
+
+impl Backlog {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.lanes.is_empty()
+    }
+
+    /// Whether every lane is below the limit or closed.
+    pub(crate) fn is_relieved(&self) -> bool {
+        !self
+            .lanes
+            .iter()
+            .any(|lane| lane.protocol_backlogged(self.limit))
+    }
+
+    /// Wait until every lane is below the limit or closed.
+    pub(crate) async fn relieved(self) {
+        for lane in self.lanes {
+            lane.protocol_drained(self.limit).await;
+        }
+    }
+}
 
 /// What a subscription or group change still waits for before its caller
 /// returns.
 pub(super) struct ProtocolSent {
     /// Peers whose protocol lane backlogged.
-    backlogged: Vec<crate::engine::control_inbox::Sender>,
+    backlog: Backlog,
     /// Completes once every inproc peer applied the change.
     settled: tokio::sync::oneshot::Receiver<()>,
 }
 
 impl ProtocolSent {
     pub(super) fn is_done(&mut self) -> bool {
-        self.backlogged.is_empty()
+        self.backlog.is_empty()
             && !matches!(
                 self.settled.try_recv(),
                 Err(tokio::sync::oneshot::error::TryRecvError::Empty)
@@ -31,17 +60,13 @@ impl ProtocolSent {
     }
 
     pub(super) async fn wait(self) {
-        for inbox in self.backlogged {
-            inbox.protocol_drained().await;
-        }
-
+        self.backlog.relieved().await;
         let _ = self.settled.await;
     }
 }
 
 impl SocketDriver {
-    pub(super) fn handle_peer_command(&mut self, peer_id: u64, cmd: omq_proto::proto::Command) {
-        use omq_proto::proto::Command;
+    pub(super) fn handle_peer_command(&mut self, peer_id: u64, cmd: Command) {
         match cmd {
             Command::Subscribe(prefix) => {
                 let applied = self
@@ -109,7 +134,6 @@ impl SocketDriver {
     /// true if the message was consumed: always on PUB, on XPUB unless
     /// it is to be reported.
     pub(super) fn handle_legacy_subscribe(&mut self, peer_id: u64, msg: &Message) -> bool {
-        use omq_proto::proto::Command;
         if !matches!(self.socket_type, SocketType::Pub | SocketType::XPub) || msg.len() != 1 {
             return false;
         }
@@ -215,7 +239,7 @@ impl SocketDriver {
                 let _ = handle
                     .inbox
                     .send(crate::engine::PeerDriverCommand::SendCommand(
-                        omq_proto::proto::Command::Subscribe(prefix),
+                        Command::Subscribe(prefix),
                     ))
                     .await;
             }
@@ -229,7 +253,7 @@ impl SocketDriver {
                 let _ = handle
                     .inbox
                     .send(crate::engine::PeerDriverCommand::SendCommand(
-                        omq_proto::proto::Command::Join(group),
+                        Command::Join(group),
                     ))
                     .await;
             }
@@ -255,12 +279,45 @@ impl SocketDriver {
         });
     }
 
-    /// Returns what the caller's ack waits for; the actor never does.
-    pub(super) fn apply_join(
+    /// Apply a subscription or group change. The ack waits for the peers.
+    pub(super) fn change_topics(&mut self, change: Command, ack: oneshot::Sender<Result<()>>) {
+        super::ack_after_protocol_drain(self.apply_topics(change), ack);
+    }
+
+    /// Apply a subscription or group change if every ready peer has room for
+    /// it, up to the send HWM. Otherwise nothing changes, and the reply holds
+    /// the lanes without room.
+    pub(super) fn try_change_topics(
         &mut self,
-        group: bytes::Bytes,
-        joining: bool,
-    ) -> Result<ProtocolSent> {
+        change: Command,
+        ack: oneshot::Sender<Result<Backlog>>,
+    ) {
+        let full = self.protocol_backlog(self.options.send_queue_capacity());
+        if !full.is_empty() {
+            let _ = ack.send(Ok(full));
+            return;
+        }
+
+        // The room is there, so the caller only waits for inproc peers.
+        let result = self.apply_topics(change).map(|sent| ProtocolSent {
+            backlog: Backlog::default(),
+            ..sent
+        });
+        super::ack_after_protocol_drain(result, ack);
+    }
+
+    fn apply_topics(&mut self, change: Command) -> Result<ProtocolSent> {
+        match change {
+            Command::Subscribe(prefix) => self.apply_subscription(prefix, true),
+            Command::Cancel(prefix) => self.apply_subscription(prefix, false),
+            Command::Join(group) => self.apply_join(group, true),
+            Command::Leave(group) => self.apply_join(group, false),
+            _ => Err(Error::Protocol("not a subscription or group change".into())),
+        }
+    }
+
+    /// Returns what the caller's ack waits for; the actor never does.
+    fn apply_join(&mut self, group: bytes::Bytes, joining: bool) -> Result<ProtocolSent> {
         if !supports_groups(self.socket_type) {
             return Err(Error::Protocol(
                 "socket type does not support join / leave".into(),
@@ -283,16 +340,16 @@ impl SocketDriver {
         // listener tasks see the change through the shared set, no command
         // needed.
         let cmd = if joining {
-            omq_proto::proto::Command::Join(group)
+            Command::Join(group)
         } else {
-            omq_proto::proto::Command::Leave(group)
+            Command::Leave(group)
         };
 
         Ok(self.send_protocol_to_ready_peers(&cmd))
     }
 
     /// Returns what the caller's ack waits for; the actor never does.
-    pub(super) fn apply_subscription(
+    fn apply_subscription(
         &mut self,
         prefix: bytes::Bytes,
         subscribe: bool,
@@ -313,9 +370,9 @@ impl SocketDriver {
         // `handle_peer_event(HandshakeSucceeded)` replays `self.subscriptions`
         // for each peer as it transitions to ready.
         let cmd = if subscribe {
-            omq_proto::proto::Command::Subscribe(prefix)
+            Command::Subscribe(prefix)
         } else {
-            omq_proto::proto::Command::Cancel(prefix)
+            Command::Cancel(prefix)
         };
 
         Ok(self.send_protocol_to_ready_peers(&cmd))
@@ -324,11 +381,10 @@ impl SocketDriver {
     /// Queue `cmd` for every data-plane-ready peer without waiting. Inproc
     /// peers settle it: a ready one after a mark sent behind it, one that is
     /// not ready yet after the replay of its handshake.
-    fn send_protocol_to_ready_peers(&self, cmd: &omq_proto::proto::Command) -> ProtocolSent {
+    fn send_protocol_to_ready_peers(&self, cmd: &Command) -> ProtocolSent {
         use crate::engine::PeerDriverCommand;
 
         let (waiter, settled) = SettleWaiter::new();
-        let mut backlogged = Vec::new();
         for p in self.peers.values() {
             // A stalled or closed peer frees the waiter at once.
             let settle = p
@@ -346,16 +402,24 @@ impl SocketDriver {
             if let Some(settle) = settle {
                 let _ = inbox.try_send(PeerDriverCommand::Settle(settle.mark()));
             }
-
-            if inbox.protocol_backlogged() {
-                backlogged.push(inbox.clone());
-            }
         }
 
         ProtocolSent {
-            backlogged,
+            backlog: self.protocol_backlog(1),
             settled,
         }
+    }
+
+    /// Ready peers that are `limit` or more protocol commands behind.
+    fn protocol_backlog(&self, limit: usize) -> Backlog {
+        let lanes = self
+            .peers
+            .values()
+            .filter(|peer| peer.handshake.ready && peer.handle.inbox.protocol_backlogged(limit))
+            .map(|peer| peer.handle.inbox.clone())
+            .collect();
+
+        Backlog { lanes, limit }
     }
 
     /// After the handshake replay, settle the callers waiting for this

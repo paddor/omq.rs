@@ -18,6 +18,7 @@ use crate::error::c_try;
 use crate::socket::OmqSocket;
 use bytes::Bytes;
 use omq_tokio::options::{OnMute, WorkloadProfile};
+use omq_tokio::proto::Command;
 use std::ffi::c_int;
 use std::sync::Arc;
 use std::time::Duration;
@@ -474,14 +475,11 @@ fn do_subscribe(sock_arc: &Arc<OmqSocket>, optval: OptIn, subscribe: bool) -> Re
         None => return Err(libc::EFAULT),
     };
 
-    let inner = crate::socket::materialized(sock_arc)?;
-    if subscribe {
-        crate::socket::run_on_socket(sock_arc, inner, move |s| async move {
-            s.subscribe(prefix).await
-        })
+    let change = if subscribe {
+        Command::Subscribe(prefix)
     } else {
-        crate::socket::run_on_socket(sock_arc, inner, move |s| async move {
-            s.unsubscribe(prefix).await
-        })
-    }
+        Command::Cancel(prefix)
+    };
+
+    crate::send_recv::change_topics(sock_arc, change, 0)
 }

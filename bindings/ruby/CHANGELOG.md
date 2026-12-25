@@ -8,6 +8,8 @@
   although its queue had space again.
 - When several threads or fibers waited in `send` or `recv` on one socket, one
   of them could sleep forever although there was space or a message.
+- `conflate: true` on a receiving socket keeps only the last message of each
+  peer. The socket kept all of them, up to its HWM, unless they arrived together.
 
 ## [0.3.9] - 2026-12-06
 

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use omq_tokio::Socket as InnerSocket;
+use omq_tokio::engine::LatestReceiver;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 
@@ -109,6 +110,9 @@ pub struct Materialized {
 
     pub send_prod: Mutex<yring::AsyncProducer<omq_tokio::Message>>,
     pub recv_cons: Mutex<yring::Consumer<omq_tokio::Message>>,
+    /// A conflating socket keeps its messages itself, where newer ones replace
+    /// them. The ring stays empty.
+    pub latest: Option<LatestReceiver>,
     pub recv_notify: Arc<PipeNotify>,
     pub send_notify: Arc<PipeNotify>,
     pub recv_space: Arc<tokio::sync::Notify>,
@@ -328,7 +332,8 @@ pub struct MonitorSinks {
 /// Background tasks owned by one materialized socket.
 pub struct SocketTasks {
     pub send: JoinHandle<()>,
-    pub recv: JoinHandle<()>,
+    /// Not on a conflating socket.
+    pub recv: Option<JoinHandle<()>>,
     pub monitor: JoinHandle<()>,
 }
 
@@ -338,7 +343,7 @@ pub fn materialize(
     options: omq_tokio::Options,
     pumps: PumpChannels,
     monitor: MonitorSinks,
-) -> (Arc<InnerSocket>, SocketTasks) {
+) -> (Arc<InnerSocket>, Option<LatestReceiver>, SocketTasks) {
     // Construction only spawns tasks. Keep the GVL while the caller holds
     // its materialization lock; waiting without it would let close take
     // the GVL and block on that same lock.
@@ -352,12 +357,16 @@ pub fn materialize(
         pumps.send_notify,
         pumps.send_waiting,
     ));
-    let recv_pump = tokio::spawn(run_recv_pump(
-        sock.clone(),
-        pumps.recv_prod,
-        pumps.recv_notify,
-        pumps.recv_space,
-    ));
+    let signal = pumps.recv_notify.clone();
+    let latest = sock.latest_receiver(Arc::new(move || signal.force_wake()));
+    let recv_pump = latest.is_none().then(|| {
+        tokio::spawn(run_recv_pump(
+            sock.clone(),
+            pumps.recv_prod,
+            pumps.recv_notify,
+            pumps.recv_space,
+        ))
+    });
 
     // Subscribe here, not inside the task: the broadcast receiver keeps
     // events emitted before the task first runs.
@@ -369,7 +378,7 @@ pub fn materialize(
         recv: recv_pump,
         monitor: monitor_pump,
     };
-    (sock, tasks)
+    (sock, latest, tasks)
 }
 
 /// Feed queued Ruby sends to the socket with a drain budget. REP instead
@@ -552,13 +561,14 @@ pub fn spawn_destroy_socket(
         monitor: monitor_pump,
     } = tasks;
 
-    recv_pump.abort();
+    if let Some(recv_pump) = recv_pump {
+        recv_pump.abort();
+    }
     monitor_pump.abort();
     if sock.socket_type() == omq_tokio::SocketType::Rep {
         // This task only watches capacity; REP has no binding send backlog.
         send_pump.abort();
     }
-    drop(recv_pump);
     drop(monitor_pump);
     let handle = ensure_runtime(io_threads);
     let close_timeout = linger

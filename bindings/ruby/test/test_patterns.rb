@@ -45,6 +45,40 @@ class PatternsTest < Minitest::Spec
       assert_equal ["two", "three"], pull.recv
     end
 
+    it "keeps only the latest message with conflate" do
+      %w[tcp://127.0.0.1:0 inproc://conflate-latest].each do |address|
+        pull = socket(:pull, conflate: true, recv_timeout: 2)
+        endpoint = pull.bind(address)
+        push = socket(:push)
+        push.connect(endpoint).wait_for_peer(timeout: 2)
+
+        100.times do |number|
+          push << number.to_s
+          # Each message arrives on its own.
+          sleep 0.001
+        end
+        sleep 0.2
+
+        received = [pull.recv.first]
+        received << pull.recv.first until received.last == "99"
+        assert_operator received.size, :<, 5, "#{address} kept #{received}"
+      end
+    end
+
+    it "keeps the latest message of each peer with conflate" do
+      pull = socket(:pull, conflate: true, recv_timeout: 2)
+      endpoint = tcp_endpoint(pull)
+      pushes = 3.times.map { socket(:push) }
+      pushes.each { |push| push.connect(endpoint).wait_for_peer(timeout: 2) }
+      pushes.each_with_index do |push, index|
+        3.times { |number| push << "#{index}:#{number}" }
+      end
+
+      waiting = %w[0:2 1:2 2:2]
+      waiting.delete(pull.recv.first) until waiting.empty?
+      assert_nil pull.try_recv
+    end
+
     it "runs REQ/REP" do
       rep = socket(:rep, recv_timeout: 2)
       endpoint = tcp_endpoint(rep)

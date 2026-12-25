@@ -417,12 +417,14 @@ fn spawn_materialized(
         all_peers_gone: all_peers_gone_notify.clone(),
         subscriber_joined: subscriber_joined_notify.clone(),
     };
-    let (socket, tasks) = runtime::materialize(io_threads(), socket_type, opts, pumps, monitor);
+    let (socket, latest, tasks) =
+        runtime::materialize(io_threads(), socket_type, opts, pumps, monitor);
 
     Materialized {
         socket,
         send_prod: Mutex::new(send_prod),
         recv_cons: Mutex::new(recv_cons),
+        latest,
         recv_notify,
         send_notify,
         recv_space,
@@ -605,17 +607,26 @@ unsafe extern "C" fn rust_socket_enqueue_send_routed(
     })
 }
 
+/// The next message from the ring, or from a conflating socket.
+fn next_message(
+    mat: &Materialized,
+    cons: &mut yring::Consumer<omq_tokio::Message>,
+) -> Option<omq_tokio::Message> {
+    cons.prefetch_and_pop()
+        .or_else(|| Some(mat.latest.as_ref()?.try_recv()?.0))
+}
+
 fn receive_message(
     mat: &Materialized,
     cons: &mut yring::Consumer<omq_tokio::Message>,
 ) -> Option<omq_tokio::Message> {
     let mut budget = omq_proto::flow::DrainBudget::WORKER;
     loop {
-        let message = if let Some(message) = cons.prefetch_and_pop() {
+        let message = if let Some(message) = next_message(mat, cons) {
             message
         } else {
             mat.recv_notify.park_begin();
-            let message = cons.prefetch_and_pop()?;
+            let message = next_message(mat, cons)?;
             mat.recv_notify.cancel_park();
             message
         };
@@ -678,10 +689,12 @@ fn rust_socket_try_recv_batch_impl(rb_self: &RustSocket) -> RbResult<VALUE> {
     };
 
     let mut cons = mat.recv_cons.lock().unwrap();
-    if matches!(
-        rb_self.socket_type,
-        omq_tokio::SocketType::Req | omq_tokio::SocketType::Rep
-    ) {
+    let one_by_one = mat.latest.is_some()
+        || matches!(
+            rb_self.socket_type,
+            omq_tokio::SocketType::Req | omq_tokio::SocketType::Rep
+        );
+    if one_by_one {
         let Some(message) = receive_message(mat, &mut cons) else {
             return Ok(rb::qnil());
         };

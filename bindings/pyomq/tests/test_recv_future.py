@@ -29,7 +29,7 @@ def test_completed_future_releases_fd_while_retained(fails):
             raise RuntimeError("closed")
         return b"received"
 
-    pending = zmq_async._RecvFuture(receive, read_fd)
+    pending = zmq_async._RecvFuture(receive, read_fd, zmq_async._Waits())
     try:
         assert pending.done()
         with pytest.raises(OSError):
@@ -388,7 +388,7 @@ async def test_windows_cancelled_recv_does_not_stall_replacement(tcp_endpoint):
             with pytest.raises(asyncio.CancelledError):
                 await pending_task
             await asyncio.sleep(0)
-            assert not pull._recv_waiters
+            assert not pull._recv_waits._wakes
 
             replacement_task = asyncio.create_task(_await(pull.recv_multipart()))
             push.send_multipart([str(index).encode()])

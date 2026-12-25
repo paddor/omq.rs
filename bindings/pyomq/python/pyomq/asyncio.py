@@ -8,9 +8,12 @@ Use::
     ctx = zmq_async.Context()
     sock = ctx.socket(pyomq.PUSH)
     sock.connect("tcp://127.0.0.1:5555")
-    sock.send(b"hello")
-    msg = await sock.recv()
+    await sock.send(b"hello")
     sock.close()
+
+A canceled receive takes no message, and a canceled send sends none. A timeout
+by ``asyncio.wait_for()`` or ``asyncio.timeout()`` around the call is a
+cancellation too.
 """
 
 from __future__ import annotations
@@ -25,8 +28,8 @@ import sys
 import threading
 import types
 import weakref
-from collections import deque
 from collections.abc import Callable, Generator, Iterable
+from functools import partial
 from typing import Any, Final, Literal, Self, cast, overload
 
 from . import (
@@ -86,75 +89,72 @@ class _DoneFuture:
 _SEND_DONE: Final[_DoneFuture] = _DoneFuture()
 
 
-class _CleanupFuture(asyncio.Future[Any]):
-    def __init__(
-        self, *, loop: asyncio.AbstractEventLoop, cleanup: Callable[[], None]
-    ) -> None:
-        super().__init__(loop=loop)
-        self._cleanup = cleanup
+class _Waits:
+    """Tasks that wait for one direction of a socket, oldest first.
 
-    def set_cleanup(self, cleanup: Callable[[], None]) -> None:
-        self._cleanup = cleanup
+    A wake only tells the oldest one to look. It takes a message, or sends its
+    own, when it runs, so a cancellation before that takes nothing. A task that
+    finds nothing waits on in its place: there is nothing for the others
+    either. One that leaves wakes the next, because a single wake can stand for
+    several messages or free slots.
+    """
 
-    def cancel(self, msg: Any = None) -> bool:
-        cancelled = super().cancel(msg)
-        if cancelled:
-            self._cleanup()
-        return cancelled
+    __slots__ = ("_disarm", "_wakes")
 
+    def __init__(self, disarm: Callable[[], None] | None = None) -> None:
+        # Per loop: a wake has to come from the thread of its loop.
+        self._wakes: dict[
+            asyncio.AbstractEventLoop, dict[object, asyncio.Future[None]]
+        ] = {}
+        # Called when no task waits any more.
+        self._disarm = disarm
 
-class _WindowsWaiter:
-    """One loop-owned Windows readiness waiter."""
+    def wake(self, loop: asyncio.AbstractEventLoop) -> None:
+        wakes = self._wakes.get(loop)
+        if wakes:
+            oldest = next(iter(wakes.values()))
+            if not oldest.done():
+                oldest.set_result(None)
 
-    __slots__ = ("cleanup", "future", "try_fn")
+    def wait(
+        self, loop: asyncio.AbstractEventLoop, waiter: object
+    ) -> Generator[Any, None, None]:
+        wake: asyncio.Future[None] = loop.create_future()
+        self._wakes.setdefault(loop, {})[waiter] = wake
+        yield from wake.__await__()
 
-    def __init__(
-        self,
-        future: asyncio.Future[Any],
-        try_fn: Callable[[], Any],
-        cleanup: Callable[[], None] | None = None,
-    ) -> None:
-        self.future = future
-        self.try_fn = try_fn
-        self.cleanup = cleanup
-
-    def release(self) -> None:
-        if self.cleanup is not None:
-            cleanup, self.cleanup = self.cleanup, None
-            cleanup()
-
-    def cancel(self) -> None:
-        self.release()
-        self.future.cancel()
-
-    def fail(self, exc: Exception) -> None:
-        self.release()
-        if not self.future.done():
-            self.future.set_exception(exc)
-
-    def __call__(self) -> bool:
-        future = self.future
-        if future.done():
-            return True
-        try:
-            result = self.try_fn()
-        except Exception as error:
-            if not future.done():
-                future.set_exception(error)
-            return True
-        if result is not None and not future.done():
-            future.set_result(None if result is _SEND_DONE else result)
-            return True
-        return False
+    def leave(self, loop: asyncio.AbstractEventLoop, waiter: object) -> None:
+        wakes = self._wakes.get(loop, {})
+        wakes.pop(waiter, None)
+        if wakes:
+            if not loop.is_closed():
+                self.wake(loop)
+            return
+        self._wakes.pop(loop, None)
+        if self._disarm is not None:
+            self._disarm()
 
 
 class _RecvFuture[T]:
-    """Supports both ``await fut`` (event-loop) and ``fut.result()`` (blocking)."""
+    """Supports both ``await fut`` (event-loop) and ``fut.result()`` (blocking).
 
-    __slots__ = ("_cleanup", "_exception", "_fd", "_result", "_try_fn")
+    Takes a message, or sends its own, only when asked: by the task that
+    awaits it, by ``done()`` or by ``result()``.
+    """
+
+    __slots__ = (
+        "_awaited",
+        "_cleanup",
+        "_exception",
+        "_fd",
+        "_result",
+        "_try_fn",
+        "_waits",
+    )
 
     _try_fn: Callable[[], Any]
     _fd: int
+    _waits: _Waits
     _result: Any
     _exception: BaseException | None
 
@@ -162,13 +162,16 @@ class _RecvFuture[T]:
         self,
         try_fn: Callable[[], Any],
         fd: int,
+        waits: _Waits,
         cleanup: Callable[[], None] | None = None,
     ) -> None:
         self._try_fn = try_fn
         self._fd = fd
+        self._waits = waits
         self._result = _MISSING
         self._exception = None
         self._cleanup = cleanup
+        self._awaited = False
 
     def _finish(self) -> None:
         fd, self._fd = self._fd, -1
@@ -196,75 +199,83 @@ class _RecvFuture[T]:
             return True
         return False
 
+    def _done_or_none(self) -> Literal[True] | None:
+        return True if self.done() else None
+
+    def _outcome(self) -> T:
+        if self._exception is not None:
+            raise self._exception
+        return cast(T, None if self._result is _SEND_DONE else self._result)
+
     def result(self) -> T:
         # Look before the first sleep: the wake may have come before the fd
         # was armed, or another waiter on this socket may have taken it.
-        if self.done():
-            if self._exception is not None:
-                raise self._exception
-            return cast(T, None if self._result is _SEND_DONE else self._result)
-        try:
-            while True:
-                _select.select([self._fd], [], [])
-                try:
-                    r = _retry_after_wake(self._fd, self._try_fn)
-                except Exception as e:
-                    self._exception = e
-                    raise
-                if r is not None:
-                    self._result = r
-                    return cast(T, None if r is _SEND_DONE else r)
-        finally:
-            self._finish()
+        if not self.done():
+            fd, self._fd = self._fd, -1
+            try:
+                while True:
+                    _select.select([fd], [], [])
+                    if _retry_after_wake(fd, self._done_or_none):
+                        break
+            finally:
+                os.close(fd)
+                self._finish()
+        return self._outcome()
 
     def __await__(self) -> Generator[Any, None, T]:
-        if self.done():
-            if self._exception is not None:
-                raise self._exception
-            return cast(T, None if self._result is _SEND_DONE else self._result)
-
-        loop = asyncio.get_running_loop()
-        fut: asyncio.Future[Any] = loop.create_future()
-        fd = self._fd
-        self._fd = -1
-        try_fn = self._try_fn
-
-        def _on_readable() -> None:
-            # A queued callback may run after cancellation. Do not consume
-            # a message or touch a descriptor now owned by _on_cancel.
-            if fut.done():
-                return
+        if not self.done():
+            if self._awaited:
+                raise RuntimeError("another task awaits this already")
+            loop = asyncio.get_running_loop()
+            self._awaited = True
             try:
-                r = _retry_after_wake(fd, try_fn)
-            except Exception as e:
-                if fut.done():
-                    return
-                loop.remove_reader(fd)
-                os.close(fd)
-                fut.set_exception(e)
-                return
-            if r is not None:
-                if fut.done():
-                    return
-                loop.remove_reader(fd)
-                os.close(fd)
-                fut.set_result(None if r is _SEND_DONE else r)
+                yield from self._wait(loop)
+            except BaseException as exc:
+                self._exception = exc
+                raise
+            finally:
+                self._waits.leave(loop, self)
+                self._finish()
+        return self._outcome()
 
-        def _on_cancel(f: asyncio.Future[Any]) -> None:
-            if f.cancelled():
-                loop.remove_reader(fd)
-                os.close(fd)
-
-        fut.add_done_callback(_on_cancel)
-        loop.add_reader(fd, _on_readable)
+    def _wait(self, loop: asyncio.AbstractEventLoop) -> Generator[Any, None, None]:
+        fd, self._fd = self._fd, -1
+        waits = self._waits
+        # Every task has its own reader, but they run in no useful order. So
+        # each of them wakes the oldest task.
         try:
-            self._result = yield from fut.__await__()
-            return cast(T, self._result)
-        except BaseException as exc:
-            self._exception = exc
-            raise
+            loop.add_reader(fd, waits.wake, loop)
+            while not _retry_after_wake(fd, self._done_or_none):
+                yield from waits.wait(loop, self)
         finally:
-            self._finish()
+            loop.remove_reader(fd)
+            os.close(fd)
+
+
+class _WindowsFuture[T](_RecvFuture[T]):
+    """The same without a descriptor: native wakes go to ``_Waits`` directly."""
+
+    __slots__ = ("_arm",)
+
+    def __init__(
+        self,
+        try_fn: Callable[[], Any],
+        waits: _Waits,
+        arm: Callable[[], None],
+        cleanup: Callable[[], None] | None = None,
+    ) -> None:
+        super().__init__(try_fn, -1, waits, cleanup)
+        self._arm = arm
+
+    def result(self) -> T:
+        if not self.done():
+            raise asyncio.InvalidStateError("Result is not set.")
+        return self._outcome()
+
+    def _wait(self, loop: asyncio.AbstractEventLoop) -> Generator[Any, None, None]:
+        self._arm()
+        while not self.done():
+            yield from self._waits.wait(loop, self)
 
 
 class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
@@ -272,8 +283,8 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
 
     _closed: bool
     _loop: asyncio.AbstractEventLoop | None
-    _recv_waiters: deque[_WindowsWaiter]
-    _send_waiters: deque[_WindowsWaiter]
+    _recv_waits: _Waits
+    _send_waits: _Waits
     _recv_wakeup_event: threading.Event
     _send_wakeup_event: threading.Event
     _wakeup_registered: bool
@@ -285,11 +296,15 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
         self._last_endpoint = b""
         if sys.platform == "win32":
             self._loop = None
-            self._recv_waiters = deque()
-            self._send_waiters = deque()
+            clear = _sock._clear_wakeup_modes
+            self._recv_waits = _Waits(partial(clear, recv_mode=_WAKEUP_MODE_ASYNC))
+            self._send_waits = _Waits(partial(clear, send_mode=_WAKEUP_MODE_ASYNC))
             self._recv_wakeup_event = threading.Event()
             self._send_wakeup_event = threading.Event()
             self._wakeup_registered = False
+        else:
+            self._recv_waits = _Waits()
+            self._send_waits = _Waits()
 
     def __init__(self, _sock: _native.AsyncSocket, _context: Context) -> None:
         self._init_socket_state(_sock, _context)
@@ -299,12 +314,11 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
         return f"<pyomq.asyncio.Socket(pyomq.{st}) at {id(self):#x}>"
 
     def close(self, linger: int | None = None) -> None:
-        if not self._closed and sys.platform == "win32":
-            for waiter in tuple(self._recv_waiters) + tuple(self._send_waiters):
-                waiter.fail(error.ZMQError("socket closed"))
-            self._recv_waiters.clear()
-            self._send_waiters.clear()
         super().close(linger)
+        if sys.platform == "win32" and self._loop is not None:
+            # The tasks look again and find the socket closed.
+            self._recv_waits.wake(self._loop)
+            self._send_waits.wake(self._loop)
 
     def send(
         self,
@@ -531,54 +545,18 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
                 self._sock._mark_send_drain_complete()
 
         def _drain_recv_waiters(self) -> None:
-            """Invoke each waiter until one returns False (not ready)."""
-            waiters = self._recv_waiters
-            try:
-                while waiters and waiters[0]():
-                    waiters.popleft()
-            finally:
-                if not waiters:
-                    self._clear_wakeup_modes(recv_mode=_WAKEUP_MODE_ASYNC)
-                self._sock._mark_recv_drain_complete()
-                # Ensure we drain any notification that arrived in between
-                # the end of the try block and the call to _mark_recv_drain_complete.
-                while waiters and waiters[0]():
-                    waiters.popleft()
-                if waiters:
-                    self._set_wakeup_modes(recv_mode=_WAKEUP_MODE_ASYNC)
-                else:
-                    self._clear_wakeup_modes(recv_mode=_WAKEUP_MODE_ASYNC)
+            # The tasks look only after this, so they see all that came before.
+            self._sock._mark_recv_drain_complete()
+            if self._loop is not None:
+                self._recv_waits.wake(self._loop)
 
         def _drain_send_waiters(self) -> None:
-            """Invoke each waiter until one returns False (not ready)."""
-            waiters = self._send_waiters
-            try:
-                while waiters and waiters[0]():
-                    waiters.popleft()
-            finally:
-                if not waiters:
-                    self._clear_wakeup_modes(send_mode=_WAKEUP_MODE_ASYNC)
-                self._sock._mark_send_drain_complete()
-                # Ensure we drain any notification that arrived in between
-                # the end of the try block and the call to _mark_send_drain_complete.
-                while waiters and waiters[0]():
-                    waiters.popleft()
-                if waiters:
-                    self._set_wakeup_modes(send_mode=_WAKEUP_MODE_ASYNC)
-                else:
-                    self._clear_wakeup_modes(send_mode=_WAKEUP_MODE_ASYNC)
+            self._sock._mark_send_drain_complete()
+            if self._loop is not None:
+                self._send_waits.wake(self._loop)
 
-        def _add_waitable(
-            self,
-            try_fn: Callable[[], Any],
-            waiters: deque[_WindowsWaiter],
-            set_mode: Callable[[], None],
-            clear_mode: Callable[[], None],
-            cleanup: Callable[[], None] | None = None,
-        ) -> asyncio.Future[Any]:
-            """Register a Windows waiter that resolves when try_fn returns
-            non-None. try_fn must return None when not ready and raise on
-            real errors."""
+        def _claim_loop(self) -> None:
+            """Native wakes go to the first event loop that waits."""
             loop = asyncio.get_running_loop()
             if self._loop is None:
                 self._loop = loop
@@ -587,49 +565,6 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
                     "pyomq asyncio socket is bound to a different event loop"
                 )
 
-            result = try_fn()
-            if result is not None:
-                return _resolved_future(result)
-
-            self._register_wakeup_hooks()
-            fut: asyncio.Future[Any]
-            if cleanup is None:
-                fut = loop.create_future()
-            else:
-                fut = _CleanupFuture(loop=loop, cleanup=cleanup)
-            waiter = _WindowsWaiter(fut, try_fn, cleanup)
-            if isinstance(fut, _CleanupFuture):
-                fut.set_cleanup(waiter.release)
-
-            def _on_cancel(done: asyncio.Future[Any]) -> None:
-                if not done.cancelled():
-                    return
-                waiter.release()
-                try:
-                    waiters.remove(waiter)
-                except ValueError:
-                    return
-                if not waiters:
-                    clear_mode()
-
-            fut.add_done_callback(_on_cancel)
-            waiters.append(waiter)
-            try:
-                set_mode()
-            except BaseException:
-                waiters.remove(waiter)
-                if not waiters:
-                    clear_mode()
-                raise
-
-            # Close the arm-before-check race without yielding to the loop.
-            if waiter():
-                waiters.remove(waiter)
-            if not waiters:
-                clear_mode()
-
-            return fut
-
         def _add_recv_event(self, try_fn: Callable[[], Any]) -> FutureResult[Any]:
             def safe_try() -> Any:
                 try:
@@ -637,16 +572,20 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
                 except _native.ZMQError as e:
                     raise error.from_native(e) from None
 
-            return self._add_waitable(
+            self._claim_loop()
+            result = safe_try()
+            if result is not None:
+                return _resolved_future(result)
+            self._register_wakeup_hooks()
+            return _WindowsFuture(
                 safe_try,
-                self._recv_waiters,
+                self._recv_waits,
                 lambda: self._set_wakeup_modes(recv_mode=_WAKEUP_MODE_ASYNC),
-                lambda: self._clear_wakeup_modes(recv_mode=_WAKEUP_MODE_ASYNC),
             )
 
         def _send_with_backpressure(
             self, pending: _native.PendingSend
-        ) -> asyncio.Future[MessageTracker | None]:
+        ) -> FutureResult[MessageTracker | None]:
             def try_send():
                 try:
                     result = pending.retry()
@@ -656,14 +595,15 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
                         return None
                     raise error.from_native(e) from None
 
-            future = self._add_waitable(
+            self._claim_loop()
+            self._register_wakeup_hooks()
+            return _WindowsFuture(
                 try_send,
-                self._send_waiters,
+                self._send_waits,
                 lambda: self._set_wakeup_modes(send_mode=_WAKEUP_MODE_ASYNC),
-                lambda: self._clear_wakeup_modes(send_mode=_WAKEUP_MODE_ASYNC),
                 pending.cancel,
             )
-            return future
+
     else:
 
         def _add_recv_event(self, try_fn: Callable[[], Any]) -> FutureResult[Any]:
@@ -686,7 +626,7 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
                 os.close(fd)
                 return _resolved_future(result)
 
-            return _RecvFuture(try_fn, fd)
+            return _RecvFuture(try_fn, fd, self._recv_waits)
 
         def _send_with_backpressure(
             self, pending: _native.PendingSend
@@ -702,7 +642,7 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
                         return None
                     raise error.from_native(e) from None
 
-            return _RecvFuture(try_send, fd, pending.cancel)
+            return _RecvFuture(try_send, fd, self._send_waits, pending.cancel)
 
     # ── Serialization helpers ────────────────────────────────────────
 

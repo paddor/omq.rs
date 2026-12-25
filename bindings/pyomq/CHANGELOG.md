@@ -65,6 +65,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The first `recv()` on an asyncio socket, `poll()` with asyncio sockets and
   the `FD` option could miss a message that arrived at the same moment, and
   then wait until a later message or forever.
+- `asyncio.wait_for(sock.recv(), timeout)` lost a message that arrived together
+  with the end of the timeout, most often with a busy event loop. The same holds
+  for `asyncio.timeout()` and canceled tasks, and for the other receive methods.
+  The message now stays in the socket. A send that times out or is canceled is
+  not sent; it could go out although the caller saw the timeout.
+- Several asyncio receives that wait on one socket get the messages in order, as
+  in pyzmq, and waiting sends go out in order. The last one was served first.
+- An asyncio send that finds the queue full goes out only when it is awaited, on
+  Windows too. A pending receive or send there is no longer an
+  `asyncio.Future`, so `asyncio.wait()` needs `asyncio.ensure_future()` around
+  it, as on the other platforms.
 - `.result()` of an asyncio send could block forever when the queue got space
   between the full send and the wait.
 - With several receives or sends waiting on one asyncio socket, a finished

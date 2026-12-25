@@ -61,6 +61,13 @@ await sock.send(b"hello")
 sock.close()
 ```
 
+A receive that is canceled takes no message, and a send that is canceled sends
+none. A timeout by `asyncio.wait_for()` or `asyncio.timeout()` is a cancellation
+too. Put it around the socket call itself: around a task or an
+`asyncio.gather()`, it can drop the result of a receive that has just finished,
+as with any awaitable. A send that finds the queue full goes out only when you
+await it. Several waiting receives or sends are served in order.
+
 Zguide-style runnable examples live in [examples/zguide/](examples/zguide/).
 
 ### Buffers, tracking, and types

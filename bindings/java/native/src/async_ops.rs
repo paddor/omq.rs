@@ -8,18 +8,71 @@ use crate::message::{
 use crate::socket::recv::receive_any_loop;
 use crate::socket::socket_from_handle;
 use jni::objects::{GlobalRef, JClass, JLongArray, JObject, JObjectArray, JValue};
-use jni::sys::{jint, jlong};
+use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jlong};
 use jni::{JNIEnv, JavaVM};
 use omq_tokio::blocking::Socket as BlockingSocket;
-use omq_tokio::{Error, Message};
+use omq_tokio::{Error, Message, Socket};
+use std::future::poll_fn;
+use std::pin::pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::Poll;
+use std::time::Duration;
+use tokio::runtime::Handle;
+use tokio::task::AbortHandle;
 
-struct JavaAsyncTask {
-    abort: tokio::task::AbortHandle,
+#[derive(Default)]
+enum Outcome {
+    #[default]
+    Open,
+    Finished,
+    GivenUp,
 }
 
-fn async_task_handle(join: tokio::task::JoinHandle<()>) -> jlong {
+struct JavaAsyncTask {
+    abort: AbortHandle,
+    outcome: Arc<Mutex<Outcome>>,
+}
+
+fn lock(outcome: &Mutex<Outcome>) -> MutexGuard<'_, Outcome> {
+    outcome.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Polls `work` only under the lock, so it takes or sends no message once the
+/// Java future was completed from elsewhere.
+async fn unless_given_up<T>(
+    outcome: Arc<Mutex<Outcome>>,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    let mut work = pin!(work);
+    poll_fn(|cx| {
+        let mut outcome = lock(&outcome);
+        if matches!(*outcome, Outcome::GivenUp) {
+            return Poll::Ready(None);
+        }
+        let result = work.as_mut().poll(cx);
+        if result.is_ready() {
+            *outcome = Outcome::Finished;
+        }
+        result.map(Some)
+    })
+    .await
+}
+
+/// Runs `work` on the native runtime and hands its result to `complete`.
+fn spawn_task<T: 'static>(
+    runtime: &Handle,
+    work: impl Future<Output = T> + Send + 'static,
+    complete: impl FnOnce(T) + Send + 'static,
+) -> jlong {
+    let outcome = Arc::<Mutex<Outcome>>::default();
+    let task = unless_given_up(Arc::clone(&outcome), work);
+    let join = runtime.spawn(async move {
+        if let Some(result) = task.await {
+            complete(result);
+        }
+    });
     let abort = join.abort_handle();
-    Box::into_raw(Box::new(JavaAsyncTask { abort })) as jlong
+    Box::into_raw(Box::new(JavaAsyncTask { abort, outcome })) as jlong
 }
 
 fn complete_future_exceptionally(env: &mut JNIEnv<'_>, future: &GlobalRef, error: Error) {
@@ -28,8 +81,8 @@ fn complete_future_exceptionally(env: &mut JNIEnv<'_>, future: &GlobalRef, error
     if let Ok(throwable) = throwable {
         let _ = env.call_method(
             future,
-            "completeExceptionally",
-            "(Ljava/lang/Throwable;)Z",
+            "fail",
+            "(Ljava/lang/Throwable;)V",
             &[JValue::Object(&throwable)],
         );
     }
@@ -44,8 +97,8 @@ fn complete_future_message(jvm: JavaVM, future: GlobalRef, result: Result<Messag
             Ok(message) => {
                 let _ = env.call_method(
                     &future,
-                    "complete",
-                    "(Ljava/lang/Object;)Z",
+                    "finish",
+                    "(Ljava/lang/Object;)V",
                     &[JValue::Object(&message)],
                 );
             }
@@ -69,8 +122,8 @@ fn complete_future_received_message(
                 Ok(message) => {
                     let _ = env.call_method(
                         &future,
-                        "complete",
-                        "(Ljava/lang/Object;)Z",
+                        "finish",
+                        "(Ljava/lang/Object;)V",
                         &[JValue::Object(&message)],
                     );
                 }
@@ -110,8 +163,8 @@ fn complete_future_receive_event(
             Ok(event) => {
                 let _ = env.call_method(
                     &future,
-                    "complete",
-                    "(Ljava/lang/Object;)Z",
+                    "finish",
+                    "(Ljava/lang/Object;)V",
                     &[JValue::Object(&event)],
                 );
             }
@@ -157,8 +210,8 @@ fn complete_future_optional_receive_event(
             Ok(event) => {
                 let _ = env.call_method(
                     &future,
-                    "complete",
-                    "(Ljava/lang/Object;)Z",
+                    "finish",
+                    "(Ljava/lang/Object;)V",
                     &[JValue::Object(&event)],
                 );
             }
@@ -177,8 +230,8 @@ fn complete_future_void(jvm: JavaVM, future: GlobalRef, result: Result<(), Error
             let value = JObject::null();
             let _ = env.call_method(
                 &future,
-                "complete",
-                "(Ljava/lang/Object;)Z",
+                "finish",
+                "(Ljava/lang/Object;)V",
                 &[JValue::Object(&value)],
             );
         }
@@ -186,19 +239,29 @@ fn complete_future_void(jvm: JavaVM, future: GlobalRef, result: Result<(), Error
     }
 }
 
+/// Gives up a task and frees its handle. False if the task has finished: then
+/// it completes the Java future.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_omq_Native_asyncTaskCancel(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
     handle: jlong,
-) {
-    guard(&mut env, (), |_env| {
+) -> jboolean {
+    guard(&mut env, JNI_FALSE, |_env| {
         if handle == 0 {
-            return;
+            return JNI_TRUE;
         }
+        // SAFETY: Java passes each handle of `spawn_task` here once.
         let task = unsafe { Box::from_raw(handle as *mut JavaAsyncTask) };
+        let mut outcome = lock(&task.outcome);
+        if matches!(*outcome, Outcome::Finished) {
+            return JNI_FALSE;
+        }
+        *outcome = Outcome::GivenUp;
+        drop(outcome);
         task.abort.abort();
-    });
+        JNI_TRUE
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -244,15 +307,14 @@ pub extern "system" fn Java_io_omq_Native_receiveAnyAsync(
                 .into_iter()
                 .map(|(_runtime, socket, java_socket)| (socket, java_socket))
                 .collect();
-            let join = parent_runtime.spawn(async move {
-                let result = match receive_any_loop(entries, None).await {
-                    Ok(Some(event)) => Ok(event),
-                    Ok(None) => Err(Error::Closed),
-                    Err(error) => Err(error),
-                };
-                complete_future_receive_event(jvm, future, result);
-            });
-            Ok(async_task_handle(join))
+            Ok(spawn_task(
+                &parent_runtime,
+                receive_any_loop(entries, None),
+                move |result| {
+                    let result = result.and_then(|event| event.ok_or(Error::Closed));
+                    complete_future_receive_event(jvm, future, result);
+                },
+            ))
         })();
 
         match result {
@@ -310,11 +372,11 @@ pub extern "system" fn Java_io_omq_Native_receiveAnyAsyncOptional(
                 .into_iter()
                 .map(|(_runtime, socket, java_socket)| (socket, java_socket))
                 .collect();
-            let join = parent_runtime.spawn(async move {
-                let result = receive_any_loop(entries, timeout).await;
-                complete_future_optional_receive_event(jvm, future, result);
-            });
-            Ok(async_task_handle(join))
+            Ok(spawn_task(
+                &parent_runtime,
+                receive_any_loop(entries, timeout),
+                move |result| complete_future_optional_receive_event(jvm, future, result),
+            ))
         })();
 
         match result {
@@ -345,11 +407,11 @@ pub extern "system" fn Java_io_omq_Native_socketSendAsync(
             let message = java_message(parts, routing_id)?;
             let handle = socket.context().handle().clone();
             let socket = socket.materialize()?.into_async();
-            let join = handle.spawn(async move {
-                let result = socket.send(message).await;
-                complete_future_void(jvm, future, result);
-            });
-            Ok(async_task_handle(join))
+            Ok(spawn_task(
+                &handle,
+                async move { socket.send(message).await },
+                move |result| complete_future_void(jvm, future, result),
+            ))
         })();
 
         match result {
@@ -360,6 +422,15 @@ pub extern "system" fn Java_io_omq_Native_socketSendAsync(
             }
         }
     })
+}
+
+async fn recv(socket: Socket, timeout: Option<Duration>) -> Result<Message, Error> {
+    match timeout {
+        Some(timeout) => tokio::time::timeout(timeout, socket.recv())
+            .await
+            .unwrap_or(Err(Error::Timeout)),
+        None => socket.recv().await,
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -378,17 +449,9 @@ pub extern "system" fn Java_io_omq_Native_socketRecvAsync(
             let future = env.new_global_ref(&future).map_err(jni_error)?;
             let handle = socket.context().handle().clone();
             let socket = socket.materialize()?.into_async();
-            let join = handle.spawn(async move {
-                let result = match timeout {
-                    Some(timeout) => match tokio::time::timeout(timeout, socket.recv()).await {
-                        Ok(result) => result,
-                        Err(_) => Err(Error::Timeout),
-                    },
-                    None => socket.recv().await,
-                };
+            Ok(spawn_task(&handle, recv(socket, timeout), move |result| {
                 complete_future_message(jvm, future, result);
-            });
-            Ok(async_task_handle(join))
+            }))
         })();
 
         match result {
@@ -417,17 +480,9 @@ pub extern "system" fn Java_io_omq_Native_socketRecvFromAsync(
             let future = env.new_global_ref(&future).map_err(jni_error)?;
             let handle = socket.context().handle().clone();
             let socket = socket.materialize()?.into_async();
-            let join = handle.spawn(async move {
-                let result = match timeout {
-                    Some(timeout) => match tokio::time::timeout(timeout, socket.recv()).await {
-                        Ok(result) => result,
-                        Err(_) => Err(Error::Timeout),
-                    },
-                    None => socket.recv().await,
-                };
+            Ok(spawn_task(&handle, recv(socket, timeout), move |result| {
                 complete_future_received_message(jvm, future, result);
-            });
-            Ok(async_task_handle(join))
+            }))
         })();
 
         match result {

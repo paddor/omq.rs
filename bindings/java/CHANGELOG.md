@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- `receiveAsync`, `recvFromAsync` and `OMQ.receiveAny` lost a message that
+  arrived at the moment the future was canceled or timed out by `orTimeout` or
+  `completeOnTimeout`. The message now stays in the socket. After
+  `completeAsync`, they always took one more message, which was lost. A
+  `sendAsync` given up at that moment could still send, although `cancel`
+  returned true.
 - `Socket.send(byte[])` on PUSH and SCATTER could wait forever with a body of
   8 to 16 MiB after a body of another size, although all earlier messages
   were gone.

@@ -109,7 +109,9 @@ under `io/omq/native/...`.
   park through a native async receive when empty.
 - `sendAsync` and `receiveAsync` return `CompletableFuture` values backed by
   native OMQ runtime tasks, not Java worker threads. Cancel the returned
-  future to abort the native task.
+  future, or give it an `orTimeout`, to abort the native task: it then takes or
+  sends no message. A stage that depends on the future does not abort it, and
+  neither does a `get` that times out.
 - Socket calls are serialized with a reentrant lock. Treat a socket as a single-thread
   object; create more sockets for more concurrent flows.
 

@@ -7,12 +7,19 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 final class AsyncTest {
     @Test
@@ -95,6 +102,89 @@ final class AsyncTest {
 
             assertEquals(
                     "after-cancel", pull.receive(Duration.ofSeconds(5)).orElseThrow().text());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"tcp://127.0.0.1:0", "inproc://give-up-receives"})
+    void receivesThatAreGivenUpLoseNothing(String endpoint) throws Exception {
+        try (Context context = OMQ.context();
+             Socket pull = context.socket(SocketType.PULL);
+             Socket push = context.socket(SocketType.PUSH)) {
+            push.connect(pull.bind(endpoint));
+            push.waitConnected(1, Duration.ofSeconds(5));
+            List<String> sent = IntStream.range(0, 10_000).mapToObj(Integer::toString).toList();
+            CompletableFuture<Void> sender = CompletableFuture.runAsync(() -> {
+                for (String body : sent) {
+                    push.send(body);
+                    LockSupport.parkNanos(ThreadLocalRandom.current().nextLong(50_000));
+                }
+            });
+
+            List<String> received = new ArrayList<>();
+            long end = Long.MAX_VALUE;
+            for (int i = 0; received.size() < sent.size() && System.nanoTime() < end; i++) {
+                Message message = receiveBriefly(pull, i);
+                if (message != null) {
+                    received.add(message.text());
+                }
+                if (message != null || !sender.isDone()) {
+                    end = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+                }
+            }
+            sender.join();
+
+            assertEquals(sent, received);
+        }
+    }
+
+    private static Message receiveBriefly(Socket pull, int way) throws Exception {
+        long micros = ThreadLocalRandom.current().nextLong(100);
+        CompletableFuture<Message> future = pull.receiveAsync();
+        switch (way % 3) {
+            case 0:
+                return future.orTimeout(micros, TimeUnit.MICROSECONDS)
+                        .exceptionally(error -> null).join();
+            case 1:
+                return future.completeOnTimeout(null, micros, TimeUnit.MICROSECONDS).join();
+            default:
+                LockSupport.parkNanos(micros * 1_000);
+                return future.cancel(true) ? null : future.join();
+        }
+    }
+
+    @Test
+    void sendsThatAreGivenUpAreNotSent() throws Exception {
+        try (Context context = OMQ.context();
+             Socket pull = context.socket(SocketType.PULL);
+             Socket push = context.socket(SocketType.PUSH)) {
+            push.connect(pull.bind("inproc://give-up-sends"));
+            push.waitConnected(1, Duration.ofSeconds(5));
+            CompletableFuture<List<String>> sender = CompletableFuture.supplyAsync(() -> {
+                List<String> sent = new ArrayList<>();
+                for (int i = 0; i < 10_000; i++) {
+                    long micros = ThreadLocalRandom.current().nextLong(100);
+                    CompletableFuture<Void> future = push.sendAsync(Integer.toString(i));
+                    LockSupport.parkNanos(micros * 1_000);
+                    if (!future.cancel(true)) {
+                        future.join();
+                        sent.add(Integer.toString(i));
+                    }
+                }
+                return sent;
+            });
+
+            List<String> received = new ArrayList<>();
+            while (!sender.isDone()) {
+                pull.receive(Duration.ofMillis(100)).map(Message::text).ifPresent(received::add);
+            }
+            Optional<Message> rest = pull.receive(Duration.ofMillis(100));
+            while (rest.isPresent()) {
+                received.add(rest.orElseThrow().text());
+                rest = pull.receive(Duration.ofMillis(100));
+            }
+
+            assertEquals(sender.join(), received);
         }
     }
 
@@ -258,6 +348,25 @@ final class AsyncTest {
                     assertThrowsExecution(pull.receiveAsync()).getCause());
             assertInstanceOf(ClosedException.class,
                     assertThrowsExecution(push.sendAsync("closed")).getCause());
+        }
+    }
+
+    @Test
+    void messagesStayAfterCompleteAsync() throws Exception {
+        try (Context context = OMQ.context();
+             Socket pull = context.socket(SocketType.PULL);
+             Socket push = context.socket(SocketType.PUSH)) {
+            push.connect(pull.bind(TestSupport.inprocEndpoint("java-complete-async")));
+            Message instead = Message.text("instead");
+            for (int i = 0; i < 100; i++) {
+                CompletableFuture<Message> received =
+                        pull.receiveAsync().completeAsync(() -> instead);
+                assertEquals(instead, received.get(5, TimeUnit.SECONDS));
+                push.send("kept " + i);
+
+                assertEquals("kept " + i,
+                        pull.receive(Duration.ofSeconds(5)).map(Message::text).orElse("nothing"));
+            }
         }
     }
 

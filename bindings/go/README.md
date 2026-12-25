@@ -51,7 +51,8 @@ runs the Go tests with the right library path:
   `BoundSocket` methods use private native send/receive rings to amortize cgo
   cost without exposing public batch APIs.
 - `Send`, `Recv`, and `RecvInto` take `context.Context`; `Try*` and timeout
-  variants cover nonblocking and deadline-style code.
+  variants cover nonblocking and deadline-style code. If they return
+  `ErrTimeout` or `ErrCanceled`, no message was sent or taken.
 - `Socket.Channels(ctx, opts)` adapts one socket to Go channels at the edge.
   It is not the core hot path.
 - `Monitor` exposes native socket events.

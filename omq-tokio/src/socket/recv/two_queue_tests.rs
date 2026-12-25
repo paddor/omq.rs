@@ -43,3 +43,42 @@ fn a_closed_socket_hands_out_what_waits_before_it_reports_the_end() {
     let end = recv.try_recv_many_into(10, &mut rest);
     assert!(matches!(end, Err(Error::Closed)));
 }
+
+/// Two receives per call, of one message and of the rest, are what
+/// `recv_many` does.
+#[test]
+fn both_queues_get_an_equal_share_whatever_a_receive_takes() {
+    const FANIN: u8 = 0;
+    const PIPE: u8 = 1;
+
+    for takes in [&[1][..], &[64], &[1, 63], &[1, 255], &[3, 1, 60], &[256]] {
+        let (recv, mut producer, pipe) = receiver();
+        for _ in 0..CAPACITY {
+            let sent = producer.try_send(Message::single(vec![FANIN]));
+            assert!(sent.is_ok());
+            pipe.try_send(Message::single(vec![PIPE])).unwrap();
+        }
+
+        let mut taken = Vec::new();
+        for &take in takes.iter().cycle() {
+            if taken.len() + take > CAPACITY {
+                break;
+            }
+
+            if take == 1 {
+                taken.push(recv.try_recv().unwrap());
+            } else {
+                assert_eq!(recv.try_recv_many_into(take, &mut taken).unwrap(), take);
+            }
+        }
+
+        let from_pipe = |message: &&Message| message.part_slice(0) == Some(&[PIPE]);
+        let from_pipe = taken.iter().filter(from_pipe).count();
+        let difference = taken.len().abs_diff(2 * from_pipe);
+        assert!(
+            difference <= 256,
+            "{takes:?}: {from_pipe} of {}",
+            taken.len()
+        );
+    }
+}

@@ -229,7 +229,8 @@ takes no output for the heartbeat timeout, but at least 10 s.
 A socket whose last handle goes without a close lingers in the same way. Its
 receive queues go with the handle. The C API and `pyomq.asyncio` drop their
 own at once when they close. The socket's receive side closes before that, and
-its connections then discard their input and go on sending.
+its connections then discard their input and go on sending. They let go of the
+queues too: over SHM, an unread message holds memory that its sender needs.
 
 ## Message storage and wire work
 

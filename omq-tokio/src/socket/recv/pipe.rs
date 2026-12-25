@@ -81,6 +81,7 @@ pub(crate) struct SharedRecvPipe {
     space: Arc<StateSignal>,
     notes: Arc<ReceiveNotes>,
     closed: AtomicBool,
+    abandoned: AtomicBool,
     blocking_waker: Arc<BlockingRecvWaker>,
 }
 
@@ -104,6 +105,17 @@ impl SharedRecvPipe {
         }
     }
 
+    /// The socket drops what it has received, and takes no more. This comes
+    /// before the close.
+    pub(crate) fn abandon(&self) {
+        self.abandoned.store(true, Ordering::Release);
+        self.space.notify_changed();
+    }
+
+    pub(crate) fn is_abandoned(&self) -> bool {
+        self.abandoned.load(Ordering::Acquire)
+    }
+
     /// For the receiving end.
     pub(crate) fn notes(&self) -> Arc<ReceiveNotes> {
         self.notes.clone()
@@ -115,7 +127,8 @@ impl SharedRecvPipe {
     }
 
     /// Changes with the first receive, if the receiving end notes that, with
-    /// each one on a closed socket, and when no handle is left to receive.
+    /// each one on a closed socket, when no handle is left to receive, and
+    /// when the socket abandons its queues.
     pub(crate) fn uses(&self) -> u64 {
         self.space.generation()
     }
@@ -328,6 +341,7 @@ pub(crate) fn recv_pipe(
         space: space.clone(),
         notes: Arc::default(),
         closed: AtomicBool::new(false),
+        abandoned: AtomicBool::new(false),
         blocking_waker,
     });
 

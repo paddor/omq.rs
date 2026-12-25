@@ -149,6 +149,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still unread. With a full receive queue the connection ended at once and lost
   the rest. A ROUTER, XPUB or STREAM could lose it while a peer was sending, and
   a PEER in any case.
+- Over `shm://`, a socket whose last handle is dropped gives back the memory of
+  its unread messages at once. The peer needs it to send. If that one sent before
+  it received again, it waited for ever, and so did two sockets that were
+  dropped with full queues and unlimited linger.
 - PUB, XPUB and RADIO close as soon as everything is sent, also while several
   peers go on sending subscriptions or joins without a pause. The close took the
   whole linger time, and never returned with unlimited linger.

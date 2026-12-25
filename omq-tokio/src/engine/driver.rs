@@ -103,8 +103,8 @@ pub enum PeerDriverCommand {
     ActivateWithRecvSink(Box<RecvSink>),
     /// Queue a ZMTP command for send (SUBSCRIBE, CANCEL, JOIN, LEAVE, ...).
     SendCommand(Command),
-    /// Inproc only: send a settle mark behind the queued commands. Other
-    /// drivers ignore it.
+    /// Inproc: send a settle mark behind the queued commands. For other
+    /// drivers: the socket is closed now.
     Settle(u64),
     /// Finish accepted output before shutting down the transport. The deadline
     /// belongs to the socket close operation and must not restart per stage.

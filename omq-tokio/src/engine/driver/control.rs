@@ -46,6 +46,8 @@ struct GracefulClose {
 pub(super) struct ControlState {
     close: Option<GracefulClose>,
     pub(super) discard_receive: bool,
+    /// The socket is closed, but may still have output for this peer.
+    pub(super) socket_closed: bool,
 }
 
 /// The time that the driver's timers go by, also in tests that pause it.
@@ -97,8 +99,9 @@ impl ControlState {
         input_failed: bool,
     ) -> Result<DriverStep> {
         match cmd {
-            // Settle marks are for inproc peers.
-            Some(PeerDriverCommand::ActivateDataPlane | PeerDriverCommand::Settle(_)) => {
+            Some(PeerDriverCommand::ActivateDataPlane) => Ok(DriverStep::Continue),
+            Some(PeerDriverCommand::Settle(_)) => {
+                self.socket_closed = true;
                 Ok(DriverStep::Continue)
             }
             Some(PeerDriverCommand::ActivateWithRecvSink(_)) if input_failed => {

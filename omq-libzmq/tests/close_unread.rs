@@ -35,6 +35,10 @@ const ZMQ_EVENT_DISCONNECTED: i32 = 0x0200;
 
 /// Two queues of these are more than the kernel buffers of a connection hold.
 const BODY: usize = 1_000_000;
+/// Over SHM, a received message of this size holds memory that the sender needs
+/// for the next one.
+#[cfg(target_os = "linux")]
+const LEASED_BODY: usize = 1000;
 const MINUTE: i32 = 60_000;
 
 /// The queue behind the closing socket's connection.
@@ -75,18 +79,22 @@ fn dealer(ctx: *mut c_void, linger: i32) -> *mut c_void {
 }
 
 fn send(socket: *mut c_void, number: u32) -> bool {
-    let mut body = vec![0_u8; BODY];
+    send_sized(socket, number, BODY)
+}
+
+fn send_sized(socket: *mut c_void, number: u32, size: usize) -> bool {
+    let mut body = vec![0_u8; size];
     body[..4].copy_from_slice(&number.to_le_bytes());
     zmq_send(socket, body.as_ptr().cast(), body.len(), 0) > 0
 }
 
 /// Send until the peer has taken nothing for a while.
-fn fill(socket: *mut c_void) -> u32 {
+fn fill(socket: *mut c_void, size: usize) -> u32 {
     helpers::set_sndtimeo(socket, 10_000);
-    assert!(send(socket, 0));
+    assert!(send_sized(socket, 0, size));
     helpers::set_sndtimeo(socket, 500);
     let mut sent = 1;
-    while send(socket, sent) {
+    while send_sized(socket, sent, size) {
         sent += 1;
     }
     sent
@@ -95,6 +103,15 @@ fn fill(socket: *mut c_void) -> u32 {
 impl Full {
     /// `endpoint` makes a new one for each number.
     fn new(queue: Queue, endpoint: impl Fn(u32) -> CString, linger: i32) -> Self {
+        Self::with_bodies(BODY, queue, endpoint, linger)
+    }
+
+    fn with_bodies(
+        size: usize,
+        queue: Queue,
+        endpoint: impl Fn(u32) -> CString,
+        linger: i32,
+    ) -> Self {
         let (ctx, peer_ctx) = (zmq_ctx_new(), zmq_ctx_new());
         let closing = dealer(ctx, linger);
         let peer = dealer(peer_ctx, linger);
@@ -119,8 +136,8 @@ impl Full {
             assert_eq!(zmq_connect(peer, endpoint.as_ptr()), 0);
         }
 
-        fill(peer);
-        let sent = fill(closing);
+        fill(peer, size);
+        let sent = fill(closing, size);
         Self {
             ctx,
             peer_ctx,
@@ -209,9 +226,12 @@ fn tcp(_: u32) -> CString {
 }
 
 #[cfg(target_os = "linux")]
-fn ipc(test: &'static str) -> impl Fn(u32) -> CString {
+fn local(scheme: &'static str, test: &'static str) -> impl Fn(u32) -> CString {
     move |number| {
-        let name = format!("ipc://@omq-{test}-{number}-{}", std::process::id());
+        let name = format!(
+            "{scheme}://@omq-{scheme}-{test}-{number}-{}",
+            std::process::id()
+        );
         CString::new(name).unwrap()
     }
 }
@@ -233,7 +253,7 @@ fn a_close_with_a_full_receive_queue_delivers_its_output_over_tcp() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_close_with_a_full_receive_queue_delivers_its_output_over_ipc() {
-    output_survives_a_close("ipc", ipc("close-one"));
+    output_survives_a_close("ipc", local("ipc", "close-one"));
 }
 
 #[test]
@@ -264,9 +284,9 @@ fn term(ctx: *mut c_void) -> impl FnOnce() + Send + 'static {
 /// Neither side reads. The bound one ends at once, whatever its peer still has
 /// for it. The other one may keep messages, and those are for the next socket
 /// that binds.
-fn two_closes_end(scheme: &str, endpoint: impl Fn(u32) -> CString) {
-    for queue in QUEUES {
-        let full = Full::new(queue, &endpoint, -1);
+fn two_closes_end(scheme: &str, size: usize, queues: &[Queue], endpoint: impl Fn(u32) -> CString) {
+    for &queue in queues {
+        let full = Full::with_bodies(size, queue, &endpoint, -1);
         assert_eq!(zmq_close(full.closing), 0);
         assert_eq!(zmq_close(full.peer), 0);
         assert!(ends(term(full.ctx)), "{scheme} {queue:?} waits for ever");
@@ -291,13 +311,23 @@ fn two_closes_end(scheme: &str, endpoint: impl Fn(u32) -> CString) {
 
 #[test]
 fn two_closes_with_full_receive_queues_end_over_tcp() {
-    two_closes_end("tcp", tcp);
+    two_closes_end("tcp", BODY, &QUEUES, tcp);
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn two_closes_with_full_receive_queues_end_over_ipc() {
-    two_closes_end("ipc", ipc("close-both"));
+    two_closes_end("ipc", BODY, &QUEUES, local("ipc", "close-both"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn two_closes_with_full_receive_queues_end_over_shm() {
+    // There is no ZAP over SHM.
+    let queues = [Queue::Direct, Queue::Pending, Queue::Pump];
+    for size in [LEASED_BODY, BODY] {
+        two_closes_end("shm", size, &queues, local("shm", "close-both"));
+    }
 }
 
 /// More than the kernel buffers of a connection and the peer's queue hold.

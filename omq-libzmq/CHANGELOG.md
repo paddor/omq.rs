@@ -20,9 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ZMQ_LINGER` allows, also when received messages are still unread. With a
   full receive queue the connection ended at once and lost the rest. When both
   sides closed that way with unlimited linger, `zmq_ctx_term` could wait for
-  ever. A closing socket now drops what it still receives. As before, unlimited
-  linger waits for the next peer when the last one left without taking
-  everything.
+  ever. A closing socket now drops what it still receives, and over `shm://` the
+  peer gets the memory of those messages back. As before, unlimited linger waits
+  for the next peer when the last one left without taking everything.
 - `zmq_close` and `zmq_ctx_term` no longer take the whole linger time, or for
   ever with unlimited linger, while several peers of a PUB, XPUB or RADIO go on
   sending subscriptions or joins without a pause.

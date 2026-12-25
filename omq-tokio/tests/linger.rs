@@ -4,6 +4,8 @@
 
 #[path = "linger/dropped.rs"]
 mod dropped;
+#[path = "linger/mutual.rs"]
+mod mutual;
 
 use std::net::{Ipv4Addr, TcpListener as StdTcpListener};
 use std::time::Duration;

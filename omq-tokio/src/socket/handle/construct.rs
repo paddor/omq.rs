@@ -218,14 +218,20 @@ impl ReceiveParts {
         spsc.set_receive_handles(&receive_handle);
         let peer_recv_routes = (socket_type == SocketType::Peer && native)
             .then(|| spsc.init_peer_recv(recv_hwm, options));
+        let notes = recv_tx.notes();
+        // Neither the queues of a binding nor a fan-in note each receive.
+        if native && spsc.fanin.is_none() {
+            notes.start();
+        }
 
         Self {
-            recv_tx,
             ends: RecvPipeEnds {
                 consumer,
                 notify,
                 space,
+                notes,
             },
+            recv_tx,
             spsc,
             receive_handle,
             peer_recv_routes,

@@ -74,6 +74,7 @@ fn bulk_receiver(
         consumer,
         notify,
         space,
+        notes: pipe.notes(),
     };
 
     (SpscAwareRecv::new(ends, handles, tuning), producers, pipe)
@@ -1235,9 +1236,10 @@ fn single_peer_receives_racing_arrivals_never_stage_messages() {
 }
 
 /// Slots come free per batch, long after a slow reader took the messages.
-/// Drivers of a closed socket have to see that it reads all the same.
+/// Drivers have to see all the same that the application receives at all, and
+/// that another handle of a closed socket goes on receiving.
 #[test]
-fn each_receive_on_a_closed_socket_shows_before_it_makes_room() {
+fn the_first_receive_and_each_on_a_closed_socket_show_before_they_make_room() {
     // One peer hands out its messages directly, two fill a batch first.
     for peers in [1, 2] {
         let (recv, mut producers, pipe) = bulk_receiver(peers, 1024, false);
@@ -1246,6 +1248,15 @@ fn each_receive_on_a_closed_socket_shows_before_it_makes_room() {
             producer.flush();
         }
 
+        let open = pipe.uses();
+        recv.try_recv().unwrap();
+        assert_eq!(pipe.uses(), open);
+
+        pipe.notes().start();
+        assert!(pipe.never_received());
+        recv.try_recv().unwrap();
+        assert!(!pipe.never_received());
+        assert_ne!(pipe.uses(), open);
         let open = pipe.uses();
         recv.try_recv().unwrap();
         assert_eq!(pipe.uses(), open);

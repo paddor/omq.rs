@@ -13,6 +13,10 @@ use tokio::sync::mpsc;
 
 pub(super) const COMMAND_DRAIN_BUDGET: DrainBudget = DrainBudget::new(64, 64 * 1024);
 const PEER_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Silence after our WS CLOSE that ends a close with unlimited linger. The peer
+/// may be busy for long before it reads that far. It loses the rest if it finds
+/// the transport gone when it sends again.
+const SILENT_PEER_TIMEOUT: Duration = Duration::from_secs(60);
 /// Silence after an unanswered PING, in heartbeat intervals, that closes a
 /// connection without a configured timeout. One interval would drop a live
 /// peer whose reply waits behind its own output.
@@ -26,18 +30,27 @@ const BLOCKED_PEER_PATIENCE: Duration = PEER_CLOSE_TIMEOUT;
 const WS_NORMAL_CLOSURE: u16 = 1000;
 
 #[derive(Debug, Clone, Copy)]
+#[expect(clippy::struct_excessive_bools, reason = "independent facts")]
 struct GracefulClose {
     deadline: Option<Instant>,
     ws_close_started: bool,
     /// The peer sent its WS CLOSE before this side asked for one.
     peer_closed_first: bool,
     discard_receive: bool,
+    /// Our WS CLOSE is written, and no linger deadline limits the wait for
+    /// the reply. `deadline` moves with the peer's input.
+    awaits_ws_reply: bool,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct ControlState {
     close: Option<GracefulClose>,
     pub(super) discard_receive: bool,
+}
+
+/// The time that the driver's timers go by, also in tests that pause it.
+fn now() -> Instant {
+    tokio::time::Instant::now().into_std()
 }
 
 impl ControlState {
@@ -95,7 +108,8 @@ impl ControlState {
                 "receive sink cannot change after activation".into(),
             )),
             Some(PeerDriverCommand::SendCommand(c)) => {
-                if self.data_plane_open(input_failed) {
+                // The peer's CLOSE may be read already, but not observed yet.
+                if self.data_plane_open(input_failed) && !connection.is_closed() {
                     connection.send_command(&c)?;
                 }
 
@@ -105,6 +119,11 @@ impl ControlState {
                 match &mut self.close {
                     Some(close) => {
                         close.discard_receive = true;
+                        if deadline.is_some() && close.awaits_ws_reply {
+                            close.awaits_ws_reply = false;
+                            close.deadline = None;
+                        }
+
                         close.deadline = match (close.deadline, deadline) {
                             (Some(current), Some(requested)) => Some(current.min(requested)),
                             (current, requested) => current.or(requested),
@@ -116,6 +135,7 @@ impl ControlState {
                             ws_close_started: false,
                             peer_closed_first: false,
                             discard_receive: true,
+                            awaits_ws_reply: false,
                         });
                     }
                 }
@@ -132,14 +152,22 @@ impl ControlState {
         input_failed: bool,
         data_inbox: Option<&mut data_inbox::Receiver>,
     ) {
-        if !input_failed && connection.is_closed() && self.close.is_none() {
-            // A peer CLOSE preserves decoded receives while the staged reply drains.
-            self.close = Some(GracefulClose {
-                deadline: Instant::now().checked_add(PEER_CLOSE_TIMEOUT),
-                ws_close_started: true,
-                peer_closed_first: true,
+        if !input_failed && connection.is_closed() {
+            // A peer CLOSE preserves decoded receives while the staged reply
+            // drains. `limit_close_reply` sets the deadline.
+            let close = self.close.get_or_insert(GracefulClose {
+                deadline: None,
+                ws_close_started: false,
+                peer_closed_first: false,
                 discard_receive: false,
+                awaits_ws_reply: false,
             });
+            // It may also cross a drain on this side. The codec has staged
+            // the reply, and the peer ignores whatever follows it.
+            if !close.ws_close_started {
+                close.ws_close_started = true;
+                close.peer_closed_first = true;
+            }
         }
 
         if let Some(close) = self.close {
@@ -166,19 +194,42 @@ impl ControlState {
         self.close.and_then(|close| close.deadline)
     }
 
+    /// A peer that sent CLOSE gets `PEER_CLOSE_TIMEOUT` to read the reply, or
+    /// none if `writer_closed` rules one out. Called once every message in
+    /// front of the CLOSE is delivered.
+    pub(super) fn limit_close_reply(&mut self, connection: &Connection, writer_closed: bool) {
+        if !connection.is_closed() {
+            return;
+        }
+
+        self.await_peer_close();
+        if let Some(close) = self.close.as_mut().filter(|_| writer_closed) {
+            close.deadline = Some(now());
+        }
+    }
+
     /// Our write half is shut down: wait for the peer's EOF until the
     /// linger deadline, or for `PEER_CLOSE_TIMEOUT` without one.
     pub(super) fn await_peer_close(&mut self) {
         if let Some(close) = self.close.as_mut() {
             close.deadline = close
                 .deadline
-                .or_else(|| Instant::now().checked_add(PEER_CLOSE_TIMEOUT));
+                .or_else(|| now().checked_add(PEER_CLOSE_TIMEOUT));
+        }
+    }
+
+    /// A peer that still sends is alive. Unlimited linger waits for the CLOSE
+    /// reply of such a peer, however slowly its application reads: a transport
+    /// that is gone would fail its next write, and with it the messages that it
+    /// has not read yet.
+    pub(super) fn note_input(&mut self) {
+        if let Some(close) = self.close.as_mut().filter(|close| close.awaits_ws_reply) {
+            close.deadline = now().checked_add(SILENT_PEER_TIMEOUT);
         }
     }
 
     pub(super) fn expired(&self) -> bool {
-        self.deadline()
-            .is_some_and(|deadline| Instant::now() >= deadline)
+        self.deadline().is_some_and(|deadline| now() >= deadline)
     }
 
     pub(super) fn shutdown_ready(&mut self, connection: &mut Connection, drained: bool) -> bool {
@@ -192,13 +243,26 @@ impl ControlState {
 
         #[cfg(feature = "ws")]
         if connection.is_ws() {
-            if close.ws_close_started {
-                return connection.is_closed();
+            if !close.ws_close_started {
+                connection.send_ws_close(WS_NORMAL_CLOSURE);
+                close.ws_close_started = true;
+                return false;
             }
 
-            connection.send_ws_close(WS_NORMAL_CLOSURE);
-            close.ws_close_started = true;
-            return false;
+            if !connection.is_closed() {
+                // Our CLOSE is written. The peer reads it only when its
+                // application has made room for what came before.
+                if close.deadline.is_none() {
+                    close.awaits_ws_reply = true;
+                    self.note_input();
+                }
+                return false;
+            }
+
+            if close.awaits_ws_reply {
+                close.awaits_ws_reply = false;
+                close.deadline = now().checked_add(PEER_CLOSE_TIMEOUT);
+            }
         }
 
         #[cfg(not(feature = "ws"))]
@@ -227,7 +291,7 @@ pub(super) fn handle_pre_activation_inbox_command(
             Ok(PreActivationStep::Activate)
         }
         Some(PeerDriverCommand::SendCommand(c)) => {
-            if !input_failed {
+            if !input_failed && !connection.is_closed() {
                 connection.send_command(&c)?;
             }
 

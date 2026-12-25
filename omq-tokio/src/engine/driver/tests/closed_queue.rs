@@ -1,35 +1,59 @@
 //! A closed socket with a full receive queue.
 
 use super::*;
+use crate::engine::SendPipeProducer;
 use crate::socket::recv::{BlockingRecvWaker, ReceiveHandle, SharedRecvPipe, recv_pipe};
 use tokio::io::AsyncWriteExt;
 
-const DEADLINE: Duration = Duration::from_secs(30);
+pub(super) const DEADLINE: Duration = Duration::from_secs(30);
 const QUEUE: usize = 2;
-const MESSAGES: u8 = 8;
+pub(super) const MESSAGES: u8 = 8;
 
 /// A driver whose socket has a two-message receive queue, and a peer that
 /// speaks through its codec.
-struct Peer {
-    codec: Connection,
-    wire: DuplexStream,
+#[cfg_attr(
+    not(feature = "ws"),
+    expect(dead_code, reason = "some of it is only for the WebSocket tests")
+)]
+pub(super) struct Peer {
+    pub(super) codec: Connection,
+    pub(super) wire: DuplexStream,
     socket: Arc<SharedRecvPipe>,
+    socket_space: Arc<StateSignal>,
     /// The handle that closes the socket.
     handle: ReceiveHandle,
     queue: yring::Consumer<Message>,
     space: Arc<StateSignal>,
     data: mpsc::Sender<PeerDriverData>,
-    task: DriverTask,
-    _commands: mpsc::Sender<PeerDriverCommand>,
+    pub(super) sends: SendPipeProducer,
+    pub(super) task: DriverTask,
+    pub(super) commands: mpsc::Sender<PeerDriverCommand>,
     _events: mpsc::Receiver<(u64, PeerEvent)>,
 }
 
 impl Peer {
     async fn start(local: ConnectionConfig, config: PeerDriverConfig) -> Self {
         let remote = ConnectionConfig::new(Role::Client, SocketType::Pair);
-        let (codec, connection) = ready_connections(remote, local);
+        Self::start_with(ready_connections(remote, local), config).await
+    }
+
+    /// Start with the codecs of the peer and of the driver.
+    pub(super) async fn start_with(
+        codecs: (Connection, Connection),
+        config: PeerDriverConfig,
+    ) -> Self {
+        Self::start_on_route(codecs, config, false).await
+    }
+
+    /// The driver may have to end before its endpoint is dialed again.
+    pub(super) async fn start_on_route(
+        (codec, connection): (Connection, Connection),
+        config: PeerDriverConfig,
+        redials: bool,
+    ) -> Self {
         let (socket, _, _, socket_space) = recv_pipe(1, BlockingRecvWaker::new());
-        let handle = ReceiveHandle::new(socket_space);
+        socket.notes().start();
+        let handle = ReceiveHandle::new(socket_space.clone());
         let (producer, queue) = yring::spsc(QUEUE);
         let space = Arc::new(StateSignal::new());
         let sink = RecvSink::Yring(YringSink {
@@ -41,6 +65,7 @@ impl Peer {
         let (stream, wire) = tokio::io::duplex(16 * 1024);
         let (commands, inbox) = mpsc::channel(8);
         let (data, data_inbox) = mpsc::channel(8);
+        let (sends, send_pipe) = crate::engine::send_pipe(8);
         let (event_out, events) = mpsc::channel(8);
         let activate = PeerDriverCommand::ActivateDataPlane;
         commands.send(activate).await.unwrap();
@@ -48,35 +73,39 @@ impl Peer {
         let driver = ConnectionDriver::new(stream, connection, inbox, event_out, 1, cancel)
             .with_driver_config(config)
             .with_data_inbox(data_inbox)
+            .with_send_pipe(send_pipe)
             .with_recv_sink(sink)
-            .with_socket_close_state(socket.clone(), handle.downgrade());
+            .with_socket_close_state(socket.clone(), handle.downgrade())
+            .with_redials(redials);
 
         Self {
             codec,
             wire,
             socket,
+            socket_space,
             handle,
             queue,
             space,
             data,
+            sends,
             task: tokio::spawn(driver.run()),
-            _commands: commands,
+            commands,
             _events: events,
         }
     }
 
-    fn close(&mut self) {
+    pub(super) fn close(&mut self) {
         self.handle.retire();
         self.socket.close();
     }
 
-    fn queue_message(&mut self, body: Vec<u8>) {
+    pub(super) fn queue_message(&mut self, body: Vec<u8>) {
         self.codec
             .send_message(&Message::single(Bytes::from(body)))
             .unwrap();
     }
 
-    async fn write(&mut self) {
+    pub(super) async fn write(&mut self) {
         let wire = drain_transmit(&mut self.codec);
         self.wire.write_all(&wire).await.unwrap();
     }
@@ -92,7 +121,7 @@ impl Peer {
         self.fill_queue().await;
     }
 
-    async fn fill_queue(&mut self) {
+    pub(super) async fn fill_queue(&mut self) {
         let full = async {
             while self.queue.prefetch() < QUEUE {
                 tokio::task::yield_now().await;
@@ -114,8 +143,21 @@ impl Peer {
         }
     }
 
+    /// Take one message as a socket does: a slot comes free only per batch,
+    /// here of two, but whoever asks hears of each receive.
+    #[cfg(feature = "ws")]
+    pub(super) fn receive(&mut self) -> Option<Vec<u8>> {
+        self.socket.notes().note(&self.socket_space);
+        let message = self.queue.prefetch_and_pop()?;
+        if self.queue.is_empty() {
+            self.space.notify_changed();
+        }
+
+        Some(message.part_slice(0).unwrap().to_vec())
+    }
+
     /// What the queue still holds.
-    fn read_queue(&mut self) -> Vec<Vec<u8>> {
+    pub(super) fn read_queue(&mut self) -> Vec<Vec<u8>> {
         let bodies = std::iter::from_fn(|| self.queue.prefetch_and_pop())
             .map(|message| message.part_slice(0).unwrap().to_vec())
             .collect();

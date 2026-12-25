@@ -476,11 +476,132 @@ async fn graceful_ws_close_drains_data_waits_for_reply_and_keeps_original_deadli
     }
 }
 
+/// A short-lived peer sends READY, its messages and CLOSE before the actor
+/// activates the connection.
+#[cfg(feature = "ws")]
+#[tokio::test]
+async fn messages_before_a_ws_close_survive_a_late_activation() {
+    let (mut push, mut pull) = ws_push_pull();
+    push.handle_input(Bytes::from(drain_transmit(&mut pull)))
+        .unwrap();
+    let message = Message::single("before close");
+    push.send_message(&message).unwrap();
+    push.send_ws_close(1000);
+
+    let (stream, mut remote) = tokio::io::duplex(4096);
+    remote.write_all(&drain_transmit(&mut push)).await.unwrap();
+    // The peer waits for our CLOSE, then it closes the transport.
+    remote.shutdown().await.unwrap();
+    let (commands, inbox) = mpsc::channel(4);
+    let (events, mut event_inbox) = mpsc::channel(4);
+    let driver = ConnectionDriver::new(stream, pull, inbox, events, 1, CancellationToken::new());
+    let task = tokio::spawn(driver.run());
+
+    let (_, handshake) = event_inbox.recv().await.unwrap();
+    assert!(matches!(
+        handshake,
+        PeerEvent::Event(Event::HandshakeSucceeded { .. })
+    ));
+    tokio::task::yield_now().await;
+    assert!(
+        !task.is_finished(),
+        "the driver did not wait for activation"
+    );
+    commands
+        .send(PeerDriverCommand::ActivateDataPlane)
+        .await
+        .unwrap();
+
+    let (_, delivered) = event_inbox.recv().await.unwrap();
+    assert!(
+        matches!(&delivered, PeerEvent::Event(Event::Message(received)) if *received == message),
+        "{delivered:?}"
+    );
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("peer CLOSE did not finish after receive admission")
+        .unwrap()
+        .unwrap();
+}
+
+/// A CLOSE instead of READY still ends the setup with the transport.
+#[cfg(feature = "ws")]
+#[tokio::test]
+async fn a_ws_close_during_the_handshake_ends_the_driver() {
+    let (mut push, pull) = ws_push_pull();
+    drain_transmit(&mut push);
+    push.send_ws_close(1000);
+
+    let (stream, mut remote) = tokio::io::duplex(4096);
+    remote.write_all(&drain_transmit(&mut push)).await.unwrap();
+    remote.shutdown().await.unwrap();
+    let (_commands, inbox) = mpsc::channel(4);
+    let (events, _event_inbox) = mpsc::channel(4);
+    let driver = ConnectionDriver::new(stream, pull, inbox, events, 1, CancellationToken::new());
+
+    tokio::time::timeout(Duration::from_secs(5), Box::pin(driver.run()))
+        .await
+        .expect("the driver waits for an activation that never comes")
+        .unwrap();
+}
+
+/// The time limit for the CLOSE reply does not count while the application
+/// still has to take what came before.
+#[cfg(feature = "ws")]
+#[tokio::test(start_paused = true)]
+async fn messages_before_a_ws_close_wait_for_a_slow_application() {
+    let (mut push, mut pull) = ready_ws_push_pull();
+    while pull.poll_event().is_some() {}
+    let messages = ["first", "second", "third"].map(Message::single);
+    for message in &messages {
+        push.send_message(message).unwrap();
+    }
+    push.send_ws_close(1000);
+
+    let (stream, mut remote) = tokio::io::duplex(4096);
+    remote.write_all(&drain_transmit(&mut push)).await.unwrap();
+    let (commands, inbox) = mpsc::channel(4);
+    let (events, mut event_inbox) = mpsc::channel(1);
+    let driver = ConnectionDriver::new(stream, pull, inbox, events, 1, CancellationToken::new());
+    commands
+        .send(PeerDriverCommand::ActivateDataPlane)
+        .await
+        .unwrap();
+    let task = tokio::spawn(driver.run());
+
+    for expected in &messages {
+        tokio::time::sleep(Duration::from_mins(1)).await;
+        let (_, delivered) = event_inbox.recv().await.unwrap();
+        assert!(
+            matches!(&delivered, PeerEvent::Event(Event::Message(received)) if received == expected),
+            "{delivered:?} instead of {expected:?}"
+        );
+    }
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("peer CLOSE did not finish after receive admission")
+        .unwrap()
+        .unwrap();
+}
+
 /// Ready WS PUSH server and PULL client codecs. Handshake events stay queued.
 #[cfg(feature = "ws")]
 fn ready_ws_push_pull() -> (Connection, Connection) {
+    let (push, pull) = ws_push_pull_configs();
+    ready_connections(push, pull)
+}
+
+/// The same codecs before their handshake.
+#[cfg(feature = "ws")]
+fn ws_push_pull() -> (Connection, Connection) {
+    let (push, pull) = ws_push_pull_configs();
+    (Connection::new(push), Connection::new(pull))
+}
+
+#[cfg(feature = "ws")]
+fn ws_push_pull_configs() -> (ConnectionConfig, ConnectionConfig) {
     use omq_proto::proto::connection::WsRole;
-    ready_connections(
+    (
         ConnectionConfig::new(Role::Server, SocketType::Push).ws_role(WsRole::Server),
         ConnectionConfig::new(Role::Client, SocketType::Pull).ws_role(WsRole::Client),
     )

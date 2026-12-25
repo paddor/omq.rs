@@ -106,3 +106,50 @@ async fn ws_reconnect_after_server_restart() {
         .unwrap();
     assert_eq!(msg.part_bytes(0).unwrap(), &b"after"[..]);
 }
+
+/// The server ends in an orderly way while the client is far behind. The
+/// client's PINGs find nobody, so it only reads on, up to the CLOSE.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[cfg_attr(
+    windows,
+    ignore = "Windows drops unread input when a PING meets the closed socket"
+)]
+async fn a_slow_ws_receiver_connects_again_after_the_server_ended() {
+    const COUNT: u32 = 400;
+    const LIMIT: Duration = Duration::from_secs(5);
+
+    let linger = Duration::from_millis(500);
+    let options = Options::default().send_hwm(COUNT).linger(linger);
+    let push = Socket::new(SocketType::Push, options);
+    let endpoint = push.bind(ws_endpoint(0)).await.unwrap();
+    let options = Options::default()
+        .recv_hwm(10)
+        .heartbeat_interval(Duration::from_millis(50))
+        .heartbeat_timeout(Duration::from_mins(1));
+    let pull = Socket::new(SocketType::Pull, options);
+    pull.connect(endpoint.clone()).await.unwrap();
+    for sequence in 0..COUNT {
+        let body = sequence.to_be_bytes().repeat(25);
+        push.send(Message::single(body)).await.unwrap();
+    }
+    push.close().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    for sequence in 0..COUNT {
+        let message = tokio::time::timeout(LIMIT, pull.recv()).await;
+        let message = message.expect("a message before the CLOSE").unwrap();
+        let received = &message.part_slice(0).unwrap()[..4];
+        assert_eq!(received, sequence.to_be_bytes());
+    }
+
+    let next = Socket::new(SocketType::Push, Options::default());
+    while next.bind(endpoint.clone()).await.is_err() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let send = next.send(Message::single("next"));
+    let outcome = tokio::time::timeout(LIMIT, send).await;
+    outcome.expect("a new connection").unwrap();
+    let message = tokio::time::timeout(LIMIT, pull.recv()).await;
+    let message = message.expect("the next server's message").unwrap();
+    assert_eq!(message.part_slice(0).unwrap(), b"next");
+}

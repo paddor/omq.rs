@@ -5,6 +5,8 @@ mod heartbeat;
 mod lifecycle;
 mod read;
 mod write;
+#[cfg(feature = "ws")]
+mod ws_close;
 
 use super::super::signal::StateSignal;
 use super::control::HeartbeatProbe;

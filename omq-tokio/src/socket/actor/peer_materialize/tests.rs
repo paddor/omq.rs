@@ -133,6 +133,26 @@ fn quic_driver_preserves_endpoint_limits_without_a_second_heartbeat() {
     assert_eq!(config.heartbeat_ttl, None);
 }
 
+/// Only a connection that this socket follows with another one may give up
+/// its unread messages.
+#[test]
+fn a_dialed_peer_redials_unless_reconnects_are_disabled() {
+    for (side, reconnects, expected) in [
+        (Side::Connect, true, true),
+        (Side::Connect, false, false),
+        (Side::Bind, true, false),
+        (Side::Bind, false, false),
+    ] {
+        let mut options = Options::default();
+        if !reconnects {
+            options.reconnect = ReconnectPolicy::Disabled;
+        }
+        let mut peer = configured_peer("tcp://127.0.0.1:1", options);
+        peer.side = side;
+        assert_eq!(peer.redials(), expected, "{side:?}, {reconnects}");
+    }
+}
+
 fn configured_peer(endpoint: &str, options: Options) -> PeerSetup {
     PeerSetup {
         endpoint: endpoint.parse().unwrap(),

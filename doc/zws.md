@@ -122,11 +122,27 @@ preserves the final batch. Zero linger retains immediate cancellation.
 
 After draining, WS sends CLOSE 1000, waits for peer CLOSE or EOF, and shuts down
 the writer, including TLS. A missing reply or stalled shutdown uses the same
-deadline. Explicit unlimited linger may wait indefinitely. Peer-initiated close
-gets a ten-second reply-flush ceiling, tightened by a subsequent socket-close
-deadline. Data after local CLOSE is discarded in bounded chunks without an
-assembly allocation. Protocol close and TLS completion do not acknowledge remote
-application delivery.
+deadline. With unlimited linger, it ends a minute after the last input from the
+peer. A silent peer that has not read everything by then loses the rest when it
+writes again. Peer-initiated close gets a ten-second reply-flush ceiling once
+the socket has taken the messages ahead of it, tightened by a subsequent
+socket-close deadline. Data after local CLOSE is discarded in bounded chunks
+without an assembly allocation. Protocol close and TLS completion do not
+acknowledge remote application delivery.
+
+An application that receives gets every message ahead of the peer's CLOSE,
+however slow it is. The ended connection stays until then, and the side that
+dialed does not dial again. Its output waits, for ever if the application does
+not go on receiving. So an application that sends over `ws://` or `wss://` must
+also receive. All this holds once the CLOSE has been read. While a full receive
+queue keeps it unread, a write to the peer that has gone fails, and ends the
+connection with the messages that are still behind the queue.
+
+A socket that has never received is an exception. It gives the messages up once
+output has waited a minute for the next connection, and a first receive after
+that can be too late. A PEER also loses the output that it queued for the ended
+connection, and its later sends use the next one. Sockets of the C API and of
+`pyomq.asyncio` do not show single receives, so they never give the messages up.
 
 ## Driver completion
 

@@ -95,6 +95,7 @@ impl<'events> Activation<'_, '_, 'events> {
             let want_read = self.session.pending_input_error.is_none()
                 && !self.session.peer_events.blocked()
                 && !self.session.connection.is_ready()
+                && !self.closed_after_handshake()
                 && self.session.connection.accepts_input();
 
             let step = tokio::select! {
@@ -145,6 +146,12 @@ impl<'events> Activation<'_, '_, 'events> {
                 done => return Ok(done),
             }
         }
+    }
+
+    /// A WS peer may send its messages and CLOSE right behind READY. Input
+    /// ends there: reading on would find EOF and drop those messages.
+    fn closed_after_handshake(&self) -> bool {
+        self.session.connection.is_closed() && self.session.peer_events.handshake_admitted()
     }
 
     /// Authenticators may block, as on a ZAP handler, so they run on the
@@ -273,7 +280,6 @@ impl<'events> Activation<'_, '_, 'events> {
         }
 
         if self.session.handshake_deadline.is_some()
-            && self.session.connection.is_ready()
             && self.session.peer_events.handshake_admitted()
             && self.session.pending_input_error.is_none()
         {

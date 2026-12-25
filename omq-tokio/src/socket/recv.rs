@@ -104,6 +104,9 @@ pub(crate) struct RecvTuning {
 pub(crate) struct SpscHandles {
     pub receive_handles: Weak<()>,
     pub fanin: Option<Arc<super::fanin::Fanin>>,
+    /// DISH: SHM and DART peers deliver to the fan-in queue, and the actor puts
+    /// the messages of the others into the shared pipe.
+    pub pipe_beside_fanin: bool,
     pub peer_recv: Option<Arc<ReceiveCell<super::peer_recv::PeerReceiver>>>,
     /// Generation counter. Bumped by the actor on any consumer add/remove
     /// (inproc or TCP).
@@ -153,6 +156,7 @@ impl SpscHandles {
         Self {
             receive_handles: Weak::new(),
             fanin: None,
+            pipe_beside_fanin: false,
             peer_recv: None,
             consumer_generation: Arc::new(AtomicU64::new(0)),
             recv_signal,
@@ -221,9 +225,9 @@ pub(crate) struct SpscAwareRecv {
     drain_state: ReceiveCell<DrainState>,
     /// Single-source receives can probe without preparing a signal drain.
     spin_single: bool,
-    /// Fan-in sockets with per-peer rings alternate which source a
+    /// Fan-in sockets with other queues alternate which source a
     /// receive tries first.
-    rings_first: AtomicBool,
+    queues_turn: AtomicBool,
 }
 
 impl SpscAwareRecv {
@@ -320,7 +324,7 @@ impl SpscAwareRecv {
             receive_notes: pipe.notes,
             drain_state,
             spin_single,
-            rings_first: AtomicBool::new(false),
+            queues_turn: AtomicBool::new(false),
         }
     }
 
@@ -333,7 +337,7 @@ impl SpscAwareRecv {
 
     fn buffered_sources_empty(&self) -> bool {
         // Fanring returns directly, without application-side staging.
-        if self.handles.fanin.is_some() && !self.has_ring_sources() {
+        if self.handles.fanin.is_some() && !self.has_queue_sources() {
             return true;
         }
 
@@ -352,6 +356,27 @@ impl SpscAwareRecv {
     /// drain those next to the fan-in queue.
     fn has_ring_sources(&self) -> bool {
         self.handles.consumer_generation.load(Ordering::Acquire) > 0
+    }
+
+    /// A fan-in socket may get messages through the shared pipe or per-peer
+    /// rings, too.
+    fn has_queue_sources(&self) -> bool {
+        self.handles.pipe_beside_fanin || self.has_ring_sources()
+    }
+
+    /// Whether to look at the rings and the shared pipe before the fan-in
+    /// queue. They take turns, so that neither starves the other. An idle pipe
+    /// can wait until the fan-in queue is empty.
+    fn queues_first(&self) -> bool {
+        self.queues_pending() && self.queues_turn.fetch_xor(true, Ordering::Relaxed)
+    }
+
+    /// A message in the pipe shows here once its sender has marked the signal,
+    /// and wakes sleeping receives only then. So a receive may take the socket
+    /// for empty without this. Before it blocks its thread, it looks into the
+    /// pipe itself.
+    fn queues_pending(&self) -> bool {
+        self.has_ring_sources() || !self.recv_pipe_notify.is_idle()
     }
 
     /// The fan-in queue, once a wire peer registered a producer. A socket
@@ -489,7 +514,7 @@ impl SpscAwareRecv {
     #[inline]
     pub(crate) fn try_recv(&self) -> Result<Message> {
         if let Some(fanin) = self.active_fanin()
-            && !self.has_ring_sources()
+            && !self.has_queue_sources()
         {
             return fanin.try_recv();
         }
@@ -538,48 +563,61 @@ impl SpscAwareRecv {
                 return Ok(0);
             }
 
-            if !self.has_ring_sources() {
+            if !self.has_queue_sources() {
                 return fanin.recv_into(out, budget, self.tuning.batching);
             }
 
-            // Split the call's budget between the fan-in queue and the
-            // per-peer rings, alternating which one goes first.
-            let limit = budget.remaining_msgs();
-            let start_len = out.len();
-            let rings_first = self.rings_first.fetch_xor(true, Ordering::Relaxed);
-
-            if rings_first {
-                match self.try_recv_many_queues(limit, out, budget) {
-                    Ok(_) | Err(Error::WouldBlock | Error::Closed) => {}
-                    Err(error) => return Err(error),
-                }
-            }
-
-            let taken = out.len() - start_len;
-            if taken < limit {
-                let rest = DrainBudget::new(limit - taken, RECV_BATCH_BYTES);
-                match fanin.recv_into(out, rest, self.tuning.batching) {
-                    Ok(_) | Err(Error::WouldBlock) => {}
-                    Err(error) => return Err(error),
-                }
-            }
-
-            let taken = out.len() - start_len;
-            if !rings_first && taken < limit {
-                let rest = DrainBudget::new(limit - taken, RECV_BATCH_BYTES);
-                match self.try_recv_many_queues(limit - taken, out, rest) {
-                    Ok(_) | Err(Error::WouldBlock | Error::Closed) => {}
-                    Err(error) => return Err(error),
-                }
-            }
-
-            return match out.len() - start_len {
-                0 => Err(Error::WouldBlock),
-                count => Ok(count),
-            };
+            return self.try_recv_many_both(fanin, out, budget);
         }
 
         self.try_recv_many_queues(max, out, budget)
+    }
+
+    /// Split the call's budget between the fan-in queue and the other queues,
+    /// alternating which one goes first. Report a closed socket only once both
+    /// are empty.
+    fn try_recv_many_both(
+        &self,
+        fanin: &super::fanin::Fanin,
+        out: &mut Vec<Message>,
+        budget: DrainBudget,
+    ) -> Result<usize> {
+        let limit = budget.remaining_msgs();
+        let start_len = out.len();
+        let queues_first = self.queues_first();
+
+        if queues_first {
+            match self.try_recv_many_queues(limit, out, budget) {
+                Ok(_) | Err(Error::WouldBlock | Error::Closed) => {}
+                Err(error) => return Err(error),
+            }
+        }
+
+        let mut closed = false;
+        let taken = out.len() - start_len;
+        if taken < limit {
+            let rest = DrainBudget::new(limit - taken, RECV_BATCH_BYTES);
+            match fanin.recv_into(out, rest, self.tuning.batching) {
+                Ok(_) | Err(Error::WouldBlock) => {}
+                Err(Error::Closed) => closed = true,
+                Err(error) => return Err(error),
+            }
+        }
+
+        let taken = out.len() - start_len;
+        if taken < limit && (closed || (!queues_first && self.queues_pending())) {
+            let rest = DrainBudget::new(limit - taken, RECV_BATCH_BYTES);
+            match self.try_recv_many_queues(limit - taken, out, rest) {
+                Ok(_) | Err(Error::WouldBlock | Error::Closed) => {}
+                Err(error) => return Err(error),
+            }
+        }
+
+        match out.len() - start_len {
+            0 if closed => Err(Error::Closed),
+            0 => Err(Error::WouldBlock),
+            count => Ok(count),
+        }
     }
 
     fn try_recv_many_queues(
@@ -695,3 +733,5 @@ impl SpscAwareRecv {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod two_queue_tests;

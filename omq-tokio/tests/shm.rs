@@ -1,6 +1,8 @@
 //! SHM transport and pool lifetimes, including real process failures.
 #![cfg(target_os = "linux")]
 
+#[path = "shm/dish.rs"]
+mod dish;
 #[path = "shm/endpoints.rs"]
 mod endpoints;
 #[path = "shm/multipart.rs"]

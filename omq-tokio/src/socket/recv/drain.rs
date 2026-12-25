@@ -4,6 +4,7 @@ use super::{
     RECV_BATCH_BYTES, RECV_BATCH_MESSAGES, SpscAwareRecv, TcpYringConsumer, recv_budget_bytes,
 };
 use crate::engine::RingDrain;
+use crate::socket::fanin::Fanin;
 use omq_proto::error::Error;
 use omq_proto::flow::DrainBudget;
 use omq_proto::message::Message;
@@ -186,7 +187,7 @@ impl SpscAwareRecv {
     pub(super) fn try_drain(&self) -> DrainResult {
         self.note_receive();
         if let Some(fanin) = self.active_fanin() {
-            if !self.has_ring_sources() {
+            if !self.has_queue_sources() {
                 return match fanin.try_recv() {
                     Ok(message) => DrainResult::Message(message),
                     Err(Error::Closed) => DrainResult::Closed,
@@ -194,27 +195,36 @@ impl SpscAwareRecv {
                 };
             }
 
-            // Alternate the first source so neither starves the other.
-            // Both are checked before reporting an empty socket.
-            let rings_first = self.rings_first.fetch_xor(true, Ordering::Relaxed);
-            if rings_first && let DrainResult::Message(message) = self.try_drain_queues() {
-                return DrainResult::Message(message);
-            }
-
-            match fanin.try_recv() {
-                Ok(message) => return DrainResult::Message(message),
-                Err(Error::Closed) => return DrainResult::Closed,
-                Err(_) => {}
-            }
-
-            if !rings_first && let DrainResult::Message(message) = self.try_drain_queues() {
-                return DrainResult::Message(message);
-            }
-
-            return DrainResult::Empty;
+            return self.try_drain_both(fanin);
         }
 
         self.try_drain_queues()
+    }
+
+    /// Both are checked before reporting an empty socket, and before reporting
+    /// a closed one.
+    fn try_drain_both(&self, fanin: &Fanin) -> DrainResult {
+        let queues_first = self.queues_first();
+        if queues_first && let DrainResult::Message(message) = self.try_drain_queues() {
+            return DrainResult::Message(message);
+        }
+
+        let closed = match fanin.try_recv() {
+            Ok(message) => return DrainResult::Message(message),
+            Err(error) => matches!(error, Error::Closed),
+        };
+
+        if (closed || (!queues_first && self.queues_pending()))
+            && let DrainResult::Message(message) = self.try_drain_queues()
+        {
+            return DrainResult::Message(message);
+        }
+
+        if closed {
+            DrainResult::Closed
+        } else {
+            DrainResult::Empty
+        }
     }
 
     fn try_drain_queues(&self) -> DrainResult {

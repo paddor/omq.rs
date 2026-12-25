@@ -202,9 +202,10 @@ impl SpscAwareRecv {
         };
 
         while deadline.is_none_or(|deadline| Instant::now() < deadline) {
-            if fanin_probe.is_some() && self.has_ring_sources() {
-                // A peer added during continuous spinning must join the
-                // full fair drain; the initial source snapshot is stale.
+            if fanin_probe.is_some() && self.queues_pending() {
+                // A message in the shared pipe or a peer added during
+                // continuous spinning must join the full fair drain; the
+                // initial source snapshot is stale.
                 return self.try_drain();
             }
 

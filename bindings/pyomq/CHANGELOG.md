@@ -81,6 +81,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   all threads of the event loop were taken, and the program did not end. The
   same happened if a socket was closed during the poll, which now raises
   `ZMQError`.
+- Any number of `poll()` calls on asyncio sockets can wait at once. They took
+  the threads of the event loop, at most 32 and fewer on small machines, so
+  further polls and `asyncio.to_thread()` had to wait until one ended.
 - `.result()` of an asyncio send could block forever when the queue got space
   between the full send and the wait.
 - With several receives or sends waiting on one asyncio socket, a finished

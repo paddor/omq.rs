@@ -83,3 +83,43 @@ def test_program_ends_after_a_canceled_poll(flags):
         timeout=20,
     )
     assert (done.returncode, done.stdout) == (0, "timeout\n"), done.stderr
+
+
+async def test_more_polls_than_the_event_loop_has_threads():
+    # asyncio gives an event loop at most 32 threads.
+    with zmq_async.Context() as ctx:
+        pulls = [ctx.socket(pyomq.PULL) for _ in range(40)]
+        push = ctx.socket(pyomq.PUSH)
+        push.linger = 0
+        pulls[-1].bind("inproc://many-polls")
+        push.connect("inproc://many-polls")
+        *waiting, last = [asyncio.create_task(pull.poll()) for pull in pulls]
+        await asyncio.sleep(0.05)
+        await push.send(b"1")
+        assert await asyncio.wait_for(last, 5) == pyomq.POLLIN
+        assert await asyncio.wait_for(asyncio.to_thread(lambda: "free"), 5) == "free"
+        for poll in waiting:
+            poll.cancel()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="forks with threads")
+def test_poll_after_fork():
+    program = textwrap.dedent("""
+        import asyncio, os, pyomq, pyomq.asyncio
+        async def main():
+            with pyomq.asyncio.Context() as ctx:
+                assert await ctx.socket(pyomq.PULL).poll(10) == 0
+        asyncio.run(main())
+        child = os.fork()
+        asyncio.run(main())
+        if child:
+            assert os.waitpid(child, 0)[1] == 0
+    """)
+    done = subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", program],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert done.returncode == 0, done.stderr

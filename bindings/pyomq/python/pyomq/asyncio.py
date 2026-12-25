@@ -29,6 +29,7 @@ import threading
 import types
 import weakref
 from collections.abc import Callable, Generator, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from typing import Any, Final, Literal, Self, cast, overload
 
@@ -801,6 +802,18 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
         return False
 
 
+def _new_poll_threads() -> None:
+    """A waiting poll keeps a thread. An event loop has only few of its own."""
+    global _poll_threads
+    _poll_threads = ThreadPoolExecutor(1000, "pyomq-poll")
+
+
+_poll_threads: ThreadPoolExecutor
+_new_poll_threads()
+if sys.platform != "win32":
+    os.register_at_fork(after_in_child=_new_poll_threads)
+
+
 class Poller:
     """Async poller for ZMQ sockets."""
 
@@ -839,7 +852,7 @@ class Poller:
                 of_socket.add(cancel)
             try:
                 ready = await loop.run_in_executor(
-                    None, _native.wait_ready, pollin, pollout, t, cancel
+                    _poll_threads, _native.wait_ready, pollin, pollout, t, cancel
                 )
             finally:
                 # The thread waits on after a cancellation of this task.

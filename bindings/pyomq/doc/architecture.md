@@ -288,8 +288,9 @@ On Unix each waiting task watches its own duplicate of the readiness fd. It
 drains the fd only when it finds nothing. So the fd stays readable for other
 event loops and blocking waits.
 
-`poll()` waits in a thread instead, because it can watch several sockets. A
-`PollCancel` ends that wait when the task is canceled or a socket closes.
+`poll()` waits in a thread of a separate pool instead, because it can watch
+several sockets. A `PollCancel` ends that wait when the task is canceled or a
+socket closes.
 
 ## Zero-copy conversions
 

@@ -1,7 +1,9 @@
 //! One select over the driver's waits, and the handler for each ready branch.
 
 use super::activation::{ControlCredit, ControlPermit};
-use super::{AuthenticatedPermit, Flow, OffloadResult, PacedIo, Session, SlotWait, Turn, Waits};
+use super::{
+    AuthenticatedPermit, Flow, OffloadResult, PacedIo, Session, SlotWait, Turn, Waits, end_output,
+};
 use crate::engine::driver::{
     DriverStep, DriverWrite, PeerDriverCommand, PeerDriverData,
     control::sleep_until_opt,
@@ -12,7 +14,6 @@ use crate::engine::{
 };
 use omq_proto::error::{Error, Result};
 use std::{future::Future, io, time::Instant};
-use tokio::io::AsyncWriteExt;
 
 impl Session<'_> {
     /// Park until one wait is ready and service it. Arm order is priority:
@@ -63,7 +64,7 @@ impl Session<'_> {
 
             res = async {
                 if turn.shutdown_ready {
-                    io.writer.shutdown().await
+                    end_output(&mut io.writer, self.control.peer_closed_first()).await
                 } else {
                     write_driver_progress(
                         &mut io.writer,

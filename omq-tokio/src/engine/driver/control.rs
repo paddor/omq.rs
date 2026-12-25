@@ -29,6 +29,8 @@ const WS_NORMAL_CLOSURE: u16 = 1000;
 struct GracefulClose {
     deadline: Option<Instant>,
     ws_close_started: bool,
+    /// The peer sent its WS CLOSE before this side asked for one.
+    peer_closed_first: bool,
     discard_receive: bool,
 }
 
@@ -112,6 +114,7 @@ impl ControlState {
                         self.close = Some(GracefulClose {
                             deadline,
                             ws_close_started: false,
+                            peer_closed_first: false,
                             discard_receive: true,
                         });
                     }
@@ -134,6 +137,7 @@ impl ControlState {
             self.close = Some(GracefulClose {
                 deadline: Instant::now().checked_add(PEER_CLOSE_TIMEOUT),
                 ws_close_started: true,
+                peer_closed_first: true,
                 discard_receive: false,
             });
         }
@@ -148,6 +152,10 @@ impl ControlState {
 
     pub(super) fn is_closing(&self) -> bool {
         self.close.is_some()
+    }
+
+    pub(super) fn peer_closed_first(&self) -> bool {
+        self.close.is_some_and(|close| close.peer_closed_first)
     }
 
     pub(super) fn data_plane_open(&self, input_failed: bool) -> bool {

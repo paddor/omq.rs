@@ -99,7 +99,7 @@ impl Options {
         self
     }
 
-    /// Set the native PEER retained-message budget per receiving connection.
+    /// Set the native PEER retained-message budget per sending peer.
     /// See [`Self::peer_recv_max_messages`] for claim and HWM accounting.
     #[must_use]
     pub fn peer_recv_max_messages(mut self, messages: usize) -> Self {
@@ -115,7 +115,7 @@ impl Options {
         self
     }
 
-    /// Set the native PEER receive byte budget for each connection.
+    /// Set the native PEER receive byte budget for each sending peer.
     /// See [`Self::peer_recv_max_bytes`] for accounting and defaults.
     #[must_use]
     pub fn peer_recv_max_bytes(mut self, bytes: usize) -> Self {

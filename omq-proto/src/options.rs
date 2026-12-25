@@ -149,14 +149,16 @@ pub struct Options {
     pub peer_max_senders: usize,
 
     /// Native PEER maximum receive peers per socket. Default 128.
-    /// Retired queues count until drained. New connections are rejected while
-    /// full; existing connections remain usable. Must be positive and less than
-    /// `usize::MAX`.
+    /// A departed peer counts until its queue is drained. New peers are rejected
+    /// while full; existing connections remain usable, and a peer that connects
+    /// again keeps its place. Must be positive and less than `usize::MAX`.
     pub peer_max_peers: usize,
 
-    /// Native PEER retained messages per receiving connection. Default 8192.
-    /// Includes claimed and held messages, independently of [`Self::recv_hwm`].
-    /// Must be positive. A full budget pauses that connection's receive path.
+    /// Native PEER retained messages per sending peer. Default 8192.
+    /// Includes a held message, and a claimed one while its connection lasts,
+    /// independently of [`Self::recv_hwm`]. Must be positive. Like `recv_hwm`,
+    /// it counts what earlier connections of the peer's identity left unread. A
+    /// full budget pauses the receive path of the peer's connection.
     pub peer_recv_max_messages: usize,
 
     /// Native PEER outbound queue byte budget per connection, shared by clones.
@@ -167,9 +169,10 @@ pub struct Options {
     /// Driver buffers and messages already dequeued for transmission are excluded.
     pub peer_send_max_bytes: Option<usize>,
 
-    /// Native PEER receive queue byte budget per connection, including claimed
-    /// and held messages. Counts retained backing allocations and frame tables;
-    /// small payloads share copy slabs and count their own length.
+    /// Native PEER receive queue byte budget per sending peer. Includes the same
+    /// messages as [`Self::peer_recv_max_messages`]. Counts retained backing
+    /// allocations and frame tables; small payloads share copy slabs and count
+    /// their own length.
     /// `None` uses the larger of 16 MiB and [`Self::max_message_size`]. An
     /// explicit nonzero budget is used exactly; an oversized message closes
     /// that connection. Decoder storage and one pending message are excluded.

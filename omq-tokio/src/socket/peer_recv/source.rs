@@ -1,9 +1,8 @@
 //! Source claims, one held message per source, and targeted receive waits.
 
-use super::budget::{Permit, QueuedMessage};
 use super::{
-    Arc, Bytes, DrainBudget, Error, Message, Ordering, PausedSource, PeerReceiver, QueueState,
-    ReceiveCell, RecvItem, RecvShared, Result, Weak, mpsc,
+    Arc, Budget, Bytes, Error, GivenBack, Message, Ordering, PausedSource, PeerReceiver,
+    QueueState, ReceiveCell, RecvShared, Result, Weak, mpsc,
 };
 
 /// Opaque receive lane used for selective backpressure and retries.
@@ -85,16 +84,17 @@ impl ReceiveLane {
     }
 }
 
-/// Owns a lane's FIFO claim. PEER also retains its receive memory charge.
-/// Drop after admitting or discarding the message to resume that lane.
-/// While live, all other receive calls skip this lane. PULL and GATHER use
-/// their bounded lane storage plus this one claimed message.
+/// Owns a lane's FIFO claim, and for PEER the claimed message's receive memory
+/// charge. Drop after admitting or discarding the message to resume that lane.
+/// The claim ends with its connection. Until then, all other receive calls skip
+/// the lane. PULL and GATHER use their bounded lane storage plus this one
+/// claimed message.
 #[derive(Debug)]
 pub struct ReceiveReceipt {
     lane: Option<ReceiveLane>,
     identity: Option<omq_proto::Identity>,
-    permit: Option<Permit>,
-    fanin_bytes: usize,
+    /// Charge of the claimed message. `None` if this claims no lane.
+    claimed_bytes: Option<usize>,
 }
 
 impl ReceiveReceipt {
@@ -126,8 +126,7 @@ impl ReceiveReceipt {
         Self {
             lane: None,
             identity,
-            permit: None,
-            fanin_bytes: 0,
+            claimed_bytes: None,
         }
     }
 
@@ -137,8 +136,7 @@ impl ReceiveReceipt {
                 inner: SourceOwner::Fanin(source),
             }),
             identity: None,
-            permit: None,
-            fanin_bytes: bytes,
+            claimed_bytes: Some(bytes),
         }
     }
 
@@ -147,7 +145,7 @@ impl ReceiveReceipt {
             Error::Protocol("unshift requires a receipt with a lane claim".into())
         })?;
 
-        Ok((source.fanin()?, self.fanin_bytes))
+        Ok((source.fanin()?, self.claimed_bytes.unwrap_or(0)))
     }
 
     pub(in crate::socket) fn forget_claim(&mut self) {
@@ -160,12 +158,14 @@ impl Drop for ReceiveReceipt {
         if let Some(source) = &self.lane {
             match &source.inner {
                 SourceOwner::Peer(source) => {
-                    if self.permit.is_some()
+                    if let Some(bytes) = self.claimed_bytes
                         && source.state.release_claim()
-                        && let Some(shared) = source.shared.upgrade()
                     {
-                        shared.source_changed();
-                        source.state.data.notify_changed();
+                        source.state.budget.release(1, bytes);
+                        if let Some(shared) = source.shared.upgrade() {
+                            shared.source_changed();
+                            source.state.data.notify_changed();
+                        }
                     }
                 }
                 SourceOwner::Fanin(source) => source.release_claim(),
@@ -197,12 +197,21 @@ impl PeerReceiver {
         // line away from the driver, which reads `closed` beside it per push.
         // A flag set after this load is seen at the next receive, as it would
         // be after a swap.
-        if !self.shared.control_pending.load(Ordering::Acquire)
-            || !self.shared.control_pending.swap(false, Ordering::AcqRel)
-        {
+        if self.shared.control_pending.load(Ordering::Acquire) == 0 {
             return;
         }
 
+        let work = self.shared.control_pending.swap(0, Ordering::AcqRel);
+        if work & RecvShared::CLAIM_CHANGED != 0 {
+            self.process_claim_changes();
+        }
+
+        if work & RecvShared::PEER_DEPARTED != 0 {
+            self.close_departed_queues();
+        }
+    }
+
+    fn process_claim_changes(&mut self) {
         // At most max_peers entries, one per registered lane. Flags coalesce
         // churn and receipt release without retaining historical generations.
         let mut index = 0;
@@ -217,23 +226,40 @@ impl PeerReceiver {
                 continue;
             }
 
-            if retired {
-                state.retire();
-                state.release_claim();
-            } else {
-                debug_assert!(
-                    self.paused[index].held.is_none(),
-                    "live receipt cannot also be held"
-                );
-            }
-
             let entry = self.paused.swap_remove(index);
-            // Drop the one held frame. Unread stale entries use the ordinary
-            // count/byte drain budgets, independent of idle producer lifetime.
             if let Some(receiver) = &mut self.receiver {
                 let _ = receiver.resume(&entry.state.lane);
             }
+
+            let PausedSource { state, held, bytes } = entry;
+            let claimed = state.release_claim();
+            if let Some(message) = held {
+                // Nobody can target the lane any more. Ordinary receives take
+                // the held message, and the unread rest after it.
+                self.given_back.push_back(GivenBack {
+                    state,
+                    message,
+                    bytes,
+                });
+                self.observed_empty = false;
+            } else if claimed {
+                // The receipt's owner has the message. It must not take room
+                // from the next connection.
+                state.budget.release(1, bytes);
+            }
         }
+    }
+
+    /// Kept out of the ordinary receive, which only checks for such messages.
+    #[cold]
+    pub(super) fn receive_given_back(&mut self) -> Result<Message> {
+        let next = self.given_back.pop_front().ok_or(Error::WouldBlock)?;
+        next.state.budget.release(1, next.bytes);
+        self.observed_empty = false;
+        self.wake_waiter();
+        let identity = next.state.identity.clone();
+
+        Ok(Message::with_identity(identity, next.message))
     }
 
     fn belongs(&self, source: &PeerSource) -> bool {
@@ -243,7 +269,7 @@ impl PeerReceiver {
             .is_some_and(|shared| Arc::ptr_eq(&shared, &self.shared))
     }
 
-    /// Acquire one source, preserving its byte permit until receipt release.
+    /// Take one message and claim its lane until the receipt is released.
     pub(crate) fn try_recv_with_receipt(
         &mut self,
         source: Option<&ReceiveLane>,
@@ -257,49 +283,31 @@ impl PeerReceiver {
             return Err(Error::Closed);
         }
 
-        self.yield_pending = false;
         if let Some(source) = source {
             return self.try_recv_from_source(source);
         }
 
-        self.shared.data.begin_drain();
-        let mut budget = DrainBudget::WORKER;
-
-        while !budget.exhausted() {
-            let receiver = self.receiver.as_mut().ok_or(Error::Closed)?;
-            if let Ok((lane, mut item)) = receiver.with_lane_ids().try_recv_fair() {
-                let Some(state) = self.sources.resolve(lane, item.announce.take()) else {
-                    debug_assert!(false, "PEER lane delivered before its source");
-                    continue;
-                };
-
-                let _ = budget.account(item.budget_bytes(state));
-                if state.current() {
-                    let state = state.clone();
-                    return self.claim(state, item);
-                }
-
-                state.budget.release(1, item.bytes);
-            } else {
-                receiver.release_consumed();
-
-                if self.shared.data.clear_after(true) {
-                    self.shared.blocking.wake();
-                }
-
-                return Err(Error::WouldBlock);
-            }
+        if let Some(next) = self.given_back.pop_front() {
+            return Ok((self.deliver(next.state, next.bytes), next.message));
         }
 
-        self.receiver
-            .as_mut()
-            .expect("live receive")
-            .release_consumed();
-        self.yield_pending = true;
-        self.shared.data.clear_after(false);
-        self.shared.data.reschedule();
+        self.shared.data.begin_drain();
+        let receiver = self.receiver.as_mut().ok_or(Error::Closed)?;
+        let Ok((lane, mut item)) = receiver.with_lane_ids().try_recv_fair() else {
+            receiver.release_consumed();
+            if self.departed {
+                self.close_departed_queues();
+            }
 
-        Err(Error::WouldBlock)
+            if self.shared.data.clear_after(true) {
+                self.shared.blocking.wake();
+            }
+
+            return Err(Error::WouldBlock);
+        };
+
+        let state = self.sources.resolve(lane, item.announce.take()).clone();
+        Ok((self.deliver(state, item.bytes), item.message))
     }
 
     fn try_recv_from_source(&mut self, source: &PeerSource) -> Result<(ReceiveReceipt, Message)> {
@@ -318,8 +326,9 @@ impl PeerReceiver {
             .iter_mut()
             .find(|entry| Arc::ptr_eq(&entry.state, &source.state))
         {
-            let held = entry.held.take().ok_or(Error::WouldBlock)?;
-            return Ok(Self::receipt(&self.shared, source.state.clone(), held));
+            let message = entry.held.take().ok_or(Error::WouldBlock)?;
+            let bytes = Some(entry.bytes);
+            return Ok((self.receipt(source.state.clone(), bytes), message));
         }
 
         let receiver = self.receiver.as_mut().ok_or(Error::Closed)?;
@@ -332,59 +341,72 @@ impl PeerReceiver {
             Err(mpsc::TryRecvError::Disconnected) => return Err(Error::Closed),
         };
 
-        // Record the lane's source if this is its first item.
-        let _ = self
+        let state = self
             .sources
-            .resolve(source.state.lane, item.announce.take());
-        self.claim(source.state.clone(), item)
+            .resolve(source.state.lane, item.announce.take())
+            .clone();
+        if !Arc::ptr_eq(&state, &source.state) {
+            // Since the check above, the next connection took over the lane.
+            self.given_back.push_back(GivenBack {
+                state,
+                message: item.message,
+                bytes: item.bytes,
+            });
+            self.shared.mark();
+            return Err(Error::Closed);
+        }
+
+        Ok((self.deliver(state, item.bytes), item.message))
     }
 
-    fn claim(
-        &mut self,
-        state: Arc<QueueState>,
-        item: RecvItem,
-    ) -> Result<(ReceiveReceipt, Message)> {
-        let permit = Permit::new(&state.budget, item.bytes);
-        self.receiver
-            .as_mut()
-            .ok_or(Error::Closed)?
-            .pause(&state.lane)
-            .map_err(|_| Error::Closed)?;
-        self.paused.push(PausedSource {
-            state: state.clone(),
-            held: None,
-        });
-
-        if !state.claim() {
-            self.shared.source_changed();
+    /// The receipt for a message that left its lane. It claims the lane, and
+    /// with it the message's charge, only while the connection lasts.
+    fn deliver(&mut self, state: Arc<QueueState>, bytes: usize) -> ReceiveReceipt {
+        let claimed_bytes = self.claim(&state, bytes).then_some(bytes);
+        if claimed_bytes.is_none() {
+            state.budget.release(1, bytes);
         }
 
         self.observed_empty = false;
         self.wake_waiter();
-        let body = QueuedMessage::with_permit(item.message, permit);
-        Ok(Self::receipt(&self.shared, state, body))
+
+        self.receipt(state, claimed_bytes)
     }
 
-    fn receipt(
-        shared: &Arc<RecvShared>,
-        state: Arc<QueueState>,
-        body: QueuedMessage,
-    ) -> (ReceiveReceipt, Message) {
-        let (message, permit) = body.into_parts();
-        (
-            ReceiveReceipt {
-                identity: Some(state.identity.clone()),
-                lane: Some(ReceiveLane {
-                    inner: SourceOwner::Peer(PeerSource {
-                        state,
-                        shared: Arc::downgrade(shared),
-                    }),
+    fn claim(&mut self, state: &Arc<QueueState>, bytes: usize) -> bool {
+        let paused = state.live()
+            && self
+                .receiver
+                .as_mut()
+                .is_some_and(|receiver| receiver.pause(&state.lane).is_ok());
+        if !paused {
+            return false;
+        }
+
+        self.paused.push(PausedSource {
+            state: state.clone(),
+            held: None,
+            bytes,
+        });
+        if !state.claim() {
+            // The connection ended since the check above.
+            self.shared.source_changed();
+        }
+
+        true
+    }
+
+    fn receipt(&self, state: Arc<QueueState>, claimed_bytes: Option<usize>) -> ReceiveReceipt {
+        ReceiveReceipt {
+            identity: Some(state.identity.clone()),
+            lane: Some(ReceiveLane {
+                inner: SourceOwner::Peer(PeerSource {
+                    state,
+                    shared: Arc::downgrade(&self.shared),
                 }),
-                permit: Some(permit),
-                fanin_bytes: 0,
-            },
-            message,
-        )
+            }),
+            claimed_bytes,
+        }
     }
 
     pub(crate) async fn recv_with_receipt(
@@ -396,20 +418,11 @@ impl PeerReceiver {
 
         loop {
             let seen = peer_source.map(|source| source.state.data.generation());
-            let (result, yielded) = {
-                let mut receiver = receiver.lock();
-                let result = receiver.try_recv_with_receipt(source);
-                (result, receiver.take_yield_pending())
-            };
+            let result = receiver.lock().try_recv_with_receipt(source);
 
             match result {
                 Err(Error::WouldBlock) => {}
                 result => return result,
-            }
-
-            if yielded {
-                tokio::task::yield_now().await;
-                continue;
             }
 
             if let Some(source) = peer_source {
@@ -477,21 +490,14 @@ impl PeerReceiver {
         }
 
         message.bound_storage();
-        if !receipt
-            .permit
-            .as_ref()
-            .is_some_and(|permit| permit.fits(&message))
-        {
+        if Budget::charge(&message) > entry.bytes {
             return Err(UnshiftError {
                 error: Error::Protocol("message exceeds its receipt's storage charge".into()),
                 message,
             });
         }
 
-        entry.held = Some(QueuedMessage::with_permit(
-            message,
-            receipt.permit.take().expect("receipt permit"),
-        ));
+        entry.held = Some(message);
         source.state.data.notify_changed();
         receipt.lane = None;
 

@@ -15,7 +15,9 @@ impl Socket {
     /// PULL and GATHER receipts have no logical identity.
     /// Keep the receipt until accepting or discarding the
     /// body, or return both with [`unshift`](Self::unshift). Other receivers
-    /// cannot overtake this message on its lane while the receipt is live.
+    /// cannot overtake this message on its lane while the receipt is live and
+    /// its connection lasts. After a disconnect or a handover they take the
+    /// unread messages behind it, and only the receipt's owner has this one.
     ///
     /// Targeted waits wake only for that lane and end with `Closed` after
     /// disconnect, handover, or socket close. Cancellation consumes nothing.
@@ -55,8 +57,16 @@ impl Socket {
     /// Hold a received message ahead of its lane's queued messages. Fair
     /// and ordinary receives skip the lane until a targeted receive takes
     /// the held message and its new receipt is released. No new byte permit
-    /// is reserved. A stale or oversized return preserves caller ownership
-    /// through [`UnshiftError`](crate::socket::UnshiftError).
+    /// is reserved. Once the lane's connection ends by a disconnect or a
+    /// handover, fair and ordinary receives deliver the held message before
+    /// the lane's queued ones.
+    ///
+    /// # Errors
+    /// [`UnshiftError`](crate::socket::UnshiftError) returns the message to the
+    /// caller. Its error is `Closed` if the connection or the socket ended
+    /// before this call, and `Protocol` if the message is larger than the
+    /// received one, has several frames on GATHER, or if the receipt has no
+    /// lane of this socket.
     pub fn unshift(
         &self,
         receipt: crate::socket::ReceiveReceipt,

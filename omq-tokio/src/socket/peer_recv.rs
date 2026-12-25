@@ -1,9 +1,12 @@
-//! Socket-owned PEER fan-in. Each connection owns a bounded producer;
-//! ordinary receives share one fair receiver with reconnect fencing.
+//! Socket-owned PEER fan-in. Each peer identity has one bounded queue, which
+//! its connections fill one after another; ordinary receives share one fair
+//! receiver. What a connection left unread stays readable, also after another
+//! one took over its identity.
 
 use crate::engine::receive_cell::ReceiveCell;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::Wake;
 
 use bytes::Bytes;
@@ -16,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::engine::signal::{DataSignal, StateSignal};
 
 mod budget;
+mod registration;
 mod sink;
 mod slab;
 mod source;
@@ -25,17 +29,19 @@ pub use source::{ReceiveLane, ReceiveReceipt, UnshiftError};
 #[cfg(test)]
 mod tests;
 
-use budget::{Budget, QueuedMessage};
+use budget::Budget;
+use registration::{Joined, Registration};
 pub(crate) use sink::PeerRecvSink;
 
 #[derive(Debug, Clone, Copy)]
 struct RecvLimits {
-    // Includes disconnected queues awaiting draining.
+    // Includes peers without a connection whose messages await draining.
     peers: usize,
-    // Per connection, including its one claimed or held message.
+    // Per peer identity, including the one message claimed or held for its
+    // current connection.
     messages: usize,
-    // Retained allocation backing and frame tables, per connection.
-    // Identity is stored once per peer.
+    // Retained allocation backing and frame tables, per peer identity.
+    // Identity is stored once per connection.
     bytes: usize,
 }
 
@@ -57,11 +63,15 @@ impl From<&omq_proto::Options> for RecvLimits {
 pub(crate) struct PeerReceiver {
     shared: Arc<RecvShared>,
     receiver: Option<mpsc::Receiver<RecvItem, Coordinated>>,
-    yield_pending: bool,
     async_waiters: usize,
     handoff_pending: bool,
     paused: Vec<PausedSource>,
+    /// Messages that left their lane and that nobody can target any more.
+    /// Every receive delivers them before anything else.
+    given_back: VecDeque<GivenBack>,
     observed_empty: bool,
+    /// Queues without a connection may wait for their last receive.
+    departed: bool,
     deferred: DeferredRelease,
     sources: LaneSources,
 }
@@ -91,20 +101,29 @@ struct RecvShared {
     blocking: Arc<super::recv::BlockingRecvWaker>,
     // Observation only. One source never consumes another source's capacity.
     messages: Arc<AtomicUsize>,
-    control_pending: AtomicBool,
-}
-
-/// Cold registration and shutdown only. Ready-peer selection belongs to fanring.
-#[derive(Debug)]
-struct Registration {
-    registrar: mpsc::Sender<RecvItem, Coordinated>,
-    states: Vec<Weak<QueueState>>,
+    /// Work for the receiver, as `CLAIM_CHANGED` and `PEER_DEPARTED` bits.
+    control_pending: AtomicU8,
 }
 
 impl RecvShared {
+    const CLAIM_CHANGED: u8 = 1;
+    /// A queue without a connection closes once it is empty.
+    const PEER_DEPARTED: u8 = 2;
+
+    fn registration(&self) -> MutexGuard<'_, Registration> {
+        self.registration
+            .lock()
+            .expect("PEER registration poisoned")
+    }
+
+    /// A claim was released, or its connection ended.
     fn source_changed(&self) {
-        self.control_pending.swap(true, Ordering::Release);
+        self.request(Self::CLAIM_CHANGED);
         self.mark();
+    }
+
+    fn request(&self, work: u8) {
+        self.control_pending.fetch_or(work, Ordering::Release);
     }
 
     fn mark(&self) {
@@ -118,10 +137,11 @@ impl RecvShared {
     }
 }
 
+/// Receive state of one connection. The lane and the budget belong to the queue
+/// of its identity.
 #[derive(Debug)]
 struct QueueState {
     identity: omq_proto::Identity,
-    // Identity handover invalidates the old queue before publishing its replacement.
     status: AtomicU8,
     space: StateSignal,
     cancel: CancellationToken,
@@ -131,14 +151,14 @@ struct QueueState {
 }
 
 impl QueueState {
+    /// No other connection took over the identity. Without this, the
+    /// connection's lane takes no more claims for it.
     const CURRENT: u8 = 1;
     const CONNECTED: u8 = 2;
+    /// The connection's lane is paused for one message, which a receipt or
+    /// [`PausedSource::held`] has. Whoever clears this returns its charge.
     const CLAIMED: u8 = 4;
     const LIVE: u8 = Self::CURRENT | Self::CONNECTED;
-
-    fn current(&self) -> bool {
-        self.status.load(Ordering::Acquire) & Self::CURRENT != 0
-    }
 
     fn live(&self) -> bool {
         self.status.load(Ordering::Acquire) & Self::LIVE == Self::LIVE
@@ -165,12 +185,29 @@ impl QueueState {
     fn disconnect(&self) -> bool {
         self.status.fetch_and(!Self::CONNECTED, Ordering::AcqRel) & Self::CLAIMED != 0
     }
+
+    /// Wake everything that waits for this connection.
+    fn notify(&self) {
+        self.space.notify_changed();
+        self.data.notify_changed();
+        self.budget.space.notify_changed();
+    }
 }
 
 #[derive(Debug)]
 struct PausedSource {
     state: Arc<QueueState>,
-    held: Option<QueuedMessage>,
+    held: Option<Message>,
+    /// Charge of the claimed message, held or not.
+    bytes: usize,
+}
+
+/// A message that left its lane, still charged.
+#[derive(Debug)]
+struct GivenBack {
+    state: Arc<QueueState>,
+    message: Message,
+    bytes: usize,
 }
 
 impl Wake for QueueState {
@@ -183,7 +220,7 @@ impl Wake for QueueState {
     }
 }
 
-/// One queued message and its source charge. A lane's first item also
+/// One queued message and its source charge. A connection's first item also
 /// carries its source state; later items name their source only by lane,
 /// so producer and receiver share no reference count per message.
 ///
@@ -205,7 +242,8 @@ impl RecvItem {
     }
 }
 
-/// Source state of each receive lane, learned from the lane's first item.
+/// The connection behind each receive lane, learned from its first item. Items
+/// after that are its own until the first one of the next connection.
 /// Lane IDs never repeat, so a stale entry can never match a new lane.
 #[derive(Debug, Default)]
 struct LaneSources {
@@ -217,16 +255,16 @@ impl LaneSources {
         &mut self,
         lane: mpsc::LaneId,
         announce: Option<Arc<QueueState>>,
-    ) -> Option<&Arc<QueueState>> {
+    ) -> &Arc<QueueState> {
         if let Some(state) = announce {
             self.adopt(lane, state);
         }
 
-        self.states.get(&lane)
+        self.states.get(&lane).expect("announced source")
     }
 
-    /// New lanes arrive only with new connections. Each one also drops the
-    /// sources that can queue nothing more: disconnected with no charge left.
+    /// Runs once per connection. Each one also drops the sources that can
+    /// queue nothing more: disconnected with no charge left.
     #[cold]
     fn adopt(&mut self, lane: mpsc::LaneId, state: Arc<QueueState>) {
         self.states
@@ -311,7 +349,8 @@ impl DeferredRelease {
 #[derive(Debug)]
 pub(crate) struct PeerRecvRoutes {
     shared: Arc<RecvShared>,
-    previous: FxHashMap<Bytes, Weak<QueueState>>,
+    /// Unset in tests that own their receiver.
+    receiver: Weak<ReceiveCell<PeerReceiver>>,
     limits: RecvLimits,
 }
 
@@ -331,25 +370,23 @@ impl PeerRecvRoutes {
     ) -> (Self, PeerReceiver) {
         let (registrar, receiver) = mpsc::channel_with_policy(hwm);
         let shared = Arc::new(RecvShared {
-            registration: Mutex::new(Registration {
-                registrar,
-                states: Vec::new(),
-            }),
+            registration: Mutex::new(Registration::new(registrar)),
             closed: AtomicBool::new(false),
             data: handles.recv_signal.clone(),
             blocking: handles.blocking_recv_waker.clone(),
             messages: Arc::new(AtomicUsize::new(0)),
-            control_pending: AtomicBool::new(false),
+            control_pending: AtomicU8::new(0),
         });
 
         let receiver = PeerReceiver {
             shared: shared.clone(),
             receiver: Some(receiver),
-            yield_pending: false,
             async_waiters: 0,
             handoff_pending: false,
             paused: Vec::new(),
+            given_back: VecDeque::new(),
             observed_empty: true,
+            departed: false,
             deferred: DeferredRelease::default(),
             sources: LaneSources::default(),
         };
@@ -357,78 +394,64 @@ impl PeerRecvRoutes {
         (
             Self {
                 shared,
-                previous: FxHashMap::default(),
+                receiver: Weak::new(),
                 limits,
             },
             receiver,
         )
     }
 
+    pub(crate) fn set_receiver(&mut self, receiver: &Arc<ReceiveCell<PeerReceiver>>) {
+        self.receiver = Arc::downgrade(receiver);
+    }
+
+    /// Free the places of departed peers that left no message. A receive does
+    /// that as well, but the application may only be sending.
+    fn close_departed_queues(&self) {
+        let departed = self.shared.registration().has_departed();
+        if departed && let Some(receiver) = self.receiver.upgrade() {
+            let mut receiver = receiver.lock();
+            receiver.process_source_changes();
+            receiver.close_departed_queues();
+        }
+    }
+
+    /// Add a connection, which takes over from the current one of its identity.
+    /// Unread messages keep their places in the queue that both share.
     pub(crate) fn register_peer(
         &mut self,
         identity: omq_proto::Identity,
         cancel: CancellationToken,
     ) -> Result<PeerRecvSink> {
-        let mut registration = self
-            .shared
-            .registration
-            .lock()
-            .expect("PEER registration poisoned");
-
+        self.close_departed_queues();
+        let mut registration = self.shared.registration();
         if self.shared.closed.load(Ordering::Acquire) {
             return Err(Error::Closed);
         }
 
-        // The idle registrar owns one internal lane. Retired connection rings
-        // still count until fanring observes them disconnected and empty.
-        let Ok(producer) = registration
-            .registrar
-            .try_register_bounded(self.limits.peers.saturating_add(1))
-        else {
+        let messages = &self.shared.messages;
+        let Some(joined) = registration.connect(identity, cancel, self.limits, messages) else {
             return Err(Error::Protocol(
                 "PEER receive closed or peer queue limit reached".into(),
             ));
         };
+        drop(registration);
 
-        // Reclaim weak keys on churn, not on the data path. This also bounds
-        // identities of disconnected peers, not merely their message rings.
-        self.previous.retain(|_, state| state.strong_count() != 0);
-        registration
-            .states
-            .retain(|state| state.strong_count() != 0);
-
-        let state = Arc::new(QueueState {
-            identity,
-            status: AtomicU8::new(QueueState::LIVE),
-            space: StateSignal::new(),
-            cancel,
-            lane: producer.lane(),
-            data: StateSignal::new(),
-            budget: Arc::new(Budget::new(
-                self.limits.messages,
-                self.limits.bytes,
-                self.shared.messages.clone(),
-            )),
-        });
-
-        registration.states.push(Arc::downgrade(&state));
-        if let Some(previous) = self
-            .previous
-            .insert(state.identity.to_bytes(), Arc::downgrade(&state))
-            .and_then(|state| state.upgrade())
-        {
-            let claimed = previous.retire();
-            previous.cancel.cancel();
-            previous.space.notify_changed();
-            previous.data.notify_changed();
-            previous.budget.space.notify_changed();
+        let Joined {
+            state,
+            producer,
+            replaced,
+        } = joined;
+        if let Some(replaced) = replaced {
+            let claimed = replaced.retire();
+            replaced.cancel.cancel();
+            replaced.notify();
 
             if claimed {
                 self.shared.source_changed();
             }
         }
 
-        drop(registration);
         Ok(PeerRecvSink::new(producer, state, self.shared.clone()))
     }
 
@@ -436,10 +459,8 @@ impl PeerRecvRoutes {
         self.shared.closed.store(true, Ordering::Release);
         self.shared.wake_all();
 
-        for state in self.previous.values().filter_map(Weak::upgrade) {
-            state.space.notify_changed();
-            state.data.notify_changed();
-            state.budget.space.notify_changed();
+        for state in self.shared.registration().connections() {
+            state.notify();
         }
     }
 }
@@ -447,9 +468,8 @@ impl PeerRecvRoutes {
 impl Drop for PeerRecvRoutes {
     fn drop(&mut self) {
         self.close_receive();
-        for state in self.previous.values().filter_map(Weak::upgrade) {
+        for state in self.shared.registration().connections() {
             state.cancel.cancel();
-            state.space.notify_changed();
         }
     }
 }
@@ -472,22 +492,15 @@ impl PeerReceiver {
     }
 
     pub(crate) fn shutdown(&mut self) {
-        let states = {
-            let mut registration = self
-                .shared
-                .registration
-                .lock()
-                .expect("PEER registration poisoned");
+        let connections: Vec<_> = {
+            let registration = self.shared.registration();
             self.shared.closed.store(true, Ordering::Release);
-
-            std::mem::take(&mut registration.states)
+            registration.connections().cloned().collect()
         };
 
-        for state in states.into_iter().filter_map(|state| state.upgrade()) {
+        for state in connections {
             state.cancel.cancel();
-            state.space.notify_changed();
-            state.data.notify_changed();
-            state.budget.space.notify_changed();
+            state.notify();
         }
 
         // Coordinated teardown reclaims unread payloads even while senders
@@ -497,7 +510,6 @@ impl PeerReceiver {
             self.release_unread(receiver);
         }
         self.sources.states.clear();
-        self.paused.clear();
         self.shared.wake_all();
     }
 
@@ -505,24 +517,40 @@ impl PeerReceiver {
     /// A send racing this teardown can still publish; its charge is never
     /// returned, which a closed socket no longer observes.
     fn release_unread(&mut self, mut receiver: mpsc::Receiver<RecvItem, Coordinated>) {
-        for paused in &self.paused {
+        for paused in self.paused.drain(..) {
             let _ = receiver.resume(&paused.state.lane);
+            if paused.held.is_some() && paused.state.release_claim() {
+                paused.state.budget.release(1, paused.bytes);
+            }
+        }
+        for given_back in self.given_back.drain(..) {
+            given_back.state.budget.release(1, given_back.bytes);
         }
 
         while let Ok((lane, mut item)) = receiver.with_lane_ids().try_recv() {
-            if let Some(state) = self.sources.resolve(lane, item.announce.take()) {
-                state.budget.release(1, item.bytes);
-            }
+            let state = self.sources.resolve(lane, item.announce.take());
+            state.budget.release(1, item.bytes);
         }
     }
 
-    pub(crate) fn take_yield_pending(&mut self) -> bool {
-        std::mem::take(&mut self.yield_pending)
+    /// Close the queues of departed peers that hold no message.
+    fn close_departed_queues(&mut self) {
+        // Delivered messages must not count as unread.
+        self.deferred.flush();
+        if let Some(receiver) = &mut self.receiver {
+            let mut registration = self.shared.registration();
+            registration.close_empty(receiver);
+            self.departed = registration.has_departed();
+        }
     }
 
     /// Receive one currently queued message without waiting.
     pub(crate) fn try_recv(&mut self) -> Result<Message> {
         self.process_source_changes();
+        if !self.given_back.is_empty() {
+            return self.receive_given_back();
+        }
+
         self.shared.data.begin_drain();
         let mut budget = DrainBudget::WORKER;
 
@@ -530,58 +558,36 @@ impl PeerReceiver {
     }
 
     fn drain_one(&mut self, budget: &mut DrainBudget) -> Result<Message> {
-        self.yield_pending = false;
         let receiver = self.receiver.as_mut().ok_or(Error::Closed)?;
-
-        while !budget.exhausted() {
-            let Ok((lane, mut item)) = receiver.with_lane_ids().try_recv_fair() else {
-                self.observed_empty = true;
-                receiver.release_consumed();
-                self.deferred.flush();
-
-                if self.shared.data.clear_after(true) {
-                    self.shared.blocking.wake();
-                }
-
-                return if self.shared.closed.load(Ordering::Acquire) {
-                    Err(Error::Closed)
-                } else {
-                    Err(Error::WouldBlock)
-                };
-            };
-
-            let Some(state) = self.sources.resolve(lane, item.announce.take()) else {
-                debug_assert!(false, "PEER lane delivered before its source");
-                continue;
-            };
-
-            let _ = budget.account(item.budget_bytes(state));
-            if !state.current() {
-                // A stale generation's message is dropped; its storage
-                // returns to its source.
-                state.budget.release(1, item.bytes);
-                continue;
+        let Ok((lane, mut item)) = receiver.with_lane_ids().try_recv_fair() else {
+            self.observed_empty = true;
+            receiver.release_consumed();
+            self.deferred.flush();
+            if self.departed {
+                self.close_departed_queues();
             }
 
-            self.deferred.add(&state.budget, item.bytes);
-            let message = Message::with_identity(state.identity.clone(), item.message);
-            self.observed_empty = false;
-            // Another caller may already be parked on this batch's
-            // coalesced signal. No handoff work for a sole receiver.
-            self.wake_waiter();
+            if self.shared.data.clear_after(true) {
+                self.shared.blocking.wake();
+            }
 
-            return Ok(message);
-        }
+            return if self.shared.closed.load(Ordering::Acquire) {
+                Err(Error::Closed)
+            } else {
+                Err(Error::WouldBlock)
+            };
+        };
 
-        // Reconnect churn cannot bury runtime/control work behind stale data.
-        receiver.release_consumed();
-        self.deferred.flush();
-        self.yield_pending = true;
-        self.shared.data.clear_after(false);
-        self.shared.data.reschedule();
-        self.shared.blocking.wake();
+        let state = self.sources.resolve(lane, item.announce.take());
+        let _ = budget.account(item.budget_bytes(state));
+        self.deferred.add(&state.budget, item.bytes);
+        let message = Message::with_identity(state.identity.clone(), item.message);
+        self.observed_empty = false;
+        // Another caller may already be parked on this batch's
+        // coalesced signal. No handoff work for a sole receiver.
+        self.wake_waiter();
 
-        Err(Error::WouldBlock)
+        Ok(message)
     }
 
     /// Fair bulk drain into reusable caller storage. Never waits to fill a batch.
@@ -617,6 +623,12 @@ impl PeerReceiver {
     fn drain_many(&mut self, mut budget: DrainBudget, out: &mut Vec<Message>) -> Result<usize> {
         self.process_source_changes();
         let start = out.len();
+        while !self.given_back.is_empty() && !budget.exhausted() {
+            let message = self.receive_given_back()?;
+            let _ = budget.account(message.max_message_size_len());
+            out.push(message);
+        }
+
         self.shared.data.begin_drain();
         let mut error = None;
 

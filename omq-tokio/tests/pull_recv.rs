@@ -301,8 +301,45 @@ async fn pull_targeted_waits_cancel_and_end_on_disconnect_or_close() {
         tokio::time::timeout(DEADLINE, waiting).await.unwrap(),
         Err(Error::Closed)
     ));
+    let given_back = receive(&receiver).await;
+    assert_eq!(given_back, Message::single("after cancellation"));
 
     assert_replacement_gets_new_lane(&context, &receiver, endpoint, &source).await;
+}
+
+/// Nobody can target the lane of a departed sender, so ordinary receives take
+/// the message that was given back to it, and the unread ones after it.
+#[tokio::test]
+async fn a_message_given_back_survives_its_sender() {
+    let context = Context::with_config(ContextConfig { io_threads: 2 });
+    for kind in [SocketType::Pull, SocketType::Gather] {
+        for endpoint in [
+            test_support::tcp_loopback(0),
+            test_support::inproc("pull-given-back"),
+        ] {
+            let receiver = context.socket(kind, options());
+            let endpoint = receiver.bind(endpoint).await.unwrap();
+            let sender = context.socket(sender_type(kind), options().linger(DEADLINE));
+            sender.connect(endpoint).await.unwrap();
+            for body in ["0", "1", "2"] {
+                sender.send(Message::single(body)).await.unwrap();
+            }
+
+            let claimed = receiver.recv_with_receipt(None);
+            let (receipt, message) = tokio::time::timeout(DEADLINE, claimed)
+                .await
+                .unwrap()
+                .unwrap();
+            receiver.unshift(receipt, message).unwrap();
+            sender.close().await.unwrap();
+            test_support::wait_for_connection_count(&receiver, 0, DEADLINE, "departure").await;
+
+            for body in ["0", "1", "2"] {
+                assert_eq!(receive(&receiver).await, Message::single(body), "{kind:?}");
+            }
+            receiver.close().await.unwrap();
+        }
+    }
 }
 
 /// A reconnected sender gets a fresh lane while the old one stays closed.

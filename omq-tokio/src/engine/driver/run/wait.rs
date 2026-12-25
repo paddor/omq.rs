@@ -3,7 +3,7 @@
 use super::activation::{ControlCredit, ControlPermit};
 use super::{AuthenticatedPermit, Flow, OffloadResult, PacedIo, Session, SlotWait, Turn, Waits};
 use crate::engine::driver::{
-    DriverStep, DriverWrite, PeerDriverCommand, PeerDriverData, RecvSink,
+    DriverStep, DriverWrite, PeerDriverCommand, PeerDriverData,
     control::sleep_until_opt,
     write::{claim_direct_writer, write_driver_progress},
 };
@@ -82,10 +82,11 @@ impl Session<'_> {
             () = ready_or_pending(slot_early),
                 if self.latency.profile && self.slot_handshake_done() && turn.can_accept_data => Ok(self.on_slot_wake(&mut waits.slot)),
 
-            () = receive_space(self.delivery.sink.as_mut()),
-                if turn.message_blocked && self.delivery.sink.is_some() && !waits.reserved_admission => Ok(Flow::Next),
+            // Space, or a closed socket whose queue may never have any.
+            () = self.delivery.queue_changed(waits.reserved_admission, turn.watch_closed_queue),
+                if turn.message_blocked => Ok(Flow::Next),
 
-            () = tokio::task::yield_now(), if !turn.message_blocked && !self.peer_events.has_pending() && (self.peer_events.needs_drain() || (self.pending_input_error.is_none() && (turn.resume_input || self.delivery.discard_pending))) => {
+            () = tokio::task::yield_now(), if (!turn.message_blocked || (turn.watch_blocked_peer && !turn.recv_blocked)) && !self.peer_events.has_pending() && (self.peer_events.needs_drain() || (self.pending_input_error.is_none() && (turn.resume_input || self.delivery.discard_pending))) => {
                 Ok(self.after_yield(turn.resume_input))
             }
 
@@ -225,6 +226,11 @@ impl Session<'_> {
 
         self.latency.note_progress();
 
+        // A peer that takes output is alive, however late its PONG comes.
+        if self.delivery.closed_queue.abandoned() {
+            self.heartbeat.last_input = Instant::now();
+        }
+
         if !shutdown {
             return Ok(Flow::Next);
         }
@@ -289,8 +295,15 @@ impl Session<'_> {
             return Ok(Flow::Exit);
         }
 
+        // Input read ahead of a full queue may be old. Only a PONG in it
+        // acknowledges a probe.
+        if self.delivery.closed_queue.abandoned() {
+            self.delivery.closed_queue.note_read_ahead(n);
+        } else {
+            self.heartbeat.probe.received_input();
+        }
+
         // A large body read in progress is input, but not a whole frame yet.
-        self.heartbeat.probe.received_input();
         if self.read.has_pending_body() {
             self.heartbeat.last_input = Instant::now();
         } else {
@@ -376,11 +389,6 @@ async fn ready_or_pending<T: Future<Output = ()> + Unpin>(wait: Option<&mut T>) 
         Some(wait) => wait.await,
         None => std::future::pending().await,
     }
-}
-
-/// Receive-queue space wakeup. Its select arm is gated on a sink existing.
-async fn receive_space(sink: Option<&mut RecvSink>) {
-    sink.unwrap().receive_space_ready().await;
 }
 
 /// Fallback data-plane receive. Its select arm is gated on an open inbox.

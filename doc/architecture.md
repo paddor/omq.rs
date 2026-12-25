@@ -211,6 +211,12 @@ reset it and discard unsent output. Wire completion does not prove remote
 delivery. Heartbeats detect silent peers, not slow ones. A receive-only socket
 keeps reading after a write fails, until its input ends.
 
+Nobody has to empty the receive queue of a closed socket. A protocol error
+that was read waits for the messages before it only while another handle goes
+on receiving. Behind such a queue the driver reads a little ahead to find a
+PONG, and leaves the rest with the peer. Without a PONG, it drops a peer that
+takes no output for the heartbeat timeout, but at least 10 s.
+
 ## Message storage and wire work
 
 Small bodies live inline in `Message` or `Payload`; larger bodies use shared

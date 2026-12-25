@@ -1233,3 +1233,32 @@ fn single_peer_receives_racing_arrivals_never_stage_messages() {
     pusher.join().unwrap();
     assert_eq!(recv.drain_state.lock().batch.capacity(), 0);
 }
+
+/// Slots come free per batch, long after a slow reader took the messages.
+/// Drivers of a closed socket have to see that it reads all the same.
+#[test]
+fn each_receive_on_a_closed_socket_shows_before_it_makes_room() {
+    // One peer hands out its messages directly, two fill a batch first.
+    for peers in [1, 2] {
+        let (recv, mut producers, pipe) = bulk_receiver(peers, 1024, false);
+        for producer in &mut producers {
+            while producer.push(Message::single("queued")).is_ok() {}
+            producer.flush();
+        }
+
+        let open = pipe.uses();
+        recv.try_recv().unwrap();
+        assert_eq!(pipe.uses(), open);
+
+        pipe.close();
+        for _ in 0..3 {
+            let seen = pipe.uses();
+            recv.try_recv().unwrap();
+            assert_ne!(pipe.uses(), seen);
+        }
+
+        let seen = pipe.uses();
+        assert_eq!(recv.try_recv_many_into(4, &mut Vec::new()).unwrap(), 4);
+        assert_ne!(pipe.uses(), seen);
+    }
+}

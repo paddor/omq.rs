@@ -4,7 +4,8 @@ use crate::socket::actor::{DriverEnv, HandleLink, HandleShared, SocketDriver, sp
 use crate::socket::monitor::MonitorPublisher;
 use crate::socket::peer_recv::PeerRecvRoutes;
 use crate::socket::recv::{
-    BlockingRecvWaker, RecvPipeEnds, RecvTuning, SharedRecvPipe, SpscAwareRecv, SpscHandles,
+    BlockingRecvWaker, ReceiveHandle, RecvPipeEnds, RecvTuning, SharedRecvPipe, SpscAwareRecv,
+    SpscHandles,
 };
 use crate::transport::inproc::InprocRegistry;
 use omq_proto::{
@@ -201,8 +202,7 @@ struct ReceiveParts {
     /// Handle end of the shared receive pipe.
     ends: RecvPipeEnds,
     spsc: SpscHandles,
-    /// Receive handles stay valid while the socket holds this token.
-    receive_handle: Arc<()>,
+    receive_handle: ReceiveHandle,
     peer_recv_routes: Option<PeerRecvRoutes>,
 }
 
@@ -214,7 +214,7 @@ impl ReceiveParts {
             crate::socket::recv::recv_pipe(recv_hwm, blocking_recv_waker.clone());
 
         let mut spsc = recv_handles(socket_type, options, native, blocking_recv_waker);
-        let receive_handle = Arc::new(());
+        let receive_handle = ReceiveHandle::new(space.clone());
         spsc.set_receive_handles(&receive_handle);
         let peer_recv_routes = (socket_type == SocketType::Peer && native)
             .then(|| spsc.init_peer_recv(recv_hwm, options));

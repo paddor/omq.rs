@@ -259,6 +259,8 @@ where
     /// Keep owned IPC latency drivers runnable briefly after wire progress.
     latency_polling: bool,
     socket_close_state: Option<Arc<crate::socket::recv::SharedRecvPipe>>,
+    /// Counts the socket handles that may receive.
+    receive_handles: std::sync::Weak<()>,
     receive: ReceiveSetup,
 }
 

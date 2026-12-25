@@ -335,7 +335,10 @@ fn configure_actor_driver(
             setup.and_then(|state| state.deadline),
             setup.map(|state| state.cancel.clone()),
         )
-        .with_socket_close_state(socket.link.recv_tx.clone())
+        .with_socket_close_state(
+            socket.link.recv_tx.clone(),
+            socket.link.spsc.receive_handles.clone(),
+        )
         .with_latency_polling(latency_polling)
         .with_receive_profile(receive_profile)
         .with_recv_buf_pool(socket.resources.recv_buf_pool.clone())

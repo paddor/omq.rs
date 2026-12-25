@@ -260,6 +260,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Options::conflate(true)` works on a DISH over every transport. It had an
   effect only over inproc and DART. Over the others, the DISH kept all messages,
   up to its HWM.
+- A closed PUB, XPUB or RADIO frees the messages that it could not deliver. Some
+  stayed in memory until the last handle of the socket was dropped.
 
 ## [0.45.0] - 2026-12-24
 

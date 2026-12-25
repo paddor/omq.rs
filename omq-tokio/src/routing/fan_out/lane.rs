@@ -158,6 +158,9 @@ impl Drop for LaneWorker {
             self.data_signal.notify_close_progress();
             self.notify_data_space();
         }
+
+        // Nobody receives these, and a closed socket's handles keep the ring.
+        while self.data_rx.prefetch_and_pop().is_some() {}
     }
 }
 

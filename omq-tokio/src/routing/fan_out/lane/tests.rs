@@ -12,6 +12,8 @@ use omq_proto::proto::transform::CompressionKind;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
+mod exit;
+
 use super::distributor::{FanOutLaneState, LaneDistributor, LaneEndpoint, LaneInput};
 use super::{
     FanOutLanes, FanOutMode, FanOutMutePolicy, LaneAdmission, LaneControl, LanePeer, LanePeerAdd,

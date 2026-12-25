@@ -718,7 +718,6 @@ fn ctx_max_msgsz_enforced() {
 
     let addr = std::ffi::CString::new(port).unwrap();
     omq_zmq::zmq_connect(push, addr.as_ptr());
-    std::thread::sleep(std::time::Duration::from_millis(50));
 
     let small = [0u8; 50];
     let rc = omq_zmq::zmq_send(push, small.as_ptr().cast(), small.len(), 0);
@@ -728,6 +727,12 @@ fn ctx_max_msgsz_enforced() {
     let rc = omq_zmq::zmq_send(push, big.as_ptr().cast(), big.len(), 0);
     assert_eq!(rc, -1);
     assert_eq!(omq_zmq::zmq_errno(), libc::EMSGSIZE);
+
+    // With the default linger, the term waits until a peer took the message.
+    helpers::set_int_opt(pull, ZMQ_RCVTIMEO, 5000);
+    let mut buf = [0u8; 256];
+    let rc = zmq_recv(pull, buf.as_mut_ptr().cast(), buf.len(), 0);
+    assert_eq!(rc, 50);
 
     zmq_close(push);
     zmq_close(pull);

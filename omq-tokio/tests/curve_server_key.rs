@@ -61,10 +61,12 @@ impl Server {
 
 /// A PEER that only connects, with `server_public` as the socket's key.
 fn client(identity: &'static str, server_public: CurvePublicKey) -> Socket {
-    Socket::new(
-        SocketType::Peer,
-        peer_options(identity).curve_client(CurveKeypair::generate(), server_public),
-    )
+    client_with(peer_options(identity), server_public)
+}
+
+fn client_with(options: Options, server_public: CurvePublicKey) -> Socket {
+    let options = options.curve_client(CurveKeypair::generate(), server_public);
+    Socket::new(SocketType::Peer, options)
 }
 
 /// Send one message from `from` to `to` and check who it came from.
@@ -241,8 +243,10 @@ async fn an_identity_stays_with_the_server_key_it_was_dialed_with() {
     );
     connected(&b.socket, 1).await;
 
-    // Another key cannot take over the identity of the dialed server.
-    let impostor = client("b", a.public());
+    // Another key cannot take over the identity of the dialed server. The
+    // impostor tries once: another refusal could come after the checks below.
+    let once = peer_options("b").reconnect(ReconnectPolicy::Disabled);
+    let impostor = client_with(once, a.public());
     impostor.connect(&a.endpoint).await.unwrap();
     let reason = next_event(&mut monitor, |event| match event {
         MonitorEvent::HandshakeFailed { reason, .. } => Some(reason),

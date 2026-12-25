@@ -235,7 +235,8 @@ What a live peer sends to a closed socket is for the next socket on the
 endpoint. But the peer may also close with full queues, or send before it reads.
 So once a peer has taken no output for 10 s and no handle is left that could
 receive, the socket drops its queues, and all its connections discard their
-input.
+input. It also does so once everything is written and it waits only for its peers
+to read that.
 
 A socket whose last handle goes without a close lingers in the same way. Its
 receive queues go with the handle. The C API and `pyomq.asyncio` drop their

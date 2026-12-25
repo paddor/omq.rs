@@ -158,6 +158,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its unread messages at once. The peer needs it to send. If that one sent before
   it received again, it waited for ever, and so did two sockets that were
   dropped with full queues and unlimited linger.
+- Over `shm://`, a peer that sends before it reads gets the last messages of a
+  socket that `close()` with unlimited linger. The unread messages of the closed
+  socket held the memory that the peer needs to send. The socket now drops them
+  once everything is written and nobody can receive any more.
 - Two sockets that `close()` with full queues and unlimited linger no longer
   wait for each other for ever. Neither took what the other one sent. Once the
   peer has taken no output for 10 seconds, a closed socket now drops its unread

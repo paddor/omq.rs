@@ -9,6 +9,8 @@ mod dropped;
 mod frozen;
 #[path = "linger/mutual.rs"]
 mod mutual;
+#[path = "linger/slow.rs"]
+mod slow;
 
 use std::net::{Ipv4Addr, TcpListener as StdTcpListener};
 use std::time::Duration;

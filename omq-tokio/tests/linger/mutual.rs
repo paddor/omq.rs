@@ -39,13 +39,13 @@ impl End {
 
 /// Over `shm://`, a message of this size stays in the memory of its sender
 /// until the receiver is done with it.
-fn numbered(number: u32) -> Message {
+pub(super) fn numbered(number: u32) -> Message {
     let mut body = number.to_be_bytes().to_vec();
     body.resize(1000, 0);
     Message::single(Bytes::from(body))
 }
 
-fn number_of(message: &Message) -> u32 {
+pub(super) fn number_of(message: &Message) -> u32 {
     let body = message.part_bytes(0).unwrap();
     u32::from_be_bytes(body[..4].try_into().unwrap())
 }
@@ -89,7 +89,7 @@ fn kind_for(endpoint: &Endpoint) -> SocketType {
 }
 
 /// Run `test` over all endpoints at the same time.
-async fn over_each<F>(endpoints: Vec<Endpoint>, test: impl Fn(Endpoint) -> F)
+pub(super) async fn over_each<F>(endpoints: Vec<Endpoint>, test: impl Fn(Endpoint) -> F)
 where
     F: Future<Output = ()> + Send + 'static,
 {

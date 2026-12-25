@@ -1,12 +1,14 @@
 use super::{
-    AnyConn, DisconnectReason, Duration, InprocPeerSnapshot, InternalEvent, Message, MonitorEvent,
-    PeerEntry, PeerIdent, ReconnectPolicy, Side, SocketDriver, SocketType, ZmtpEvent,
+    AnyConn, DialerEntry, DisconnectReason, Duration, InprocPeerSnapshot, InternalEvent, Message,
+    MonitorEvent, PeerEntry, PeerIdent, ReconnectPolicy, Side, SocketDriver, SocketType, ZmtpEvent,
     peer_ident_socket_addr,
 };
+use crate::socket::actor::handover::ContestedIdentity;
 use crate::socket::actor::lifecycle::PeerLifecycle;
 use crate::socket::actor::peer_entry::Ending;
 use crate::socket::actor::peer_materialize::{ByteStreamConnection, PeerSetup};
 use crate::socket::dispatch::InprocSetup;
+use omq_proto::backoff::next_delay;
 use std::sync::atomic::Ordering;
 
 /// Most receive queues that departed peers may leave unread before new
@@ -43,10 +45,12 @@ impl SocketDriver {
                 route_id,
             } => {
                 // The route owns its original options even when a completed
-                // transport waits behind newer endpoint operations.
+                // transport waits behind newer endpoint operations. A route
+                // that waits since this dial takes no connection.
                 let Some(options) = self
                     .endpoints
                     .dialer(route_id)
+                    .filter(|dialer| dialer.waits_for().is_none())
                     .map(|dialer| dialer.options.clone())
                 else {
                     return;
@@ -116,7 +120,9 @@ impl SocketDriver {
 
         #[cfg(feature = "dart")]
         if matches!(peer.origin.endpoint, omq_proto::Endpoint::Dart { .. }) {
-            self.dart_peer_closed(peer_id);
+            if let Some(route_id) = self.dart_peer_closed(peer_id) {
+                self.redial_dart_route(route_id).await;
+            }
             return;
         }
 
@@ -199,6 +205,7 @@ impl SocketDriver {
             .saturating_add(1);
         #[cfg(feature = "iroh")]
         let iroh_node = dialer.iroh_node.clone();
+        let contested = dialer.contested.clone();
         // Local admission limits can clear. No peer handshake has failed.
         let redial = !matches!(options.reconnect, ReconnectPolicy::Disabled);
         // Nothing took from the queue: the connection never became a peer.
@@ -213,6 +220,7 @@ impl SocketDriver {
                     iroh_node,
                     failed_attempts,
                     queue,
+                    contested,
                     ..Default::default()
                 },
             );
@@ -256,7 +264,7 @@ impl SocketDriver {
 
     /// Restart the dial loop for a lost client peer, carrying its backoff
     /// and the queue of its route.
-    fn redial_closed_peer(&mut self, lost: LostRoute) {
+    pub(super) fn redial_closed_peer(&mut self, lost: LostRoute) {
         let LostRoute {
             route_id,
             endpoint,
@@ -265,6 +273,10 @@ impl SocketDriver {
             keep_queue,
             delay,
         } = lost;
+        let head_start = self.redial_head_start(route_id, &endpoint, &options.identity);
+        let Some(head_start) = head_start else {
+            return;
+        };
         // Transport success does not reset backoff: READY does.
         let failed_attempts = if was_ready {
             1
@@ -282,6 +294,17 @@ impl SocketDriver {
             .endpoints
             .dialer(route_id)
             .and_then(|dialer| dialer.iroh_node.clone());
+        let contested = self
+            .endpoints
+            .dialer(route_id)
+            .and_then(|dialer| dialer.contested.clone())
+            .map(ContestedIdentity::dialing);
+        let first_delay = delay.or_else(|| {
+            if head_start.is_zero() {
+                return None;
+            }
+            next_delay(&options.reconnect, failed_attempts)?.checked_add(head_start)
+        });
         let queue = self.take_route_queue(route_id, keep_queue);
         // Only this route: the endpoint may carry other connects.
         self.endpoints.dialers.retain(|d| d.route_id != route_id);
@@ -292,19 +315,12 @@ impl SocketDriver {
                 #[cfg(feature = "iroh")]
                 iroh_node,
                 failed_attempts,
-                first_delay: delay,
+                first_delay,
                 queue,
+                contested,
                 ..Default::default()
             },
         );
-    }
-
-    pub(super) fn evict_peer_for_handover(&mut self, peer_id: u64) {
-        if let Some(peer) =
-            PeerLifecycle::new(self).remove_peer(peer_id, DisconnectReason::Handover)
-        {
-            peer.handle.cancel.cancel();
-        }
     }
 
     /// Snapshot for inproc bind/connect: socket type + identity. The
@@ -610,7 +626,7 @@ pub(crate) fn spawn_driver(
 }
 
 /// A lost client peer's route, as its redial needs it.
-struct LostRoute {
+pub(super) struct LostRoute {
     route_id: u64,
     endpoint: omq_proto::Endpoint,
     options: std::sync::Arc<omq_proto::Options>,
@@ -618,6 +634,20 @@ struct LostRoute {
     keep_queue: bool,
     /// How long to wait at first, if not as the reconnect policy says.
     delay: Option<std::time::Duration>,
+}
+
+impl LostRoute {
+    /// The route of a replaced connection, once it may dial again.
+    pub(super) fn waiting(dialer: &DialerEntry) -> Self {
+        Self {
+            route_id: dialer.route_id,
+            endpoint: dialer.task.endpoint.clone(),
+            options: dialer.options.clone(),
+            was_ready: true,
+            keep_queue: true,
+            delay: None,
+        }
+    }
 }
 
 impl SocketDriver {

@@ -11,7 +11,8 @@ use super::Options;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ReconnectPolicy {
-    /// No reconnect; the connection is dropped permanently on failure.
+    /// No reconnect; the connection is dropped permanently on failure, or
+    /// when another one takes over its peer's identity.
     Disabled,
     /// Retry at a constant interval.
     Fixed(Duration),

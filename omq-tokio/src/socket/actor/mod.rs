@@ -8,6 +8,7 @@ mod dialer;
 mod endpoint_options;
 mod endpoint_resolution;
 mod endpoints;
+mod handover;
 mod handshake;
 mod inproc_driver;
 mod lifecycle;
@@ -116,18 +117,22 @@ struct EndpointTask {
 }
 
 impl EndpointTask {
-    /// Stop the task and wait until it has released its socket.
-    async fn stop(&mut self) {
+    /// Stop the task without waiting for its end.
+    fn halt(&self) {
         self.cancel.cancel();
         self.task.abort();
+    }
+
+    /// Stop the task and wait until it has released its socket.
+    async fn stop(&mut self) {
+        self.halt();
         let _ = tokio::time::timeout(PEER_TASK_JOIN_TIMEOUT, &mut self.task).await;
     }
 }
 
 impl Drop for EndpointTask {
     fn drop(&mut self) {
-        self.cancel.cancel();
-        self.task.abort();
+        self.halt();
     }
 }
 
@@ -152,6 +157,9 @@ struct DialerEntry {
     route_id: u64,
     queue: route_queue::RouteQueue,
     failed_attempts: Arc<std::sync::atomic::AtomicU32>,
+    /// Set once another connection also claimed the identity of this route's
+    /// peer.
+    contested: Option<handover::ContestedIdentity>,
 }
 
 /// One outbound UDP RADIO sender. Its synthetic peer ID is also its send

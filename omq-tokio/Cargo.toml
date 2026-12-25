@@ -416,6 +416,10 @@ name = "omq_multi_peer"
 path = "tests/multi_peer.rs"
 
 [[test]]
+name = "omq_mutual_dial"
+path = "tests/mutual_dial.rs"
+
+[[test]]
 name = "omq_soak_cancel_safety"
 path = "tests/omq_soak_cancel_safety.rs"
 

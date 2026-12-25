@@ -123,8 +123,9 @@ pub enum MonitorEvent {
         /// One-based retry attempt count.
         attempt: u32,
     },
-    /// Automatic connection attempts stopped after a fatal refusal or a configured handshake stop.
-    /// A preceding `HandshakeFailed` event retains the human-readable reason.
+    /// Automatic connection attempts stopped after a fatal refusal or a configured handshake stop,
+    /// or because the endpoint leads back to the socket itself.
+    /// After a failed handshake, a preceding `HandshakeFailed` event retains the human-readable reason.
     ConnectStopped {
         /// Endpoint whose automatic connection attempts stopped.
         endpoint: Endpoint,

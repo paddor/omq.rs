@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use super::dialer::FirstAttempt;
 use super::endpoint_options::setup_timeout;
+use super::handover::ContestedIdentity;
 use super::route_queue::{CarriedQueue, RouteQueue};
 use super::{
     ConnectionStatus, DialerEntry, DisconnectReason, Endpoint, EndpointOverrides, EndpointTask,
@@ -22,6 +23,7 @@ pub(super) struct DialStart {
     pub(super) first_delay: Option<std::time::Duration>,
     /// The queue of the route this dial loop replaces.
     pub(super) queue: Option<CarriedQueue>,
+    pub(super) contested: Option<ContestedIdentity>,
 }
 
 impl From<FirstAttempt> for DialStart {
@@ -520,6 +522,7 @@ impl SocketDriver {
             failed_attempts,
             first_delay,
             queue,
+            contested,
         } = start;
         let Some(route_id) = self.alloc_id() else {
             return;
@@ -571,6 +574,7 @@ impl SocketDriver {
             route_id,
             queue: RouteQueue::new(send_pipe_rx),
             failed_attempts,
+            contested,
         });
     }
 }

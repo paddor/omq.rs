@@ -176,7 +176,10 @@ table in step with a new monitor stream.
 ROUTER routes by identity, SERVER by routing ID, and REP by the saved request
 route. PEER routes by identity in both directions; outbound PEER sends use
 per-clone, per-destination queues. A replacement identity invalidates the old
-route. Received identities carry immutable `PeerInfo` snapshots.
+route. A dialed connection that was replaced dials again once the replacing one
+ends. When two sockets dial each other, one connection replaces the other and
+drops its queued output, so only one side should dial. Received identities carry
+immutable `PeerInfo` snapshots.
 
 ## Receive ownership and backpressure
 

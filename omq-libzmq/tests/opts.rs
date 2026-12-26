@@ -786,6 +786,77 @@ fn conflate_roundtrip() {
     zmq_ctx_term(ctx);
 }
 
+/// The usual order of a subscriber: topics, options, connect. As in libzmq, the
+/// options apply, and the topics keep their order.
+#[test]
+fn options_set_after_subscribe_or_join_apply() {
+    const ZMQ_SUBSCRIBE: i32 = 6;
+    const ZMQ_UNSUBSCRIBE: i32 = 7;
+    const ZMQ_RADIO: i32 = 14;
+    const ZMQ_DISH: i32 = 15;
+    let ctx = zmq_ctx_new();
+    for (publisher, subscriber) in [(ZMQ_PUB, ZMQ_SUB), (ZMQ_RADIO, ZMQ_DISH)] {
+        let radio = publisher == ZMQ_RADIO;
+        let publisher = zmq_socket(ctx, publisher);
+        let subscriber = zmq_socket(ctx, subscriber);
+        if radio {
+            assert_eq!(omq_zmq::zmq_join(subscriber, c"A".as_ptr()), 0);
+            assert_eq!(omq_zmq::zmq_leave(subscriber, c"A".as_ptr()), 0);
+            assert_eq!(omq_zmq::zmq_join(subscriber, c"B".as_ptr()), 0);
+        } else {
+            for (option, topic) in [
+                (ZMQ_SUBSCRIBE, b"A"),
+                (ZMQ_UNSUBSCRIBE, b"A"),
+                (ZMQ_SUBSCRIBE, b"B"),
+            ] {
+                assert_eq!(set_bytes(subscriber, option, topic), 0);
+            }
+        }
+        assert_eq!(set_i32(subscriber, ZMQ_CONFLATE, 1), 0);
+        assert_eq!(set_i32(subscriber, ZMQ_RCVTIMEO, 5000), 0);
+        let endpoint = c"inproc://options-after-topics".as_ptr();
+        assert_eq!(zmq_bind(publisher, endpoint), 0);
+        assert_eq!(zmq_connect(subscriber, endpoint), 0);
+
+        for body in ["B1", "B2", "A3"] {
+            if radio {
+                send_to_group(publisher, &body[..1], body);
+            } else {
+                assert_eq!(zmq_send(publisher, body.as_ptr().cast(), 2, 0), 2);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+
+        let mut buf = [0u8; 8];
+        assert_eq!(zmq_recv(subscriber, buf.as_mut_ptr().cast(), 8, 0), 2);
+        assert_eq!(&buf[..2], b"B2", "the last message, conflated");
+        assert_eq!(
+            zmq_recv(subscriber, buf.as_mut_ptr().cast(), 8, ZMQ_DONTWAIT),
+            -1
+        );
+        zmq_close(subscriber);
+        zmq_close(publisher);
+    }
+    zmq_ctx_term(ctx);
+}
+
+fn send_to_group(radio: *mut c_void, group: &str, body: &str) {
+    let group = std::ffi::CString::new(group).unwrap();
+    let mut message = [0u64; 8];
+    let message = message.as_mut_ptr().cast();
+    assert_eq!(omq_zmq::zmq_msg_init_size(message, body.len()), 0);
+    // SAFETY: the message has `body.len()` writable bytes.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            body.as_ptr(),
+            omq_zmq::zmq_msg_data(message).cast(),
+            body.len(),
+        );
+    }
+    assert_eq!(omq_zmq::zmq_msg_set_group(message, group.as_ptr()), 0);
+    assert_eq!(omq_zmq::zmq_msg_send(message, radio, 0), 2);
+}
+
 /// As in libzmq, only some socket types keep just the latest message.
 #[test]
 fn conflate_has_no_effect_on_other_types() {

@@ -131,6 +131,10 @@ pub(crate) fn change_topics(
     change: Command,
     flags: c_int,
 ) -> Result<(), c_int> {
+    if defer_topics(sock, &change)? {
+        return Ok(());
+    }
+
     let inner = materialized(sock)?;
     let call = SendCall::new(sock, 0, flags);
     let timeout = if call.dontwait() {
@@ -142,6 +146,24 @@ pub(crate) fn change_topics(
     run_on_socket(sock, inner, move |s| async move {
         s.change_topics(change, timeout).await
     })
+}
+
+/// Keep a change for the backend socket that the first bind or connect
+/// creates. Whether it was kept.
+fn defer_topics(sock: &OmqSocket, change: &Command) -> Result<bool, c_int> {
+    use omq_tokio::SocketType;
+    let fits = matches!(
+        (sock.socket_type, change),
+        (SocketType::Sub, Command::Subscribe(_) | Command::Cancel(_))
+            | (SocketType::Dish, Command::Join(_) | Command::Leave(_))
+    );
+    if !fits || sock.inner.get().is_some() || sock.ctx.is_effectively_terminated() {
+        return Ok(false);
+    }
+
+    let mut topics = sock.endpoints.early_topics.lock().map_err(|_| ETERM)?;
+    topics.push(change.clone());
+    Ok(true)
 }
 
 /// STREAM frames come in [identity, data] pairs. The identity frame must

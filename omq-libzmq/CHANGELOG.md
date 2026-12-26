@@ -90,6 +90,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in libzmq. It asked nobody, so an allowlist of client keys let every client
   in. A `ZMQ_PLAIN_SERVER` without a domain asks it too; `zmq_bind` failed with
   `EINVAL`.
+- `ZMQ_SUBSCRIBE`, `zmq_join` and their counterparts no longer fix the options
+  of a socket. Those set between them and the first `zmq_connect` or `zmq_bind`
+  apply, as in libzmq. `ZMQ_CONFLATE` or the HWMs had no effect there, and CURVE,
+  PLAIN and ZAP options failed with `EBUSY`.
 
 ## [0.19.0] - 2026-12-24
 

@@ -43,6 +43,7 @@ src/
   frame.rs          native Frame/Message object backed by an OMQ payload
   error.rs          ZMQError with errno (EAGAIN, ETERM, etc.)
   auth.rs           NULL/PLAIN/CURVE authenticators from Python policies
+  callback.rs       Python callbacks on runtime threads, and their end at exit
 ```
 
 ## Threading model

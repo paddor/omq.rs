@@ -95,13 +95,14 @@ pub(crate) fn build_zap_authenticator(
     let callback = Python::attach(|py| auth.0.clone_ref(py));
     let domain = domain.to_vec();
     omq_proto::proto::mechanism::Authenticator::new(move |peer| {
-        Python::attach(|py| {
+        let admit = |py: Python<'_>| {
             let Ok(info) = Py::new(py, PeerInfo::from_mechanism(py, peer)) else {
                 return false;
             };
             let domain = PyBytes::new(py, &domain);
             admitted(py, callback.call1(py, (mechanism, domain, info)))
-        })
+        };
+        crate::callback::call(admit).unwrap_or(false)
     })
 }
 
@@ -121,12 +122,13 @@ pub(crate) fn build_authenticator(
         CurveAuthenticator::Callback(cb) => {
             let cb = Python::attach(|py| cb.clone_ref(py));
             omq_proto::proto::mechanism::Authenticator::new(move |peer| {
-                Python::attach(|py| {
+                let admit = |py: Python<'_>| {
                     let Ok(info) = Py::new(py, PeerInfo::from_mechanism(py, peer)) else {
                         return false;
                     };
                     admitted(py, cb.call1(py, (info,)))
-                })
+                };
+                crate::callback::call(admit).unwrap_or(false)
             })
         }
     }
@@ -143,12 +145,13 @@ pub(crate) fn build_plain_authenticator(
         PlainAuthenticator::Callback(callback) => {
             let callback = Python::attach(|py| callback.clone_ref(py));
             omq_proto::Authenticator::new(move |peer| {
-                Python::attach(|py| {
+                let admit = |py: Python<'_>| {
                     let Ok(info) = Py::new(py, PeerInfo::from_mechanism(py, peer)) else {
                         return false;
                     };
                     admitted(py, callback.call1(py, (info,)))
-                })
+                };
+                crate::callback::call(admit).unwrap_or(false)
             })
         }
     }

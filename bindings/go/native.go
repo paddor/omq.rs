@@ -606,12 +606,9 @@ func socketWaitSubscribedNative(socket *nativeSocket, minSubscriptions uint64, t
 	return uint64(out), err
 }
 
-func socketCloseNative(socket *nativeSocket, linger time.Duration, useConfigured bool) error {
-	millis := int64(-2)
-	if !useConfigured {
-		millis = durationMillis(linger)
-	}
-	return statusErr(C.omq_go_socket_close((*C.OmqGoSocket)(socket), C.int64_t(millis)))
+// socketCloseNative closes the socket. A negative linger waits forever.
+func socketCloseNative(socket *nativeSocket, linger time.Duration) error {
+	return statusErr(C.omq_go_socket_close((*C.OmqGoSocket)(socket), C.int64_t(durationMillis(linger))))
 }
 
 func socketFreeNative(socket *nativeSocket) {

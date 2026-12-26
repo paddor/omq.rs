@@ -3,6 +3,7 @@ package omq
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -170,5 +171,89 @@ func TestContextCloseContextCanTimeOutWhileCloseContinues(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("context close did not finish")
+	}
+}
+
+// newMutedPair returns a PUSH of a new context whose PULL takes a few messages
+// until it is read. The PULL outlives the context.
+func newMutedPair(t *testing.T, endpoint string) (ctx *Context, push, pull *Socket) {
+	t.Helper()
+	ctx = openTestContext(t)
+	key, err := ctx.ShareKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := OpenShared(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeContext(t, other) })
+	pull = newTestSocket(t, other, Pull, RecvHWM(1))
+	push = newTestSocket(t, ctx, Push, SendHWM(1), LingerForever())
+	if endpoint, err = pull.Bind(endpoint); err != nil {
+		t.Fatal(err)
+	}
+	if err := push.Connect(endpoint); err != nil {
+		t.Fatal(err)
+	}
+	return ctx, push, pull
+}
+
+func TestContextCloseKeepsMessagesOfRunForLinger(t *testing.T) {
+	ctx, push, pull := newMutedPair(t, "inproc://go-context-close-run")
+	const count = 200
+	err := push.Run(context.Background(), func(bound *BoundSocket) error {
+		for i := range count {
+			if err := bound.TrySend(String(strconv.Itoa(i))); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	closed := waitingCall(ctx.Close)
+	for i := range count {
+		assertRecvString(t, pull, strconv.Itoa(i))
+	}
+	if err := finishes(t, "Close", func() error { return <-closed }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestContextCloseEndsAllCallsAtOnce(t *testing.T) {
+	ctx := openTestContext(t)
+	const receivers = 20
+	ended := make(chan error, receivers)
+	for range receivers {
+		waiting := newTestSocket(t, ctx, Pull)
+		go func() {
+			_, err := waiting.Recv(context.Background())
+			ended <- err
+		}()
+	}
+	busy := newTestSocket(t, ctx, Pull)
+	release := make(chan struct{})
+	running := waitingCall(func() error {
+		return busy.Run(context.Background(), func(*BoundSocket) error {
+			<-release
+			return nil
+		})
+	})
+
+	closed := waitingCall(ctx.Close)
+	for range receivers {
+		err := finishes(t, "Recv", func() error { return <-ended })
+		if !errors.Is(err, ErrClosed) {
+			t.Fatalf("Recv err = %v, want ErrClosed", err)
+		}
+	}
+	close(release)
+	for what, done := range map[string]<-chan error{"Run": running, "Close": closed} {
+		if err := finishes(t, what, func() error { return <-done }); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

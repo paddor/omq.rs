@@ -2,12 +2,9 @@ package omq
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"time"
 )
-
-const receiveAnyContextPoll = time.Millisecond
 
 // ReceiveEvent identifies the socket that produced a message.
 type ReceiveEvent struct {
@@ -22,7 +19,9 @@ func TryReceiveAny(sockets ...*Socket) (ReceiveEvent, error) {
 	if err := validateReceiveAnySockets(sockets); err != nil {
 		return ReceiveEvent{}, err
 	}
-	return receiveAnyNative(sockets, 0)
+	return receiveAny(sockets, func(handles []*nativeSocket, _ []*socketState) (int, Message, error) {
+		return receiveAnyNative(handles, nil)
+	})
 }
 
 // ReceiveAny receives from any supplied socket until ctx is done.
@@ -33,18 +32,16 @@ func ReceiveAny(ctx context.Context, sockets ...*Socket) (ReceiveEvent, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	for {
-		if err := errFromContext(ctx); err != nil {
-			return ReceiveEvent{}, err
-		}
-		event, err := receiveAnyNative(sockets, receiveAnyTimeoutMillis(ctx))
-		if err == nil {
-			return event, nil
-		}
-		if !errors.Is(err, ErrAgain) && !errors.Is(err, ErrTimeout) {
-			return ReceiveEvent{}, err
-		}
+	if err := errFromContext(ctx); err != nil {
+		return ReceiveEvent{}, err
 	}
+	return receiveAny(sockets, func(handles []*nativeSocket, states []*socketState) (index int, msg Message, err error) {
+		err = cancelable(ctx, func(cancel *nativeCancel) error {
+			index, msg, err = receiveAnyNative(handles, cancel)
+			return err
+		}, states...)
+		return index, msg, err
+	})
 }
 
 // ReceiveAnyTimeout receives from any socket with libzmq-style timeout semantics.
@@ -53,15 +50,40 @@ func ReceiveAnyTimeout(timeout time.Duration, sockets ...*Socket) (ReceiveEvent,
 		return TryReceiveAny(sockets...)
 	}
 	if timeout < 0 {
-		if err := validateReceiveAnySockets(sockets); err != nil {
+		return ReceiveAny(context.Background(), sockets...)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return ReceiveAny(ctx, sockets...)
+}
+
+// receiveAny calls receive with the native handles of sockets, which stay valid
+// meanwhile.
+func receiveAny(
+	sockets []*Socket,
+	receive func([]*nativeSocket, []*socketState) (int, Message, error),
+) (ReceiveEvent, error) {
+	handles := make([]*nativeSocket, 0, len(sockets))
+	states := make([]*socketState, 0, len(sockets))
+	for _, socket := range sockets {
+		state := socket.stateOrNil()
+		if state == nil {
+			return ReceiveEvent{}, ErrClosed
+		}
+		handle, err := state.use()
+		if err != nil {
 			return ReceiveEvent{}, err
 		}
-		return receiveAnyNative(sockets, -1)
+		defer state.done()
+		handles = append(handles, handle)
+		states = append(states, state)
 	}
-	if err := validateReceiveAnySockets(sockets); err != nil {
+	index, msg, err := receive(handles, states)
+	keepAlive(sockets)
+	if err != nil {
 		return ReceiveEvent{}, err
 	}
-	return receiveAnyNative(sockets, durationMillis(timeout))
+	return ReceiveEvent{Socket: sockets[index], Message: msg}, nil
 }
 
 func validateReceiveAnySockets(sockets []*Socket) error {
@@ -79,20 +101,6 @@ func validateReceiveAnySockets(sockets []*Socket) error {
 		seen[socket] = struct{}{}
 	}
 	return nil
-}
-
-func receiveAnyTimeoutMillis(ctx context.Context) int64 {
-	timeout := receiveAnyContextPoll
-	if deadline, ok := ctx.Deadline(); ok {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return 0
-		}
-		if remaining < timeout {
-			timeout = remaining
-		}
-	}
-	return durationMillis(timeout)
 }
 
 // Poller receives from a stable set of sockets.

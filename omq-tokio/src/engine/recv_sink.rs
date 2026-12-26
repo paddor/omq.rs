@@ -135,6 +135,14 @@ pub struct AuthenticatedRecvItem {
 }
 
 impl AuthenticatedRecvItem {
+    /// A message without a peer that has properties, such as a datagram.
+    pub(crate) fn without_peer(message: Message) -> Self {
+        Self {
+            message,
+            peer_properties: Arc::default(),
+        }
+    }
+
     /// Separate the message from its authenticated peer properties.
     pub fn into_parts(self) -> (Message, Arc<omq_proto::proto::command::PeerProperties>) {
         (self.message, self.peer_properties)

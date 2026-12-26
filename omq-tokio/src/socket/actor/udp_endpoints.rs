@@ -9,6 +9,16 @@ use super::{
 };
 use crate::socket::udp::{RadioData, RadioInboxes};
 
+impl super::Resources {
+    /// A receive queue for the datagrams of one listener, if the socket
+    /// receives each message with the properties of its peer.
+    fn datagram_queue(&self) -> Option<crate::engine::AuthenticatedSender> {
+        self.authenticated_recv_sink.as_ref()?;
+        let sink = self.recv_sink_config.as_ref()?.take_sink()?;
+        sink.authenticated_sender()
+    }
+}
+
 impl SocketDriver {
     /// Returns how many UDP dialers to `endpoint` were removed.
     pub(super) fn remove_udp_dialers_to(&mut self, endpoint: &Endpoint) -> usize {
@@ -97,6 +107,7 @@ impl SocketDriver {
         let delivery = crate::socket::udp::DishDelivery {
             recv_tx: self.link.recv_tx.clone(),
             latest: self.link.spsc.conflate_slot.clone(),
+            authenticated: self.resources.datagram_queue(),
             joined: self.routing.joined_groups.clone(),
             pool: self.resources.payload_pools.receive(),
             allowlist,

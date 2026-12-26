@@ -28,6 +28,7 @@ const ZMQ_SNDMORE: i32 = 2;
 const ZMQ_TYPE: i32 = 16;
 const ZMQ_IDENTITY: i32 = 5;
 const ZMQ_ROUTER_MANDATORY: i32 = 33;
+const ZMQ_ZAP_DOMAIN: i32 = 55;
 // POSIX defines this code, so `zmq.h` keeps the system value there.
 #[cfg(unix)]
 const ZMQ_ENOTSUP: i32 = libc::ENOTSUP;
@@ -408,6 +409,29 @@ fn dish_recv_reports_the_group() {
     for group in groups {
         assert_eq!(recv_in_group(radio, dish, group), b"body");
     }
+
+    zmq_close(dish);
+    zmq_close(radio);
+    zmq_ctx_term(ctx);
+}
+
+/// A datagram has no handshake, so ZAP does not concern it. A DISH with a ZAP
+/// domain receives its messages with metadata, and datagrams without any.
+#[test]
+fn dish_with_a_zap_domain_receives_datagrams() {
+    let ctx = zmq_ctx_new();
+    let radio = zmq_socket(ctx, ZMQ_RADIO);
+    let dish = zmq_socket(ctx, ZMQ_DISH);
+    let domain = b"global";
+    let rc = zmq_setsockopt(dish, ZMQ_ZAP_DOMAIN, domain.as_ptr().cast(), domain.len());
+    assert_eq!(rc, 0);
+    helpers::set_timeouts(dish, 100);
+    assert_eq!(zmq_join(dish, c"weather".as_ptr()), 0);
+    assert_eq!(zmq_bind(dish, c"udp://127.0.0.1:*".as_ptr()), 0);
+    let endpoint = helpers::last_endpoint(dish);
+    assert_eq!(zmq_connect(radio, endpoint.as_ptr()), 0);
+
+    assert_eq!(recv_in_group(radio, dish, c"weather"), b"body");
 
     zmq_close(dish);
     zmq_close(radio);

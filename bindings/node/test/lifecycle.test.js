@@ -5,7 +5,7 @@ const test = require("node:test");
 const { promisify } = require("node:util");
 
 const { Context, Dealer, Pull, Push, Router } = require("../dist");
-const { delay } = require("./support");
+const { delay, freeTcpEndpoint } = require("./support");
 const execFileAsync = promisify(execFile);
 
 test("initial DNS failures reject bind and connect", { timeout: 20000 }, async () => {
@@ -323,4 +323,55 @@ test("async iterator exits on close", async () => {
   setTimeout(() => pull.close(), 25);
   await done;
   assert.deepEqual(seen, []);
+});
+
+// Runs `script` with a function `abandon` that drops an open socket which has
+// a message left for `endpoint`, and waits until it is collected.
+function abandoning(endpoint, script) {
+  const prelude = `
+    const { Context, Pull, Push } = require(${JSON.stringify(require.resolve("../dist"))});
+    const context = new Context();
+    async function abandon() {
+      (() => {
+        const push = new Push({ lingerMs: -1 }, context);
+        push.connect(${JSON.stringify(endpoint)});
+        push.sendSync(Buffer.alloc(1 << 20, "x"));
+      })();
+      for (let i = 0; i < 10; i++) {
+        gc();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    }
+  `;
+  return execFileAsync(process.execPath, ["--expose-gc", "-e", `${prelude}(async () => {${script}})()`], {
+    timeout: 10_000,
+  });
+}
+
+test("a collected socket sends what is left without blocking the event loop", async () => {
+  const endpoint = await freeTcpEndpoint();
+  const { stdout } = await abandoning(endpoint, `
+    await abandon();
+    const other = new Context();
+    const pull = new Pull({}, other);
+    await pull.bind("${endpoint}");
+    console.log((await pull.recv()).string().length);
+  `);
+  assert.equal(stdout.trim(), String(1 << 20));
+});
+
+test("contexts and processes end after their collected sockets", async () => {
+  const context = new Context();
+  const pull = new Pull({}, context);
+  try {
+    const endpoint = await pull.bind("tcp://127.0.0.1:0");
+    for (const script of ["await abandon();", "await abandon(); context.close(); process.exit();"]) {
+      await abandoning(endpoint, script);
+      const messages = pull.recvManySync(1, 2000);
+      assert.equal(messages.length, 1, `lost the message: ${script}`);
+    }
+  } finally {
+    pull.close();
+    context.close();
+  }
 });

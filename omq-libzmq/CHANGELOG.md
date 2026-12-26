@@ -57,6 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ZMQ_CONFLATE`, `OMQ_ON_MUTE`, and `OMQ_WORKLOAD_PROFILE` fail with `EBUSY` when
   they change after the first bind, connect, send, or receive. They had no effect
   there, without an error, so a slow receiver still got all old messages.
+- `ZMQ_XPUB_WELCOME_MSG` works as in libzmq: a PUB or XPUB sends it to each new
+  subscriber. It was accepted, but no subscriber ever got the message.
 - `ZMQ_HELLO_MSG`, `ZMQ_DISCONNECT_MSG` and `ZMQ_HICCUP_MSG` work as in libzmq,
   over all transports. They were accepted, but no message was ever sent or
   received. They are for the endpoints that a program binds or connects later.

@@ -12,4 +12,6 @@ pub struct LibzmqOptions {
     pub disconnect_message: Option<Bytes>,
     /// `ZMQ_HICCUP_MSG`: received when a connection of this side is lost.
     pub hiccup_message: Option<Bytes>,
+    /// `ZMQ_XPUB_WELCOME_MSG`: the first message to each new subscriber.
+    pub welcome_message: Option<Bytes>,
 }

@@ -129,6 +129,18 @@ impl Socket {
             .await
     }
 
+    /// Replace the options that only the C library has. Connections keep those
+    /// that their bind or connect captured.
+    #[doc(hidden)]
+    pub async fn set_libzmq_options(
+        &self,
+        options: omq_proto::options::LibzmqOptions,
+    ) -> Result<()> {
+        let options = Box::new(options);
+        self.request(|ack| SocketCommand::SetLibzmqOptions { options, ack })
+            .await
+    }
+
     /// Whether the endpoints of later `connect` calls take sends only while
     /// they are connected, not while they are still dialed. Not for inproc
     /// names, whose sends always wait for the bind. The C API's

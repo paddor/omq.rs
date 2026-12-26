@@ -138,6 +138,8 @@ pub(super) struct PeerEntry {
     /// What the peer subscribed to or joined, shared with its driver, when
     /// the socket limits it.
     pub(super) subscriptions: Option<Arc<crate::engine::subscription_ledger::SubscriptionLedger>>,
+    /// What a publisher still has to say to this subscriber.
+    pub(super) welcome: Option<bytes::Bytes>,
     /// Inproc receive port and its sink, opened once this peer is ready.
     pub(super) inproc_inbound: Option<(
         Arc<crate::transport::inproc::InprocPort>,
@@ -159,6 +161,7 @@ impl PeerEntry {
             handshake: PeerHandshake::default(),
             progress: PeerProgress::default(),
             subscriptions: None,
+            welcome: None,
             inproc_inbound: None,
             inproc_settle: None,
             task: None,

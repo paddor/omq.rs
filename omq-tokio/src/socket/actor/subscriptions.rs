@@ -78,6 +78,7 @@ impl SocketDriver {
     pub(super) fn handle_peer_command(&mut self, peer_id: u64, cmd: Command) {
         match cmd {
             Command::Subscribe(prefix) => {
+                self.welcome_subscriber(peer_id, &prefix);
                 let applied = self
                     .routing
                     .send_strategy
@@ -116,6 +117,42 @@ impl SocketDriver {
                 self.publish_peer_command(peer_id, PeerCommandKind::Unknown { name, body });
             }
             _ => {}
+        }
+    }
+
+    /// Welcome a new peer, or do so later. An XSUB takes every message. A SUB
+    /// takes only those that it subscribed to. libzmq leaves that to the SUB,
+    /// but one of OMQ relies on the publisher.
+    pub(super) fn greet_subscriber(&mut self, peer_id: u64) {
+        if self.options.libzmq.welcome_message.is_none() {
+            return;
+        }
+        let Some(peer) = self.peers.get_mut(&peer_id) else {
+            return;
+        };
+
+        peer.welcome
+            .clone_from(&self.options.libzmq.welcome_message);
+        let properties = peer.properties();
+        if properties.is_some_and(|peer| peer.socket_type == Some(SocketType::XSub)) {
+            self.welcome_subscriber(peer_id, &[]);
+        }
+    }
+
+    /// Send the welcome message once a subscription matches it, ahead of what
+    /// is published to that subscription.
+    fn welcome_subscriber(&mut self, peer_id: u64, prefix: &[u8]) {
+        let peer = self.peers.get_mut(&peer_id);
+        let welcome = peer.and_then(|peer| {
+            let welcome = &mut peer.welcome;
+            welcome.take_if(|message| message.starts_with(prefix))
+        });
+        if let Some(welcome) = welcome {
+            let message = Message::single(welcome);
+            let routing = &self.routing;
+            routing
+                .send_strategy
+                .send_to_peer(&routing.peer_lanes, peer_id, message);
         }
     }
 
@@ -340,7 +377,7 @@ impl SocketDriver {
     }
 
     fn send_to_publisher(&self, peer: &PeerEntry, msg: Message) {
-        let inbox = self.routing.upstream.bind(&peer.handle.data_inbox);
+        let inbox = self.routing.peer_lanes.bind(&peer.handle.data_inbox);
         let _ = inbox.try_send(crate::engine::PeerDriverData::SendMessage(msg));
     }
 

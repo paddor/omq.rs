@@ -153,6 +153,11 @@ pub(crate) enum SocketCommand {
     QueryStreamRoutingId {
         ack: oneshot::Sender<Option<bytes::Bytes>>,
     },
+    /// Replace the options that only the C library sets.
+    SetLibzmqOptions {
+        options: Box<omq_proto::options::LibzmqOptions>,
+        ack: oneshot::Sender<()>,
+    },
     /// Count the distinct prefixes that this socket or its peers subscribed to.
     QueryTopicsCount { ack: oneshot::Sender<usize> },
     Close {

@@ -32,6 +32,7 @@ use std::collections::VecDeque;
 use bytes::Bytes;
 use smallvec::SmallVec;
 
+use crate::engine::data_inbox::SenderLanes;
 use crate::engine::{ActorPeerDriverHandle, SendPipeConsumer, SendPipeProducer};
 use omq_proto::error::{Error, Result};
 use omq_proto::message::Message;
@@ -580,6 +581,16 @@ impl SendStrategy {
         None
     }
 
+    /// Send a message to one peer, whatever its subscriptions are. Lost if the
+    /// peer has no space. No-op except for fan-out.
+    pub(crate) fn send_to_peer(&self, lanes: &SenderLanes, peer_id: u64, message: Message) {
+        match self {
+            Self::FanOut(s) => s.send_to_peer(lanes, peer_id, message),
+            Self::Conflate(s) => s.send_to_peer(peer_id, message),
+            _ => {}
+        }
+    }
+
     /// The peer's registered SUBSCRIBE prefixes. Empty except for fan-out.
     pub(crate) fn peer_subscriptions(&self, peer_id: u64) -> Vec<Bytes> {
         match self {
@@ -679,7 +690,8 @@ impl SendStrategy {
 
     /// Whether an inproc peer that did not open its receive port yet loses
     /// messages, because sends to a full peer drop. Fan-out drops them too, but
-    /// it sends nothing before the peer's subscriptions, which follow the port.
+    /// it publishes nothing before the peer's subscriptions, which follow the
+    /// port.
     pub(crate) fn loses_early_sends(&self) -> bool {
         matches!(self, Self::Identity(s) if s.drops_when_full())
     }

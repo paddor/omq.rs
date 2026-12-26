@@ -6,7 +6,7 @@ mod sockets;
 use std::ffi::c_void;
 
 use helpers::{get_int_opt, set_bytes_opt};
-use sockets::Sockets;
+use sockets::{Sockets, bind, connect, recv, send};
 
 const ZMQ_PUB: i32 = 1;
 const ZMQ_SUB: i32 = 2;
@@ -15,6 +15,7 @@ const ZMQ_XPUB: i32 = 9;
 const ZMQ_XSUB: i32 = 10;
 const ZMQ_SUBSCRIBE: i32 = 6;
 const ZMQ_UNSUBSCRIBE: i32 = 7;
+const ZMQ_XPUB_WELCOME_MSG: i32 = 72;
 const ZMQ_TOPICS_COUNT: i32 = 116;
 
 /// A bound publisher and subscribers that are connected to it over inproc. A
@@ -25,10 +26,10 @@ fn publisher<const N: usize>(
     subscriber: i32,
 ) -> (*mut c_void, [*mut c_void; N]) {
     let publisher = sockets.open(publisher);
-    sockets::bind(publisher, "inproc://publisher");
+    bind(publisher, "inproc://publisher");
     let subscribers = std::array::from_fn(|_| {
         let sub = sockets.open(subscriber);
-        sockets::connect(sub, "inproc://publisher");
+        connect(sub, "inproc://publisher");
         sub
     });
     (publisher, subscribers)
@@ -70,7 +71,7 @@ fn a_subscriber_counts_its_topics() {
     }
 
     // The same once there is an endpoint.
-    sockets::bind(sub, "inproc://subscriber");
+    bind(sub, "inproc://subscriber");
     assert_eq!(get_int_opt(sub, ZMQ_TOPICS_COUNT), Ok(1));
     set_bytes_opt(sub, ZMQ_SUBSCRIBE, b"C").unwrap();
     assert_eq!(get_int_opt(sub, ZMQ_TOPICS_COUNT), Ok(2));
@@ -83,4 +84,56 @@ fn a_subscriber_counts_its_topics() {
 
     let dealer = sockets.open(ZMQ_DEALER);
     assert_eq!(get_int_opt(dealer, ZMQ_TOPICS_COUNT), Err(libc::EINVAL));
+}
+
+/// Wait until `publisher` counts `count` topics.
+fn wait_for_topics(publisher: *mut c_void, count: i32) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while get_int_opt(publisher, ZMQ_TOPICS_COUNT) != Ok(count) {
+        assert!(std::time::Instant::now() < deadline, "no subscription");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn a_publisher_welcomes_new_subscribers() {
+    for (publisher, transport) in [
+        (ZMQ_PUB, "tcp://127.0.0.1:0"),
+        (ZMQ_XPUB, "tcp://127.0.0.1:0"),
+        (ZMQ_XPUB, "ws://127.0.0.1:0"),
+        (ZMQ_PUB, "inproc://welcome"),
+    ] {
+        let mut sockets = Sockets::new();
+        let publisher = sockets.open(publisher);
+        let endpoint = bind(publisher, transport);
+        set_bytes_opt(publisher, ZMQ_XPUB_WELCOME_MSG, b"welcome").unwrap();
+
+        let sub = sockets.open(ZMQ_SUB);
+        set_bytes_opt(sub, ZMQ_SUBSCRIBE, b"news").unwrap();
+        connect(sub, &endpoint);
+        wait_for_topics(publisher, 1);
+        // The filter of the SUB still applies.
+        send(publisher, &["news 1"]);
+        assert_eq!(recv(sub).unwrap(), ["news 1"], "{transport}");
+        set_bytes_opt(sub, ZMQ_SUBSCRIBE, b"wel").unwrap();
+        assert_eq!(recv(sub).unwrap(), ["welcome"], "{transport}");
+        // Only the first time.
+        set_bytes_opt(sub, ZMQ_SUBSCRIBE, b"").unwrap();
+        wait_for_topics(publisher, 3);
+        send(publisher, &["news 2"]);
+        assert_eq!(recv(sub).unwrap(), ["news 2"], "{transport}");
+
+        // An XSUB has no filter.
+        let xsub = sockets.open(ZMQ_XSUB);
+        connect(xsub, &endpoint);
+        assert_eq!(recv(xsub).unwrap(), ["welcome"], "{transport}");
+
+        set_bytes_opt(publisher, ZMQ_XPUB_WELCOME_MSG, b"").unwrap();
+        let late = sockets.open(ZMQ_SUB);
+        set_bytes_opt(late, ZMQ_SUBSCRIBE, b"welcome to all").unwrap();
+        connect(late, &endpoint);
+        wait_for_topics(publisher, 4);
+        send(publisher, &["welcome to all of you"]);
+        assert_eq!(recv(late).unwrap(), ["welcome to all of you"]);
+    }
 }

@@ -46,6 +46,16 @@ struct Peer {
     pipe: SendPipeProducer,
 }
 
+impl Peer {
+    #[inline]
+    fn replace(&self, message: Message) {
+        // A pipe whose peer is gone takes nothing any more.
+        if let Ok(Some(old)) = self.pipe.replace(message, SendPreparation::Plain) {
+            discard(old);
+        }
+    }
+}
+
 impl Peers {
     /// Replace the message of every matching peer. Returns whether the
     /// sending task should let others run.
@@ -66,11 +76,8 @@ impl Peers {
         }
 
         for peer in self.table.values() {
-            // A pipe whose peer is gone takes nothing any more.
-            if filter::peer_matches(mode, &peer.filter, topic, group)
-                && let Ok(Some(old)) = peer.pipe.replace(msg.clone(), SendPreparation::Plain)
-            {
-                discard(old);
+            if filter::peer_matches(mode, &peer.filter, topic, group) {
+                peer.replace(msg.clone());
             }
         }
 
@@ -178,6 +185,13 @@ impl ConflatingFanOut {
 
     pub(crate) fn peer_leave(&self, peer_id: u64, group: &[u8]) {
         self.update_filter(peer_id, |filter| filter.leave(group));
+    }
+
+    pub(crate) fn send_to_peer(&self, peer_id: u64, message: Message) {
+        let _later = DropLater::begin();
+        if let Some(peer) = self.peers.lock().table.get(&peer_id) {
+            peer.replace(message);
+        }
     }
 
     /// The peer's registered prefixes, sorted.

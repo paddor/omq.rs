@@ -31,10 +31,13 @@ use rustc_hash::FxHashMap;
 use tokio::sync::oneshot;
 
 use omq_proto::fan_out_frame::FanOutCost;
+use omq_proto::message::Message;
 use omq_proto::options::{OnMute, Options};
 use omq_proto::proto::SocketType;
 
 use super::peer_outbound::PeerOutbound;
+use crate::engine::data_inbox::SenderLanes;
+use crate::engine::send_pipe::SendPreparation;
 pub(crate) use conflate::ConflatingFanOut;
 pub(crate) use filter::FanOutMode;
 pub(crate) use lane::LaneStart;
@@ -359,6 +362,17 @@ impl FanOutSend {
         })?;
 
         self.lanes.send_subscribe(lane, peer_id, prefix)
+    }
+
+    pub(crate) fn send_to_peer(&self, lanes: &SenderLanes, peer_id: u64, message: Message) {
+        let target = {
+            let inner = self.shared.inner.lock().expect("fanout inner poisoned");
+            inner.peers.get(&peer_id).map(|peer| peer.target.clone())
+        };
+
+        if let Some(target) = target {
+            let _ = target.try_send_in(lanes, message, SendPreparation::Plain);
+        }
     }
 
     /// The peer's registered prefixes, sorted, one entry per subscription.

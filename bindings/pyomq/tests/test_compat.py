@@ -401,6 +401,21 @@ def test_bind_to_random_port(ctx_factory):
         ctx.term()
 
 
+@pytest.mark.parametrize("ctx_factory", [zmq.Context, zmq.asyncio.Context])
+def test_bind_to_random_port_keeps_to_its_range(ctx_factory):
+    address = "tcp://127.0.0.1"
+    with ctx_factory() as ctx, ctx.socket(zmq.PULL) as first:
+        port = first.bind_to_random_port(address)
+        with ctx.socket(zmq.PULL) as second:
+            limits = {"min_port": port, "max_port": port + 1}
+            with pytest.raises(zmq.ZMQBindError):
+                second.bind_to_random_port(address, max_tries=3, **limits)
+            first.unbind(f"{address}:{port}")
+            assert second.bind_to_random_port(address, **limits) == port
+        with pytest.raises(zmq.ZMQError):
+            first.bind_to_random_port("tcp://999.999.999.999", 5000, 5001)
+
+
 def test_bind_to_random_port_returns_different_ports():
     ctx = zmq.Context()
     s1 = ctx.socket(zmq.PULL)

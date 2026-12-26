@@ -131,12 +131,12 @@ directly.
 
 Set the options before the first bind, connect, send or receive.
 Subscriptions, joins and `zmq_socket_monitor()` may come first. After that, only
-`ZMQ_SNDTIMEO`, `ZMQ_RCVTIMEO`, `ZMQ_LINGER`, `ZMQ_XPUB_NODROP` and the two
-`ZMQ_REQ` options still apply, and the compression options and `ZMQ_IPV6` for
-later endpoints. Security options and OMQ limits then fail with `EBUSY`; the
-others return 0 and read back, without effect. libzmq applies most of them to
-later endpoints, and some at once, such as the HWMs, `ZMQ_ROUTER_MANDATORY` and
-`ZMQ_XPUB_VERBOSE`.
+`ZMQ_SNDTIMEO`, `ZMQ_RCVTIMEO`, `ZMQ_LINGER`, `ZMQ_XPUB_NODROP`,
+`ZMQ_ROUTER_MANDATORY` and the two `ZMQ_REQ` options still apply, and the
+compression options and `ZMQ_IPV6` for later endpoints. Security options and OMQ
+limits then fail with `EBUSY`; the others return 0 and read back, without
+effect. libzmq applies most of them to later endpoints, and some at once, such
+as the HWMs and `ZMQ_XPUB_VERBOSE`.
 
 These options are accepted without an error and have no effect:
 

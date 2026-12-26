@@ -13,15 +13,20 @@ use omq_zmq::{
 };
 
 const ZMQ_SUB: i32 = 2;
+const ZMQ_DEALER: i32 = 5;
+const ZMQ_ROUTER: i32 = 6;
 const ZMQ_XPUB: i32 = 9;
 
+const ZMQ_ROUTING_ID: i32 = 5;
 const ZMQ_SUBSCRIBE: i32 = 6;
 const ZMQ_LINGER: i32 = 17;
 const ZMQ_SNDHWM: i32 = 23;
 const ZMQ_RCVHWM: i32 = 24;
+const ZMQ_ROUTER_MANDATORY: i32 = 33;
 const ZMQ_XPUB_NODROP: i32 = 69;
 
 const ZMQ_DONTWAIT: i32 = 1;
+const ZMQ_SNDMORE: i32 = 2;
 
 const TIMEOUT_MS: i32 = 5000;
 
@@ -192,5 +197,48 @@ fn without_nodrop_a_full_subscriber_holds_back_nobody() {
             receive(reader).ok()
         });
         assert_eq!(got.as_deref(), Some(&b"news"[..]), "{endpoint:?}");
+    }
+}
+
+/// Send `body` to `peer` without waiting.
+fn route(router: *mut c_void, peer: &[u8], body: &[u8]) -> Result<(), i32> {
+    let flags = ZMQ_DONTWAIT | ZMQ_SNDMORE;
+    let sent = zmq_send(router, peer.as_ptr().cast(), peer.len(), flags);
+    if sent < 0 {
+        return Err(zmq_errno());
+    }
+    send(router, body)
+}
+
+/// A ROUTER that is not mandatory loses what it cannot send.
+#[test]
+fn router_mandatory_after_the_bind_reports_lost_messages() {
+    for endpoint in [c"tcp", c"inproc://late-mandatory"] {
+        let mut sockets = Sockets::new();
+        let router = sockets.socket(ZMQ_ROUTER);
+        set_int_opt(router, ZMQ_SNDHWM, 8);
+        let endpoint = bind(router, endpoint);
+        let full = sockets.socket(ZMQ_DEALER);
+        let set = zmq_setsockopt(full, ZMQ_ROUTING_ID, c"full".as_ptr().cast(), 4);
+        assert_eq!(set, 0);
+        set_int_opt(full, ZMQ_RCVHWM, 8);
+        connect(full, &endpoint);
+        send(full, b"hello").unwrap();
+        assert_eq!(receive(router).unwrap(), b"full");
+        assert_eq!(receive(router).unwrap(), b"hello");
+
+        let body = vec![0; 64 * 1024];
+        let flood = || (0..400).find_map(|_| route(router, b"full", &body).err());
+        assert_eq!(route(router, b"none", b"lost"), Ok(()), "{endpoint:?}");
+        assert_eq!(flood(), None, "{endpoint:?}");
+
+        set_int_opt(router, ZMQ_ROUTER_MANDATORY, 1);
+        let unknown = route(router, b"none", b"lost");
+        assert_eq!(unknown, Err(libc::EHOSTUNREACH), "{endpoint:?}");
+        assert_eq!(flood(), Some(libc::EAGAIN), "{endpoint:?}");
+
+        set_int_opt(router, ZMQ_ROUTER_MANDATORY, 0);
+        assert_eq!(route(router, b"none", b"lost"), Ok(()), "{endpoint:?}");
+        assert_eq!(flood(), None, "{endpoint:?}");
     }
 }

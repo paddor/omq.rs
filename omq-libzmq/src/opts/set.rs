@@ -417,8 +417,11 @@ fn set_routing_option(
             overlay(sock_arc)?.identity = Bytes::copy_from_slice(bytes);
         }
         ZMQ_ROUTER_MANDATORY => {
-            let v = optval.i32()?;
-            overlay(sock_arc)?.router_mandatory = v != 0;
+            let mandatory = optval.i32()? != 0;
+            overlay(sock_arc)?.router_mandatory = mandatory;
+            if let Some(inner) = sock_arc.inner.get() {
+                inner.set_router_mandatory(mandatory);
+            }
         }
         ZMQ_ROUTER_HANDOVER => {
             let v = optval.i32()?;

@@ -1,20 +1,25 @@
 //! Send readiness and progress waits of identity routing.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use crate::engine::SendPipeProducer;
 use crate::engine::signal::StateSignal;
 use crate::routing::peer_outbound::PeerOutbound;
 use omq_proto::message::Message;
 
-use super::{IdentityPeer, PeerTarget, Submitter};
+use super::{IdentityPeer, PeerTarget, Submitter, drops_when_full};
 
 impl Submitter {
     /// libzmq readiness: ROUTER with `router_mandatory` is writable while any
     /// peer has space. Other identity-routed types never block on a peer
     /// they do not know, so they are always writable.
     pub(crate) fn send_ready(&self) -> bool {
-        if self.drop_on_full || self.peer.is_some() || !self.router_mandatory {
+        let mandatory = &self.router_mandatory;
+        if drops_when_full(self.socket_type, mandatory)
+            || self.peer.is_some()
+            || !mandatory.load(Ordering::Relaxed)
+        {
             return true;
         }
 

@@ -32,7 +32,8 @@ final class CloseTest {
                 open.put(name, socket);
                 ends.put(name, start(virtual, () -> waiting.call().accept(socket)));
             });
-            Monitor monitor = context.socket(SocketType.PULL).monitor();
+            Socket monitored = context.socket(SocketType.PULL);
+            Monitor monitor = monitored.monitor();
             open.put("monitor", monitor);
             ends.put("monitor", start(virtual, monitor::receive));
 
@@ -45,6 +46,42 @@ final class CloseTest {
                 assertEquals("ClosedException", ends.get(name).get(10, TimeUnit.SECONDS), name);
                 assertEquals("returned", closes.get(name).get(10, TimeUnit.SECONDS), name);
             }
+            monitored.close();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"close", "close with linger", "context"})
+    void lingerCoversMessagesInTheSendRing(String how) throws Exception {
+        String endpoint = TestSupport.unboundTcpEndpoint();
+        // More than the high water mark: the socket can't take them before the close.
+        int messages = 3000;
+        try (Context receiving = OMQ.context(); Socket pull = receiving.socket(SocketType.PULL)) {
+            Context sending = OMQ.context();
+            Socket push = sending.socket(SocketType.PUSH);
+            if (!how.equals("close with linger")) {
+                push.linger(LONG);
+            }
+            push.connect(endpoint);
+            for (int i = 0; i < messages; i++) {
+                push.send(Integer.toString(i));
+            }
+
+            CompletableFuture<String> closed = start(false, () -> {
+                switch (how) {
+                    case "close" -> push.close();
+                    case "close with linger" -> push.close(LONG);
+                    default -> sending.close();
+                }
+            });
+            pull.bind(endpoint);
+
+            for (int i = 0; i < messages; i++) {
+                assertEquals(Integer.toString(i),
+                        pull.receive(Duration.ofSeconds(5)).map(Message::text).orElse("nothing"));
+            }
+            assertEquals("returned", closed.get(10, TimeUnit.SECONDS));
+            sending.close();
         }
     }
 

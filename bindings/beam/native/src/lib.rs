@@ -126,6 +126,8 @@ impl rustler::Resource for NativeMonitor {}
 static NEXT_SOCKET_ID: AtomicU64 = AtomicU64::new(1);
 
 impl NativeSocket {
+    /// The handles share their send queues. A handle of its own for each send
+    /// would leave one queue behind per message.
     fn materialize(&self) -> Result<omq_tokio::blocking::Socket, OmqError> {
         if self.closed.load(Ordering::Acquire) {
             return Err(OmqError::Closed);
@@ -134,19 +136,19 @@ impl NativeSocket {
             return Err(OmqError::Closed);
         }
         if let Some(socket) = self.socket.read().unwrap().as_ref() {
-            return Ok(socket.clone());
+            return Ok(socket.clone_shared());
         }
         let mut guard = self.socket.write().unwrap();
         if self.closed.load(Ordering::Acquire) || native_context_closed(&self.context) {
             return Err(OmqError::Closed);
         }
         if let Some(socket) = guard.as_ref() {
-            return Ok(socket.clone());
+            return Ok(socket.clone_shared());
         }
         let options = self.build_options()?;
         options.validate()?;
         let socket = self.ctx.blocking_socket(self.socket_type, options);
-        *guard = Some(socket.clone());
+        *guard = Some(socket.clone_shared());
         Ok(socket)
     }
 

@@ -294,3 +294,64 @@ async def test_zmqstream_goes_on_after_a_callback_raises():
         stream.close()
         push.close()
         ctx.term()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no descriptor on Windows")
+@pytest.mark.asyncio
+async def test_zmqstream_send_does_not_block_the_loop(tcp_endpoint):
+    with zmq.Context() as ctx, ctx.socket(zmq.PULL) as pull:
+        push = ctx.socket(zmq.PUSH)
+        push.sndhwm = pull.rcvhwm = 1
+        # Blocking would take this long, and then lose the message.
+        push.sndtimeo = 5000
+        pull.bind(tcp_endpoint)
+        push.connect(pull.last_endpoint)
+        stream = ZMQStream(push)
+        sent = []
+
+        def on_send(msg, tracker):
+            sent.append(bytes(msg[0])[:1])
+            if sent[-1] == b"\x28":
+                raise ValueError("the messages behind this one still go out")
+
+        stream.on_send(on_send)
+        body = bytearray(500_000)
+        for number in range(50):
+            body[0] = number
+            stream.send(body)
+        assert stream.sending()
+
+        for number in range(50):
+            while not pull.poll(0):
+                await asyncio.sleep(0)
+            assert pull.recv()[0] == number
+        assert sent == [bytes([number]) for number in range(50)]
+        assert not stream.sending()
+        stream.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no descriptor on Windows")
+@pytest.mark.asyncio
+async def test_on_recv_while_the_stream_waits_to_send():
+    with zmq.Context() as ctx, ctx.socket(zmq.PAIR) as peer:
+        sock = ctx.socket(zmq.PAIR)
+        peer.linger = sock.linger = 0
+        sock.sndhwm = peer.rcvhwm = 1
+        peer.bind("inproc://stream")
+        sock.connect("inproc://stream")
+        stream = ZMQStream(sock)
+        while not stream.sending():
+            stream.send(b"fill")
+            # The connection may still take a message off the queue.
+            await asyncio.sleep(0.05)
+
+        # The stream sees this one come and has nobody to give it to.
+        peer.send(b"early")
+        await asyncio.sleep(0.05)
+        received = asyncio.Queue()
+        stream.on_recv(received.put_nowait)
+        assert await asyncio.wait_for(received.get(), timeout=5) == [b"early"]
+
+        with pytest.raises(TypeError):
+            stream.send(cast(bytes, 3))
+        stream.close()

@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ZMQStream.send()` and `send_multipart()` no longer block the event loop when
+  the queue of the socket is full. The message goes out once there is space, and
+  the callback of `on_send()` runs then, as in pyzmq. `sending()` and
+  `receiving()` exist.
 - `ZMQStream` goes on with the next message after a callback has raised. The
   messages that had arrived waited for the next one.
 - A forked child no longer connects a synchronous socket to an endpoint that the

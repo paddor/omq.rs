@@ -146,6 +146,7 @@ OmqGoStatus omq_go_socket_send_cancelable(OmqGoSocket *socket, const OmqGoCancel
 OmqGoStatus omq_go_socket_send_one(OmqGoSocket *socket, const uint8_t *data, size_t len, uint32_t routing_id, int64_t timeout_millis);
 OmqGoStatus omq_go_socket_try_send_batch(OmqGoSocket *socket, const OmqGoWireMessage *messages, size_t message_count, size_t *sent);
 OmqGoStatus omq_go_receive_any(OmqGoSocket **sockets, size_t socket_count, const OmqGoCancel *cancel, size_t *index, OmqGoMessage *out);
+OmqGoStatus omq_go_socket_put_back(OmqGoSocket *socket, const OmqGoPart *parts, size_t part_count, uint32_t routing_id);
 OmqGoStatus omq_go_socket_recv(OmqGoSocket *socket, OmqGoMessage *out);
 OmqGoStatus omq_go_socket_recv_cancelable(OmqGoSocket *socket, const OmqGoCancel *cancel, OmqGoMessage *out);
 OmqGoStatus omq_go_socket_recv_one_into(OmqGoSocket *socket, uint8_t *data, size_t capacity, size_t *written);

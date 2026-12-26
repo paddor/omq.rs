@@ -569,7 +569,8 @@ pub fn proxy_handles(
         detached(|| ended_rx.recv().ok());
     }
     match ended?.flatten() {
-        Some(result) => result.map(drop).map_err(crate::error::map_err),
-        None => Err(crate::error::map_err(PError::Closed)),
+        Some(Ok(omq_tokio::ProxyExit::Terminated)) => Ok(()),
+        Some(Ok(omq_tokio::ProxyExit::Closed)) | None => Err(crate::error::map_err(PError::Closed)),
+        Some(Err(error)) => Err(crate::error::map_err(error)),
     }
 }

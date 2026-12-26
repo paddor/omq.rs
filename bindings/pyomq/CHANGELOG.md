@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- All calls raise the documented subclass of `ZMQError`. `poll()`, `proxy()`,
+  `connections()` and the `recv()` of a monitor raised a bare `ZMQError`, which
+  `except Again` or `except ContextTerminated` did not catch. `proxy()` does so
+  whenever its context ends, and no longer returns now and then.
 - `poll()`, `Poller.poll()` and `select()` raise `ContextTerminated` when another
   thread ends the context or closes the socket, as in pyzmq. They waited for ever.
 - Options set on a `Context`, such as `ctx.linger = 0` or `ctx.setsockopt()`, are

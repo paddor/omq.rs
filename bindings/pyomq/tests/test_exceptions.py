@@ -147,3 +147,32 @@ def test_not_implemented_error():
     finally:
         sock.close()
         ctx.term()
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda sock: sock.poll(),
+        lambda sock: sock.recv(),
+        lambda sock: sock.monitor(),
+        lambda sock: sock.connections(),
+        lambda sock: zmq.select([sock], [], []),
+        lambda sock: zmq.proxy(sock, sock),
+    ],
+    ids=["poll", "recv", "monitor", "connections", "select", "proxy"],
+)
+def test_calls_on_a_closed_socket_raise_context_terminated(call):
+    with zmq.Context() as ctx:
+        sock = ctx.socket(zmq.PAIR)
+        sock.close()
+        with pytest.raises(zmq.ContextTerminated):
+            call(sock)
+
+
+def test_a_quiet_monitor_raises_again():
+    with zmq.Context() as ctx, ctx.socket(zmq.PAIR) as sock:
+        monitor = sock.monitor()
+        with pytest.raises(zmq.Again):
+            monitor.recv(1)
+        with pytest.raises(zmq.Again):
+            monitor.recv_nowait()

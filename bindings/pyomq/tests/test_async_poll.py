@@ -58,7 +58,7 @@ async def test_close_ends_a_poll(pull):
     await asyncio.sleep(0.05)
     pull.close()
     results = await asyncio.wait_for(asyncio.gather(*polls, return_exceptions=True), 5)
-    assert [type(result) for result in results] == [pyomq.ZMQError] * 2
+    assert [type(result) for result in results] == [pyomq.ContextTerminated] * 2
     assert not other._polls
     other.close()
 

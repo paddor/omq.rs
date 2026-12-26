@@ -1,5 +1,6 @@
 """device() function tests."""
 
+import contextlib
 import threading
 import time
 
@@ -21,10 +22,11 @@ def test_device_forwards_messages(tcp_endpoint):
         sender.connect(fe_ep)
         receiver.connect(be_ep)
 
-        t = threading.Thread(
-            target=zmq.device, args=(zmq.STREAMER, frontend, backend), daemon=True
-        )
-        t.start()
+        def device():
+            with contextlib.suppress(zmq.ContextTerminated):
+                zmq.device(zmq.STREAMER, frontend, backend)
+
+        threading.Thread(target=device, daemon=True).start()
 
         time.sleep(0.1)
         sender.send(b"through-device")

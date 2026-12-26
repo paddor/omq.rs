@@ -199,19 +199,20 @@ public sealed class Socket : IDisposable
     }
     /// Sends a UTF-8 frame.
     public void SendText(string text, bool more = false, bool dontWait = false) => Send(Encoding.UTF8.GetBytes(text), more, dontWait);
-    /// Sends all frames in a message.
+    /// Sends all frames in a message, or none when it throws.
     public void Send(Message message, bool dontWait = false)
     {
         lock (gate)
         {
-            for (int i = 0; i < message.Parts.Count; i++) SendPart(message.Parts[i], i + 1 < message.Parts.Count, dontWait, i == 0 ? message.RoutingId : 0);
+            if (message.PartCount == 1) SendPart(message.Parts[0], dontWait, message.RoutingId);
+            else SendParts(message.Parts, dontWait);
         }
     }
     /// Sends copied multipart frames.
     public void SendMultipart(IEnumerable<ReadOnlyMemory<byte>> parts, bool dontWait = false) => Send(new Message(parts), dontWait);
     /// Sends copied multipart byte arrays.
     public void SendMultipart(params byte[][] parts) => Send(new Message(parts.Select(x => (ReadOnlyMemory<byte>)x)), false);
-    private void SendPart(byte[] data, bool more, bool dontWait, uint routingId = 0)
+    private void SendPart(byte[] data, bool dontWait, uint routingId)
     {
         Native.Message msg = new();
         Errors.Check("msg_init_size", Native.zmq_msg_init_size(ref msg, (nuint)data.Length));
@@ -220,12 +221,37 @@ public sealed class Socket : IDisposable
         {
             Marshal.Copy(data, 0, Native.zmq_msg_data(ref msg), data.Length);
             if (routingId != 0) Errors.Check("msg_set_routing_id", Native.zmq_msg_set_routing_id(ref msg, routingId));
-            Errors.Check("msg_send", Native.zmq_msg_send(ref msg, Require(), Flags(more, dontWait)));
+            Errors.Check("msg_send", Native.zmq_msg_send(ref msg, Require(), Flags(more: false, dontWait)));
             sent = true;
         }
         finally
         {
             if (!sent) Native.zmq_msg_close(ref msg);
+        }
+    }
+    /// One native call, so that a message that fails leaves no frames behind
+    /// for the next one.
+    private void SendParts(IReadOnlyList<byte[]> parts, bool dontWait)
+    {
+        var buffers = new Native.Buffer[parts.Count];
+        var pins = new GCHandle[parts.Count];
+        try
+        {
+            for (int i = 0; i < pins.Length; i++)
+            {
+                pins[i] = GCHandle.Alloc(parts[i], GCHandleType.Pinned);
+                buffers[i] = new Native.Buffer { Data = pins[i].AddrOfPinnedObject(), Length = (nuint)parts[i].Length };
+            }
+            unsafe
+            {
+                fixed (Native.Buffer* p = buffers)
+                    Errors.Check("send", Native.zmq_sendiov(Require(), (IntPtr)p, (nuint)buffers.Length, Flags(more: true, dontWait)));
+            }
+        }
+        finally
+        {
+            foreach (GCHandle pin in pins)
+                if (pin.IsAllocated) pin.Free();
         }
     }
 

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use omq_tokio::engine::StateSignal;
+use rustc_hash::FxHashMap;
 use tokio::runtime::Handle;
 
 use crate::error::c_try;
@@ -23,7 +24,8 @@ pub(crate) struct OmqContext {
     work_count: AtomicI32,
     /// Wakes a waiting `zmq_ctx_term` when a socket or background work ends.
     term_waiter: Mutex<Option<Arc<PlatformNotifyHandle>>>,
-    sockets: Mutex<Vec<Weak<crate::socket::OmqSocket>>>,
+    /// The open sockets by their ID.
+    sockets: Mutex<FxHashMap<u64, Weak<crate::socket::OmqSocket>>>,
     pub(crate) options: ContextOptions,
     pub(crate) zap: Arc<crate::zap::ZapService>,
     owns_io_context: bool,
@@ -96,7 +98,7 @@ impl OmqContext {
             socket_count: AtomicI32::new(0),
             work_count: AtomicI32::new(0),
             term_waiter: Mutex::new(None),
-            sockets: Mutex::new(Vec::new()),
+            sockets: Mutex::new(FxHashMap::default()),
             options: ContextOptions {
                 configured_io_threads: AtomicI32::new(io_threads),
                 ..ContextOptions::default()
@@ -204,8 +206,13 @@ impl OmqContext {
 
     pub(crate) fn register_socket(&self, sock: &Arc<crate::socket::OmqSocket>) {
         if let Ok(mut sockets) = self.sockets.lock() {
-            sockets.retain(|s| s.strong_count() > 0);
-            sockets.push(Arc::downgrade(sock));
+            sockets.insert(sock.id, Arc::downgrade(sock));
+        }
+    }
+
+    pub(crate) fn unregister_socket(&self, id: u64) {
+        if let Ok(mut sockets) = self.sockets.lock() {
+            sockets.remove(&id);
         }
     }
 
@@ -268,10 +275,9 @@ impl OmqContext {
         let notifies = self
             .sockets
             .lock()
-            .map(|mut sockets| {
-                sockets.retain(|s| s.strong_count() > 0);
+            .map(|sockets| {
                 sockets
-                    .iter()
+                    .values()
                     .filter_map(Weak::upgrade)
                     .map(|s| s.notify.clone())
                     .collect::<Vec<_>>()

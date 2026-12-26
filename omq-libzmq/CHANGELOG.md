@@ -197,6 +197,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `zmq_proxy_steerable` answers `STATISTICS` with the message and byte counts of
   both sides, as in libzmq. It sent nothing, so a program that asked waited for
   ever.
+- `zmq_socket` takes the same time however many sockets are open. It slowed down
+  with each one, which was felt from about 10,000 sockets on.
 - `ZMQ_HEARTBEAT_TTL` is cut to tenths of a second and refuses values above
   6553599 with `EINVAL`, as documented by libzmq. Such a value was accepted, and
   `zmq_bind` or `zmq_connect` then failed.

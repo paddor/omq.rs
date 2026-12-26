@@ -30,6 +30,29 @@ fn only_a_set_message_size_limit_refuses_messages() {
     }
 }
 
+/// Opening one more socket costs the same, however many there are.
+#[test]
+fn a_closed_socket_leaves_the_context_at_once() {
+    let ctx = zmq_ctx_new();
+    // SAFETY: the context is open until the end of the test.
+    let registered = || {
+        unsafe { crate::handle::context(ctx) }
+            .unwrap()
+            .sockets
+            .lock()
+            .unwrap()
+            .len()
+    };
+    let sockets = [(); 3].map(|()| crate::socket::zmq_socket(ctx, 0));
+    assert_eq!(registered(), 3);
+
+    for (index, socket) in sockets.into_iter().enumerate() {
+        assert_eq!(crate::socket::zmq_close(socket), 0);
+        assert_eq!(registered(), 2 - index);
+    }
+    assert_eq!(zmq_ctx_term(ctx), 0);
+}
+
 #[test]
 fn final_close_and_work_wake_a_waiter_between_check_and_wait() {
     for work in [false, true] {

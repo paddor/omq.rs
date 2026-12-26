@@ -23,6 +23,7 @@ use crate::send_recv::{
     try_recv_message, try_send_message, zmq_recv,
 };
 use crate::socket::{OmqSocket, ensure_materialized};
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::sync::Arc;
 
@@ -44,6 +45,20 @@ impl Direction {
             Self::BackendToFrontend => Self::FrontendToBackend,
         }
     }
+}
+
+/// Message parts and their bytes, as `STATISTICS` reports them.
+#[derive(Clone, Copy, Debug, Default)]
+struct Traffic {
+    parts: u64,
+    bytes: u64,
+}
+
+/// What passed the proxy in one direction.
+#[derive(Debug, Default)]
+struct Flow {
+    received: Cell<Traffic>,
+    sent: Cell<Traffic>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +98,8 @@ struct ProxyCtx {
     fe_to_be_enabled: bool,
     be_to_fe_enabled: bool,
     burst_size: usize,
+    fe_to_be_flow: Flow,
+    be_to_fe_flow: Flow,
 }
 
 impl ProxyCtx {
@@ -130,6 +147,8 @@ impl ProxyCtx {
             fe_to_be_enabled,
             be_to_fe_enabled,
             burst_size: DEFAULT_PROXY_BURST_SIZE,
+            fe_to_be_flow: Flow::default(),
+            be_to_fe_flow: Flow::default(),
         })
     }
 
@@ -199,7 +218,10 @@ impl ProxyCtx {
 
         let finished = pending.take().expect("finished pending send");
         match finished.send.take_result().expect("finished send result") {
-            Ok(()) => self.copy_to_capture(finished.copy).map(|()| true),
+            Ok(()) => {
+                self.count(&self.flow(direction).sent, &finished.copy);
+                self.copy_to_capture(finished.copy).map(|()| true)
+            }
             Err(error) => Err(map_send_err(self.target(direction), &error)),
         }
     }
@@ -276,6 +298,7 @@ impl ProxyCtx {
         let attempt = try_send_message(self.target(direction), msg)?;
 
         if matches!(attempt, SendMessageAttempt::Sent) {
+            self.count(&self.flow(direction).sent, &copy);
             self.copy_to_capture(copy)?;
         }
 
@@ -296,7 +319,24 @@ impl ProxyCtx {
     }
 
     fn try_recv(&self, direction: Direction) -> Result<Option<omq_tokio::Message>, libc::c_int> {
-        try_recv_message(self.source(direction))
+        let message = try_recv_message(self.source(direction))?;
+        if let Some(message) = &message {
+            self.count(&self.flow(direction).received, message);
+        }
+
+        Ok(message)
+    }
+
+    /// Only a control socket can ask for the numbers.
+    #[inline]
+    fn count(&self, total: &Cell<Traffic>, message: &omq_tokio::Message) {
+        if self.control.is_some() {
+            let Traffic { parts, bytes } = total.get();
+            total.set(Traffic {
+                parts: parts + message.len() as u64,
+                bytes: bytes + message.byte_len() as u64,
+            });
+        }
     }
 
     fn try_handle_control(
@@ -330,6 +370,11 @@ impl ProxyCtx {
         }
 
         let msg = std::str::from_utf8(&cmd[..(rc as usize).min(cmd.len())]).unwrap_or("");
+        if msg == "STATISTICS" {
+            self.send_statistics(control);
+            return Ok(Some(ControlAction::Continue));
+        }
+
         let action = match msg {
             "PAUSE" => {
                 *state = ProxyState::Paused;
@@ -345,6 +390,26 @@ impl ProxyCtx {
 
         self.send_control_ack(control);
         Ok(Some(action))
+    }
+
+    /// Answer `STATISTICS` with eight 64-bit integers in host byte order, one
+    /// per part: parts and bytes received and sent by the frontend, then the
+    /// same of the backend.
+    fn send_statistics(&self, control: &Arc<OmqSocket>) {
+        let (requests, replies) = (&self.fe_to_be_flow, &self.be_to_fe_flow);
+        let totals = [
+            &requests.received,
+            &replies.sent,
+            &replies.received,
+            &requests.sent,
+        ];
+        let numbers = totals.map(Cell::get);
+        let parts = numbers.iter().flat_map(|total| [total.parts, total.bytes]);
+        let reply = omq_tokio::Message::multipart(
+            parts.map(|number| bytes::Bytes::copy_from_slice(&number.to_ne_bytes())),
+        );
+
+        let _ = send_message(control, reply, 0, 0);
     }
 
     fn send_control_ack(&self, control: &Arc<OmqSocket>) {
@@ -419,6 +484,13 @@ impl ProxyCtx {
         match direction {
             Direction::FrontendToBackend => self.fe_to_be_enabled,
             Direction::BackendToFrontend => self.be_to_fe_enabled,
+        }
+    }
+
+    fn flow(&self, direction: Direction) -> &Flow {
+        match direction {
+            Direction::FrontendToBackend => &self.fe_to_be_flow,
+            Direction::BackendToFrontend => &self.be_to_fe_flow,
         }
     }
 

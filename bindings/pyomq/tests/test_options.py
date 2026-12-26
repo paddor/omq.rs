@@ -514,6 +514,31 @@ def test_plain_options_round_trip():
         ctx.term()
 
 
+def test_an_option_can_run_python_code(run_script):
+    run_script("""
+import threading, time
+import pyomq as zmq
+
+class Number:
+    def __index__(self):
+        started.set()
+        time.sleep(0.2)  # the other thread runs
+        return 7
+
+def look():
+    started.wait()
+    sock.getsockopt(zmq.RCVTIMEO)
+
+started = threading.Event()
+with zmq.Context() as ctx, ctx.socket(zmq.PULL) as sock:
+    thread = threading.Thread(target=look)
+    thread.start()
+    sock.setsockopt(zmq.RCVTIMEO, Number())
+    thread.join()
+    assert sock.rcvtimeo == 7
+""")
+
+
 def test_mechanism_follows_the_options():
     with (
         zmq.Context() as ctx,

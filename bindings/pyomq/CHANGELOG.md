@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An option value with an `__index__()` in Python no longer hangs the process if
+  another thread uses the socket at that time.
 - `Context.term()` and `destroy()` close the sockets of `Context.shadow()` too and
   wait for their messages. It dropped the ones that the peer had not taken yet.
 - `sock.mechanism` tells `PLAIN` and `CURVE`. It was always `NULL`.

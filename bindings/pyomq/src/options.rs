@@ -12,7 +12,7 @@ use bytes::Bytes;
 use omq_proto::options::{KeepAlive, OnMute, ReconnectPolicy, RouterHandover};
 use omq_proto::proto::Command;
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyInt};
 
 /// Helper: turn an `i64` into a `Bound<PyAny>` for `getsockopt` returns.
 pub(crate) fn int_to_bound(py: Python<'_>, v: i64) -> Bound<'_, PyAny> {
@@ -498,6 +498,12 @@ pub fn setsockopt(
     option: i32,
     value: &Bound<'_, PyAny>,
 ) -> PyResult<()> {
+    // `__index__()` may run Python code. That lets other threads run, and they
+    // must not find the overlay locked.
+    let index = (!value.is_instance_of::<PyInt>())
+        .then(|| value.call_method0("__index__").ok())
+        .flatten();
+    let value = index.as_ref().unwrap_or(value);
     #[cfg(feature = "quic")]
     if quic::is_option(option) {
         return quic::set(sock, option, value);

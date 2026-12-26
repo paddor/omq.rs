@@ -33,6 +33,8 @@
   wait. It went out alone, and the first frames came in front of the next message.
 - `Dispose` of a `Monitor` that a newer one of the same socket has replaced leaves
   the newer one alone. It ended that one too.
+- `MonitorEventType` has `HandshakeFailedProtocol` and `HandshakeFailedAuth`. The
+  monitor reported them as the numbers 8192 and 16384 without a name.
 
 ## [0.3.6] - 2026-11-28
 

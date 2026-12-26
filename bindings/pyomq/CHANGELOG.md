@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Ctrl+C ends a blocking call in the main thread, as in pyzmq: `recv()`,
+  `send()`, `poll()`, `proxy()`, `MessageTracker.wait()` and the `recv()` of a
+  monitor. Other signal handlers run while such a call waits. Python programs
+  that waited for a message could only be killed.
 - `NOBLOCK`, `RCVTIMEO` and `SNDTIMEO` work on `pyomq.asyncio` sockets, as in
   pyzmq: the call raises `Again`, and nothing is received or sent later. Receives
   waited for ever, and only `recv_from()` took `NOBLOCK`.

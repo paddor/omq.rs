@@ -9,6 +9,7 @@ mod dispatch;
 mod error;
 mod fd;
 mod frame;
+mod interrupt;
 mod notify;
 mod options;
 mod outbound;
@@ -25,6 +26,7 @@ mod tracker;
 
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use omq_proto::endpoint::Endpoint;
@@ -123,7 +125,11 @@ fn wait_any(
         let id = s.0.ensure_id()?;
         entries.push((id, s.0.clone()));
     }
-    Ok(py.detach(|| runtime::wait_any(entries, timeout_ms)))
+    let ready = interrupt::wait(py, timeout_ms.map(Duration::from_millis), |timeout| {
+        let ready = runtime::wait_any(&entries, timeout);
+        (!ready.is_empty()).then_some(ready)
+    })?;
+    Ok(ready.unwrap_or_default())
 }
 
 /// Wait until a socket in `pollin` can receive or one in `pollout` can send.
@@ -149,7 +155,12 @@ fn wait_ready(
     };
     let (pollin, pollout) = (entries(pollin)?, entries(pollout)?);
     let cancel = cancel.map(Bound::get);
-    Ok(py.detach(|| runtime::wait_ready(pollin, pollout, timeout_ms, cancel)))
+    let canceled = || cancel.is_some_and(poll_cancel::PollCancel::is_canceled);
+    let ready = interrupt::wait(py, timeout_ms.map(Duration::from_millis), |timeout| {
+        let ready = runtime::wait_ready(&pollin, &pollout, timeout, cancel);
+        (!ready.is_empty() || canceled()).then_some(ready)
+    })?;
+    Ok(ready.unwrap_or_default())
 }
 
 #[pyfunction]
@@ -192,9 +203,7 @@ fn native_proxy(
         .map(|inner| inner.ensure_blocking_socket())
         .transpose()?;
     let ctx = fe.ctx.clone();
-    py.detach(|| runtime::proxy_handles(&ctx, fe_sock, be_sock, cap_sock, ctrl_sock))
-        .map_err(error::map_err)?;
-    Ok(())
+    runtime::proxy_handles(py, &ctx, [fe_sock, be_sock], cap_sock, ctrl_sock)
 }
 
 #[cfg(feature = "curve")]

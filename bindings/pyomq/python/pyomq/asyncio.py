@@ -25,6 +25,7 @@ import os
 import pickle
 import sys
 import threading
+import time
 import types
 import weakref
 from collections.abc import Callable, Generator, Iterable
@@ -35,13 +36,18 @@ from typing import Any, Final, Literal, Self, cast, overload
 from . import (
     _TYPE_NAMES,
     LINGER,
+    NOBLOCK,
     POLLIN,
     POLLOUT,
+    RCVTIMEO,
+    SNDMORE,
+    SNDTIMEO,
     Frame,
     Identity,
     MessageTracker,
     _BaseSocket,
     _copy_received_into,
+    _deadline,
     _native,
     _next_ctx_id,
     _retry_after_wake,
@@ -116,6 +122,11 @@ class _Waits:
             oldest = next(iter(wakes.values()))
             if not oldest.done():
                 oldest.set_result(None)
+
+    def wake_one(self, loop: asyncio.AbstractEventLoop, waiter: object) -> None:
+        wake = self._wakes.get(loop, {}).get(waiter)
+        if wake is not None and not wake.done():
+            wake.set_result(None)
 
     def wait(
         self, loop: asyncio.AbstractEventLoop, waiter: object
@@ -199,12 +210,14 @@ class _RecvFuture[T]:
     """Supports both ``await fut`` (event-loop) and ``fut.result()`` (blocking).
 
     Takes a message, or sends its own, only when asked: by the task that
-    awaits it, by ``done()`` or by ``result()``.
+    awaits it, by ``done()`` or by ``result()``. Raises ``Again`` once the
+    ``deadline`` is over.
     """
 
     __slots__ = (
         "_awaited",
         "_cleanup",
+        "_deadline",
         "_exception",
         "_result",
         "_try_fn",
@@ -213,6 +226,7 @@ class _RecvFuture[T]:
 
     _try_fn: Callable[[], Any]
     _waits: Any
+    _deadline: float | None
     _result: Any
     _exception: BaseException | None
 
@@ -220,10 +234,12 @@ class _RecvFuture[T]:
         self,
         try_fn: Callable[[], Any],
         waits: _Waits,
+        deadline: float | None = None,
         cleanup: Callable[[], None] | None = None,
     ) -> None:
         self._try_fn = try_fn
         self._waits = waits
+        self._deadline = deadline
         self._result = _MISSING
         self._exception = None
         self._cleanup = cleanup
@@ -251,6 +267,10 @@ class _RecvFuture[T]:
             self._result = r
             self._finish()
             return True
+        if self._deadline is not None and time.monotonic() >= self._deadline:
+            self._exception = error.from_native(_native.ZMQError(_EAGAIN))
+            self._finish()
+            return True
         return False
 
     def _done_or_none(self) -> Literal[True] | None:
@@ -268,7 +288,10 @@ class _RecvFuture[T]:
                 # A wake may have come before the descriptor was armed.
                 found = self.done()
                 while not found:
-                    _wait_readable(fd, None)
+                    left = None
+                    if self._deadline is not None:
+                        left = max(self._deadline - time.monotonic(), 0)
+                    _wait_readable(fd, left)
                     found = _retry_after_wake(fd, self._done_or_none, self._waits.more)
             finally:
                 os.close(fd)
@@ -280,6 +303,10 @@ class _RecvFuture[T]:
             if self._awaited:
                 raise RuntimeError("another task awaits this already")
             loop = asyncio.get_running_loop()
+            timer = None
+            if self._deadline is not None:
+                left = max(self._deadline - time.monotonic(), 0)
+                timer = loop.call_later(left, self._expire, loop)
             self._awaited = True
             try:
                 yield from self._wait(loop)
@@ -287,9 +314,16 @@ class _RecvFuture[T]:
                 self._exception = exc
                 raise
             finally:
+                if timer is not None:
+                    timer.cancel()
                 self._waits.leave(loop, self)
                 self._finish()
         return self._outcome()
+
+    def _expire(self, loop: asyncio.AbstractEventLoop) -> None:
+        # The clock of the loop can be ahead.
+        self._deadline = 0.0
+        self._waits.wake_one(loop, self)
 
     def _wait(self, loop: asyncio.AbstractEventLoop) -> Generator[Any, None, None]:
         fd = self._waits.watch(loop)
@@ -310,9 +344,10 @@ class _WindowsFuture[T](_RecvFuture[T]):
         try_fn: Callable[[], Any],
         waits: _Waits,
         arm: Callable[[], None],
+        deadline: float | None = None,
         cleanup: Callable[[], None] | None = None,
     ) -> None:
-        super().__init__(try_fn, waits, cleanup)
+        super().__init__(try_fn, waits, deadline, cleanup)
         self._arm = arm
 
     def result(self) -> T:
@@ -391,10 +426,15 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
                     data, routing_id, flags, copy, track
                 )
             else:
+                if flags & SNDMORE and flags & NOBLOCK:
+                    self._sock._admit_first_frame(flags)
                 result = self._sock.send(data, flags, copy, track)
         except _native.ZMQError as e:
-            if e.errno == _EAGAIN:
-                return self._send_with_backpressure(e._pending_send)
+            pending = getattr(e, "_pending_send", None)
+            if pending is not None:
+                # The frames before the final one stay for a retry of that.
+                staged = group is None and routing_id is None
+                return self._send_with_backpressure(pending, flags, staged)
             raise error.from_native(e) from None
         return _SEND_DONE if result is None else _DoneFuture(result)
 
@@ -420,10 +460,10 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
 
     def recv(self, flags=0, copy=True, track=False):
         if copy:
-            return self._add_recv_event(self._sock._try_recv)
+            return self._add_recv_event(self._sock._try_recv, flags)
         if not track:
-            return self._add_recv_event(self._sock._try_recv_frame)
-        return self._add_recv_event(self._try_recv_tracked_frame)
+            return self._add_recv_event(self._sock._try_recv_frame, flags)
+        return self._add_recv_event(self._try_recv_tracked_frame, flags)
 
     def _try_recv_tracked_frame(self) -> Frame | None:
         # Keep tracking outside recv(): even an unused closure makes Python
@@ -456,13 +496,7 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
     def recv_from(self, flags=0, copy=True):
         """Receive (Identity, body frames) on ROUTER/PEER with the original peer snapshot."""
 
-        def try_recv():
-            result = self._sock._try_recv_from(copy)
-            if result is None and flags & _native.NOBLOCK:
-                raise _native.ZMQError(_EAGAIN)
-            return result
-
-        return self._add_recv_event(try_recv)
+        return self._add_recv_event(partial(self._sock._try_recv_from, copy), flags)
 
     def send_to(
         self,
@@ -499,7 +533,7 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
                 result = self._sock.send_multipart(msg_parts, flags, copy, track)
         except _native.ZMQError as e:
             if e.errno == _EAGAIN:
-                return self._send_with_backpressure(e._pending_send)
+                return self._send_with_backpressure(e._pending_send, flags)
             raise error.from_native(e) from None
         return _SEND_DONE if result is None else _DoneFuture(result)
 
@@ -525,10 +559,10 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
 
     def recv_multipart(self, flags=0, copy=True, track=False):
         if copy:
-            return self._add_recv_event(self._sock._try_recv_multipart)
+            return self._add_recv_event(self._sock._try_recv_multipart, flags)
         if not track:
-            return self._add_recv_event(self._sock._try_recv_multipart_frames)
-        return self._add_recv_event(self._try_recv_tracked_frames)
+            return self._add_recv_event(self._sock._try_recv_multipart_frames, flags)
+        return self._add_recv_event(self._try_recv_tracked_frames, flags)
 
     def _try_recv_tracked_frames(self) -> list[Frame] | None:
         result = self._sock._try_recv_multipart_frames()
@@ -617,7 +651,9 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
                     "pyomq asyncio socket is bound to a different event loop"
                 )
 
-        def _add_recv_event(self, try_fn: Callable[[], Any]) -> FutureResult[Any]:
+        def _add_recv_event(
+            self, try_fn: Callable[[], Any], flags: int
+        ) -> FutureResult[Any]:
             def safe_try() -> Any:
                 try:
                     return try_fn()
@@ -629,14 +665,18 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
             if result is not None:
                 return _resolved_future(result)
             self._register_wakeup_hooks()
-            return _WindowsFuture(
+            future = _WindowsFuture(
                 safe_try,
                 self._recv_waits,
                 lambda: self._set_wakeup_modes(recv_mode=_WAKEUP_MODE_ASYNC),
+                _deadline(flags, self._sock.getsockopt(RCVTIMEO)),
             )
+            if flags & NOBLOCK:
+                future.done()
+            return future
 
         def _send_with_backpressure(
-            self, pending: _native.PendingSend
+            self, pending: _native.PendingSend, flags: int, restage: bool = False
         ) -> FutureResult[MessageTracker | None]:
             def try_send():
                 try:
@@ -649,16 +689,22 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
 
             self._claim_loop()
             self._register_wakeup_hooks()
-            return _WindowsFuture(
+            future = _WindowsFuture(
                 try_send,
                 self._send_waits,
                 lambda: self._set_wakeup_modes(send_mode=_WAKEUP_MODE_ASYNC),
-                pending.cancel,
+                _deadline(flags, self._sock.getsockopt(SNDTIMEO)),
+                partial(pending.cancel, restage),
             )
+            if flags & NOBLOCK:
+                future.done()
+            return future
 
     else:
 
-        def _add_recv_event(self, try_fn: Callable[[], Any]) -> FutureResult[Any]:
+        def _add_recv_event(
+            self, try_fn: Callable[[], Any], flags: int
+        ) -> FutureResult[Any]:
             # Fast path: message already available, no event loop needed.
             try:
                 result = try_fn()
@@ -667,10 +713,14 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
             if result is not None:
                 return _resolved_future(result)
 
-            return _RecvFuture(try_fn, self._recv_waits)
+            deadline = _deadline(flags, self._sock.getsockopt(RCVTIMEO))
+            future = _RecvFuture(try_fn, self._recv_waits, deadline)
+            if flags & NOBLOCK:
+                future.done()
+            return future
 
         def _send_with_backpressure(
-            self, pending: _native.PendingSend
+            self, pending: _native.PendingSend, flags: int, restage: bool = False
         ) -> _RecvFuture[MessageTracker | None]:
             def try_send():
                 try:
@@ -681,7 +731,12 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
                         return None
                     raise error.from_native(e) from None
 
-            return _RecvFuture(try_send, self._send_waits, pending.cancel)
+            deadline = _deadline(flags, self._sock.getsockopt(SNDTIMEO))
+            cancel = partial(pending.cancel, restage)
+            future = _RecvFuture(try_send, self._send_waits, deadline, cancel)
+            if flags & NOBLOCK:
+                future.done()
+            return future
 
     # ── Serialization helpers ────────────────────────────────────────
 

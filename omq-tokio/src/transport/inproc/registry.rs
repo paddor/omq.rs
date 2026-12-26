@@ -89,6 +89,8 @@ struct Names {
     bound: FxHashMap<String, InprocBinding>,
     /// Dialers of names that are not bound, in the order in which they came.
     waiting: FxHashMap<String, BTreeMap<u64, oneshot::Sender<SettleWaiter>>>,
+    /// The context ends, so nobody binds a name any more.
+    ended: bool,
 }
 
 impl InprocRegistry {
@@ -117,8 +119,11 @@ impl InprocRegistry {
 
         let id = self.next_id();
         let (waiting, bound) = oneshot::channel();
-        let dialers = names.waiting.entry(name.to_string()).or_default();
-        dialers.insert(id, waiting);
+        // Without a place in the list, the wait ends at once.
+        if !names.ended {
+            let dialers = names.waiting.entry(name.to_string()).or_default();
+            dialers.insert(id, waiting);
+        }
 
         Some(BindWait {
             registry: self,
@@ -137,6 +142,16 @@ impl InprocRegistry {
     #[cfg(test)]
     pub(super) fn waiting_dialers(&self) -> usize {
         self.names().waiting.values().map(BTreeMap::len).sum()
+    }
+
+    /// The context ends: no dialer waits for a bind any more.
+    pub(crate) fn end_waits(&self) {
+        let waiting = {
+            let mut names = self.names();
+            names.ended = true;
+            std::mem::take(&mut names.waiting)
+        };
+        drop(waiting);
     }
 }
 

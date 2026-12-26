@@ -632,6 +632,13 @@ impl Context {
         self.inner.io_threads
     }
 
+    /// No socket binds an inproc name any more. Sockets that wait for one give
+    /// up, with the messages for it, so that a lingering close can end.
+    #[doc(hidden)]
+    pub fn end_inproc_waits(&self) {
+        self.inner.inproc_registry.end_waits();
+    }
+
     /// Whether this process is a fork of the one that created the context. The
     /// IO threads do not exist here, and the parent still uses the descriptors.
     #[doc(hidden)]

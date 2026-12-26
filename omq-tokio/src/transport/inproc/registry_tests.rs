@@ -221,3 +221,14 @@ async fn a_bind_frees_its_binder_when_the_dialers_are_done() {
     drop(waiter);
     assert!((&mut connecting).now_or_never().is_some());
 }
+
+#[tokio::test]
+async fn no_dialer_waits_for_a_bind_when_the_context_ends() {
+    let registry = registry();
+    let before = registry.wait_for_bind("test-end").unwrap();
+    registry.end_waits();
+    let after = registry.wait_for_bind("test-end").unwrap();
+    for wait in [before, after] {
+        assert!(wait.bound().now_or_never().unwrap().is_none());
+    }
+}

@@ -24,6 +24,11 @@
   `Recv` of another goroutine on the same socket ran at that moment.
 - In `Socket.Run`, `RecvInto` dropped a message of more than 4 MiB with a
   `ConfigError`, however large the buffer was.
+- `Socket.Run` dropped up to 512 messages that it had read ahead and `fn` had
+  not received by the time it returned. Later receives now get them, in order.
+- In `Socket.Run`, `BoundSocket.RecvInto` did not see messages that an earlier
+  `Recv` had read ahead. It could wait on although they were there, or return
+  later ones first.
 
 ## [0.2.8] - 2026-12-06
 

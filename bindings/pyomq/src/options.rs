@@ -1010,7 +1010,7 @@ pub fn getsockopt<'py>(
         }
         constants::EVENTS => {
             // Another thread can hold a lock of the socket and wait for the GIL.
-            let events = py.detach(|| crate::runtime::events(sock));
+            let events = py.detach(|| crate::poll::events(sock));
             Ok(int_to_bound(py, i64::from(events)))
         }
         constants::ZAP_DOMAIN => {

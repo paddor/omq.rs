@@ -432,9 +432,10 @@ codes:
 
 | Rust error        | errno         | Python exception      |
 |-------------------|---------------|-----------------------|
-| `Closed`          | ETERM (156)   | `ContextTerminated`   |
+| `Closed`          | ETERM         | `ContextTerminated`   |
 | `Timeout`         | EAGAIN        | `Again`               |
 | `HandshakeFailed` | EPROTO        | `ZMQError`            |
+| `Protocol`        | EPROTO; in sends EFSM for REQ and REP, ENOTSUP for types that only receive | `ZMQError` |
 | `Unroutable`      | EHOSTUNREACH  | `ZMQError`            |
 | `MessageTooLarge` | EMSGSIZE      | `ZMQError`            |
 | `InvalidEndpoint` | EINVAL        | `ZMQError`            |

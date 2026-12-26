@@ -1,8 +1,10 @@
 """Exception hierarchy and promotion tests."""
 
 import errno
+import os
 
 import pyomq as zmq
+import pyomq.asyncio as zmq_async
 import pytest
 
 
@@ -65,7 +67,7 @@ def test_context_terminated_errno(tcp_endpoint):
         pull.close()
         with pytest.raises(zmq.ContextTerminated) as exc_info:
             pull.recv()
-        assert exc_info.value.errno == 156
+        assert exc_info.value.errno == zmq.ETERM
     finally:
         ctx.term()
 
@@ -176,3 +178,28 @@ def test_a_quiet_monitor_raises_again():
             monitor.recv(1)
         with pytest.raises(zmq.Again):
             monitor.recv_nowait()
+
+
+@pytest.mark.parametrize("module", [zmq, zmq_async], ids=["sync", "asyncio"])
+def test_sends_in_a_wrong_state_have_the_errno_of_pyzmq(module):
+    def errno_of(send):
+        with pytest.raises(zmq.ZMQError) as exc_info:
+            send(b"x")
+        return exc_info.value.errno
+
+    with module.Context() as ctx, ctx.socket(zmq.REP) as rep:
+        rep.bind("inproc://state")
+        assert errno_of(rep.send) == zmq.EFSM
+        with ctx.socket(zmq.REQ) as req:
+            req.connect("inproc://state")
+            req.send(b"1")
+            assert errno_of(req.send) == zmq.EFSM
+        with ctx.socket(zmq.SUB) as sub:
+            assert errno_of(sub.send) == zmq.ENOTSUP
+
+
+def test_errno_constants():
+    assert zmq.ENOTSOCK == errno.ENOTSOCK
+    assert zmq.ECONNREFUSED == errno.ECONNREFUSED
+    assert "state" in zmq.strerror(zmq.EFSM)
+    assert zmq.strerror(zmq.EINVAL) == os.strerror(errno.EINVAL)

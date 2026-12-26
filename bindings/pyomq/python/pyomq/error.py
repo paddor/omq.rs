@@ -31,7 +31,7 @@ class Again(ZMQError):
 
 
 class ContextTerminated(ZMQError):
-    """Operation issued against a terminated Context (``ETERM`` ≈ 156)."""
+    """Operation issued against a closed socket or Context (``ETERM``)."""
 
 
 class NotImplementedError(ZMQError):
@@ -50,10 +50,12 @@ class ZMQVersionError(builtins.NotImplementedError, ZMQBaseError):
     """Feature requires a newer libzmq than the emulated version."""
 
 
+ETERM: Final = 156384765
+
 _BY_ERRNO: Final[dict[int, type[ZMQError]]] = {
     _errno.EAGAIN: Again,
     _errno.ETIMEDOUT: Again,
-    156: ContextTerminated,
+    ETERM: ContextTerminated,
     _errno.ENOSYS: NotImplementedError,
 }
 

@@ -10,6 +10,9 @@
   `completeAsync`, they always took one more message, which was lost. A
   `sendAsync` given up at that moment could still send, although `cancel`
   returned true.
+- `OMQ.receiveAny` hung on all sockets of the process while one call of it
+  waited for a blocking `receive` of another thread on the same socket. Closing
+  the other sockets of such a call hung too.
 - A waiting `receiveAsync`, `recvFromAsync` or `OMQ.receiveAny` could wait on
   although messages were there, if a sync receive took them into its cache.
 - `Socket.send(byte[])` on PUSH and SCATTER could wait forever with a body of

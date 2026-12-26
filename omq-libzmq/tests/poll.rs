@@ -307,6 +307,31 @@ fn poll_reports_a_ready_descriptor_without_waiting() {
     }
 }
 
+/// Urgent data on a TCP connection, or a GPIO interrupt, is `ZMQ_POLLPRI`.
+#[cfg(unix)]
+#[test]
+fn poll_reports_urgent_data_on_a_descriptor() {
+    use std::os::fd::AsRawFd;
+
+    const ZMQ_POLLPRI: i16 = 8;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let sender = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (receiver, _) = listener.accept().unwrap();
+
+    let mut items = [PollItem {
+        socket: std::ptr::null_mut(),
+        fd: receiver.as_raw_fd(),
+        events: ZMQ_POLLPRI,
+        revents: 0,
+    }];
+    assert_eq!(zmq_poll(items.as_mut_ptr().cast(), 1, 0), 0);
+    // SAFETY: the socket is open and the buffer holds one byte.
+    let sent = unsafe { libc::send(sender.as_raw_fd(), b"!".as_ptr().cast(), 1, libc::MSG_OOB) };
+    assert_eq!(sent, 1);
+    assert_eq!(zmq_poll(items.as_mut_ptr().cast(), 1, 1000), 1);
+    assert_eq!(items[0].revents, ZMQ_POLLPRI);
+}
+
 /// Helper to create N push-pull socket pairs over inproc.
 /// Returns (ctx, vec of (push, pull) pairs, addresses for cleanup).
 fn create_n_socket_pairs(n: usize) -> (*mut c_void, Vec<(*mut c_void, *mut c_void)>, Vec<CString>) {
@@ -849,6 +874,109 @@ fn pollout_follows_req_rep_alternation() {
 
     zmq_close(req);
     zmq_close(rep);
+    zmq_ctx_term(ctx);
+}
+
+/// Run a poll on another thread and signal that thread until the poll returns.
+/// Returns what the poll returned with its errno, or `None` when no signal
+/// ended it within five seconds: its thread is then left behind.
+#[cfg(unix)]
+fn interrupted_poll(items: Vec<PollItem>, timeout_ms: i64) -> Option<(i32, i32)> {
+    extern "C" fn on_signal(_signal: libc::c_int) {}
+    // SAFETY: the handler does nothing, which is async-signal-safe.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
+        libc::sigemptyset(&raw mut action.sa_mask);
+        assert_eq!(
+            libc::sigaction(libc::SIGUSR1, &raw const action, std::ptr::null_mut()),
+            0
+        );
+    }
+    struct Items(Vec<PollItem>);
+    // SAFETY: only the polling thread uses the socket while it polls.
+    unsafe impl Send for Items {}
+
+    let items = Items(items);
+    let (started, thread_id) = std::sync::mpsc::channel();
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut items = items;
+        // SAFETY: pthread_self has no preconditions.
+        let id = unsafe { libc::pthread_self() } as usize;
+        let count = i32::try_from(items.0.len()).unwrap();
+        let first = items.0.as_mut_ptr().cast();
+        started.send(id).unwrap();
+        let rc = zmq_poll(first, count, timeout_ms as libc::c_long);
+        let _ = done.send((rc, omq_zmq::zmq_errno()));
+        // Lives until every signal has been sent.
+        std::thread::park_timeout(Duration::from_secs(1));
+    });
+    let thread = thread_id.recv().unwrap() as libc::pthread_t;
+
+    // Early signals can land before the poll blocks, so keep sending.
+    for _ in 0..5000 {
+        // SAFETY: the thread is alive while no result has come.
+        unsafe { libc::pthread_kill(thread, libc::SIGUSR1) };
+        if let Ok(result) = result.recv_timeout(Duration::from_millis(1)) {
+            return Some(result);
+        }
+    }
+    None
+}
+
+/// Without an item that could become ready, a poll with a negative timeout
+/// blocks until a signal, as a plain `poll` does. It never returns zero.
+#[cfg(unix)]
+#[test]
+fn poll_without_interests_blocks_until_a_signal() {
+    let ctx = zmq_ctx_new();
+    let pull = zmq_socket(ctx, ZMQ_PULL);
+    let idle = || {
+        vec![PollItem {
+            socket: pull,
+            fd: invalid_fd(),
+            events: 0,
+            revents: 0,
+        }]
+    };
+    for timeout_ms in [-1, 60_000] {
+        assert_eq!(
+            interrupted_poll(Vec::new(), timeout_ms),
+            Some((-1, libc::EINTR))
+        );
+        assert_eq!(
+            interrupted_poll(idle(), timeout_ms),
+            Some((-1, libc::EINTR))
+        );
+    }
+
+    zmq_close(pull);
+    zmq_ctx_term(ctx);
+}
+
+/// A socket without interests still ends the poll with its context.
+#[test]
+fn poll_without_interests_fails_with_eterm_after_shutdown() {
+    let ctx = zmq_ctx_new();
+    let pull = zmq_socket(ctx, ZMQ_PULL);
+    let ctx_addr = ctx as usize;
+    let stopper = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        zmq_ctx_shutdown(ctx_addr as *mut c_void)
+    });
+
+    let mut items = [PollItem {
+        socket: pull,
+        fd: invalid_fd(),
+        events: 0,
+        revents: 0,
+    }];
+    assert_eq!(zmq_poll(items.as_mut_ptr().cast(), 1, 10_000), -1);
+    assert_eq!(omq_zmq::zmq_errno(), ZMQ_ETERM);
+    assert_eq!(stopper.join().unwrap(), 0);
+
+    zmq_close(pull);
     zmq_ctx_term(ctx);
 }
 

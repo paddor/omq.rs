@@ -1,15 +1,40 @@
 //! `zmq_poller_*` draft polling API.
 
 use std::ffi::{c_int, c_short, c_void};
+use std::mem::MaybeUninit;
 
 use crate::error::{c_try, fail};
 use crate::handle::{destroy_tagged, tagged};
-use crate::poll::{ZmqFd, ZmqPollItem, invalid_fd};
+use crate::poll::{
+    ZMQ_POLLERR, ZMQ_POLLIN, ZMQ_POLLOUT, ZMQ_POLLPRI, ZmqFd, ZmqPollItem, invalid_fd,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PollerTarget {
     Socket(*mut c_void),
     Fd(ZmqFd),
+}
+
+impl PollerTarget {
+    /// The target of a socket handle, or `ENOTSOCK`.
+    fn socket(handle: *mut c_void) -> Result<Self, c_int> {
+        // SAFETY: C callers pass null or a pointer from this API.
+        unsafe { crate::handle::socket(handle) }?;
+        Ok(Self::Socket(handle))
+    }
+
+    /// The target of a descriptor, or `EBADF`.
+    fn fd(fd: ZmqFd) -> Result<Self, c_int> {
+        #[cfg(unix)]
+        let valid = fd >= 0;
+        #[cfg(windows)]
+        let valid = fd != invalid_fd();
+        if valid {
+            Ok(Self::Fd(fd))
+        } else {
+            Err(libc::EBADF)
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -49,15 +74,24 @@ pub struct ZmqPollerEvent {
     pub events: c_short,
 }
 
-fn fd_is_invalid(fd: ZmqFd) -> bool {
-    #[cfg(unix)]
-    {
-        fd < 0
+impl ZmqPollerEvent {
+    /// An event of nothing.
+    fn blank() -> Self {
+        Self {
+            socket: std::ptr::null_mut(),
+            fd: invalid_fd(),
+            user_data: std::ptr::null_mut(),
+            events: 0,
+        }
     }
+}
 
-    #[cfg(windows)]
-    {
-        fd == ZmqFd::MAX
+/// `EINVAL` for flags that no poll knows.
+fn check_events(events: c_short) -> Result<(), c_int> {
+    if events & !(ZMQ_POLLIN | ZMQ_POLLOUT | ZMQ_POLLERR | ZMQ_POLLPRI) == 0 {
+        Ok(())
+    } else {
+        Err(libc::EINVAL)
     }
 }
 
@@ -102,7 +136,7 @@ impl ZmqPoller {
 
     fn remove(&mut self, target: PollerTarget) -> Result<(), c_int> {
         let index = self.position(target)?;
-        self.entries.swap_remove(index);
+        self.entries.remove(index);
         Ok(())
     }
 }
@@ -138,12 +172,10 @@ pub extern "C" fn zmq_poller_add(
     user_data: *mut c_void,
     events: c_short,
 ) -> c_int {
-    if socket.is_null() {
-        return fail(crate::error::ENOTSOCK);
-    }
-
     let p = c_try!(unsafe { tagged::<ZmqPoller>(poller_ptr) });
-    c_try!(p.add(PollerTarget::Socket(socket), user_data, events));
+    let target = c_try!(PollerTarget::socket(socket));
+    c_try!(check_events(events));
+    c_try!(p.add(target, user_data, events));
     0
 }
 
@@ -154,24 +186,22 @@ pub extern "C" fn zmq_poller_modify(
     socket: *mut c_void,
     events: c_short,
 ) -> c_int {
-    if socket.is_null() {
-        return fail(crate::error::ENOTSOCK);
-    }
-
     let p = c_try!(unsafe { tagged::<ZmqPoller>(poller_ptr) });
-    c_try!(p.modify(PollerTarget::Socket(socket), events));
+    let target = c_try!(PollerTarget::socket(socket));
+    c_try!(check_events(events));
+    c_try!(p.modify(target, events));
     0
 }
 
 /// Remove a registered socket; return zero or -1 with errno.
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_poller_remove(poller_ptr: *mut c_void, socket: *mut c_void) -> c_int {
-    if socket.is_null() {
-        return fail(crate::error::ENOTSOCK);
-    }
-
     let p = c_try!(unsafe { tagged::<ZmqPoller>(poller_ptr) });
-    c_try!(p.remove(PollerTarget::Socket(socket)));
+    // First, so that a socket closed too early can still be removed.
+    if let Err(errno) = p.remove(PollerTarget::Socket(socket)) {
+        c_try!(PollerTarget::socket(socket));
+        return fail(errno);
+    }
     0
 }
 
@@ -184,12 +214,10 @@ pub extern "C" fn zmq_poller_add_fd(
     user_data: *mut c_void,
     events: c_short,
 ) -> c_int {
-    if fd_is_invalid(fd) {
-        return fail(libc::EBADF);
-    }
-
     let p = c_try!(unsafe { tagged::<ZmqPoller>(poller_ptr) });
-    c_try!(p.add(PollerTarget::Fd(fd), user_data, events));
+    let target = c_try!(PollerTarget::fd(fd));
+    c_try!(check_events(events));
+    c_try!(p.add(target, user_data, events));
     0
 }
 
@@ -201,7 +229,9 @@ pub extern "C" fn zmq_poller_modify_fd(
     events: c_short,
 ) -> c_int {
     let p = c_try!(unsafe { tagged::<ZmqPoller>(poller_ptr) });
-    c_try!(p.modify(PollerTarget::Fd(fd), events));
+    let target = c_try!(PollerTarget::fd(fd));
+    c_try!(check_events(events));
+    c_try!(p.modify(target, events));
     0
 }
 
@@ -209,18 +239,26 @@ pub extern "C" fn zmq_poller_modify_fd(
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_poller_remove_fd(poller_ptr: *mut c_void, fd: ZmqFd) -> c_int {
     let p = c_try!(unsafe { tagged::<ZmqPoller>(poller_ptr) });
-    c_try!(p.remove(PollerTarget::Fd(fd)));
+    c_try!(p.remove(c_try!(PollerTarget::fd(fd))));
     0
 }
 
-/// Wait for one event using a millisecond timeout; return one or -1 with errno.
+/// Wait for one event using a millisecond timeout; return zero, or -1 with errno and a blank
+/// event.
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_poller_wait(
     poller_ptr: *mut c_void,
     event: *mut ZmqPollerEvent,
     timeout: libc::c_long,
 ) -> c_int {
-    zmq_poller_wait_all(poller_ptr, event, 1, timeout)
+    if zmq_poller_wait_all(poller_ptr, event, 1, timeout) >= 0 {
+        return 0;
+    }
+    if !event.is_null() {
+        // SAFETY: event is non-null and points to one entry (caller contract).
+        unsafe { event.write(ZmqPollerEvent::blank()) };
+    }
+    -1
 }
 
 /// Wait for at most `n_events` events using a millisecond timeout; return their count or -1
@@ -232,61 +270,59 @@ pub extern "C" fn zmq_poller_wait_all(
     n_events: c_int,
     timeout: libc::c_long,
 ) -> c_int {
-    if events_out.is_null() || n_events <= 0 {
+    let p = c_try!(unsafe { tagged::<ZmqPoller>(poller_ptr) });
+    if events_out.is_null() {
         return fail(libc::EFAULT);
     }
+    let Ok(n_events) = usize::try_from(n_events) else {
+        return fail(libc::EINVAL);
+    };
 
-    let p = c_try!(unsafe { tagged::<ZmqPoller>(poller_ptr) });
-
-    // `map[i]` is the entry index behind `poll_items[i]`; entries with no
-    // interests are skipped.
-    let mut poll_items = Vec::new();
-    let mut map = Vec::new();
-
-    for (idx, entry) in p.entries.iter().enumerate() {
-        if entry.events == 0 {
-            continue;
-        }
-
-        poll_items.push(entry.poll_item());
-        map.push(idx);
+    let entries: Vec<&PollerEntry> = p.entries.iter().filter(|entry| entry.events != 0).collect();
+    if entries.is_empty() || n_events == 0 {
+        return wait_without_events(timeout);
     }
 
-    if poll_items.is_empty() {
-        return fail(libc::EAGAIN);
-    }
-
+    let mut poll_items: Vec<ZmqPollItem> = entries.iter().map(|entry| entry.poll_item()).collect();
     let rc = crate::poll::zmq_poll(
         poll_items.as_mut_ptr(),
         c_int::try_from(poll_items.len()).unwrap_or(c_int::MAX),
         timeout,
     );
-
     if rc < 0 {
         return -1;
     }
-
     if rc == 0 {
         return fail(libc::EAGAIN);
     }
 
-    let mut written = 0usize;
-    for (poll_idx, item) in poll_items.iter().enumerate() {
-        if item.revents == 0 {
-            continue;
+    // SAFETY: events_out points to at least n_events writable entries (caller contract), and
+    // `MaybeUninit` takes entries that the caller left uninitialized.
+    let out =
+        unsafe { std::slice::from_raw_parts_mut(events_out.cast::<MaybeUninit<_>>(), n_events) };
+    let mut found = 0;
+    for (entry, item) in entries.iter().zip(&poll_items) {
+        if item.revents != 0 && found < n_events {
+            out[found].write(entry.event(item.revents));
+            found += 1;
         }
-
-        if written >= n_events as usize {
-            break;
-        }
-
-        let out = p.entries[map[poll_idx]].event(item.revents);
-        // SAFETY: events_out points to at least n_events entries (caller contract).
-        unsafe { events_out.add(written).write(out) };
-        written += 1;
     }
+    for unused in &mut out[found..] {
+        unused.write(ZmqPollerEvent::blank());
+    }
+    c_int::try_from(found).unwrap_or(c_int::MAX)
+}
 
-    c_int::try_from(written).unwrap_or(c_int::MAX)
+/// Wait when no event can be reported: the whole timeout and `EAGAIN`, as if
+/// none had come, or `EFAULT` instead of waiting for ever.
+fn wait_without_events(timeout: libc::c_long) -> c_int {
+    if timeout < 0 {
+        return fail(libc::EFAULT);
+    }
+    if crate::poll::zmq_poll(std::ptr::null_mut(), 0, timeout) < 0 {
+        return -1;
+    }
+    fail(libc::EAGAIN)
 }
 
 impl PollerEntry {

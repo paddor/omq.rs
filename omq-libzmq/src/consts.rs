@@ -12,5 +12,5 @@ pub(crate) const ZMQ_SNDMORE: c_int = 2;
 pub(crate) const ZMQ_POLLIN: c_int = 1;
 pub(crate) const ZMQ_POLLOUT: c_int = 2;
 
-#[allow(dead_code)]
 pub(crate) const ZMQ_POLLERR: c_int = 4;
+pub(crate) const ZMQ_POLLPRI: c_int = 8;

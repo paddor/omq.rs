@@ -1056,6 +1056,7 @@ class Poller(_PollerBase[Socket]):
 
     async def poll(self, timeout: int | None = None) -> list[tuple[Socket, int]]:
         if not self._sockets:
+            await asyncio.sleep(max(timeout or 0, 0) / 1000)
             return []
         pollin, pollout, fds = self._interest()
         t = None if (timeout is None or timeout < 0) else int(timeout)

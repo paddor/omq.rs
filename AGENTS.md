@@ -214,7 +214,8 @@ bind/connect order. Implementation rules on top:
 - Control commands (subscribe, cancel, add/remove peer, shutdown) use their
   own channels, drained every iteration, never behind a data backlog.
 - omq-tokio sockets can be shared across tasks; omq-libzmq keeps one socket
-  per thread.
+  per thread, except for the types that libzmq calls thread-safe
+  (`omq-libzmq/src/socket/shared.rs`).
 
 ## Concurrency
 

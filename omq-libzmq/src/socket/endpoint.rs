@@ -6,7 +6,6 @@ use std::ffi::{CStr, c_int, c_void};
 use std::net::{IpAddr, Ipv6Addr, UdpSocket};
 use std::os::raw::c_char;
 use std::str::FromStr;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use bytes::Bytes;
@@ -16,6 +15,7 @@ use omq_tokio::proto::Command;
 
 use super::{OmqSocket, materialized, run_on_socket};
 use crate::error::{ETERM, c_try, fail, map_omq_err, set_errno};
+use crate::handle::SocketRef;
 use crate::opts::SocketOverlay;
 use crate::send_recv::change_topics;
 
@@ -133,7 +133,7 @@ fn keep_private(endpoint: &Endpoint) -> std::io::Result<()> {
 unsafe fn parse_endpoint_args<'a>(
     sock_ptr: *mut c_void,
     addr: *const c_char,
-) -> Result<(&'a Arc<OmqSocket>, String, Endpoint), c_int> {
+) -> Result<(SocketRef<'a>, String, Endpoint), c_int> {
     // SAFETY: C callers pass null or a pointer from this API.
     let sock = unsafe { crate::handle::socket(sock_ptr) }?;
     if addr.is_null() {
@@ -210,7 +210,7 @@ fn check_path_length(endpoint: &Endpoint) -> Result<(), c_int> {
 unsafe fn parse_group_args<'a>(
     sock_ptr: *mut c_void,
     group: *const c_char,
-) -> Result<(&'a Arc<OmqSocket>, Bytes), c_int> {
+) -> Result<(SocketRef<'a>, Bytes), c_int> {
     // SAFETY: C callers pass null or a pointer from this API.
     let sock = unsafe { crate::handle::socket(sock_ptr) }?;
     if group.is_null() {
@@ -255,7 +255,7 @@ pub extern "C" fn zmq_bind(sock_ptr: *mut c_void, addr: *const libc::c_char) -> 
     let (sock, addr_str, mut endpoint) = c_try!(unsafe { parse_endpoint_args(sock_ptr, addr) });
 
     if addr_str == crate::zap::ENDPOINT {
-        c_try!(sock.ctx.zap.bind(sock));
+        c_try!(sock.ctx.zap.bind(&sock));
         sock.zap_handler.store(true, Ordering::Release);
         sock.endpoints
             .bound_or_connected
@@ -272,7 +272,7 @@ pub extern "C" fn zmq_bind(sock_ptr: *mut c_void, addr: *const libc::c_char) -> 
         return fail(libc::EINVAL);
     }
 
-    c_try!(check_transport(sock, &endpoint, SocketType::Dish));
+    c_try!(check_transport(&sock, &endpoint, SocketType::Dish));
 
     // ZMQ_IPV6: rewrite wildcard bind to IPv6 unspecified (dual-stack).
     let Ok(ov) = sock.overlay.lock() else {
@@ -290,9 +290,9 @@ pub extern "C" fn zmq_bind(sock_ptr: *mut c_void, addr: *const libc::c_char) -> 
     let compression = c_try!(compression_options_for_endpoint(&ov, &endpoint));
     drop(ov);
 
-    let inner = c_try!(materialized(sock));
+    let inner = c_try!(materialized(&sock));
     let resolved = c_try!(
-        run_on_socket(sock, inner, move |s| async move {
+        run_on_socket(&sock, inner, move |s| async move {
             if let Some(compression) = compression {
                 s.bind_with_compression_options(endpoint.clone(), compression)
                     .await?;
@@ -328,7 +328,7 @@ pub extern "C" fn zmq_connect(sock_ptr: *mut c_void, addr: *const libc::c_char) 
         return fail(libc::EINVAL);
     }
 
-    c_try!(check_transport(sock, &endpoint, SocketType::Radio));
+    c_try!(check_transport(&sock, &endpoint, SocketType::Radio));
     c_try!(check_path_length(&endpoint));
 
     let (compression, resolve) = {
@@ -341,10 +341,10 @@ pub extern "C" fn zmq_connect(sock_ptr: *mut c_void, addr: *const libc::c_char) 
     };
 
     let is_inproc = matches!(endpoint, Endpoint::Inproc { .. });
-    let inner = c_try!(materialized(sock));
+    let inner = c_try!(materialized(&sock));
     let stream_endpoint = (sock.socket_type == SocketType::Stream).then(|| endpoint.clone());
     c_try!(
-        run_on_socket(sock, inner, move |s| async move {
+        run_on_socket(&sock, inner, move |s| async move {
             match compression {
                 _ if !resolve => s.connect_and_resolve_later(endpoint, compression).await,
                 Some(options) => s.connect_with_compression_options(endpoint, options).await,
@@ -360,8 +360,10 @@ pub extern "C" fn zmq_connect(sock_ptr: *mut c_void, addr: *const libc::c_char) 
 
     if is_inproc {
         // As in libzmq, `ZMQ_IMMEDIATE` has no effect on it.
-        // SAFETY: libzmq sockets are accessed by at most one application thread.
-        *unsafe { sock.send.queue_without_ready_peer.get() } = true;
+        // Relaxed: `connect_count` publishes it.
+        sock.send
+            .queue_without_ready_peer
+            .store(true, Ordering::Relaxed);
     }
     sock.endpoints.connect_count.fetch_add(1, Ordering::AcqRel);
     if let Some(endpoint) = stream_endpoint
@@ -439,7 +441,7 @@ pub extern "C" fn zmq_unbind(sock_ptr: *mut c_void, addr: *const libc::c_char) -
 
     // With `ZMQ_IPV6`, the bind took a wildcard for the one of IPv6.
     let rewritten = ipv6_rewrite_wildcard(endpoint.clone());
-    let unbound = run_on_socket(sock, inner, move |s| async move {
+    let unbound = run_on_socket(&sock, inner, move |s| async move {
         match s.unbind(&endpoint).await {
             Err(omq_tokio::Error::Unroutable) if rewritten != endpoint => s.unbind(rewritten).await,
             result => result,
@@ -461,11 +463,9 @@ pub extern "C" fn zmq_disconnect(sock_ptr: *mut c_void, addr: *const libc::c_cha
 
     let endpoints = sock.endpoints.stream_endpoints.lock();
     let was_connected = endpoints.is_ok_and(|mut endpoints| endpoints.remove(&endpoint));
-    let ended = run_on_socket(
-        sock,
-        inner,
-        move |s| async move { s.disconnect(endpoint).await },
-    );
+    let ended = run_on_socket(&sock, inner, move |s| async move {
+        s.disconnect(endpoint).await
+    });
     match ended {
         // The application has closed the connection already.
         Err(libc::EHOSTUNREACH) if was_connected => {}
@@ -515,7 +515,7 @@ pub extern "C" fn zmq_disconnect_peer(sock_ptr: *mut c_void, routing_id: u32) ->
         return fail(libc::EHOSTUNREACH);
     };
 
-    c_try!(run_on_socket(sock, inner, move |s| async move {
+    c_try!(run_on_socket(&sock, inner, move |s| async move {
         let Some(peer) = s.peer_info(routing_id).await? else {
             return Err(omq_tokio::error::Error::Unroutable);
         };
@@ -537,7 +537,7 @@ pub extern "C" fn zmq_join(sock_ptr: *mut c_void, group: *const libc::c_char) ->
         return fail(libc::EINVAL);
     }
 
-    c_try!(change_topics(sock, Command::Join(group.clone()), 0));
+    c_try!(change_topics(&sock, Command::Join(group.clone()), 0));
     joined.insert(group);
 
     0
@@ -555,7 +555,7 @@ pub extern "C" fn zmq_leave(sock_ptr: *mut c_void, group: *const libc::c_char) -
         return fail(libc::EINVAL);
     }
 
-    c_try!(change_topics(sock, Command::Leave(group.clone()), 0));
+    c_try!(change_topics(&sock, Command::Leave(group.clone()), 0));
     joined.remove(&group);
 
     0

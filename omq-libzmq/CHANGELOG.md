@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   peer, as `zmq_send` does. It failed with `ETERM`. A send that fails gives the
   callback the errno of `zmq_send`, such as `EHOSTUNREACH` or `EFSM`, not `ETERM`
   for everything.
+- Several threads may use one `ZMQ_CLIENT`, `ZMQ_SERVER`, `ZMQ_RADIO`,
+  `ZMQ_DISH`, `ZMQ_SCATTER`, `ZMQ_GATHER`, `ZMQ_PEER` or `ZMQ_CHANNEL` at once,
+  as in libzmq, and `ZMQ_THREAD_SAFE` reads 1 for them. Threads that received on
+  the same socket got messages twice or crashed the process, and blocking sends
+  could hang. A `zmq_close` ends the calls of the other threads with `ENOTSOCK`,
+  and a signal handler no longer ends a blocking send or receive with `EINTR`.
 
 ## [0.19.1] - 2026-12-26
 

@@ -74,7 +74,7 @@ fn lossy_pub_stays_writable_when_internal_lane_is_full() {
     }
 
     assert!(matches!(
-        try_send_message(socket, omq_tokio::Message::from("proxy")),
+        try_send_message(&socket, omq_tokio::Message::from("proxy")),
         Ok(SendMessageAttempt::Sent)
     ));
     assert_pollout(publisher);
@@ -186,7 +186,7 @@ fn ordinary_socket_keeps_direct_receive_without_metadata() {
     );
     // SAFETY: this test owns the live socket on this thread.
     let sock = unsafe { crate::handle::socket(socket) }.unwrap();
-    assert!(crate::send_recv::direct_frame_recv(sock));
+    assert!(crate::send_recv::direct_frame_recv(&sock));
     assert_eq!(crate::zmq_close(socket), 0);
     assert_eq!(crate::zmq_ctx_term(context), 0);
 }
@@ -212,8 +212,8 @@ fn recv_fd_stays_readable_when_a_new_ring_fills_during_the_drain() {
     let socket = unsafe { crate::handle::socket(pull) }.unwrap();
 
     // The application still reads the first ring when the second one fills.
-    drop(take_ring(socket));
-    let mut ring = take_ring(socket);
+    drop(take_ring(&socket));
+    let mut ring = take_ring(&socket);
     ring.producer
         .push(omq_tokio::Message::single("new"))
         .unwrap();
@@ -222,7 +222,7 @@ fn recv_fd_stays_readable_when_a_new_ring_fills_during_the_drain() {
 
     // SAFETY: no other thread receives on this socket.
     let consumers = unsafe { socket.recv.consumers.get() }.as_mut().unwrap();
-    recv::settle_recv_fd(socket, consumers);
+    recv::settle_recv_fd(&socket, consumers);
 
     let mut fd = libc::pollfd {
         fd: socket.notify.recv_fd(),
@@ -231,7 +231,7 @@ fn recv_fd_stays_readable_when_a_new_ring_fills_during_the_drain() {
     };
     // SAFETY: fd points to one live pollfd.
     assert_eq!(unsafe { libc::poll(&raw mut fd, 1, 0) }, 1);
-    assert!(try_pop_dual(consumers, socket).is_some());
+    assert!(try_pop_dual(consumers, &socket).is_some());
 
     drop(ring);
     assert_eq!(crate::zmq_close(pull), 0);

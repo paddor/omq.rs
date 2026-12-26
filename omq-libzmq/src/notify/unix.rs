@@ -330,6 +330,7 @@ fn descriptor_revents(revents: libc::c_short) -> libc::c_short {
 
 /// Check the descriptor items without waiting and add their events to
 /// `revents`. Returns how many of them became ready through this check.
+#[inline]
 pub(crate) fn check_descriptors(items: &mut [crate::poll::ZmqPollItem]) -> i32 {
     let mut pfds: Vec<libc::pollfd> = items
         .iter()
@@ -382,7 +383,10 @@ pub(crate) struct PollWaiter {
 }
 
 impl PollWaiter {
-    pub(crate) fn new(items: &[crate::poll::ZmqPollItem]) -> Self {
+    pub(crate) fn new(
+        items: &[crate::poll::ZmqPollItem],
+        polled: &crate::poll::PolledItems<'_>,
+    ) -> Self {
         let mut pfds = Vec::new();
         let mut map = Vec::new();
 
@@ -392,27 +396,27 @@ impl PollWaiter {
                     continue;
                 };
 
-                if (item.events & crate::poll::ZMQ_POLLIN as libc::c_short) != 0 {
-                    let fd = sock.notify.recv_fd();
+                let mut watch = |fd, event| {
                     if fd >= 0 {
                         pfds.push(libc::pollfd {
                             fd,
                             events: libc::POLLIN,
                             revents: 0,
                         });
-                        map.push((i, crate::poll::ZMQ_POLLIN as libc::c_short));
+                        map.push((i, event));
                     }
+                };
+
+                if (item.events & crate::poll::ZMQ_POLLIN) != 0 {
+                    watch(sock.notify.recv_fd(), crate::poll::ZMQ_POLLIN);
                 }
 
-                if (item.events & crate::poll::ZMQ_POLLOUT as libc::c_short) != 0 {
-                    let fd = sock.notify.send_fd();
-                    if fd >= 0 {
-                        pfds.push(libc::pollfd {
-                            fd,
-                            events: libc::POLLIN,
-                            revents: 0,
-                        });
-                        map.push((i, crate::poll::ZMQ_POLLOUT as libc::c_short));
+                if (item.events & crate::poll::ZMQ_POLLOUT) != 0 {
+                    let space = polled.space(&sock).send_fd();
+                    watch(space, crate::poll::ZMQ_POLLOUT);
+                    if sock.shared.is_some() {
+                        // Signaled at the end of the socket.
+                        watch(sock.notify.send_fd(), crate::poll::ZMQ_POLLOUT);
                     }
                 }
             } else if item.fd >= 0 {

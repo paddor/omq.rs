@@ -17,7 +17,7 @@
 
 use crate::consts;
 use crate::error::c_try;
-use crate::poll::{ZmqPollItem, invalid_fd, recv_ready};
+use crate::poll::{PolledItems, ZmqPollItem, invalid_fd, recv_ready};
 use crate::send_recv::{
     SendMessageAttempt, SpawnedSend, map_send_err, send_message, spawn_send_message,
     try_recv_message, try_send_message, zmq_recv,
@@ -95,6 +95,8 @@ struct ProxyCtx {
     backend: Arc<OmqSocket>,
     capture: Option<Arc<OmqSocket>>,
     control: Option<Arc<OmqSocket>>,
+    /// Keeps the handles above valid, see there.
+    polled: PolledItems<'static>,
     fe_to_be_enabled: bool,
     be_to_fe_enabled: bool,
     burst_size: usize,
@@ -129,6 +131,10 @@ impl ProxyCtx {
             ensure_materialized(&sock)?;
         }
 
+        let handles = [frontend_ptr, backend_ptr, capture_ptr, control_ptr];
+        // SAFETY: C callers pass null or a pointer from this API.
+        let polled = handles.map(|handle| unsafe { crate::handle::socket(handle) }.ok());
+
         let same_socket = Arc::ptr_eq(&frontend, &backend);
         let fe_to_be_enabled =
             socket_can_recv(frontend.socket_type) && socket_can_send(backend.socket_type);
@@ -144,6 +150,7 @@ impl ProxyCtx {
             backend,
             capture,
             control,
+            polled: PolledItems::new(polled.into_iter().flatten()),
             fe_to_be_enabled,
             be_to_fe_enabled,
             burst_size: DEFAULT_PROXY_BURST_SIZE,
@@ -187,8 +194,8 @@ impl ProxyCtx {
                 }
             }
 
-            if self.frontend.ctx.is_effectively_terminated() {
-                return crate::error::fail(crate::error::ETERM);
+            if let Some(errno) = self.ended() {
+                return crate::error::fail(errno);
             }
 
             if self.wait_for_events(state, fe_pending.as_ref(), be_pending.as_ref()) < 0 {
@@ -266,9 +273,10 @@ impl ProxyCtx {
             match self.try_forward(direction, msg)? {
                 SendMessageAttempt::Sent => {}
                 SendMessageAttempt::Full(returned) => {
+                    let target = self.target(direction);
                     *pending = Some(Pending {
                         copy: returned.clone(),
-                        send: spawn_send_message(self.target(direction), returned)?,
+                        send: spawn_send_message(target, returned, self.polled.space(target))?,
                     });
 
                     return Ok(());
@@ -454,30 +462,38 @@ impl ProxyCtx {
             items.push(item(self.control_ptr, ZMQ_POLLIN));
         }
 
-        let mut waiter = crate::notify::PollWaiter::new(&items);
+        let mut waiter = crate::notify::PollWaiter::new(&items, &self.polled);
         if waiter.has_no_handles() {
             return 0;
         }
 
-        crate::poll::reset_signals(&items);
+        crate::poll::reset_signals(&items, &self.polled);
         // Recheck after draining: a later signal stays visible to the wait.
         let input = items.iter().any(|item| {
             // SAFETY: proxy sockets stay valid for the whole `zmq_proxy` call.
             item.events == ZMQ_POLLIN
                 && unsafe { crate::handle::socket(item.socket) }
-                    .is_ok_and(|socket| recv_ready(socket))
+                    .is_ok_and(|socket| recv_ready(&socket))
         });
         let sent = [fe_pending, be_pending]
             .into_iter()
             .flatten()
             .any(Pending::is_finished);
 
-        if input || sent || self.frontend.ctx.is_effectively_terminated() {
+        if input || sent || self.ended().is_some() {
             return 0;
         }
 
         let rc = waiter.wait(-1, &mut items);
         if rc < 0 { rc } else { 0 }
+    }
+
+    /// The error once the context was shut down or another thread has closed
+    /// one of the sockets.
+    fn ended(&self) -> Option<libc::c_int> {
+        let optional = [&self.capture, &self.control].into_iter().flatten();
+        let mut sockets = [&self.frontend, &self.backend].into_iter().chain(optional);
+        sockets.find_map(|socket| socket.ended())
     }
 
     fn direction_enabled(&self, direction: Direction) -> bool {

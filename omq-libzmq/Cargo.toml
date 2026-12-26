@@ -208,6 +208,14 @@ name = "omq_libzmq_thread_handover"
 path = "tests/thread_handover.rs"
 
 [[test]]
+name = "omq_libzmq_thread_safe"
+path = "tests/thread_safe.rs"
+
+[[test]]
+name = "omq_libzmq_thread_safe_races"
+path = "tests/thread_safe_races.rs"
+
+[[test]]
 name = "omq_libzmq_tokio_task"
 path = "tests/tokio_task.rs"
 

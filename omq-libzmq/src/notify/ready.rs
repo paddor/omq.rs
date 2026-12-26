@@ -25,8 +25,8 @@ unsafe impl Send for Registered {}
 
 #[derive(Debug, Default)]
 pub(crate) struct ReadyCallback {
-    /// A callback is registered. Written and read only by socket calls,
-    /// which the application serializes.
+    /// A callback is registered. Written and read only by socket calls. The
+    /// application serializes them, except on a thread-safe socket.
     registered: AtomicBool,
     /// The next signal runs the callback.
     armed: AtomicBool,
@@ -45,8 +45,8 @@ impl ReadyCallback {
     pub(crate) fn set(&self, registered: Option<Registered>) {
         let mut slot = self.slot();
         *slot = registered;
-        // Relaxed: socket calls are serialized, and `fire` reads the slot
-        // under the lock.
+        // Relaxed: `fire` reads the slot under the lock. A call at the same time
+        // in another thread may miss this, but the callback is armed here.
         self.registered.store(slot.is_some(), Ordering::Relaxed);
         self.armed.store(slot.is_some(), Ordering::Relaxed);
         drop(slot);
@@ -56,7 +56,7 @@ impl ReadyCallback {
     /// Arm before the caller checks readiness: a later signal runs the
     /// callback.
     pub(crate) fn arm(&self) {
-        // Relaxed: set by an earlier socket call on the serialized owner.
+        // Relaxed: set by an earlier socket call.
         if !self.registered.load(Ordering::Relaxed) {
             return;
         }

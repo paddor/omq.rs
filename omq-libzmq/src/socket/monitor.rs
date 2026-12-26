@@ -34,7 +34,7 @@ pub extern "C" fn zmq_socket_monitor(
     };
     // addr == NULL means stop monitoring.
     if addr.is_null() {
-        c_try!(stop_monitor(sock));
+        c_try!(stop_monitor(&sock));
         return 0;
     }
 
@@ -49,8 +49,13 @@ pub extern "C" fn zmq_socket_monitor(
         return fail(crate::error::EPROTONOSUPPORT);
     }
 
+    // The first bind or connect does not miss it, and of two threads the later
+    // one replaces the monitor of the other.
+    let Ok(_setup) = sock.endpoints.setup.lock() else {
+        return fail(ETERM);
+    };
     // A new monitor replaces the old one.
-    c_try!(stop_monitor(sock));
+    c_try!(stop_monitor(&sock));
 
     let Some(monitor_ctx) = sock.ctx.io_context().cloned() else {
         return fail(ETERM);

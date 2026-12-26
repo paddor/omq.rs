@@ -17,6 +17,7 @@ use crate::opts::{LingerSetting, SocketOverlay};
 mod endpoint;
 mod materialize;
 mod monitor;
+mod shared;
 mod state;
 
 pub use endpoint::{
@@ -26,7 +27,8 @@ pub use endpoint::{
 pub(crate) use materialize::{
     AuthenticatedMessages, RecvConsumers, ensure_materialized, materialize_for_io,
 };
-pub(crate) use state::{EndpointState, RecvState, SendState};
+pub(crate) use shared::{Polled, RecvTurn, Shared};
+pub(crate) use state::{EndpointState, RecvState, SendState, Staged};
 
 pub use monitor::{
     zmq_socket_get_peer_state, zmq_socket_monitor, zmq_socket_monitor_pipes_stats,
@@ -66,6 +68,8 @@ pub(crate) struct OmqSocket {
     pub ctx: Arc<OmqContext>,
     pub socket_type: SocketType,
     pub overlay: Mutex<SocketOverlay>,
+    /// Only for the types that several threads may use at once.
+    pub shared: Option<Box<Shared>>,
     pub send: SendState,
     pub recv: RecvState,
     /// The inner omq-tokio socket. Send+Sync, stored directly.
@@ -80,7 +84,7 @@ pub(crate) struct OmqSocket {
 
 impl OmqSocket {
     pub(crate) fn recv_has_data(&self) -> bool {
-        // SAFETY: libzmq sockets are accessed by at most one application thread.
+        // SAFETY: the caller has the receive turn.
         let Some(consumers) = unsafe { self.recv.consumers.get() }.as_mut() else {
             return false;
         };
@@ -114,8 +118,8 @@ pub(crate) fn socket_type_code(socket_type: SocketType) -> Option<c_int> {
 
 /// Run an async op against the socket's inner Arc on the context runtime and
 /// block the calling thread until completion. Fails with `ETERM` when the
-/// context shuts down first, `EDEADLK` on an OMQ IO thread, and the mapped
-/// errno when the op fails.
+/// context shuts down first, `ENOTSOCK` when another thread closes the socket,
+/// `EDEADLK` on an OMQ IO thread, and the mapped errno when the op fails.
 pub(crate) fn run_on_socket<F, Fut, T>(
     sock: &OmqSocket,
     inner: &Arc<omq_tokio::Socket>,
@@ -126,7 +130,8 @@ where
     Fut: std::future::Future<Output = omq_tokio::Result<T>> + Send + 'static,
     T: Send + 'static,
 {
-    crate::blocking::run(&sock.ctx, op(inner.clone()))?.map_err(|error| map_omq_err(&error))
+    let done = crate::blocking::run(&sock.ctx, op(inner.clone()))?;
+    done.map_err(|error| sock.ended().unwrap_or_else(|| map_omq_err(&error)))
 }
 
 /// Materialize the backend socket and borrow it.
@@ -167,12 +172,19 @@ pub extern "C" fn zmq_socket(ctx_ptr: *mut c_void, type_int: c_int) -> *mut c_vo
     };
 
     let queue_without_ready_peer = !overlay.immediate;
+    let shared = Shared::new(socket_type);
+    if shared.is_some() {
+        // Here it only tells of the end of the socket: each wait for space
+        // has a descriptor of its own, see `poll::PolledItems`.
+        notify.send_notifier().drain();
+    }
 
     let sock = Arc::new(OmqSocket {
         id,
         ctx: ctx.clone(),
         socket_type,
         overlay: Mutex::new(overlay),
+        shared,
         send: SendState::new(queue_without_ready_peer),
         recv: RecvState::new(),
         inner: std::sync::OnceLock::new(),
@@ -249,7 +261,7 @@ pub extern "C" fn omq_socket_set_ready_callback(
     let registered = callback.map(|callback| RegisteredReadyCallback { callback, userdata });
     if registered.is_some() {
         // A blocked send must wake the callback, as it wakes `ZMQ_FD`.
-        crate::send_recv::fd_edge::watch(socket);
+        crate::send_recv::fd_edge::watch(&socket);
     }
     socket.notify.ready().set(registered);
 
@@ -267,6 +279,12 @@ pub extern "C" fn zmq_close(sock_ptr: *mut c_void) -> c_int {
         return 0;
     }
     arc.ctx.unregister_socket(arc.id);
+    if let Some(shared) = &arc.shared {
+        // Calls of other threads end with `ENOTSOCK`. Those that wait for
+        // input see it when this one gives the receive turn back below.
+        shared.close();
+        arc.notify.signal_send();
+    }
 
     // Before any queue goes: a driver that finds its queue gone on an open
     // socket ends the connection, and with it the output that still lingers.
@@ -276,9 +294,11 @@ pub extern "C" fn zmq_close(sock_ptr: *mut c_void) -> c_int {
 
     // A full direct receive ring may have a driver waiting for space.
     // Drop its consumer before signaling so the driver observes closure.
-    // SAFETY: close has exclusive socket access; the last recv may have run
+    let turn = arc.recv_turn();
+    // SAFETY: this thread has the receive turn; the last recv may have run
     // on a different thread before ownership returned to this caller.
     let consumers = unsafe { arc.recv.consumers.get() }.take();
+    drop(turn);
     drop(consumers);
 
     if let Some(space) = arc.recv.space.get() {
@@ -340,5 +360,7 @@ pub extern "C" fn zmq_close(sock_ptr: *mut c_void) -> c_int {
     0
 }
 
+#[cfg(test)]
+mod close_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;

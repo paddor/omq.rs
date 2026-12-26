@@ -55,7 +55,11 @@ pub extern "C" fn zmq_getsockopt(
     if sock_arc.ctx.is_effectively_terminated() {
         return crate::error::fail(crate::error::ETERM);
     }
-    c_try!(get_option(sock_arc, option, OptOut::new(optval, optvallen)));
+    c_try!(get_option(
+        &sock_arc,
+        option,
+        OptOut::new(optval, optvallen)
+    ));
 
     0
 }
@@ -153,6 +157,7 @@ fn get_state_option(sock_arc: &Arc<OmqSocket>, option: c_int, out: OptOut) -> Re
 /// `ZMQ_RCVMORE` for whichever receive path this socket uses: ZAP handler,
 /// authenticated receive, or the plain receive drain.
 fn rcvmore(sock_arc: &OmqSocket) -> bool {
+    let _turn = sock_arc.recv_turn();
     if sock_arc.is_zap_handler() {
         sock_arc.ctx.zap.has_more(sock_arc.id)
     } else if crate::send_recv::authenticated_recv_configured(sock_arc) {
@@ -172,7 +177,7 @@ fn poll_events(sock_arc: &OmqSocket) -> i32 {
     sock_arc.notify.ready().arm();
     if !crate::poll::recv_ready(sock_arc) {
         // Before the checks below: they see what this takes back.
-        crate::send_recv::fd_edge::settle(sock_arc);
+        crate::send_recv::fd_edge::settle(&sock_arc.recv_turn());
     }
     let writable = crate::send_recv::send_ready(sock_arc);
     crate::send_recv::fd_edge::observe(sock_arc, writable);
@@ -612,14 +617,15 @@ fn get_wss_option(sock_arc: &Arc<OmqSocket>, option: c_int, out: OptOut) -> Resu
     Ok(true)
 }
 
-/// Options with fixed values: always-on behavior or unsupported features
+/// Options with values that never change: always-on behavior or unsupported features
 /// (see the code lists in `codes`).
-fn get_fixed_option(_sock: &Arc<OmqSocket>, option: c_int, out: OptOut) -> Result<bool, c_int> {
+fn get_fixed_option(sock: &Arc<OmqSocket>, option: c_int, out: OptOut) -> Result<bool, c_int> {
     match option {
         ZMQ_MULTICAST_MAXTPDU => out.i32(1500),
         ZMQ_USE_FD => out.i32(-1),
         _ if ONE_I32.contains(&option) => out.i32(1),
-        ZMQ_THREAD_SAFE | ZMQ_TOPICS_COUNT => out.i32(0),
+        ZMQ_THREAD_SAFE => out.i32(i32::from(sock.shared.is_some())),
+        ZMQ_TOPICS_COUNT => out.i32(0),
         _ if ZERO_I32.contains(&option) => out.i32(0),
         _ if ZERO_I64.contains(&option) => out.i64(0),
         _ if EMPTY_STRING.contains(&option) => out.string(b""),

@@ -191,12 +191,15 @@ With 0 (default) this is no error, as in libzmq: the lookup is repeated.
 `ZMQ_RECONNECT_STOP` is stored and returned. Both the connection-refused and
 handshake-failed bits stop automatic retries until an explicit reconnect.
 
-`ZMQ_THREAD_SAFE` returns 0. Match libzmq discipline: one application thread
-uses a socket at a time. It may pass the socket to another thread with a full
-fence, such as the one of a mutex or a thread start. This includes CLIENT,
-SERVER, RADIO, DISH, GATHER, SCATTER, PEER and CHANNEL, which libzmq lets several
-threads use at once. In OMQ, a blocking send can then hang; put a lock around
-the calls.
+`ZMQ_THREAD_SAFE` returns 1 for CLIENT, SERVER, RADIO, DISH, GATHER, SCATTER,
+PEER and CHANNEL. As in libzmq, several threads may use such a socket at once. Each
+of them sends and receives whole PEER messages. When one calls `zmq_close()`, the
+calls of the others end with `ENOTSOCK`; in libzmq they can wait for ever.
+`ZMQ_FD` also works for these types, where libzmq returns `EINVAL`.
+
+Any other socket is for one application thread at a time. It may pass the socket
+to another thread with a full fence, such as the one of a mutex or a thread
+start.
 
 Unnamed contexts use background thread names such as `OMQ0/IO/0`. Contexts
 configured with more than one IO thread also have an `OMQ0/Ctrl` thread.

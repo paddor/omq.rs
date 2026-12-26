@@ -501,8 +501,7 @@ fn rust_socket_bind_impl(rb_self: &RustSocket, endpoint: VALUE) -> RbResult<VALU
     let sock = ensure_socket(rb_self)?;
     let endpoint = rb::value_to_string(endpoint)?;
     let ep = omq_tokio::Endpoint::from_str(&endpoint).map_err(map_err)?;
-    let result = runtime::spawn_blocking(io_threads(), async move { sock.bind(ep).await });
-    let endpoint = result.map_err(map_err)?;
+    let endpoint = runtime::spawn_blocking(io_threads(), async move { sock.bind(ep).await })?;
     rb::new_utf8_string(&endpoint.to_string())
 }
 
@@ -517,8 +516,7 @@ fn rust_socket_connect_impl(rb_self: &RustSocket, endpoint: VALUE) -> RbResult<(
     let sock = ensure_socket(rb_self)?;
     let endpoint = rb::value_to_string(endpoint)?;
     let ep = omq_tokio::Endpoint::from_str(&endpoint).map_err(map_err)?;
-    let result = runtime::spawn_blocking(io_threads(), async move { sock.connect(ep).await });
-    result.map_err(map_err)
+    runtime::spawn_blocking(io_threads(), async move { sock.connect(ep).await })
 }
 
 unsafe extern "C" fn rust_socket_connect(rb_self: VALUE, endpoint: VALUE) -> VALUE {
@@ -533,8 +531,7 @@ fn rust_socket_disconnect_impl(rb_self: &RustSocket, endpoint: VALUE) -> RbResul
     let sock = ensure_socket(rb_self)?;
     let endpoint = rb::value_to_string(endpoint)?;
     let ep = omq_tokio::Endpoint::from_str(&endpoint).map_err(map_err)?;
-    let result = runtime::spawn_blocking(io_threads(), async move { sock.disconnect(ep).await });
-    result.map_err(map_err)
+    runtime::spawn_blocking(io_threads(), async move { sock.disconnect(ep).await })
 }
 
 unsafe extern "C" fn rust_socket_disconnect(rb_self: VALUE, endpoint: VALUE) -> VALUE {
@@ -549,8 +546,7 @@ fn rust_socket_unbind_impl(rb_self: &RustSocket, endpoint: VALUE) -> RbResult<()
     let sock = ensure_socket(rb_self)?;
     let endpoint = rb::value_to_string(endpoint)?;
     let ep = omq_tokio::Endpoint::from_str(&endpoint).map_err(map_err)?;
-    let result = runtime::spawn_blocking(io_threads(), async move { sock.unbind(ep).await });
-    result.map_err(map_err)
+    runtime::spawn_blocking(io_threads(), async move { sock.unbind(ep).await })
 }
 
 unsafe extern "C" fn rust_socket_unbind(rb_self: VALUE, endpoint: VALUE) -> VALUE {
@@ -610,14 +606,11 @@ fn peer_info_to_ruby(peer: &omq_tokio::PeerInfo) -> RbResult<VALUE> {
 fn rust_socket_peer_info_impl(rb_self: &RustSocket, routing_id: VALUE) -> RbResult<VALUE> {
     let sock = ensure_socket(rb_self)?;
     let routing_id = rb::value_to_u32(routing_id)?;
-    let result = runtime::spawn_blocking(
+    let peer = runtime::spawn_blocking(
         io_threads(),
         async move { sock.peer_info(routing_id).await },
-    );
-    match result.map_err(map_err)? {
-        Some(peer) => peer_info_to_ruby(&peer),
-        None => Ok(rb::qnil()),
-    }
+    )?;
+    peer.map_or_else(|| Ok(rb::qnil()), |peer| peer_info_to_ruby(&peer))
 }
 
 unsafe extern "C" fn rust_socket_peer_info(rb_self: VALUE, routing_id: VALUE) -> VALUE {
@@ -1008,8 +1001,7 @@ unsafe extern "C" fn rust_socket_try_recv_monitor(rb_self: VALUE) -> VALUE {
 fn rust_socket_subscribe_impl(rb_self: &RustSocket, prefix: VALUE) -> RbResult<()> {
     let sock = ensure_socket(rb_self)?;
     let bytes = Bytes::from(rb::value_to_bytes(prefix)?);
-    let result = runtime::spawn_blocking(io_threads(), async move { sock.subscribe(bytes).await });
-    result.map_err(map_err)
+    runtime::spawn_blocking(io_threads(), async move { sock.subscribe(bytes).await })
 }
 
 unsafe extern "C" fn rust_socket_subscribe(rb_self: VALUE, prefix: VALUE) -> VALUE {
@@ -1023,9 +1015,7 @@ unsafe extern "C" fn rust_socket_subscribe(rb_self: VALUE, prefix: VALUE) -> VAL
 fn rust_socket_unsubscribe_impl(rb_self: &RustSocket, prefix: VALUE) -> RbResult<()> {
     let sock = ensure_socket(rb_self)?;
     let bytes = Bytes::from(rb::value_to_bytes(prefix)?);
-    let result =
-        runtime::spawn_blocking(io_threads(), async move { sock.unsubscribe(bytes).await });
-    result.map_err(map_err)
+    runtime::spawn_blocking(io_threads(), async move { sock.unsubscribe(bytes).await })
 }
 
 unsafe extern "C" fn rust_socket_unsubscribe(rb_self: VALUE, prefix: VALUE) -> VALUE {
@@ -1039,8 +1029,7 @@ unsafe extern "C" fn rust_socket_unsubscribe(rb_self: VALUE, prefix: VALUE) -> V
 fn rust_socket_join_impl(rb_self: &RustSocket, group: VALUE) -> RbResult<()> {
     let sock = ensure_socket(rb_self)?;
     let bytes = Bytes::from(rb::value_to_bytes(group)?);
-    let result = runtime::spawn_blocking(io_threads(), async move { sock.join(bytes).await });
-    result.map_err(map_err)
+    runtime::spawn_blocking(io_threads(), async move { sock.join(bytes).await })
 }
 
 unsafe extern "C" fn rust_socket_join(rb_self: VALUE, group: VALUE) -> VALUE {
@@ -1054,8 +1043,7 @@ unsafe extern "C" fn rust_socket_join(rb_self: VALUE, group: VALUE) -> VALUE {
 fn rust_socket_leave_impl(rb_self: &RustSocket, group: VALUE) -> RbResult<()> {
     let sock = ensure_socket(rb_self)?;
     let bytes = Bytes::from(rb::value_to_bytes(group)?);
-    let result = runtime::spawn_blocking(io_threads(), async move { sock.leave(bytes).await });
-    result.map_err(map_err)
+    runtime::spawn_blocking(io_threads(), async move { sock.leave(bytes).await })
 }
 
 unsafe extern "C" fn rust_socket_leave(rb_self: VALUE, group: VALUE) -> VALUE {
@@ -1156,7 +1144,7 @@ unsafe extern "C" fn rust_socket_close(rb_self: VALUE) -> VALUE {
     rb::wrap(|| {
         let rb_self = unsafe { rust_socket_ref(rb_self)? };
         if let Some(teardown) = take_for_close(rb_self, CloseLinger::Configured) {
-            runtime::destroy_socket(io_threads(), teardown);
+            runtime::destroy_socket(io_threads(), teardown)?;
         }
         stop_auth_worker(rb_self)?;
         Ok(rb::qnil())
@@ -1176,7 +1164,7 @@ fn rust_socket_close_start_impl(rb_self: &RustSocket, linger: CloseLinger) -> Rb
 
     let Ok(notify) = PipeNotify::new() else {
         // Out of descriptors. This is how the program gets some back.
-        runtime::destroy_socket(io_threads(), teardown);
+        runtime::destroy_socket(io_threads(), teardown)?;
         stop_auth_worker(rb_self)?;
         return Ok(rb::qnil());
     };

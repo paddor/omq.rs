@@ -170,6 +170,15 @@ async def test_recv_into_a_bad_buffer_loses_no_message(module, buffer, nbytes, e
         assert await result(pull.recv) == b"kept"
 
 
+@pytest.mark.parametrize("module", [zmq, azmq], ids=["sync", "asyncio"])
+def test_a_message_without_parts_is_refused(module):
+    with module.Context() as ctx, ctx.socket(zmq.PAIR) as sock:
+        sock.bind("inproc://no-parts")
+        for empty in ([], (), iter([])):
+            with pytest.raises(IndexError):
+                sock.send_multipart(empty)
+
+
 @pytest.mark.asyncio
 async def test_async_recv_into_contract():
     with (

@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `send_multipart([])` raises `IndexError`, as in pyzmq. It returned as if the
+  message was sent, and only an inproc peer got one.
 - `bind_to_random_port()` keeps to `min_port`, `max_port` and `max_tries`, and
   raises `ZMQBindError` if none of them is free. It took any port.
 - An option value with an `__index__()` in Python no longer hangs the process if

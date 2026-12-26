@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `IMMEDIATE`, `PROBE_ROUTER`, `REQ_RELAXED`, `REQ_CORRELATE` and
+  `ROUTER_HANDOVER` work as in pyzmq. PyOMQ accepted and ignored them, so half of
+  the messages went to a peer that was not there, or a REQ could not ask again.
+  Only the default of `ROUTER_HANDOVER` stays 1.
 - A program that sends buffers with `copy=False` and ends without
   `Context.term()` no longer hangs at exit.
 - A `ZMQStream` whose messages come as fast as its callback takes them lets the

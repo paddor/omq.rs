@@ -666,6 +666,16 @@ test "identity and plain option bytes round trip" {
     try testing.expectEqualStrings("admin", username);
     try testing.expectEqualStrings("secret", password);
     try testing.expectEqual(@as(i32, omq.PLAIN), try push.mechanism());
+
+    // The longest that libzmq takes.
+    const longest = "x" ** 255;
+    try push.setPlainClient(allocator, longest, longest);
+    const long_username = try push.plainUsernameAlloc(allocator);
+    defer allocator.free(long_username);
+    const long_password = try push.plainPasswordAlloc(allocator);
+    defer allocator.free(long_password);
+    try testing.expectEqualStrings(longest, long_username);
+    try testing.expectEqualStrings(longest, long_password);
 }
 
 test "poll reports readable socket" {

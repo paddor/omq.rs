@@ -10,6 +10,8 @@
 - `recvMultipartAlloc` no longer frees a part twice, which crashed the program,
   when the context is shut down between a part and the check for more parts. The
   message is returned.
+- `plainUsernameAlloc` and `plainPasswordAlloc` return values of more than 63
+  bytes. They failed with `error.Invalid`.
 
 ## [0.2.6] - 2026-11-28
 

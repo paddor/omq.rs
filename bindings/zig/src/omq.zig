@@ -1092,11 +1092,11 @@ pub const Socket = struct {
     }
 
     pub fn plainUsernameAlloc(self: *Socket, allocator: std.mem.Allocator) ![]u8 {
-        return self.getStringAlloc(allocator, PLAIN_USERNAME, 64);
+        return self.getStringAlloc(allocator, PLAIN_USERNAME, 256);
     }
 
     pub fn plainPasswordAlloc(self: *Socket, allocator: std.mem.Allocator) ![]u8 {
-        return self.getStringAlloc(allocator, PLAIN_PASSWORD, 64);
+        return self.getStringAlloc(allocator, PLAIN_PASSWORD, 256);
     }
 
     pub fn mechanism(self: *Socket) Error!i32 {

@@ -5,6 +5,7 @@ use std::ffi::{CStr, CString};
 use std::sync::Arc;
 
 use bytes::Bytes;
+use omq_tokio::SocketType;
 
 // kind discriminants
 #[expect(dead_code)]
@@ -50,7 +51,13 @@ impl ReceivedFrame {
             properties.push(c_property("Socket-Type", socket_type.as_str().as_bytes()));
         }
 
-        if let Some(identity) = &peer.identity {
+        // With libzmq, peers of these types always have one, which may be empty.
+        let always = matches!(
+            peer.socket_type,
+            Some(SocketType::Req | SocketType::Dealer | SocketType::Router)
+        );
+        let identity = peer.identity.as_deref();
+        if let Some(identity) = identity.or(always.then_some(&[])) {
             properties.push(c_property("Identity", identity));
         }
 

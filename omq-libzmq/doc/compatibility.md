@@ -108,8 +108,9 @@ have the value 0. Inproc connections are reported too.
 ## Message Metadata
 
 `zmq_msg_gets()` knows the properties of a peer only on sockets that use ZAP. On
-others it returns an empty string for `Socket-Type`, `Identity`, `Routing-Id`
-and `Peer-Address`, not the value.
+others it returns `NULL` with `EINVAL` for every name. libzmq also knows
+`Socket-Type`, `Identity` and `Peer-Address` there, except over inproc, and
+`Peer-Address` for `ZMQ_STREAM`.
 
 ## Option Behavior
 

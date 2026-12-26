@@ -31,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first. With five busy peers and small messages, receives are also 60 to 80%
   faster. Only `ZMQ_ROUTER`, `ZMQ_DISH`, `ZMQ_XPUB` and `ZMQ_CLIENT` still take
   messages from the network in the order in which they came.
+- `zmq_msg_gets` returns `NULL` with `EINVAL` when it does not know a property. For
+  `Socket-Type`, `Identity`, `Routing-Id` and `Peer-Address` it returned an empty
+  string, which passed for the value of the peer. The properties are still known
+  only on sockets that use ZAP.
 - Over inproc, a socket with several peers has a message as soon as `zmq_send`
   returns, as with one peer. Only `ZMQ_ROUTER`, `ZMQ_DISH`, `ZMQ_XPUB` and sockets
   with `ZMQ_CONFLATE` can still get it a moment later.

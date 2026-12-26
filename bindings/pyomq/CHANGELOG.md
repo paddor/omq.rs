@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `LINGER` is -1 by default, as in pyzmq, except on SUB, XSUB and DISH. It was 0,
+  so `close()` dropped the messages that the peer had not taken yet, and a program
+  that sent, closed and ended lost most of them. `Context.term()` now waits for
+  the peer, for ever if there is none. Set `ctx.linger = 0`, or a time in
+  milliseconds, before you create the sockets to limit that.
 - `REP` drops a reply when `SNDHWM` replies already wait for that client, as in
   libzmq. `send` waited instead, so a client that read no replies kept all others
   waiting.

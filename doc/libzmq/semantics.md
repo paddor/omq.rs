@@ -42,10 +42,10 @@ accept and drop the message.
 libzmq default `ZMQ_LINGER=-1` waits forever for queued outbound messages.
 `zmq_close()` returns immediately. `zmq_ctx_term()` waits for linger work.
 
-`omq-tokio` default linger is zero. `Socket::close().await` waits for the
-configured linger and joins the driver. Dropping the last handle starts linger
-in the background. With `Context::current()`, the caller runtime must keep
-polling for that close to progress.
+PyOMQ does the same. `omq-tokio` default linger is zero. `Socket::close().await`
+waits for the configured linger and joins the driver. Dropping the last handle
+starts linger in the background. With `Context::current()`, the caller runtime
+must keep polling for that close to progress.
 
 `omq-libzmq` maps the C API to libzmq defaults:
 

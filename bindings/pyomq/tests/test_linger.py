@@ -71,6 +71,29 @@ async def test_term_waits_for_the_messages_of_a_closed_socket(
     assert ends(term)
 
 
+async def test_nothing_is_lost_by_default(new_context, pull, endpoint):
+    ctx = new_context()
+    push = ctx.socket(pyomq.PUSH)
+    push.connect(endpoint)
+    await send(push, b"message")
+    push.close()
+
+    term = threading.Thread(target=ctx.term, daemon=True)
+    term.start()
+    pull.bind(endpoint)
+    assert pull.recv() == b"message"
+    assert ends(term)
+
+
+@pytest.mark.parametrize(
+    ("name", "linger"),
+    [("PUSH", -1), ("PUB", -1), ("REQ", -1), ("SUB", 0), ("XSUB", 0), ("DISH", 0)],
+)
+def test_default_linger(new_context, name, linger):
+    with new_context() as ctx:
+        assert ctx.socket(getattr(pyomq, name)).linger == linger
+
+
 async def test_a_context_that_is_dropped_still_sends(new_context, pull, endpoint):
     async def send_and_forget():
         push = push_to(new_context(), endpoint)

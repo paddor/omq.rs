@@ -21,7 +21,6 @@ struct RuntimeState {
     handle: Handle,
     /// The `inproc://` names of this process. A forked child starts with none.
     context: omq_tokio::Context,
-    _keepalive: flume::Sender<()>,
 }
 
 static RUNTIME: Mutex<Option<RuntimeState>> = Mutex::new(None);
@@ -64,52 +63,62 @@ pub fn ensure_context(io_threads: usize) -> io::Result<(Handle, omq_tokio::Conte
     {
         return Ok((rt.handle.clone(), rt.context.clone()));
     }
-    let (tx, rx) = flume::bounded::<()>(1);
-    let (handle_tx, handle_rx) = flume::bounded::<io::Result<Handle>>(1);
-    thread::Builder::new()
-        .name("omq-rust-tokio".into())
-        .spawn(move || {
-            let rt = match build_runtime(io_threads) {
-                Ok(rt) => rt,
-                Err(error) => {
-                    let _ = handle_tx.send(Err(error));
-                    return;
-                }
-            };
-            let _ = handle_tx.send(Ok(rt.handle().clone()));
-            rt.block_on(async move {
-                let _ = rx.recv_async().await;
-            });
-        })?;
-    let handle = handle_rx
-        .recv()
-        .unwrap_or_else(|_| Err(io::Error::other("omq-rs: the IO thread ended")))?;
-    let context = {
-        let _guard = handle.enter();
-        omq_tokio::Context::current()
+    let context = if io_threads > 1 {
+        start_io_threads(io_threads)?
+    } else {
+        start_io_thread()?
     };
+    let handle = context.handle().clone();
     // Dropping it would wake the IO threads of the parent.
     std::mem::forget(guard.take());
     *guard = Some(RuntimeState {
         pid,
         handle: handle.clone(),
         context: context.clone(),
-        _keepalive: tx,
     });
     Ok((handle, context))
 }
 
-fn build_runtime(io_threads: usize) -> io::Result<tokio::runtime::Runtime> {
-    if io_threads <= 1 {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-    } else {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(io_threads)
-            .enable_all()
-            .build()
-    }
+/// A single IO thread, which runs until the process ends.
+fn start_io_thread() -> io::Result<omq_tokio::Context> {
+    let (handle_tx, handle_rx) = flume::bounded::<io::Result<Handle>>(1);
+    thread::Builder::new()
+        .name("omq-rust-tokio".into())
+        .spawn(move || match build_runtime() {
+            Ok(runtime) => {
+                let _ = handle_tx.send(Ok(runtime.handle().clone()));
+                runtime.block_on(std::future::pending::<()>());
+            }
+            Err(error) => {
+                let _ = handle_tx.send(Err(error));
+            }
+        })?;
+    let handle = handle_rx
+        .recv()
+        .unwrap_or_else(|_| Err(io::Error::other("omq-rs: the IO thread ended")))?;
+    let _guard = handle.enter();
+    Ok(omq_tokio::Context::current())
+}
+
+/// Several IO threads with a runtime each. The workers of a common Tokio runtime
+/// sleep in a table of the whole process, which a forked child inherits with
+/// entries of threads that it does not have. It crashed or hung on them.
+fn start_io_threads(count: usize) -> io::Result<omq_tokio::Context> {
+    // The context panics where this fails, and it needs one runtime more.
+    let runtimes: Vec<_> = (0..=count)
+        .map(|_| build_runtime())
+        .collect::<io::Result<_>>()?;
+    drop(runtimes);
+
+    let config = omq_tokio::ContextConfig { io_threads: count };
+    std::panic::catch_unwind(|| omq_tokio::Context::with_config(config))
+        .map_err(|_| io::Error::other("omq-rs: cannot start the IO threads"))
+}
+
+fn build_runtime() -> io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
 }
 
 /// Wait for a job on the IO threads without the GVL. An exception or a kill

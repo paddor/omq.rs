@@ -33,6 +33,8 @@
   its message there, `recv` and `close` hung, and `inproc://` names of the parent
   were taken. When such a child exited, `wait_for_peer` and `wait_for_subscriber`
   of the parent returned although nobody was there.
+- A forked child could crash or hang when it opened a socket, if
+  `OMQ::Rust.io_threads` was greater than 1.
 - An authenticator that was set before a fork is asked in the child, too. Its
   clients waited forever.
 - `connect` and `bind` end on `Timeout.timeout`, `Thread#kill`, and Ctrl-C while

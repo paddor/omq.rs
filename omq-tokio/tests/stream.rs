@@ -13,7 +13,10 @@ use bytes::Bytes;
 use omq_tokio::endpoint::Host;
 #[cfg(unix)]
 use omq_tokio::endpoint::IpcPath;
-use omq_tokio::{Endpoint, Error, Message, Options, Socket, SocketType, TrySendError};
+use omq_tokio::{
+    DisconnectReason, Endpoint, Error, Message, MonitorEvent, Options, Socket, SocketType,
+    TrySendError,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -537,6 +540,63 @@ async fn stream_empty_send_closes_peer() {
         .expect("timed out waiting for EOF")
         .unwrap();
     assert_eq!(n, 0, "expected EOF after empty send");
+}
+
+/// A socket gets no message about a connection that it closed itself, and a
+/// closed `connect()` does not dial again.
+#[tokio::test]
+async fn stream_empty_send_ends_a_connect_for_good() {
+    let limit = Duration::from_secs(2);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = tcp_ep(listener.local_addr().unwrap().port());
+    let stream = Socket::new(SocketType::Stream, Options::default());
+    let mut monitor = stream.monitor();
+
+    let mut identities = Vec::new();
+    for _ in 0..2 {
+        stream.connect(endpoint.clone()).await.unwrap();
+        let (mut peer, _) = tokio::time::timeout(limit, listener.accept())
+            .await
+            .expect("the connect dials")
+            .unwrap();
+        // The second time, this is the first message since the close.
+        let connected = tokio::time::timeout(limit, stream.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(connected.part_bytes(1).unwrap().is_empty());
+        let identity = connected.part_bytes(0).unwrap();
+        assert!(!identities.contains(&identity), "a message about the close");
+        identities.push(identity.clone());
+
+        for body in [&b"bye"[..], b""] {
+            let message = Message::multipart([identity.clone(), Bytes::from_static(body)]);
+            stream.send(message).await.unwrap();
+        }
+        let mut received = Vec::new();
+        tokio::time::timeout(limit, peer.read_to_end(&mut received))
+            .await
+            .expect("the connection ends")
+            .unwrap();
+        assert_eq!(received, b"bye");
+
+        let stopped = async {
+            loop {
+                if let MonitorEvent::ConnectStopped { reason, .. } = monitor.recv().await.unwrap() {
+                    return reason;
+                }
+            }
+        };
+        let reason = tokio::time::timeout(limit, stopped)
+            .await
+            .expect("the connect ends");
+        assert_eq!(reason, DisconnectReason::LocalClose);
+    }
+
+    // Both connections came from the two calls.
+    let redialed = tokio::time::timeout(Duration::from_millis(50), listener.accept()).await;
+    assert!(redialed.is_err(), "the closed connect dialed again");
+    stream.close().await.unwrap();
 }
 
 #[tokio::test]

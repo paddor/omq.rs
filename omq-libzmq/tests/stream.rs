@@ -138,7 +138,9 @@ fn stream_data_ignores_sndmore_and_empty_data_closes() {
         assert!(socket.send(&identity, SNDMORE, message_api) > 0);
         assert_eq!(socket.send(b"", SNDMORE, message_api), 0);
         assert_eq!(peer.read(&mut received).unwrap(), 0);
-        assert_eq!(socket.notification(), identity);
+        // The next message is about the next peer, not about the own close.
+        let (_next, next_identity) = socket.accept();
+        assert_ne!(next_identity, identity);
     }
 }
 
@@ -221,6 +223,24 @@ fn stream_connect_identity_routes_to_each_raw_server() {
             assert_eq!(&received, b"again");
         }
     }
+}
+
+#[test]
+fn an_endpoint_whose_connection_was_closed_disconnects_once() {
+    let socket = StreamSocket::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = CString::new(format!("tcp://{}", listener.local_addr().unwrap())).unwrap();
+    assert_eq!(zmq_connect(socket.socket, endpoint.as_ptr()), 0);
+    let mut peer = accept_raw(&listener);
+    let identity = socket.notification();
+
+    assert!(socket.send(&identity, SNDMORE, false) > 0);
+    assert_eq!(socket.send(b"", 0, false), 0);
+    assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+
+    assert_eq!(zmq_disconnect(socket.socket, endpoint.as_ptr()), 0);
+    assert_eq!(zmq_disconnect(socket.socket, endpoint.as_ptr()), -1);
+    assert_eq!(zmq_errno(), libc::ENOENT);
 }
 
 #[test]

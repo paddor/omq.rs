@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A `ZMQ_STREAM` connection that the application closes with an empty frame stays
+  closed, as in libzmq. A `zmq_connect` dialed again at once, so the server got a
+  new connection for each one that was closed. The closing socket also no longer
+  receives an empty message about it.
 - `zmq_bind` and `zmq_connect` fail with `ENOCOMPATPROTO` when the socket type
   does not fit the transport: a RADIO that binds `udp://`, a DISH that connects
   to it, any other type there, or a STREAM without TCP. They gave

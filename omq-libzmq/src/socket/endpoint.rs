@@ -268,6 +268,7 @@ pub extern "C" fn zmq_connect(sock_ptr: *mut c_void, addr: *const libc::c_char) 
 
     let is_inproc = matches!(endpoint, Endpoint::Inproc { .. });
     let inner = c_try!(materialized(sock));
+    let stream_endpoint = (sock.socket_type == SocketType::Stream).then(|| endpoint.clone());
     c_try!(run_on_socket(sock, inner, move |s| async move {
         if let Some(compression) = compression {
             s.connect_with_compression_options(endpoint, compression)
@@ -283,6 +284,11 @@ pub extern "C" fn zmq_connect(sock_ptr: *mut c_void, addr: *const libc::c_char) 
         *unsafe { sock.send.queue_without_ready_peer.get() } = true;
     }
     sock.endpoints.connect_count.fetch_add(1, Ordering::AcqRel);
+    if let Some(endpoint) = stream_endpoint
+        && let Ok(mut endpoints) = sock.endpoints.stream_endpoints.lock()
+    {
+        endpoints.insert(endpoint);
+    }
     if let Ok(mut ep) = sock.endpoints.last.lock() {
         *ep = Some(addr_str);
     }
@@ -340,12 +346,18 @@ pub extern "C" fn zmq_disconnect(sock_ptr: *mut c_void, addr: *const libc::c_cha
         return fail(libc::ENOENT);
     };
 
+    let endpoints = sock.endpoints.stream_endpoints.lock();
+    let was_connected = endpoints.is_ok_and(|mut endpoints| endpoints.remove(&endpoint));
     let ended = run_on_socket(
         sock,
         inner,
         move |s| async move { s.disconnect(endpoint).await },
     );
-    c_try!(ended.map_err(unknown_endpoint));
+    match ended {
+        // The application has closed the connection already.
+        Err(libc::EHOSTUNREACH) if was_connected => {}
+        ended => c_try!(ended.map_err(unknown_endpoint)),
+    }
     // Atomic::try_update is unstable on MSRV 1.92.
     #[allow(deprecated)]
     let _ = sock

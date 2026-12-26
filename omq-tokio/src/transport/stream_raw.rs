@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::engine::actor_output::PeerOutput;
 use crate::network_limit::{PacedRead, PacedWrite};
+use omq_proto::DisconnectReason;
 use omq_proto::flow::DrainBudget;
 use omq_proto::message::Message;
 #[cfg(test)]
@@ -84,14 +85,14 @@ pub(crate) fn spawn_on<T: DriverStream + Send + 'static>(
 
     let task = io_pool.spawn_leased(assignment, async move {
         let Ok(stream) = prepare(stream) else {
-            let _ = completion.complete(omq_proto::DisconnectReason::PeerClosed);
+            let _ = completion.complete(DisconnectReason::PeerClosed);
             return;
         };
 
-        RawDriver::new(stream, network, link)
+        let reason = RawDriver::new(stream, network, link)
             .run(child_cancel, &mut completion)
             .await;
-        let _ = completion.complete(omq_proto::DisconnectReason::PeerClosed);
+        let _ = completion.complete(reason);
     });
 
     let handle = ActorPeerDriverHandle::new(inbox_tx, data_inbox_tx, handle_cancel);
@@ -164,6 +165,8 @@ struct RawDriver<R, W> {
     /// The peer has got some output.
     wrote: bool,
     linger: Option<Linger>,
+    /// The application asked for the close.
+    closed_here: bool,
     budget: DrainBudget,
     buf: Vec<u8>,
     writer: PacedWrite<W>,
@@ -183,6 +186,7 @@ impl<R, W> RawDriver<R, W> {
             pending: None,
             wrote: false,
             linger: None,
+            closed_here: false,
             budget: DrainBudget::new(64, 64 * 1024),
             buf: vec![0u8; 64 * 1024],
             writer: PacedWrite::new(writer, network.egress()),
@@ -198,7 +202,21 @@ where
     R: AsyncRead + Unpin,
     W: DriverWrite,
 {
-    async fn run(mut self, cancel: CancellationToken, completion: &mut CompletionProgress) {
+    /// Serve the connection to its end. Returns who closed it.
+    async fn run(
+        mut self,
+        cancel: CancellationToken,
+        completion: &mut CompletionProgress,
+    ) -> DisconnectReason {
+        self.serve_all(&cancel, completion).await;
+        if self.closed_here {
+            DisconnectReason::LocalClose
+        } else {
+            DisconnectReason::PeerClosed
+        }
+    }
+
+    async fn serve_all(&mut self, cancel: &CancellationToken, completion: &mut CompletionProgress) {
         loop {
             // Commands, writes, and reads share one budget per turn; yield
             // once it is spent so other tasks on this runtime run.
@@ -225,11 +243,11 @@ where
             }
 
             if self.drained() {
-                self.shutdown(&cancel).await;
+                self.shutdown(cancel).await;
                 return;
             }
 
-            if !self.serve(&cancel).await {
+            if !self.serve(cancel).await {
                 return;
             }
         }
@@ -432,6 +450,7 @@ where
         let data = message.pop_front().unwrap_or_default();
 
         if data.is_empty() {
+            self.closed_here = true;
             return false;
         }
 

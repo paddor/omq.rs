@@ -442,7 +442,10 @@ export class Socket {
     return callAsPromise(() => this.native.disconnect(endpoint));
   }
 
-  /** Send one message and resolve when accepted by the socket. */
+  /**
+   * Send one message and resolve when accepted by the socket. Messages for the
+   * same peer keep the order of the calls, also without waiting in between.
+   */
   send(message: Message | MessagePart | MessagePart[]): Promise<void> {
     this.#checkOpen();
     const pending = trySendNative(this.native, message);

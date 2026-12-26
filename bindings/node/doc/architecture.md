@@ -63,6 +63,10 @@ ones. If there are none, it waits in a native async receive, which the
 `AbortSignal` cancels. While one waits, other receives do not prefetch: it would
 not see those messages.
 
+`send` first tries to send at once. If the socket is full, the message waits in
+native code, and later ones for the same peer queue up behind it. Without a peer
+to choose, as on PUSH, that means all later messages.
+
 Sync APIs exist for hot loops:
 
 - `sendSync`

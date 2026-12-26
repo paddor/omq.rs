@@ -161,7 +161,10 @@ export declare class Socket {
     unbind(endpoint: string): Promise<void>;
     /** Disconnect from a connected endpoint. */
     disconnect(endpoint: string): Promise<void>;
-    /** Send one message and resolve when accepted by the socket. */
+    /**
+     * Send one message and resolve when accepted by the socket. Messages for the
+     * same peer keep the order of the calls, also without waiting in between.
+     */
     send(message: Message | MessagePart | MessagePart[]): Promise<void>;
     /** Synchronously send one message. */
     sendSync(message: Message | MessagePart | MessagePart[]): void;

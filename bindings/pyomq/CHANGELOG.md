@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A program ends while a `poll()` of `pyomq.asyncio` still waits. It hung at exit
+  when the event loop had stopped without `asyncio.run()`.
 - All calls raise the documented subclass of `ZMQError`. `poll()`, `proxy()`,
   `connections()` and the `recv()` of a monitor raised a bare `ZMQError`, which
   `except Again` or `except ContextTerminated` did not catch. `proxy()` does so

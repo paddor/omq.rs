@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ZMQStream` goes on with the next message after a callback has raised. The
+  messages that had arrived waited for the next one.
 - A forked child no longer connects a synchronous socket to an endpoint that the
   parent had left with `disconnect()`, nor binds one it had left with `unbind()`.
 - `Poller` and `select()` watch descriptors and objects with `fileno()` next to

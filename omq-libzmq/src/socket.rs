@@ -87,11 +87,6 @@ impl OmqSocket {
         !consumers.is_empty()
     }
 
-    fn allow_thread_migration(&self) {
-        self.send.allow_thread_migration();
-        self.recv.allow_thread_migration();
-    }
-
     /// True for the REP socket bound to the reserved ZAP endpoint.
     #[inline]
     pub(crate) fn is_zap_handler(&self) -> bool {
@@ -220,7 +215,8 @@ fn socket_preconditions<'a>(
     Ok((ctx, socket_type))
 }
 
-/// Opts a socket into externally serialized migration between application threads.
+/// Kept for existing callers: every socket may move between application
+/// threads, as long as its calls are serialized.
 #[unsafe(no_mangle)]
 pub extern "C" fn omq_socket_allow_thread_migration(sock_ptr: *mut c_void) -> c_int {
     if sock_ptr.is_null() {
@@ -228,9 +224,7 @@ pub extern "C" fn omq_socket_allow_thread_migration(sock_ptr: *mut c_void) -> c_
     }
 
     // SAFETY: C callers pass null or a pointer from this API.
-    let socket = c_try!(unsafe { crate::handle::socket(sock_ptr) });
-    socket.allow_thread_migration();
-
+    let _socket = c_try!(unsafe { crate::handle::socket(sock_ptr) });
     0
 }
 
@@ -276,7 +270,7 @@ pub extern "C" fn zmq_close(sock_ptr: *mut c_void) -> c_int {
     // Drop its consumer before signaling so the driver observes closure.
     // SAFETY: close has exclusive socket access; the last recv may have run
     // on a different thread before ownership returned to this caller.
-    let consumers = unsafe { arc.recv.consumers.get_unchecked() }.take();
+    let consumers = unsafe { arc.recv.consumers.get() }.take();
     drop(consumers);
 
     if let Some(space) = arc.recv.space.get() {

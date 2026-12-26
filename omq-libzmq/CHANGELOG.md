@@ -79,6 +79,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Calls from a task of the application's own Tokio runtime always return. After
   128 calls such as `zmq_setsockopt` or `zmq_connect` in one task, the next one
   hung. On Windows, a `zmq_send` that had to wait aborted the process.
+- A socket may be passed on to another thread in debug builds, too. They aborted
+  the process when a second thread used a socket, although libzmq allows it, and
+  release builds do as well.
 
 ## [0.19.0] - 2026-12-24
 

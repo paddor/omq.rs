@@ -566,7 +566,8 @@ ZMQ_EXPORT omq_async_task_t *omq_socket_send_async (
     omq_async_callback_fn callback_, void *userdata_);
 ZMQ_EXPORT void omq_async_task_cancel (omq_async_task_t *task_);
 ZMQ_EXPORT void omq_async_task_free (omq_async_task_t *task_);
-/* Caller guarantees that socket operations are externally serialized. */
+/* No longer needed: every socket may move between threads, as long as its
+   calls are serialized. */
 ZMQ_EXPORT int omq_socket_allow_thread_migration (void *socket_);
 typedef void (*omq_ready_callback_fn) (void *userdata_);
 /*  The push form of ZMQ_FD. Registering arms the callback, and so does each

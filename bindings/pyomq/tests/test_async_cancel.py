@@ -274,3 +274,37 @@ async def test_cancellation_can_close_the_socket(inproc_pair):
         await asyncio.wait_for(second, 5)
     assert first.cancelled()
     assert push.closed
+
+
+@pytest.mark.parametrize("track", [False, True])
+async def test_a_send_that_is_done_cannot_time_out(inproc_pair, track):
+    push, pull = inproc_pair
+
+    def send():
+        return push.send(b"sent", copy=not track, track=track)
+
+    # The deadline of a program can be over when it calls this.
+    tracker = await asyncio.wait_for(send(), 0)
+    assert (tracker is not None) == track
+    assert not asyncio.ensure_future(send()).cancel()
+    assert len(await asyncio.gather(send(), send())) == 2
+    done, pending = await asyncio.wait({asyncio.ensure_future(send())})
+    assert (len(done), len(pending)) == (1, 0)
+    for _ in range(5):
+        assert await asyncio.wait_for(pull.recv(), 5) == b"sent"
+    assert not await pull.poll(0)
+
+
+@pytest.mark.parametrize("track", [False, True])
+def test_a_program_can_send_before_the_loop_runs(track):
+    loop = asyncio.new_event_loop()
+    try:
+        with zmq_async.Context() as ctx:
+            push, pull = ctx.socket(pyomq.PUSH), ctx.socket(pyomq.PULL)
+            pull.bind("inproc://no-loop")
+            push.connect("inproc://no-loop")
+            sent = push.send(b"sent", copy=not track, track=track)
+            assert (loop.run_until_complete(sent) is not None) == track
+            assert loop.run_until_complete(pull.poll(5000))
+    finally:
+        loop.close()

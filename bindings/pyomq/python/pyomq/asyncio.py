@@ -36,7 +36,6 @@ from . import (
     _TYPE_NAMES,
     NOBLOCK,
     POLLIN,
-    POLLOUT,
     RCVTIMEO,
     SNDMORE,
     SNDTIMEO,
@@ -47,6 +46,7 @@ from . import (
     _copy_received_into,
     _deadline,
     _native,
+    _PollerBase,
     _retry_after_wake,
     _wait_readable,
     error,
@@ -908,45 +908,31 @@ if sys.platform != "win32":
 cast(Any, threading)._register_atexit(_end_polls)
 
 
-class Poller:
+class Poller(_PollerBase[Socket]):
     """Async poller for ZMQ sockets."""
-
-    _sockets: dict[int, tuple[Socket, int]]
-
-    def __init__(self) -> None:
-        self._sockets = {}
-
-    def register(self, socket: Socket, flags: int = POLLIN) -> None:
-        self._sockets[socket._sock.socket_id()] = (socket, flags)
-
-    def unregister(self, socket: Socket) -> None:
-        self._sockets.pop(socket._sock.socket_id(), None)
-
-    def modify(self, socket: Socket, flags: int) -> None:
-        k = socket._sock.socket_id()
-        if k in self._sockets:
-            self._sockets[k] = (socket, flags)
-
-    @property
-    def sockets(self) -> list[tuple[Socket, int]]:
-        return [(s, f) for s, f in self._sockets.values()]
 
     async def poll(self, timeout: int | None = None) -> list[tuple[Socket, int]]:
         if not self._sockets:
             return []
-        pollin = [s._sock for s, f in self._sockets.values() if f & POLLIN]
-        pollout = [s._sock for s, f in self._sockets.values() if f & POLLOUT]
+        pollin, pollout, fds = self._interest()
         t = None if (timeout is None or timeout < 0) else int(timeout)
-        ready = _native.wait_ready(pollin, pollout, 0)
+        ready = _native.wait_ready(pollin, pollout, 0, None, fds)
         if not ready and t != 0:
             loop = asyncio.get_running_loop()
             cancel = _native.PollCancel()
-            polls = [_running_polls, *(s._polls for s, _ in self._sockets.values())]
+            sockets = [s for s, _ in self._sockets.values() if isinstance(s, Socket)]
+            polls = [_running_polls, *(s._polls for s in sockets)]
             for running in polls:
                 running.add(cancel)
             try:
                 ready = await loop.run_in_executor(
-                    _poll_threads, _native.wait_ready, pollin, pollout, t, cancel
+                    _poll_threads,
+                    _native.wait_ready,
+                    pollin,
+                    pollout,
+                    t,
+                    cancel,
+                    fds,
                 )
             finally:
                 # The thread waits on after a cancellation of this task.
@@ -955,13 +941,8 @@ class Poller:
                     running.discard(cancel)
             if not ready:
                 # Raises if close() ended the wait.
-                ready = _native.wait_ready(pollin, pollout, 0)
-        events = dict(ready)
-        return [
-            (s, events[k] & f)
-            for k, (s, f) in self._sockets.items()
-            if events.get(k, 0) & f
-        ]
+                ready = _native.wait_ready(pollin, pollout, 0, None, fds)
+        return self._results(ready)
 
 
 class Context(_SyncContext[Socket]):

@@ -2,6 +2,8 @@
 
 import inspect
 import queue
+import socket
+import sys
 import threading
 import time
 
@@ -330,15 +332,6 @@ def test_poll_ends_when_another_thread_closes_the_socket(wait, end):
     ctx.term()
 
 
-def test_select_watches_a_socket_in_both_lists():
-    with zmq.Context() as ctx:
-        a, b = ctx.socket(zmq.PAIR), ctx.socket(zmq.PAIR)
-        a.bind("inproc://both-lists")
-        b.connect("inproc://both-lists")
-        b.send(b"x")
-        assert zmq.select([a], [a], [], 10) == ([a], [a], [])
-
-
 async def look(poller):
     ready = poller.poll(0)
     return await ready if inspect.isawaitable(ready) else ready
@@ -374,3 +367,50 @@ async def test_a_poller_forgets_closed_sockets(module):
         poller.unregister(socks[0])
         assert await look(poller) == []
         assert poller.sockets == [(socks[1], zmq.POLLIN)]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no descriptors on Windows")
+@pytest.mark.parametrize("module", [zmq, zmq_asyncio], ids=["sync", "asyncio"])
+@pytest.mark.parametrize("as_file", [False, True])
+async def test_a_poller_watches_descriptors(module, as_file):
+    async def poll(timeout=10_000):
+        ready = poller.poll(timeout)
+        return await ready if inspect.isawaitable(ready) else ready
+
+    with module.Context() as ctx, zmq.Context.shadow(ctx) as sync_ctx:
+        push, pull = sync_ctx.socket(zmq.PUSH), ctx.socket(zmq.PULL)
+        pull.bind("inproc://descriptors")
+        push.connect("inproc://descriptors")
+        near, far = socket.socketpair()
+        with near, far:
+            poller = module.Poller()
+            poller.register(near if as_file else near.fileno(), zmq.POLLIN)
+            poller.register(pull, zmq.POLLIN)
+            assert await poll(0) == []
+            assert await poll(20) == []
+            threading.Timer(0.05, far.send, [b"x"]).start()
+            assert await poll() == [(near.fileno(), zmq.POLLIN)]
+            near.recv(1)
+            threading.Timer(0.05, push.send, [b"x"]).start()
+            assert await poll() == [(pull, zmq.POLLIN)]
+            poller.modify(near if as_file else near.fileno(), zmq.POLLOUT)
+            assert len(await poll()) == 2
+            fd = near.fileno()
+        assert (near if as_file else fd) in poller
+        poller.unregister(near if as_file else fd)
+        assert (near if as_file else fd) not in poller
+        assert poller.sockets == [(pull, zmq.POLLIN)]
+
+
+def test_select_watches_a_socket_in_both_lists():
+    with zmq.Context() as ctx:
+        a, b = ctx.socket(zmq.PAIR), ctx.socket(zmq.PAIR)
+        a.bind("inproc://both-lists")
+        b.connect("inproc://both-lists")
+        b.send(b"x")
+        assert zmq.select([a], [a], [], 10) == ([a], [a], [])
+
+
+def test_event_bits():
+    # As in libzmq.
+    assert (zmq.POLLIN, zmq.POLLOUT, zmq.POLLERR, zmq.POLLPRI) == (1, 2, 4, 8)

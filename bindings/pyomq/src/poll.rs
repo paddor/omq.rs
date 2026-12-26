@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use omq_proto::error::Error as PError;
 use omq_tokio::SocketType;
+use pyo3::PyResult;
 
 use crate::notify::ReadinessSignal;
 use crate::poll_cancel::PollCancel;
@@ -25,16 +26,22 @@ impl std::task::Wake for ForwardRecvWake {
 }
 
 /// What a call waits for.
+#[derive(Default)]
 pub(crate) struct PollSet {
     pub pollin: Vec<Arc<SocketInner>>,
     pub pollout: Vec<Arc<SocketInner>>,
+    pub fds: Fds,
 }
 
-/// Socket ids with their events.
+/// Socket ids, or `!descriptor`, with their events.
 pub(crate) type Ready = Vec<(i64, i32)>;
 
 pub(crate) const POLLIN: i32 = 1;
 pub(crate) const POLLOUT: i32 = 2;
+#[cfg(unix)]
+const POLLERR: i32 = 4;
+#[cfg(unix)]
+const POLLPRI: i32 = 8;
 
 /// Whether a receive would find a message now. Probing a blocking socket
 /// moves one message into `rxmsgs`, where the next receive takes it. With
@@ -165,7 +172,7 @@ pub fn wait_ready(
     timeout: Option<Duration>,
     cancel: Option<&PollCancel>,
 ) -> Result<Ready, PError> {
-    if set.pollin.is_empty() && set.pollout.is_empty() {
+    if set.pollin.is_empty() && set.pollout.is_empty() && set.fds.is_empty() {
         return Ok(vec![]);
     }
     let ready = set.poll()?;
@@ -177,7 +184,7 @@ pub fn wait_ready(
         let mut sockets = set.pollin.iter();
         sockets.any(|inner| inner.materialized.read().is_some())
     };
-    if async_input() {
+    if !set.fds.is_empty() || async_input() {
         return wait_ready_shared(set, deadline, cancel);
     }
 
@@ -221,7 +228,7 @@ pub fn wait_ready(
 impl PollSet {
     /// What is ready now.
     fn poll(&self) -> Result<Ready, PError> {
-        let mut ready = Ready::new();
+        let mut ready = self.fds.poll();
         let mut add = |inner: &SocketInner, event: i32| {
             let id = inner.id.cast_signed();
             match ready.iter_mut().find(|(seen, _)| *seen == id) {
@@ -294,8 +301,105 @@ fn wait_ready_shared(
             }
             None => Duration::MAX,
         };
-        recv_signal.wait_timeout(wait_dur);
+        set.fds.wait(&recv_signal, wait_dur);
     };
     recv_signal.park_end();
     result
+}
+
+/// Descriptors that are polled next to sockets.
+#[derive(Default)]
+pub(crate) struct Fds(#[cfg(unix)] Vec<libc::pollfd>);
+
+#[cfg(unix)]
+impl Fds {
+    /// From `(descriptor, events)` pairs with the event bits of libzmq.
+    pub(crate) fn new(fds: &[(i32, i32)]) -> PyResult<Self> {
+        let interest = |&(fd, events): &(i32, i32)| {
+            let wanted = EVENT_BITS.iter().filter(|(bit, _)| events & bit != 0);
+            libc::pollfd {
+                fd,
+                events: wanted.fold(0, |all, (_, event)| all | event),
+                revents: 0,
+            }
+        };
+        Ok(Self(fds.iter().map(interest).collect()))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn poll(&self) -> Ready {
+        let mut fds = self.0.clone();
+        if fds.is_empty() || crate::notify::poll(&mut fds, Duration::ZERO) <= 0 {
+            return vec![];
+        }
+        let hit = fds.iter().filter(|fd| fd.revents != 0);
+        hit.map(|fd| (i64::from(!fd.fd), zmq_events(fd.revents)))
+            .collect()
+    }
+
+    /// Until a wake of `signal`, an event, or `timeout`.
+    fn wait(&self, signal: &ReadinessSignal, timeout: Duration) {
+        if self.0.is_empty() {
+            signal.wait_timeout(timeout);
+            return;
+        }
+        let mut fds = self.0.clone();
+        fds.push(libc::pollfd {
+            fd: signal.fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        crate::notify::poll(&mut fds, timeout);
+        signal.wait_timeout(Duration::ZERO);
+    }
+}
+
+#[cfg(unix)]
+const EVENT_BITS: [(i32, i16); 3] = [
+    (POLLIN, libc::POLLIN),
+    (POLLOUT, libc::POLLOUT),
+    (POLLPRI, libc::POLLPRI),
+];
+
+/// As in libzmq, everything else is an error.
+#[cfg(unix)]
+fn zmq_events(revents: i16) -> i32 {
+    let mut known = 0;
+    let mut events = 0;
+    for (bit, event) in EVENT_BITS {
+        known |= event;
+        if revents & event != 0 {
+            events |= bit;
+        }
+    }
+    if revents & !known != 0 {
+        events |= POLLERR;
+    }
+    events
+}
+
+#[cfg(not(unix))]
+impl Fds {
+    pub(crate) fn new(fds: &[(i32, i32)]) -> PyResult<Self> {
+        if fds.is_empty() {
+            Ok(Self())
+        } else {
+            Err(crate::error::not_implemented("poll of descriptors"))
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        true
+    }
+
+    fn poll(&self) -> Ready {
+        vec![]
+    }
+
+    fn wait(&self, signal: &ReadinessSignal, timeout: Duration) {
+        signal.wait_timeout(timeout);
+    }
 }

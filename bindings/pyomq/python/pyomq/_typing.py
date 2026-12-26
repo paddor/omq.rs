@@ -6,6 +6,12 @@ from typing import Any, Literal, NotRequired, Protocol, TypedDict
 from ._native import Frame, PeerInfo
 
 type Sendable = Buffer | Frame
+
+
+class SupportsFileno(Protocol):
+    def fileno(self) -> int: ...
+
+
 type _BytesOption = Literal[5, 38, 45, 46, 48, 49, 50, 55, 1006]
 type _IntOption = Literal[
     4,

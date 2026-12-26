@@ -145,9 +145,7 @@ impl EventFdSignal {
             events: libc::POLLIN,
             revents: 0,
         };
-        let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
-        let ret = unsafe { libc::poll(&mut pfd, 1, ms) };
-        if ret > 0 {
+        if poll(std::slice::from_mut(&mut pfd), timeout) > 0 {
             self.drain();
             true
         } else {
@@ -162,6 +160,12 @@ impl EventFdSignal {
     pub(crate) fn dup_fd(&self) -> std::io::Result<std::os::fd::OwnedFd> {
         self.dup_read_fd()
     }
+}
+
+/// `poll(2)`. Returns how many descriptors have an event.
+pub(crate) fn poll(fds: &mut [libc::pollfd], timeout: Duration) -> i32 {
+    let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+    unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) }
 }
 
 impl Drop for EventFdSignal {

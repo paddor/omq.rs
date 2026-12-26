@@ -341,6 +341,21 @@ impl Overlay {
         Ok(opts)
     }
 
+    /// `NULL`, `PLAIN` or `CURVE`, as `to_options()` chooses.
+    fn mechanism(&self) -> i64 {
+        let curve = self.curve_server
+            || self.curve_publickey.is_some()
+            || self.curve_secretkey.is_some()
+            || self.curve_serverkey.is_some();
+        let plain =
+            self.plain_server || self.plain_username.is_some() || self.plain_password.is_some();
+        match (curve, plain) {
+            (true, _) => 2,
+            (false, true) => 1,
+            (false, false) => 0,
+        }
+    }
+
     pub fn from_options(o: &backend::Options) -> Self {
         let (keepalive_idle, keepalive_intvl, keepalive_cnt) = keepalive_knobs(o.tcp_keepalive);
         Self {
@@ -1042,8 +1057,11 @@ pub fn getsockopt<'py>(
             let v = sock.overlay.lock().unwrap().compression_auto_train as i64;
             Ok(int_to_bound(py, v))
         }
+        constants::MECHANISM => {
+            let v = sock.overlay.lock().unwrap().mechanism();
+            Ok(int_to_bound(py, v))
+        }
         // Compat no-ops: return sensible defaults.
-        constants::MECHANISM => Ok(int_to_bound(py, 0_i64)),
         constants::RATE
         | constants::CONNECT_TIMEOUT
         | constants::MULTICAST_HOPS

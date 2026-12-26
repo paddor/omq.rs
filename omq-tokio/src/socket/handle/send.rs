@@ -526,6 +526,11 @@ impl ReqAwaitingReply {
         self.awaiting.load(Ordering::Acquire)
     }
 
+    /// The source stays selected when its peer goes: a reply may be queued.
+    pub(crate) fn expects_reply(&self) -> bool {
+        self.is_set() || self.routes.lock().expect("REQ routes").selected.is_some()
+    }
+
     fn claim(&self) -> bool {
         let mut routes = self.routes.lock().expect("REQ routes");
         let claimed = self

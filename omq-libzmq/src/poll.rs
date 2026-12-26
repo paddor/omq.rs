@@ -21,9 +21,8 @@ use crate::socket::OmqSocket;
 
 pub(crate) const ZMQ_POLLIN: libc::c_short = consts::ZMQ_POLLIN as libc::c_short;
 pub(crate) const ZMQ_POLLOUT: libc::c_short = consts::ZMQ_POLLOUT as libc::c_short;
-
-#[allow(dead_code)]
 pub(crate) const ZMQ_POLLERR: libc::c_short = consts::ZMQ_POLLERR as libc::c_short;
+pub(crate) const ZMQ_POLLPRI: libc::c_short = consts::ZMQ_POLLPRI as libc::c_short;
 
 #[cfg(unix)]
 pub(crate) type ZmqFd = libc::c_int;
@@ -171,10 +170,7 @@ pub extern "C" fn zmq_poll(
     let mut waiter = crate::notify::PollWaiter::new(items_slice);
 
     if waiter.has_no_handles() {
-        if timeout_ms > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(timeout_ms as u64));
-        }
-
+        c_try!(wait_for_nothing(items_slice, deadline));
         return 0;
     }
 
@@ -208,6 +204,27 @@ pub extern "C" fn zmq_poll(
             return crate::error::fail(crate::error::ETERM);
         }
     }
+}
+
+/// Wait until the deadline while no item can become ready. As for any other
+/// poll, a signal handler ends the wait with `EINTR`, and context shutdown with
+/// `ETERM`: nothing signals a socket without interests, so look every 100 ms.
+fn wait_for_nothing(
+    items: &[ZmqPollItem],
+    deadline: Option<std::time::Instant>,
+) -> Result<(), c_int> {
+    while let Some(left) = wait_budget_ms(deadline) {
+        let slice = match left {
+            _ if items.is_empty() => left,
+            ..0 => 100,
+            _ => left.min(100),
+        };
+        crate::notify::sleep_or_signal(slice)?;
+        if any_socket_terminated(items) {
+            return Err(crate::error::ETERM);
+        }
+    }
+    Ok(())
 }
 
 /// Borrow the caller's poll items after validating count, pointer, socket

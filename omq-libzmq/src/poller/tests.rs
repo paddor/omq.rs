@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::*;
-use crate::poll::ZMQ_POLLIN;
 
 const ZMQ_PUSH: c_int = 8;
 const ZMQ_PULL: c_int = 7;
@@ -60,7 +59,7 @@ fn poller_socket_reports_user_data() {
         user_data: std::ptr::null_mut(),
         events: 0,
     };
-    assert_eq!(zmq_poller_wait(poller, &raw mut event, 1000), 1);
+    assert_eq!(zmq_poller_wait(poller, &raw mut event, 1000), 0);
     assert_eq!(event.socket, pull);
     assert_eq!(event.user_data, user_data);
     assert_ne!(event.events & ZMQ_POLLIN, 0);
@@ -134,7 +133,7 @@ fn poller_fd_reports_readable_pipe() {
         user_data: std::ptr::null_mut(),
         events: 0,
     };
-    assert_eq!(zmq_poller_wait(poller, &raw mut event, 1000), 1);
+    assert_eq!(zmq_poller_wait(poller, &raw mut event, 1000), 0);
     assert!(event.socket.is_null());
     assert_eq!(event.fd, fds[0]);
     assert_eq!(event.user_data, user_data);

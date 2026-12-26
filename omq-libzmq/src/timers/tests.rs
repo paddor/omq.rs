@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
@@ -38,6 +39,12 @@ unsafe extern "C" fn cancel_self(timer_id: c_int, arg: *mut c_void) {
     let state = unsafe { &*arg.cast::<ReentrantCancel>() };
     assert_eq!(zmq_timers_cancel(state.timers, timer_id), 0);
     state.fired.fetch_add(1, Ordering::SeqCst);
+}
+
+unsafe extern "C" fn record_id(timer_id: c_int, arg: *mut c_void) {
+    // SAFETY: test passes a RefCell pointer as timer arg.
+    let ids = unsafe { &*arg.cast::<RefCell<Vec<c_int>>>() };
+    ids.borrow_mut().push(timer_id);
 }
 
 /// A handle of another type is refused, not read as timers.
@@ -85,6 +92,39 @@ fn timer_lifecycle_and_repeat() {
     let mut timers_slot = timers;
     assert_eq!(zmq_timers_destroy(&raw mut timers_slot), 0);
     assert!(timers_slot.is_null());
+}
+
+/// A program waits for `zmq_timers_timeout` and then executes. At zero, the
+/// timer must run.
+#[test]
+fn zero_timeout_means_that_a_timer_is_due() {
+    let mut timers = zmq_timers_new();
+    let fired = AtomicUsize::new(0);
+    let arg = std::ptr::from_ref(&fired).cast::<c_void>().cast_mut();
+    assert!(zmq_timers_add(timers, 2, Some(count_timer), arg) > 0);
+
+    for round in 1..=5 {
+        while zmq_timers_timeout(timers) > 0 {}
+        assert_eq!(zmq_timers_execute(timers), 0);
+        assert_eq!(fired.load(Ordering::SeqCst), round);
+    }
+
+    assert_eq!(zmq_timers_destroy(&raw mut timers), 0);
+}
+
+#[test]
+fn due_timers_run_in_the_order_of_their_deadlines() {
+    let mut timers = zmq_timers_new();
+    let ids = RefCell::new(Vec::<c_int>::new());
+    let arg = std::ptr::from_ref(&ids).cast::<c_void>().cast_mut();
+    let [last, first, middle] =
+        [6, 2, 4].map(|interval| zmq_timers_add(timers, interval, Some(record_id), arg));
+
+    std::thread::sleep(Duration::from_millis(10));
+    assert_eq!(zmq_timers_execute(timers), 0);
+    assert_eq!(*ids.borrow(), [first, middle, last]);
+
+    assert_eq!(zmq_timers_destroy(&raw mut timers), 0);
 }
 
 #[test]

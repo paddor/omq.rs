@@ -288,6 +288,9 @@ fn descriptor_pollfd(item: &crate::poll::ZmqPollItem) -> libc::pollfd {
     if (item.events & crate::poll::ZMQ_POLLERR) != 0 {
         events |= libc::POLLERR;
     }
+    if (item.events & crate::poll::ZMQ_POLLPRI) != 0 {
+        events |= libc::POLLPRI;
+    }
     libc::pollfd {
         fd: item.fd,
         events,
@@ -303,6 +306,9 @@ fn descriptor_revents(revents: libc::c_short) -> libc::c_short {
     }
     if (revents & libc::POLLOUT) != 0 {
         events |= crate::poll::ZMQ_POLLOUT;
+    }
+    if (revents & libc::POLLPRI) != 0 {
+        events |= crate::poll::ZMQ_POLLPRI;
     }
     if (revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
         events |= crate::poll::ZMQ_POLLERR;
@@ -338,6 +344,24 @@ pub(crate) fn check_descriptors(items: &mut [crate::poll::ZmqPollItem]) -> i32 {
         item.revents |= events;
     }
     ready
+}
+
+/// Sleep for `timeout_ms`; negative sleeps for ever. `Err(EINTR)` when a signal
+/// handler ended the sleep.
+pub(crate) fn sleep_or_signal(timeout_ms: libc::c_long) -> Result<(), c_int> {
+    // SAFETY: `poll` reads no descriptors when their count is zero.
+    let rc = unsafe { libc::poll(std::ptr::null_mut(), 0, poll_timeout(timeout_ms)) };
+    if rc < 0 { Err(libc::EINTR) } else { Ok(()) }
+}
+
+/// A `poll` timeout. A wait longer than `poll` can express ends early; the
+/// caller loops until its own deadline.
+fn poll_timeout(timeout_ms: libc::c_long) -> c_int {
+    if timeout_ms < 0 {
+        -1
+    } else {
+        c_int::try_from(timeout_ms).unwrap_or(c_int::MAX)
+    }
 }
 
 pub(crate) struct PollWaiter {
@@ -415,20 +439,12 @@ impl PollWaiter {
             return 0;
         }
 
-        let poll_timeout = if timeout_ms < 0 {
-            -1
-        } else {
-            // A wait longer than `poll` can express ends early; the caller
-            // loops until its own deadline.
-            std::os::raw::c_int::try_from(timeout_ms).unwrap_or(std::os::raw::c_int::MAX)
-        };
-
         // SAFETY: pfds is a valid pollfd array; poll blocks until events or timeout.
         let rc = unsafe {
             libc::poll(
                 self.pfds.as_mut_ptr(),
                 self.pfds.len() as libc::nfds_t,
-                poll_timeout,
+                poll_timeout(timeout_ms),
             )
         };
 

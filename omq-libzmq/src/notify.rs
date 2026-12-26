@@ -29,12 +29,24 @@ pub(crate) use unix::RecvNotify;
 pub(crate) use windows::RecvNotify;
 
 #[cfg(unix)]
-pub(crate) use unix::{PollWaiter, check_descriptors};
+pub(crate) use unix::{PollWaiter, check_descriptors, sleep_or_signal};
 
 /// Descriptor items are not polled on Windows.
 #[cfg(windows)]
 pub(crate) fn check_descriptors(_items: &mut [crate::poll::ZmqPollItem]) -> i32 {
     0
+}
+
+/// Sleep for `timeout_ms`; negative sleeps for ever.
+#[cfg(windows)]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "a signal can end the wait on Unix"
+)]
+pub(crate) fn sleep_or_signal(timeout_ms: libc::c_long) -> Result<(), std::ffi::c_int> {
+    let ms = u64::try_from(timeout_ms).unwrap_or(u64::MAX);
+    std::thread::sleep(std::time::Duration::from_millis(ms));
+    Ok(())
 }
 
 #[cfg(windows)]

@@ -134,6 +134,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `zmq_proxy` and `zmq_proxy_steerable` send every message to the capture
   socket. They dropped the copy while a `ZMQ_PUSH`, `ZMQ_DEALER` or `ZMQ_PAIR`
   had no peer yet or had reached `ZMQ_SNDHWM`. As in libzmq, the proxy now waits.
+- `zmq_timers_timeout` rounds up, so a timer is due when it returns 0. It
+  returned 0 up to a millisecond early: `zmq_timers_execute` then ran nothing,
+  and a program that waits with this timeout used a whole core for that time.
+- `zmq_timers_execute` runs the callbacks of several due timers in the order of
+  their deadlines, as in libzmq, not in the order in which they were added.
+- `zmq_poll` without an item that can become ready, such as `zmq_poll(NULL, 0,
+  -1)`, blocks until a signal with a negative timeout, as documented. It
+  returned 0 at once, so a loop around it used a whole core. A signal and the
+  shutdown of a socket's context end such a poll with any timeout.
+- `zmq_poll` and the poller report `ZMQ_POLLPRI` on file descriptors. An item
+  that asked for urgent data, such as a GPIO interrupt, never became ready.
+- `zmq_poller_wait` returns 0 when it has an event, as documented. It returned
+  1. On failure it blanks the event, and `zmq_poller_wait_all` blanks the
+  entries that it does not fill, so that no event of an earlier wait is left.
+- `zmq_poller_wait` and `zmq_poller_wait_all` with nothing to wait for take the
+  whole timeout before they fail with `EAGAIN`, and fail with `EFAULT` when the
+  timeout is negative, as documented. They failed with `EAGAIN` at once, so a
+  loop around them used a whole core until the first socket was added.
+- `zmq_poller_add` and `zmq_poller_modify`, also for file descriptors, fail with
+  `EINVAL` for unknown event flags, and with `ENOTSOCK` for a pointer that is no
+  socket. They accepted both, and the next wait failed or never returned.
+  `zmq_poller_modify_fd` and `zmq_poller_remove_fd` fail with `EBADF` for -1.
 - `ZMQ_HEARTBEAT_TTL` is cut to tenths of a second and refuses values above
   6553599 with `EINVAL`, as documented by libzmq. Such a value was accepted, and
   `zmq_bind` or `zmq_connect` then failed.

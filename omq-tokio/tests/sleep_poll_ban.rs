@@ -19,9 +19,9 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "zmq_sleep is a sleep",
     ),
     (
-        "omq-libzmq/src/poll.rs",
-        "from_millis(timeout_ms as u64)",
-        "zmq_poll with no pollable items has nothing to wake it",
+        "omq-libzmq/src/notify.rs",
+        "from_millis(ms)",
+        "zmq_poll with no pollable items has nothing to wake it on Windows",
     ),
     (
         "omq-tokio/src/transport/dns.rs",

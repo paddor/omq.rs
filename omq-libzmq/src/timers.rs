@@ -143,7 +143,8 @@ pub extern "C" fn zmq_timers_reset(timers_ptr: *mut c_void, timer_id: c_int) -> 
     0
 }
 
-/// Return milliseconds until the next timer, or -1 when the set is empty or invalid.
+/// Return milliseconds until the next timer, zero when one is due, or -1 when the set is empty
+/// or invalid.
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_timers_timeout(timers_ptr: *mut c_void) -> c_long {
     let timers = match unsafe { tagged::<ZmqTimers>(timers_ptr) } {
@@ -164,10 +165,13 @@ pub extern "C" fn zmq_timers_timeout(timers_ptr: *mut c_void) -> c_long {
         return 0;
     }
 
-    c_long::try_from((next - now).as_millis()).unwrap_or(c_long::MAX)
+    // Rounded up: a caller that waits this long finds the timer due.
+    let left = (next - now).as_nanos().div_ceil(1_000_000);
+    c_long::try_from(left).unwrap_or(c_long::MAX)
 }
 
 /// Run due timer callbacks and reschedule their deadlines; return zero or -1 with errno.
+/// The callbacks run in the order of the deadlines.
 ///
 /// A callback may cancel, reset, or re-interval any timer in the set. Each due
 /// timer is looked up again right before its callback runs, so a timer that an
@@ -175,14 +179,14 @@ pub extern "C" fn zmq_timers_timeout(timers_ptr: *mut c_void) -> c_long {
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_timers_execute(timers_ptr: *mut c_void) -> c_int {
     let now = Instant::now();
-    let due: Vec<c_int> = c_try!(unsafe { tagged::<ZmqTimers>(timers_ptr) })
+    let mut due: Vec<(Instant, c_int)> = c_try!(unsafe { tagged::<ZmqTimers>(timers_ptr) })
         .entries
         .iter()
-        .filter(|entry| entry.next.is_some_and(|next| next <= now))
-        .map(|entry| entry.id)
+        .filter_map(|entry| Some((entry.next.filter(|next| *next <= now)?, entry.id)))
         .collect();
+    due.sort_unstable();
 
-    for id in due {
+    for (_, id) in due {
         let callback = {
             // SAFETY: callbacks must not destroy the set they run from.
             let Ok(timers) = (unsafe { tagged::<ZmqTimers>(timers_ptr) }) else {

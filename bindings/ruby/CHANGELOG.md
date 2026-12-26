@@ -24,6 +24,9 @@
 - When several threads waited in `wait_for_peer`, `wait_for_subscriber`, or for a
   monitor event, only one of them went on. The others raised `IOError` or slept
   on. `wait_readable` could take the signal of a thread in `recv`.
+- `wait_for_peer` never returned on a STREAM socket. On other sockets, and in
+  `wait_for_subscriber`, a peer with hundreds of subscriptions could go unnoticed
+  on a busy computer.
 - In a forked child, the sockets that the parent has used are closed. `send` lost
   its message there, `recv` and `close` hung, and `inproc://` names of the parent
   were taken. When such a child exited, `wait_for_peer` and `wait_for_subscriber`

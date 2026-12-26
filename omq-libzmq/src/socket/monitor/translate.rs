@@ -48,6 +48,11 @@ impl Translator {
             .connection_events(event)
             .or_else(|| self.endpoint_events(event));
         if let Some((endpoint, events)) = translated {
+            // Each handshake of a server connects to the ZAP handler. libzmq
+            // reports nothing over inproc.
+            if matches!(endpoint, Endpoint::Inproc { name } if name == crate::zap::NAME) {
+                return Vec::new();
+            }
             let endpoint = endpoint.to_string();
             return events.into_iter().map(|e| (e, endpoint.clone())).collect();
         }

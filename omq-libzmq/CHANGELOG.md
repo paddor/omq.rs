@@ -57,6 +57,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ZMQ_CONFLATE`, `OMQ_ON_MUTE`, and `OMQ_WORKLOAD_PROFILE` fail with `EBUSY` when
   they change after the first bind, connect, send, or receive. They had no effect
   there, without an error, so a slow receiver still got all old messages.
+- The ZAP handler is an ordinary REP or ROUTER socket, as in libzmq. Other
+  sockets of the program can connect to `inproc://zeromq.zap.01`, for example to
+  stop the handler, and it can bind and connect other endpoints too. These calls
+  failed with `EINVAL`. A `zmq_proxy` or a monitor on the handler works.
 
 ## [0.19.1] - 2026-12-26
 

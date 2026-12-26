@@ -60,7 +60,7 @@ fn zmq_recv_impl(
     flags: c_int,
 ) -> c_int {
     let sock = turn.socket();
-    if !sock.is_zap_handler() && authenticated_recv_configured(sock) {
+    if authenticated_recv_configured(sock) {
         let part = c_try!(pop_recv_frame_with_properties(turn, flags));
         return copy_out(buf, buf_len, &part.frame);
     }
@@ -129,11 +129,10 @@ fn recv_frame_on<T>(
 }
 
 /// Whether the next frame can be borrowed straight from a ring message: no
-/// ZAP handler, no retained auth properties, and no queued multipart frames.
+/// retained auth properties and no queued multipart frames.
 #[inline]
 pub(crate) fn direct_frame_recv(sock: &OmqSocket) -> bool {
-    !sock.is_zap_handler()
-        && !authenticated_recv_configured(sock)
+    !authenticated_recv_configured(sock)
         && !sock
             .recv
             .drain_nonempty
@@ -264,15 +263,6 @@ fn signal_recv_space_if_full(sock: &OmqSocket, released_full_slot: bool) {
     }
 }
 
-fn pop_zap_frame(turn: &mut RecvTurn<'_>, wait: RecvWait) -> Result<(Bytes, bool), c_int> {
-    let sock = turn.socket();
-    if let Some(frame) = sock.ctx.zap.try_recv_frame(sock.id)? {
-        return Ok(frame);
-    }
-
-    block_recv_result(turn, wait, || sock.ctx.zap.try_recv_frame(sock.id))
-}
-
 pub(crate) fn authenticated_recv_configured(sock: &OmqSocket) -> bool {
     // SAFETY: the caller has the receive turn.
     unsafe { sock.recv.authenticated.get() }.is_some()
@@ -394,11 +384,6 @@ fn pop_recv_frame(turn: &mut RecvTurn<'_>, flags: c_int) -> Result<ReceivedPart,
     use std::sync::atomic::Ordering;
 
     let sock = turn.socket();
-    if sock.is_zap_handler() {
-        return pop_zap_frame(turn, RecvWait::new(sock, flags))
-            .map(|(frame, more)| ReceivedPart::new(frame, more, None));
-    }
-
     // Drain leftover frames from a partially-consumed multipart message.
     if sock.recv.drain_nonempty.load(Ordering::Relaxed) {
         let Ok(mut drain) = sock.recv.drain.lock() else {

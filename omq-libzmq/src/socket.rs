@@ -2,7 +2,7 @@
 //! `endpoint`, backend creation in `materialize`.
 
 use std::ffi::{c_int, c_void};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use omq_tokio::SocketType;
@@ -76,8 +76,6 @@ pub(crate) struct OmqSocket {
     pub inner: std::sync::OnceLock<Arc<omq_tokio::Socket>>,
     pub endpoints: EndpointState,
     pub notify: Arc<PlatformNotifyHandle>,
-    /// True for the REP socket bound to the reserved ZAP endpoint.
-    pub(crate) zap_handler: AtomicBool,
     /// Set by `zmq_socket_monitor`.
     monitor: Mutex<Option<monitor::RunningMonitor>>,
 }
@@ -91,12 +89,6 @@ impl OmqSocket {
 
         consumers.refresh(self.recv.sink_config.get());
         !consumers.is_empty()
-    }
-
-    /// True for the REP socket bound to the reserved ZAP endpoint.
-    #[inline]
-    pub(crate) fn is_zap_handler(&self) -> bool {
-        self.zap_handler.load(Ordering::Acquire)
     }
 }
 
@@ -189,7 +181,6 @@ pub extern "C" fn zmq_socket(ctx_ptr: *mut c_void, type_int: c_int) -> *mut c_vo
         inner: std::sync::OnceLock::new(),
         endpoints: EndpointState::new(),
         notify,
-        zap_handler: AtomicBool::new(false),
         monitor: Mutex::new(None),
     });
 
@@ -304,10 +295,6 @@ pub extern "C" fn zmq_close(sock_ptr: *mut c_void) -> c_int {
 
     if let Some(space) = arc.recv.space.get() {
         space.notify_changed();
-    }
-
-    if arc.zap_handler.swap(false, Ordering::AcqRel) {
-        arc.ctx.zap.unbind(arc.id);
     }
 
     if let Some(h) = arc.recv.pump.get() {

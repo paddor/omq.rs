@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 
 use crate::consts::{ZMQ_DONTWAIT, ZMQ_SNDMORE};
-use crate::error::{ETERM, fail};
+use crate::error::ETERM;
 use crate::notify::{NotifyHandle, PlatformNotifyHandle};
 use crate::socket::{OmqSocket, run_on_socket};
 
@@ -76,14 +76,6 @@ pub(crate) fn try_recv_message(sock: &OmqSocket) -> Result<Option<omq_tokio::Mes
 
     let _turn = sock.recv_turn();
 
-    if sock.is_zap_handler() {
-        return sock
-            .ctx
-            .zap
-            .try_recv_message(sock.id)
-            .map(|message| message.map(omq_tokio::Message::multipart));
-    }
-
     if authenticated_recv_configured(sock) {
         let item = try_recv_authenticated_message(sock)?;
         return Ok(item.map(|item| item.0));
@@ -119,15 +111,6 @@ pub(crate) fn try_send_message(
     sock: &Arc<OmqSocket>,
     msg: omq_tokio::Message,
 ) -> Result<SendMessageAttempt, c_int> {
-    if sock.is_zap_handler() {
-        let response: Vec<Bytes> = (0..msg.len())
-            .filter_map(|index| msg.part_bytes(index))
-            .collect();
-        sock.ctx.zap.respond(sock.id, &response)?;
-
-        return Ok(SendMessageAttempt::Sent);
-    }
-
     let Some(inner) = sock.inner.get() else {
         return Err(ETERM);
     };
@@ -149,10 +132,6 @@ pub(crate) fn try_send_message(
 
 /// libzmq `ZMQ_POLLOUT`: whether a `ZMQ_DONTWAIT` send would be accepted.
 pub(crate) fn send_ready(sock: &OmqSocket) -> bool {
-    if sock.is_zap_handler() {
-        return sock.ctx.zap.can_send(sock.id);
-    }
-
     let Some(inner) = sock.inner.get() else {
         return sends_without_peers(sock.socket_type);
     };
@@ -355,27 +334,6 @@ pub(crate) async fn send_when_connected(
 /// libzmq types that mute without a ready peer unless they may queue.
 pub(crate) fn waits_for_ready_peer(sock: &OmqSocket) -> bool {
     round_robin_send_mutes_without_ready_peer(sock) && !can_queue_without_ready_peer(sock)
-}
-
-fn send_zap_bytes(sock: &OmqSocket, data: &[u8], flags: c_int, ret_len: c_int) -> c_int {
-    if !sock.ctx.zap.can_send(sock.id) {
-        return fail(crate::error::EFSM);
-    }
-
-    // SAFETY: only one thread uses a socket of this type.
-    let staged = unsafe { sock.send.staged.get() };
-    if flags & ZMQ_SNDMORE != 0 {
-        staged.frames.push(Bytes::copy_from_slice(data));
-        return ret_len;
-    }
-
-    let mut response = std::mem::take(&mut staged.frames);
-    response.push(Bytes::copy_from_slice(data));
-
-    match sock.ctx.zap.respond(sock.id, &response) {
-        Ok(()) => ret_len,
-        Err(error) => fail(error),
-    }
 }
 
 fn round_robin_send_mutes_without_ready_peer(sock: &OmqSocket) -> bool {

@@ -184,6 +184,10 @@ name = "omq_libzmq_security"
 path = "tests/security.rs"
 
 [[test]]
+name = "omq_libzmq_zap_handler"
+path = "tests/zap_handler.rs"
+
+[[test]]
 name = "omq_libzmq_socket_null"
 path = "tests/socket_null.rs"
 

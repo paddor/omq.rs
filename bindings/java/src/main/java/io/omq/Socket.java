@@ -1813,6 +1813,7 @@ public final class Socket implements AutoCloseable {
     /** Closes the socket and releases native resources. */
     @Override
     public void close() {
+        state.close();
         cleanable.clean();
         context.remove(state);
     }
@@ -1968,9 +1969,12 @@ public final class Socket implements AutoCloseable {
             this.owner = owner;
         }
 
+        /** Closes a dropped socket. Its linger must not hold up the cleaning of others. */
         @Override
         public void run() {
-            close();
+            if (handle.get() != 0) {
+                NativeFuture.runInPool(this::close);
+            }
         }
 
         long handle() {

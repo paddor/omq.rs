@@ -24,6 +24,7 @@ pub(crate) fn int_to_bound(py: Python<'_>, v: i64) -> Bound<'_, PyAny> {
 use crate::constants;
 use crate::error::not_implemented;
 use omq_tokio as backend;
+use omq_tokio::SocketType;
 
 #[cfg(feature = "quic")]
 mod quic;
@@ -157,8 +158,17 @@ impl Default for Overlay {
 
 /// The options a new socket starts from: omq-tokio defaults with pyzmq's
 /// limits.
-pub fn socket_defaults() -> backend::Options {
-    backend::Options::default().max_message_parts(Some(DEFAULT_MAX_MESSAGE_PARTS))
+pub fn socket_defaults(socket_type: SocketType) -> backend::Options {
+    // As in libzmq. Nobody misses the subscriptions of a closed socket.
+    let linger = match socket_type {
+        SocketType::Sub | SocketType::XSub | SocketType::Dish => Some(Duration::ZERO),
+        _ => None,
+    };
+    backend::Options {
+        linger,
+        ..backend::Options::default()
+    }
+    .max_message_parts(Some(DEFAULT_MAX_MESSAGE_PARTS))
 }
 
 impl Overlay {

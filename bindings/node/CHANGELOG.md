@@ -14,6 +14,9 @@
   ones. `sendSync()` follows them, too.
 - `recvManySync()` returns the messages that an earlier receive had prefetched. It
   waited for one more, without a timeout for ever.
+- A socket that is garbage collected with unsent messages and `lingerMs` no longer
+  blocks the event loop, with `lingerMs: -1` for ever. It sends what is left in the
+  background. `context.close()` and the end of the process still wait for it.
 
 ## [0.3.6] - 2026-12-04
 

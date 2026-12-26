@@ -191,7 +191,7 @@ func cancelable(ctx context.Context, wait func(*nativeCancel) error, sockets ...
 		socket.addCancel(cancel)
 		defer socket.removeCancel(cancel)
 	}
-	defer cancelWhenDone(ctx, cancel)()
+	defer whenDone(ctx, func() { cancelNative(cancel) })()
 
 	err := wait(cancel)
 	if errors.Is(err, ErrCanceled) {
@@ -207,12 +207,12 @@ func cancelable(ctx context.Context, wait func(*nativeCancel) error, sockets ...
 	return err
 }
 
-// cancelWhenDone fires cancel when ctx ends. After the returned function,
-// cancel can be freed.
-func cancelWhenDone(ctx context.Context, cancel *nativeCancel) (stop func()) {
+// whenDone calls fire when ctx ends. After the returned function, fire has
+// returned or is never called.
+func whenDone(ctx context.Context, fire func()) (stop func()) {
 	fired := make(chan struct{})
 	stopAfter := context.AfterFunc(ctx, func() {
-		cancelNative(cancel)
+		fire()
 		close(fired)
 	})
 	return func() {
@@ -738,6 +738,9 @@ func (s *Socket) Options() SocketOptions {
 //
 // Messages that fn has not read or sent by then are kept: later receives get
 // them, and queued sends still go out.
+//
+// Close ends BoundSocket calls with ErrClosed and waits for fn to return, so fn
+// must not call it.
 func (s *Socket) Run(ctx context.Context, fn func(*BoundSocket) error) error {
 	if fn == nil {
 		return &ConfigError{Err: "nil socket run function"}
@@ -776,7 +779,9 @@ func (s *Socket) run(ctx context.Context, fn func(*BoundSocket) error) (err erro
 	}
 	defer cancelFreeNative(cancel)
 	cancelRegisterCurrentNative(cancel)
-	defer cancelWhenDone(ctx, cancel)()
+	state.addCancel(cancel)
+	defer state.removeCancel(cancel)
+	defer whenDone(ctx, func() { cancelNative(cancel) })()
 
 	bound := &BoundSocket{
 		state:      state,
@@ -1055,25 +1060,18 @@ func (s *BoundSocket) TryRecvInto(dst []byte) (int, error) {
 // RecvIntoBlocking receives into dst using the Run context.
 func (s *BoundSocket) RecvIntoBlocking(dst []byte) (int, error) {
 	ctx := s.Context()
-	ring, err := s.ensureRecvRing()
-	if err != nil {
-		return 0, err
-	}
 	for {
 		if err := errFromContext(ctx); err != nil {
 			return 0, err
 		}
-		n, err := ring.recvIntoCancelable(dst, s.cancel)
-		if err == nil {
-			return n, nil
-		}
-		if errors.Is(err, ErrCanceled) {
-			if ctxErr := errFromContext(ctx); ctxErr != nil {
-				return 0, ctxErr
-			}
-		}
-		if !errors.Is(err, ErrAgain) {
+		ring, err := s.ensureRecvRing()
+		if err != nil {
 			return 0, err
+		}
+		// ErrCanceled means that ctx has ended or the socket closes.
+		n, err := ring.recvIntoCancelable(dst, s.cancel)
+		if !errors.Is(err, ErrAgain) && !errors.Is(err, ErrCanceled) {
+			return n, err
 		}
 	}
 }
@@ -1096,7 +1094,7 @@ func (s *BoundSocket) RecvIntoTimeout(dst []byte, timeout time.Duration) (int, e
 }
 
 func (s *BoundSocket) ensureOpen() error {
-	if s == nil || s.handle == nil || s.closed.Load() {
+	if s == nil || s.handle == nil || s.closed.Load() || s.state.closed.Load() {
 		return ErrClosed
 	}
 	return nil
@@ -1135,6 +1133,7 @@ func (s *BoundSocket) ensureSendRing() (*sendRing, error) {
 	if err != nil {
 		return nil, err
 	}
+	ring.closing = s.state.closing
 	s.sendRing = ring
 	s.state.sendMu.Lock()
 	defer s.state.sendMu.Unlock()

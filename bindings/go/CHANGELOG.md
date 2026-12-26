@@ -35,6 +35,9 @@
   `ROUTER` and other two-way sockets did not send while nothing arrived.
 - `Socket.Run` returned while its function was still running, if the context
   ended. It now returns what the function returns.
+- `Socket.Close` and `Context.Close` were stuck while a function in
+  `Socket.Run` waited in a receive or send. These calls now return
+  `ErrClosed`.
 
 ## [0.2.8] - 2026-12-06
 

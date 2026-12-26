@@ -38,6 +38,8 @@
 - `connect` and `bind` end on `Timeout.timeout`, `Thread#kill`, and Ctrl-C while
   they look up a name. They went on until the name server answered or the lookup
   failed, which can take ten seconds and more.
+- With a fiber scheduler, `connect` and `bind` let the other fibers run while they
+  look up a name. All of them stood still until the name server answered.
 - `send` raises when it cannot send. These messages were lost without a word:
   - to an unknown peer with `router_mandatory: true`
   - over 16 MiB on a PEER socket without `max_message_size`

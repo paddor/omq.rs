@@ -23,7 +23,6 @@ import errno as _errno
 import json
 import os
 import pickle
-import select as _select
 import sys
 import threading
 import types
@@ -46,6 +45,7 @@ from . import (
     _native,
     _next_ctx_id,
     _retry_after_wake,
+    _wait_readable,
     _zap,
     error,
 )
@@ -215,7 +215,7 @@ class _RecvFuture[T]:
             fd, self._fd = self._fd, -1
             try:
                 while True:
-                    _select.select([fd], [], [])
+                    _wait_readable(fd, None)
                     if _retry_after_wake(fd, self._done_or_none):
                         break
             finally:

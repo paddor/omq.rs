@@ -17,6 +17,7 @@ mod poll_cancel;
 mod recv;
 mod runtime;
 mod send;
+mod slot;
 mod socket;
 mod socket_async;
 mod tracker;

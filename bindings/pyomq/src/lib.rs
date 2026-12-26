@@ -2,6 +2,7 @@
 //! this module exposes the native classes that re-export it imports.
 
 mod auth;
+mod callback;
 mod constants;
 mod context;
 mod conversions;
@@ -96,6 +97,7 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(wait_any, m)?)?;
     m.add_function(wrap_pyfunction!(wait_ready, m)?)?;
     m.add_function(wrap_pyfunction!(native_proxy, m)?)?;
+    m.add_function(wrap_pyfunction!(callback::end_callbacks, m)?)?;
     m.add_function(wrap_pyfunction!(has_feature, m)?)?;
     m.add_function(wrap_pyfunction!(rust_thread_send_via_share_key, m)?)?;
     m.add_class::<peer_info::PeerInfo>()?;

@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A program that ends without `Context.term()` while a callback of
+  `set_curve_auth()`, `set_plain_auth()` or `pyomq.auth` runs no longer crashes
+  at exit.
 - `asyncio.wait_for(sock.send(msg), 0)` returns if the message was sent. It raised
   `TimeoutError`, so a program that tried again sent the message twice. The same
   held for a task around the send that was canceled at once.

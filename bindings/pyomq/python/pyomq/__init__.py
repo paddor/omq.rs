@@ -15,6 +15,7 @@ For asynchronous code::
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import errno as _errno
 import itertools
@@ -219,6 +220,9 @@ from ._typing import (
     _BytesOption,
     _IntOption,
 )
+
+# A program may end without term() while a peer is being authenticated.
+atexit.register(_native._end_callbacks)
 
 # ── Top-level functions ──────────────────────────────────────────────
 

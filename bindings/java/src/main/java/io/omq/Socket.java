@@ -334,9 +334,8 @@ public final class Socket implements AutoCloseable {
             try {
                 long task;
                 synchronized (state) {
-                    long handle = state.handle();
-                    drainSendRingOrThrow(FOREVER);
-                    task = Native.socketSendAsync(handle, parts, message.routingId().orElse(0), future);
+                    task = Native.socketSendAsync(
+                            state.handle(), parts, message.routingId().orElse(0), future);
                 }
                 future.setNativeTask(task);
             } catch (OMQException error) {

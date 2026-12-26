@@ -48,6 +48,10 @@
 - `Context.close()` closed its sockets one after the other. The linger of one
   kept calls on the others waiting, forever if it had no limit, and all the
   lingers added up. It now closes them at once.
+- `sendAsync` after `Socket.send(byte[])` on PUSH and SCATTER blocked its
+  caller until the socket had taken all earlier messages: forever without a
+  peer, because `connect` had to wait too. It now returns at once, and its
+  future waits for the earlier messages.
 
 ## [0.6.6] - 2026-12-06
 

@@ -91,6 +91,18 @@ impl JavaSocket {
         let _ = self.send_ring.set(ring);
     }
 
+    /// Waits until the socket has taken every message that is in the send
+    /// ring now.
+    pub(crate) fn earlier_sends(&self) -> impl Future<Output = Result<(), Error>> + Send + use<> {
+        let submission = self.send_ring.get().map(JavaSendRingShared::submission);
+        async move {
+            match submission {
+                Some(submission) => submission.await,
+                None => Ok(()),
+            }
+        }
+    }
+
     /// Ends all calls that wait on this socket and returns what is left of the
     /// close. The linger covers the messages in the send ring too.
     fn start_close(&self, linger: CloseLinger) -> Option<impl Future<Output = ()> + Send + use<>> {

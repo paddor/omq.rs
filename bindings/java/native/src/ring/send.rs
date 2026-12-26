@@ -105,6 +105,8 @@ pub(crate) struct JavaSendRingShared {
     space_changed: Condvar,
     /// Wakes async waits after a change that they wait for.
     changed: Notify,
+    /// How many async waits need every change of `submitted`.
+    submission_waits: AtomicUsize,
 }
 
 struct SendRingReclaim {
@@ -144,6 +146,7 @@ impl JavaSendRing {
             space: Mutex::new(()),
             space_changed: Condvar::new(),
             changed: Notify::new(),
+            submission_waits: AtomicUsize::new(0),
         });
         let worker_shared = Arc::clone(&shared);
         let worker = thread::spawn(move || send_ring_worker(worker_shared));
@@ -235,6 +238,31 @@ impl JavaSendRingShared {
             }
         }
         self.abort();
+    }
+
+    /// Wait until the socket has taken every message published so far. Fails
+    /// if the ring ends before.
+    pub(crate) fn submission(
+        self: &Arc<Self>,
+    ) -> impl Future<Output = Result<(), Error>> + Send + use<> {
+        let shared = Arc::clone(self);
+        let cursor = shared.control.tail.load(Ordering::Acquire);
+        async move {
+            let submitted = || {
+                let submitted = shared.control.submitted.load(Ordering::SeqCst);
+                submitted.wrapping_sub(cursor).cast_signed() >= 0
+            };
+            if submitted() {
+                return Ok(());
+            }
+            let _wait = SubmissionWait::new(&shared);
+            shared.wait_async(|| submitted() || shared.closed()).await;
+            if submitted() {
+                Ok(())
+            } else {
+                Err(Error::Closed)
+            }
+        }
     }
 
     /// Wait until `ready`. The change that makes it true is followed by a
@@ -350,6 +378,15 @@ impl JavaSendRingShared {
     fn publish_submitted(&self, cursor: usize) {
         self.control.submitted.store(cursor, Ordering::SeqCst);
         self.notify_producer(WAITS_FOR_SUBMISSION);
+        if self.submission_awaited() {
+            self.changed.notify_waiters();
+        }
+    }
+
+    /// Pairs with `SubmissionWait::new`: either this sees the wait, or the
+    /// wait sees the cursor stored before this.
+    fn submission_awaited(&self) -> bool {
+        self.submission_waits.load(Ordering::SeqCst) != 0
     }
 
     fn message_at(
@@ -408,6 +445,22 @@ impl JavaSendRingShared {
         self.control.head.store(reclaim.cursor, Ordering::SeqCst);
         drop(reclaim);
         self.notify_producer(WAITS_FOR_SPACE);
+    }
+}
+
+/// An async wait for `submitted`, counted while it lasts.
+struct SubmissionWait<'a>(&'a JavaSendRingShared);
+
+impl<'a> SubmissionWait<'a> {
+    fn new(shared: &'a JavaSendRingShared) -> Self {
+        shared.submission_waits.fetch_add(1, Ordering::SeqCst);
+        Self(shared)
+    }
+}
+
+impl Drop for SubmissionWait<'_> {
+    fn drop(&mut self) {
+        self.0.submission_waits.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -522,6 +575,11 @@ fn finish_send_batch(
             .map(|(index, _)| head.wrapping_add(index)),
     );
     *head = head.wrapping_add(sent);
+    // Else the worker publishes only when it finds the ring empty, which may
+    // never happen while the producer goes on.
+    if shared.submission_awaited() {
+        shared.publish_submitted(*head);
+    }
 }
 
 fn send_ring_spin(spins: &mut u32) {

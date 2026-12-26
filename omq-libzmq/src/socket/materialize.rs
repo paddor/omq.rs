@@ -317,16 +317,14 @@ pub(crate) fn ensure_materialized(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
 
     // SAFETY: materialization runs before hot-path send ownership and freezes
     // bind/connect-scoped options for this socket.
-    *unsafe { sock.send.queue_without_ready_peer.get_unchecked() } = queue_without_ready_peer;
+    *unsafe { sock.send.queue_without_ready_peer.get() } = queue_without_ready_peer;
 
     let socket_type = sock.socket_type;
 
     let (fast_prod, fast_cons) = omq_tokio::engine::queue_ring(recv_hwm);
     let (pump_prod, pump_cons) = omq_tokio::engine::queue_ring(recv_hwm);
-    // SAFETY: materialization happens before user recv access and must not
-    // bind the later app-facing owner thread.
-    *unsafe { sock.recv.consumers.get_unchecked() } =
-        Some(RecvConsumers::new(fast_cons, pump_cons));
+    // SAFETY: materialization happens before user recv access.
+    *unsafe { sock.recv.consumers.get() } = Some(RecvConsumers::new(fast_cons, pump_cons));
 
     let recv_space = Arc::new(StateSignal::new());
     let _ = sock.recv.space.set(recv_space.clone());
@@ -362,14 +360,14 @@ fn recv_signal(sock: &Arc<OmqSocket>) -> Arc<dyn Fn() + Send + Sync> {
 /// on no other way, so no pump runs.
 fn receive_latest(sock: &OmqSocket, latest: LatestReceiver) {
     // SAFETY: like the consumers, this is set before any user recv access.
-    let authenticated = unsafe { sock.recv.authenticated.get_unchecked() };
+    let authenticated = unsafe { sock.recv.authenticated.get() };
     if authenticated.is_some() {
         *authenticated = Some(AuthenticatedMessages::Latest(latest));
         return;
     }
 
     // SAFETY: as above.
-    if let Some(consumers) = unsafe { sock.recv.consumers.get_unchecked() } {
+    if let Some(consumers) = unsafe { sock.recv.consumers.get() } {
         consumers.latest = Some(latest);
     }
 }
@@ -387,8 +385,7 @@ fn build_recv_sink(
     let recv_sink = if needs_zap {
         let (sink, receiver) = omq_tokio::engine::RecvSink::authenticated(cap, signal_cb.clone());
         // SAFETY: like recv_cons, this is set before any user recv access.
-        *unsafe { sock.recv.authenticated.get_unchecked() } =
-            Some(AuthenticatedMessages::Queued(receiver));
+        *unsafe { sock.recv.authenticated.get() } = Some(AuthenticatedMessages::Queued(receiver));
 
         sink
     } else {

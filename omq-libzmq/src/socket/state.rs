@@ -35,12 +35,6 @@ impl SendState {
             fd_edge: crate::send_recv::fd_edge::FdSendEdge::default(),
         }
     }
-
-    pub(super) fn allow_thread_migration(&self) {
-        self.accum.allow_thread_migration();
-        self.retry.allow_thread_migration();
-        self.queue_without_ready_peer.allow_thread_migration();
-    }
 }
 
 #[derive(Debug)]
@@ -83,12 +77,6 @@ impl RecvState {
             sink_config: OnceLock::new(),
             pump: OnceLock::new(),
         }
-    }
-
-    pub(super) fn allow_thread_migration(&self) {
-        self.consumers.allow_thread_migration();
-        self.authenticated.allow_thread_migration();
-        self.authenticated_drain.allow_thread_migration();
     }
 }
 

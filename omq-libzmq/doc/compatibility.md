@@ -72,8 +72,9 @@ Set them before first bind/connect; later changes fail with `EBUSY`.
 `ZMQ_RECONNECT_STOP` is stored and returned. Both the connection-refused and
 handshake-failed bits stop automatic retries until an explicit reconnect.
 
-`ZMQ_THREAD_SAFE` returns 0. Match libzmq discipline: one application thread per
-socket.
+`ZMQ_THREAD_SAFE` returns 0. Match libzmq discipline: one application thread
+uses a socket at a time. It may pass the socket to another thread with a full
+fence, such as the one of a mutex or a thread start.
 
 Unnamed contexts use background thread names such as `OMQ0/IO/0`. Contexts
 configured with more than one IO thread also have an `OMQ0/Ctrl` thread.

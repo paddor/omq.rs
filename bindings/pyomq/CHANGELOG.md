@@ -22,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Errors have the `errno` of pyzmq: `zmq.ETERM` for a closed socket or context,
+  `zmq.EFSM` for a send of a REQ or REP in the wrong state, and `ENOTSUP` for a
+  send on a type that only receives. A worker that ends on
+  `error.errno == zmq.ETERM` did not end. `EFSM`, `ENOCOMPATPROTO`, `EMTHREAD`,
+  `ENOBUFS`, `ENETDOWN`, `ECONNREFUSED`, `EINPROGRESS` and `EPROTONOSUPPORT` are
+  new, and `ENOTSOCK` is the number of the system.
 - `IMMEDIATE`, `PROBE_ROUTER`, `REQ_RELAXED`, `REQ_CORRELATE` and
   `ROUTER_HANDOVER` work as in pyzmq. PyOMQ accepted and ignored them, so half of
   the messages went to a peer that was not there, or a REQ could not ask again.

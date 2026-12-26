@@ -11,7 +11,7 @@ use omq_proto::error::{Error, Result};
 use omq_proto::inproc::InprocPeerSnapshot;
 
 use super::relay::{RelayReceiver, RelaySender};
-use super::settle::{ConnectSettle, InprocSettle, SettleWaiter};
+use super::settle::{ConnectSettle, InprocSettle, SettleGuard, SettleWaiter};
 use super::{InprocPort, RecvConfig};
 use crate::transport::setup::{Admission, PendingHandshake};
 
@@ -39,7 +39,7 @@ pub struct InprocConn {
     /// Port the peer opens for this socket's direct sends.
     pub(crate) outbound: Option<Arc<InprocPort>>,
     /// Callers waiting for either side's commands to apply.
-    pub(crate) settle: InprocSettle,
+    pub(crate) settle: SettleGuard,
     /// A `connect` waiting until this side's first commands applied.
     pub(crate) connect_waiter: Option<SettleWaiter>,
     /// The place of an accepted connection until its peer is ready.
@@ -55,7 +55,7 @@ pub(super) struct InprocConnectRequest {
     connector_config: RecvConfig,
     connector_to_listener_port: Arc<InprocPort>,
     listener_to_connector_port: Arc<InprocPort>,
-    listener_settle: InprocSettle,
+    listener_settle: SettleGuard,
     /// A publishing connector's `connect`, waiting for the listener's
     /// subscriptions.
     listener_waiter: Option<SettleWaiter>,

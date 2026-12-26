@@ -102,6 +102,10 @@ impl SettleQueue {
         drop(done);
     }
 
+    fn is_closed(&self) -> bool {
+        self.state.lock().closed
+    }
+
     /// The connection ended: every waiter completes, now and later.
     pub(crate) fn close(&self) {
         let mut state = self.state.lock();
@@ -123,25 +127,50 @@ pub(crate) struct InprocSettle {
 
 impl InprocSettle {
     /// The two sides of a new connection.
-    pub(crate) fn pair() -> (Self, Self) {
+    pub(crate) fn pair() -> (SettleGuard, SettleGuard) {
         let forward = Arc::new(SettleQueue::default());
         let backward = Arc::new(SettleQueue::default());
 
         (
-            Self {
+            SettleGuard(Self {
                 outgoing: forward.clone(),
                 incoming: backward.clone(),
-            },
-            Self {
+            }),
+            SettleGuard(Self {
                 outgoing: backward,
                 incoming: forward,
-            },
+            }),
         )
     }
 
     pub(crate) fn close(&self) {
         self.outgoing.close();
         self.incoming.close();
+    }
+
+    /// Whether either side ended the connection, or started to.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.outgoing.is_closed()
+    }
+}
+
+/// The [`InprocSettle`] of the peer task, or of a connection that has none yet.
+/// Its end closes the queues of both sides. A socket can close while it still
+/// connects, and never start the task.
+#[derive(Debug)]
+pub(crate) struct SettleGuard(InprocSettle);
+
+impl std::ops::Deref for SettleGuard {
+    type Target = InprocSettle;
+
+    fn deref(&self) -> &InprocSettle {
+        &self.0
+    }
+}
+
+impl Drop for SettleGuard {
+    fn drop(&mut self) {
+        self.0.close();
     }
 }
 

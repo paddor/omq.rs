@@ -22,6 +22,7 @@ import itertools
 import json
 import os
 import pickle
+import random
 import select as _select
 import sys
 import threading
@@ -782,11 +783,29 @@ class _BaseSocket[
         max_port: int = 65536,
         max_tries: int = 100,
     ) -> int:
-        self.bind(f"{addr}:0")
-        endpoint = self.last_endpoint
-        if not endpoint:
-            raise RuntimeError("bind did not report an endpoint")
-        return int(endpoint.decode().rsplit(":", 1)[1])
+        """Bind to a free port in ``range(min_port, max_port)`` and return it.
+
+        The system chooses it unless a limit is given.
+        """
+        if (min_port, max_port) == (49152, 65536):
+            self.bind(f"{addr}:0")
+            endpoint = self.last_endpoint
+            if not endpoint:
+                raise RuntimeError("bind did not report an endpoint")
+            return int(endpoint.decode().rsplit(":", 1)[1])
+        busy = {_errno.EADDRINUSE}
+        if sys.platform == "win32":
+            busy.add(_errno.WSAEACCES)  # the system reserves some ranges
+        for _ in range(max_tries):
+            port = random.randrange(min_port, max_port)
+            try:
+                self.bind(f"{addr}:{port}")
+            except ZMQError as e:
+                if e.errno not in busy:
+                    raise
+            else:
+                return port
+        raise error.ZMQBindError("Could not bind socket to random port.")
 
     def connect(
         self,

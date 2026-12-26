@@ -270,15 +270,9 @@ impl SubscriptionGate {
             }
             Command::Subscribe(prefix) => self.admits_subscribe(prefix),
             Command::Join(group) => self.admits_join(group),
-            Command::Cancel(prefix) => {
+            Command::Cancel(prefix) | Command::Leave(prefix) => {
                 if let Some(ledger) = &self.ledger {
-                    ledger.cancel(prefix);
-                }
-                true
-            }
-            Command::Leave(group) => {
-                if let Some(ledger) = &self.ledger {
-                    ledger.leave(group);
+                    ledger.remove(prefix);
                 }
                 true
             }
@@ -293,10 +287,7 @@ impl SubscriptionGate {
             self.peer
                 .as_deref()
                 .is_some_and(|peer| admission.admits(prefix, peer))
-        }) && self
-            .ledger
-            .as_ref()
-            .is_none_or(|ledger| ledger.subscribe(prefix));
+        }) && self.ledger.as_ref().is_none_or(|ledger| ledger.add(prefix));
         if !admitted && let Some((monitor, connection_id)) = &self.report {
             monitor.publish(MonitorEvent::SubscribeRejected {
                 connection_id: *connection_id,
@@ -308,7 +299,7 @@ impl SubscriptionGate {
     }
 
     fn admits_join(&self, group: &bytes::Bytes) -> bool {
-        let admitted = self.ledger.as_ref().is_none_or(|ledger| ledger.join(group));
+        let admitted = self.ledger.as_ref().is_none_or(|ledger| ledger.add(group));
         if !admitted && let Some((monitor, connection_id)) = &self.report {
             monitor.publish(MonitorEvent::JoinRejected {
                 connection_id: *connection_id,

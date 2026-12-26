@@ -220,6 +220,9 @@ down and reconnects.
 
 ### Subscriptions
 
+- **Repeated subscriptions:** RFC 23 asks for one CANCEL for each SUBSCRIBE. OMQ
+  does what libzmq does: a SUB sends one CANCEL when its last subscription to a
+  prefix ends, and a PUB ends the prefix with the first CANCEL.
 - **Queued messages after an unsubscribe:** libzmq filters a SUB again when the
   application receives. OMQ filters at the publisher only, so messages of the
   topic that are queued or on their way when `ZMQ_UNSUBSCRIBE` returns are still

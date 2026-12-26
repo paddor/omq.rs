@@ -282,8 +282,8 @@ pub struct ConnectionStatus {
 pub struct PeerSubscriptions {
     /// Peer metadata, as in `MonitorEvent::HandshakeSucceeded`.
     pub peer: PeerInfo,
-    /// Admitted prefixes, sorted. A prefix subscribed twice and not
-    /// canceled appears twice, once per `SubscribeReceived`.
+    /// Admitted prefixes, sorted. A prefix appears once, also when the peer
+    /// subscribed to it several times: one `UnsubscribeReceived` ends it.
     pub prefixes: Vec<Bytes>,
 }
 

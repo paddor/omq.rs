@@ -180,7 +180,7 @@ impl ConflatingFanOut {
         self.update_filter(peer_id, |filter| filter.leave(group));
     }
 
-    /// The peer's registered prefixes, sorted, one entry per subscription.
+    /// The peer's registered prefixes, sorted.
     pub(crate) fn peer_subscriptions(&self, peer_id: u64) -> Vec<Bytes> {
         let peers = self.peers.lock();
         peers

@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A SUB that subscribed to a topic several times keeps it until its last
+  unsubscribe, also with a libzmq publisher, which lost it with the first one.
+  An XPUB now reports the unsubscribe of a libzmq SUB that had subscribed
+  several times.
 - PAIR and CHANNEL sockets of `pyomq.asyncio` return the messages of successive
   connections in order. When the application read late, the messages of the
   third and later connections came mixed with those of earlier ones.

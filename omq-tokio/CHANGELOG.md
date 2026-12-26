@@ -18,6 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A SUB or XSUB that subscribed to a prefix several times keeps it until its last
+  `unsubscribe()`, also with a libzmq PUB or XPUB. It sent a CANCEL each time, and
+  libzmq ends the prefix with the first one, so all later messages were lost. An
+  `unsubscribe()` of an unknown prefix sends nothing.
+- A PUB or XPUB ends a prefix with one CANCEL, however often the peer subscribed
+  to it, as in libzmq. It waited for as many as there were subscriptions, so
+  a libzmq SUB that had subscribed twice got the messages for ever, and the XPUB
+  never reported its unsubscribe. `PeerSubscriptions::prefixes` lists each prefix
+  once. Update both sides if a SUB subscribes to the same prefix several times.
 - A STREAM connection that the application closes with an empty message stays
   closed, as in libzmq. A `connect()` dialed again at once, so the peer got a new
   connection for each one that was closed. The closing socket also no longer

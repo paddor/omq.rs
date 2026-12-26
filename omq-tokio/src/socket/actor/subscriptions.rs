@@ -51,6 +51,14 @@ pub(super) struct ProtocolSent {
 }
 
 impl ProtocolSent {
+    /// The change concerned no peer.
+    fn nothing() -> Self {
+        Self {
+            backlog: Backlog::default(),
+            settled: SettleWaiter::new().1,
+        }
+    }
+
     pub(super) fn is_done(&mut self) -> bool {
         self.backlog.is_empty()
             && !matches!(
@@ -161,7 +169,7 @@ impl SocketDriver {
                     .get(&peer_id)
                     .and_then(|peer| peer.subscriptions.as_ref())
                 {
-                    ledger.cancel(&prefix);
+                    ledger.remove(&prefix);
                 }
                 self.handle_peer_command(peer_id, Command::Cancel(prefix.clone()));
                 self.socket_type != SocketType::XPub
@@ -217,7 +225,7 @@ impl SocketDriver {
             })
             && peer
                 .and_then(|peer| peer.subscriptions.as_ref())
-                .is_none_or(|ledger| ledger.subscribe(prefix));
+                .is_none_or(|ledger| ledger.add(prefix));
 
         if !admitted {
             self.link.monitor.publish(MonitorEvent::SubscribeRejected {
@@ -360,10 +368,19 @@ impl SocketDriver {
             ));
         }
 
+        let subscriptions = &mut self.routing.subscriptions;
         if subscribe {
-            self.routing.subscriptions.push(prefix.clone());
-        } else if let Some(pos) = self.routing.subscriptions.iter().position(|p| p == &prefix) {
-            self.routing.subscriptions.remove(pos);
+            *subscriptions.entry(prefix.clone()).or_default() += 1;
+        } else {
+            // One CANCEL ends all subscriptions of this socket to a prefix.
+            let Some(count) = subscriptions.get_mut(&prefix) else {
+                return Ok(ProtocolSent::nothing());
+            };
+            *count -= 1;
+            if *count > 0 {
+                return Ok(ProtocolSent::nothing());
+            }
+            subscriptions.remove(&prefix);
         }
 
         // Broadcast to every data-plane-ready peer. Pending peers are skipped;

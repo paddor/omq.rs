@@ -204,7 +204,7 @@ async fn subscription_commands_follow_peer_version() {
 }
 
 #[tokio::test]
-async fn duplicate_subscriptions_survive_one_cancel_and_replay() {
+async fn duplicate_subscriptions_survive_one_unsubscribe_and_replay() {
     for transport in ["tcp", "inproc"] {
         for kind in [SocketType::Sub, SocketType::XSub] {
             for prefix in ["", "topic"] {
@@ -228,7 +228,7 @@ async fn expect_notification(publisher: &Socket, tag: u8, prefix: &str) {
 }
 
 async fn check_duplicate_subscription(transport: &str, kind: SocketType, prefix: &'static str) {
-    // xpub_verboser reports every copy, so the notifications serve as a
+    // xpub_verboser reports every command, so the notifications serve as a
     // control-plane barrier.
     let publisher = Socket::new(
         SocketType::XPub,
@@ -237,7 +237,9 @@ async fn check_duplicate_subscription(transport: &str, kind: SocketType, prefix:
             .xpub_verboser(true),
     );
     let subscriber = Socket::new(kind, Options::default().linger(Duration::ZERO));
-    // Two copies of the same prefix: one cancel must leave the other live.
+    // Two copies of the same prefix: one unsubscribe leaves the other live.
+    // Like libzmq, the socket sends no CANCEL for it, since a libzmq PUB
+    // would end the prefix. RFC 23 would have one per copy.
     subscriber.subscribe(prefix).await.unwrap();
     subscriber.subscribe(prefix).await.unwrap();
 
@@ -251,13 +253,14 @@ async fn check_duplicate_subscription(transport: &str, kind: SocketType, prefix:
 
     for attempt in 0..2 {
         subscriber.connect(endpoint.clone()).await.unwrap();
-        // XPUB notifications provide a control-plane barrier for both replayed copies.
-        for _ in 0..2 {
-            expect_notification(&publisher, 1, prefix).await;
-        }
+        // A new connection gets the prefix once.
+        expect_notification(&publisher, 1, prefix).await;
 
         subscriber.unsubscribe(prefix).await.unwrap();
-        expect_notification(&publisher, 0, prefix).await;
+        subscriber.subscribe("barrier").await.unwrap();
+        expect_notification(&publisher, 1, "barrier").await;
+        subscriber.unsubscribe("barrier").await.unwrap();
+        expect_notification(&publisher, 0, "barrier").await;
         publisher.send(Message::single("topic/body")).await.unwrap();
 
         assert_eq!(
@@ -272,18 +275,15 @@ async fn check_duplicate_subscription(transport: &str, kind: SocketType, prefix:
         );
 
         if attempt == 0 {
-            // The lost peer still held one copy, which XPUB reports.
+            // The lost peer still held the prefix, which XPUB reports.
             subscriber.disconnect(endpoint.clone()).await.unwrap();
             expect_notification(&publisher, 0, prefix).await;
-            // Restore two copies, then reconnect so both are replayed.
+            // Two copies again, for a new connection.
             subscriber.subscribe(prefix).await.unwrap();
         } else {
             // Canceling the last copy stops delivery.
             subscriber.unsubscribe(prefix).await.unwrap();
-            let _ = tokio::time::timeout(DEADLINE, publisher.recv())
-                .await
-                .unwrap()
-                .unwrap();
+            expect_notification(&publisher, 0, prefix).await;
             publisher
                 .send(Message::single("topic/dropped"))
                 .await

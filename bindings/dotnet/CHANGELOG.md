@@ -31,6 +31,8 @@
   with `Message` at any time.
 - `SendAsync` after `Send` with `more: true` ends that message also when it has to
   wait. It went out alone, and the first frames came in front of the next message.
+- `Dispose` of a `Monitor` that a newer one of the same socket has replaced leaves
+  the newer one alone. It ended that one too.
 
 ## [0.3.6] - 2026-11-28
 

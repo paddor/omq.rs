@@ -25,6 +25,8 @@ const ZMQ_PAIR: i32 = 0;
 const ZMQ_DONTWAIT: i32 = 1;
 const ZMQ_SNDMORE: i32 = 2;
 const ZMQ_SUBSCRIBE: i32 = 6;
+#[cfg(unix)]
+const ZMQ_UNSUBSCRIBE: i32 = 7;
 const ZMQ_RCVMORE: i32 = 13;
 const ZMQ_ETERM: i32 = 156_384_765;
 
@@ -971,6 +973,24 @@ fn msg_send_after_ctx_shutdown_fails_with_eterm() {
         assert_eq!(zmq_close(connected), 0);
         assert_eq!(zmq_ctx_term(ctx), 0);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn subscribe_options_of_other_sockets_are_invalid() {
+    let ctx = zmq_ctx_new();
+    // All types but SUB (2), XSUB (10) and DGRAM (18), which does not exist.
+    for kind in [
+        0, 1, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 19, 20,
+    ] {
+        let sock = zmq_socket(ctx, kind);
+        for option in [ZMQ_SUBSCRIBE, ZMQ_UNSUBSCRIBE] {
+            let rc = zmq_setsockopt(sock, option, b"a".as_ptr().cast(), 1);
+            assert_eq!(errno_of(rc), libc::EINVAL, "type {kind}, option {option}");
+        }
+        zmq_close(sock);
+    }
+    zmq_ctx_term(ctx);
 }
 
 /// C callers test `errno` itself after a failed call, as libzmq documents.

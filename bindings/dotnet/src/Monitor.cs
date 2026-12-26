@@ -69,7 +69,10 @@ public sealed class Monitor : IDisposable
         if (stopped) return;
         stopped = true;
         stopping.Cancel();
-        try { source.DisableMonitor(); } catch (OmqClosedException) { }
+        try { source.DisableMonitor(); }
+        catch (OmqClosedException) { }
+        // The end of the context ended the monitor too.
+        catch (OmqException error) when (error.Errno == Errors.Terminated) { }
         reader.Dispose();
         stopping.Dispose();
         GC.SuppressFinalize(this);

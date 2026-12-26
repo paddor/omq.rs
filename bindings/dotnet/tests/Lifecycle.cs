@@ -215,6 +215,19 @@ static async Task MonitorStopWakesReceive()
     catch (OperationCanceledException) { }
 }
 
+static void MonitorOutlivesItsContext()
+{
+    foreach (bool dispose in new[] { false, true })
+    {
+        using var context = new Context();
+        using var socket = context.CreateSocket(SocketType.Pair, new SocketOptions { Linger = 0 });
+        using var monitor = socket.Monitor();
+        if (dispose) context.Dispose();
+        else context.Shutdown();
+        monitor.Dispose();
+    }
+}
+
 static async Task ConnectBeforeBind()
 {
     using var context = new Context();
@@ -351,6 +364,7 @@ SignalsDoNotFailBlockingCalls();
 await ShutdownAndCancellationBoundPoll();
 await ShutdownCompletesPendingSend();
 await MonitorStopWakesReceive();
+MonitorOutlivesItsContext();
 await DisposeWakesPendingReceive();
 await IdleReceivesDoNoWork();
 await ConnectBeforeBind();

@@ -8,7 +8,7 @@ use std::ffi::{c_char, c_int, c_void};
 
 use super::{OmqMsgRepr, repr, store_message_frame, store_received_frame, zmq_msg_close};
 use crate::error::{ETERM, c_try, fail};
-use crate::send_recv::{ReceivedPart, checked_c_int_len};
+use crate::send_recv::{ReceivedPart, c_int_len};
 
 /// `ZMQ_GROUP_MAX_LENGTH` plus the NUL terminator.
 const GROUP_CAPACITY: usize = 256;
@@ -55,7 +55,7 @@ impl Target {
         let frame = message.get(start).unwrap_or(&[]);
         self.report(more, 0, &[]);
         if frame.len() <= self.size {
-            return self.copy(frame);
+            return Ok(self.copy(frame));
         }
         zmq_msg_close(self.overflow);
         // SAFETY: overflow is non-null (checked by the caller) and was just
@@ -67,9 +67,9 @@ impl Target {
     fn part(&self, part: ReceivedPart) -> Result<c_int, c_int> {
         self.report(part.more, part.routing_id, &part.group);
         if part.frame.len() <= self.size {
-            return self.copy(&part.frame);
+            return Ok(self.copy(&part.frame));
         }
-        let len = checked_c_int_len(part.frame.len())?;
+        let len = c_int_len(part.frame.len());
         zmq_msg_close(self.overflow);
         // SAFETY: overflow is non-null (checked by the caller) and was just
         // closed.
@@ -77,15 +77,15 @@ impl Target {
         Ok(len)
     }
 
-    fn copy(&self, frame: &[u8]) -> Result<c_int, c_int> {
-        let len = checked_c_int_len(frame.len())?;
+    fn copy(&self, frame: &[u8]) -> c_int {
+        let len = c_int_len(frame.len());
         if !frame.is_empty() {
             // SAFETY: buf has `size` writable bytes (caller contract) and
             // frame.len() <= size; a non-empty frame implies size > 0, so buf
             // is non-null.
             unsafe { std::ptr::copy_nonoverlapping(frame.as_ptr(), self.buf, frame.len()) };
         }
-        Ok(len)
+        len
     }
 
     fn report(&self, more: bool, routing_id: u32, group: &[u8]) {

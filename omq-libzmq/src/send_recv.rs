@@ -38,8 +38,10 @@ pub struct ZmqIovec {
     pub iov_len: usize,
 }
 
-pub(crate) fn checked_c_int_len(n: usize) -> Result<c_int, c_int> {
-    c_int::try_from(n).map_err(|_| libc::EMSGSIZE)
+/// The length that a send or receive returns. Like libzmq, this reports
+/// `INT_MAX` for a longer message; `zmq_msg_size` has its real length.
+pub(crate) fn c_int_len(n: usize) -> c_int {
+    c_int::try_from(n).unwrap_or(c_int::MAX)
 }
 
 pub(crate) enum SendMessageAttempt {

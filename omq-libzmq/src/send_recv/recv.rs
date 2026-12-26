@@ -1,6 +1,6 @@
 //! `zmq_recv`, frame popping, and authenticated receives.
 
-use super::{ZmqIovec, checked_c_int_len};
+use super::{ZmqIovec, c_int_len};
 use crate::consts::ZMQ_DONTWAIT;
 use crate::error::{ETERM, c_try, fail};
 use crate::notify::NotifyHandle;
@@ -60,7 +60,7 @@ pub extern "C" fn zmq_recviov(
 fn zmq_recv_impl(sock: &OmqSocket, buf: *mut libc::c_void, buf_len: usize, flags: c_int) -> c_int {
     if !sock.is_zap_handler() && authenticated_recv_configured(sock) {
         let part = c_try!(pop_recv_frame_with_properties(sock, flags));
-        return c_try!(copy_out(buf, buf_len, &part.frame));
+        return copy_out(buf, buf_len, &part.frame);
     }
 
     if !direct_frame_recv(sock) {
@@ -68,7 +68,7 @@ fn zmq_recv_impl(sock: &OmqSocket, buf: *mut libc::c_void, buf_len: usize, flags
     }
 
     c_try!(pop_first_frame(sock, flags, |message, start, _more| {
-        copy_out(buf, buf_len, message.get(start).unwrap_or(&[]))
+        Ok(copy_out(buf, buf_len, message.get(start).unwrap_or(&[])))
     }))
 }
 
@@ -162,7 +162,7 @@ fn zmq_recv_via_frame(
     flags: c_int,
 ) -> c_int {
     let (frame, _more) = c_try!(pop_recv_frame(sock, flags));
-    c_try!(copy_out(buf, buf_len, &frame))
+    copy_out(buf, buf_len, &frame)
 }
 
 /// Pop one message from the direct receive rings and `map` it, waiting per
@@ -508,9 +508,9 @@ fn decompose_message(sock: &OmqSocket, msg: &omq_tokio::Message) -> Result<(Byte
 }
 
 /// Copy `data` into the caller buffer, truncating; return its full length.
-fn copy_out(buf: *mut libc::c_void, buf_len: usize, data: &[u8]) -> Result<c_int, c_int> {
+fn copy_out(buf: *mut libc::c_void, buf_len: usize, data: &[u8]) -> c_int {
     copy_to_buf(buf, buf_len, data);
-    checked_c_int_len(data.len())
+    c_int_len(data.len())
 }
 
 fn copy_to_buf(buf: *mut libc::c_void, buf_len: usize, src: &[u8]) {

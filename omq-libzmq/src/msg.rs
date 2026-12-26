@@ -10,7 +10,7 @@ use std::ffi::{CStr, c_int};
 use bytes::{Bytes, BytesMut};
 
 use crate::error::c_try;
-use crate::send_recv::{ReceivedPart, checked_c_int_len};
+use crate::send_recv::{ReceivedPart, c_int_len};
 
 mod recv_into;
 mod repr;
@@ -476,13 +476,13 @@ pub extern "C" fn zmq_msg_send(
     // payload; every other socket encodes from the borrowed bytes.
     let ret = match sock_arc.socket_type {
         omq_tokio::SocketType::Radio if !r.group().is_empty() => {
-            let ret_len = c_try!(checked_c_int_len(r.size()));
+            let ret_len = c_int_len(r.size());
             let group = msg_group_bytes(msg);
             let message = omq_tokio::Message::with_group(group, owned_payload(r));
             crate::send_recv::send_message(sock_arc, message, ret_len, flags)
         }
         omq_tokio::SocketType::Server => {
-            let ret_len = c_try!(checked_c_int_len(r.size()));
+            let ret_len = c_int_len(r.size());
             let message =
                 omq_tokio::Message::single(owned_payload(r)).with_routing_id(r.routing_id());
             crate::send_recv::send_message(sock_arc, message, ret_len, flags)
@@ -576,7 +576,7 @@ pub extern "C" fn zmq_msg_recv(
     let r = unsafe { repr(msg) };
     c_try!(store_received_frame(r, part));
 
-    c_try!(checked_c_int_len(sz))
+    c_int_len(sz)
 }
 
 /// Store frame `start` of a ring message in a closed message: small frames
@@ -589,7 +589,7 @@ fn store_message_frame(
     more: bool,
 ) -> Result<c_int, c_int> {
     let frame = message.get(start).unwrap_or(&[]);
-    let len = checked_c_int_len(frame.len())?;
+    let len = c_int_len(frame.len());
     let more = u8::from(more);
     let fields = if frame.len() <= SMALL_FRAME_MAX {
         MsgFields::new(KIND_HEAP, more, frame.len(), malloc_copy(frame)?)

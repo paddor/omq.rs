@@ -4,15 +4,32 @@ use crate::error::{CLOSED, CONFIG};
 use crate::ffi::OmqGoStatus;
 use crate::stats::{CONTEXTS_CREATED, CONTEXTS_FREED, bump};
 use omq_tokio::{Context, ContextConfig};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+
+/// How many open handles each context has, by share key. The last one to close
+/// terminates the context. A call on a terminated one would panic.
+static OPEN_HANDLES: LazyLock<Mutex<HashMap<u128, usize>>> = LazyLock::new(Mutex::default);
+
+fn open_handles() -> MutexGuard<'static, HashMap<u128, usize>> {
+    OPEN_HANDLES.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 pub struct OmqGoContext {
     ctx: Context,
-    owner: bool,
     closed: AtomicBool,
 }
 
 impl OmqGoContext {
+    fn into_handle(ctx: Context) -> *mut Self {
+        bump(&CONTEXTS_CREATED);
+        Box::into_raw(Box::new(Self {
+            ctx,
+            closed: AtomicBool::new(false),
+        }))
+    }
+
     pub(crate) const fn context(&self) -> &Context {
         &self.ctx
     }
@@ -35,14 +52,10 @@ pub extern "C" fn omq_go_context_open(
     }
 
     let ctx = Context::with_config(ContextConfig { io_threads });
+    open_handles().insert(ctx.share_key(), 1);
     unsafe {
-        *out = Box::into_raw(Box::new(OmqGoContext {
-            ctx,
-            owner: true,
-            closed: AtomicBool::new(false),
-        }));
+        *out = OmqGoContext::into_handle(ctx);
     }
-    bump(&CONTEXTS_CREATED);
     OmqGoStatus::ok()
 }
 
@@ -56,17 +69,15 @@ pub extern "C" fn omq_go_context_from_share_key(
         return OmqGoStatus::err(CONFIG, "null context output pointer");
     }
     let key = ((high as u128) << 64) | low as u128;
-    let Some(ctx) = Context::from_share_key(key) else {
+    let mut handles = open_handles();
+    let (Some(count), Some(ctx)) = (handles.get_mut(&key), Context::from_share_key(key)) else {
         return OmqGoStatus::err(CLOSED, "shared context not found");
     };
+    *count += 1;
+    drop(handles);
     unsafe {
-        *out = Box::into_raw(Box::new(OmqGoContext {
-            ctx,
-            owner: false,
-            closed: AtomicBool::new(false),
-        }));
+        *out = OmqGoContext::into_handle(ctx);
     }
-    bump(&CONTEXTS_CREATED);
     OmqGoStatus::ok()
 }
 
@@ -97,10 +108,21 @@ pub extern "C" fn omq_go_context_close(ctx: *mut OmqGoContext) {
         return;
     }
     let ctx = unsafe { &*ctx };
-    let was_open = !ctx.closed.swap(true, Ordering::AcqRel);
-    if was_open && ctx.owner {
-        ctx.ctx.term();
+    if ctx.closed.swap(true, Ordering::AcqRel) {
+        return;
     }
+
+    let key = ctx.ctx.share_key();
+    let mut handles = open_handles();
+    if let Some(count) = handles.get_mut(&key)
+        && *count > 1
+    {
+        *count -= 1;
+        return;
+    }
+    handles.remove(&key);
+    drop(handles);
+    ctx.ctx.term();
 }
 
 #[unsafe(no_mangle)]

@@ -20,6 +20,7 @@ mod send;
 mod slot;
 mod socket;
 mod socket_async;
+mod topics;
 mod tracker;
 
 use std::str::FromStr;

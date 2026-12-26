@@ -175,6 +175,12 @@ unsafe extern "C" fn rust_socket_new(class: VALUE, type_str: VALUE) -> VALUE {
 
 fn rust_socket_set_options_impl(rb_self: &RustSocket, hash: VALUE) -> RbResult<()> {
     let opts = crate::options::build_options(hash)?;
+    if opts.conflate && !omq_proto::routing::supports_conflate(rb_self.socket_type) {
+        return Err(RubyErr::arg(format!(
+            "conflate is not supported by {} sockets",
+            rb_self.socket_type.as_str()
+        )));
+    }
     *rb_self.linger.lock().unwrap() = opts.linger;
     *rb_self.options.lock().unwrap() = Some(opts);
     Ok(())
@@ -375,9 +381,14 @@ fn rust_socket_materialize_impl(rb_self: &RustSocket) -> RbResult<()> {
     #[cfg(feature = "plain")]
     ensure_plain_auth_configured(rb_self)?;
 
+    // What can fail comes before the options are gone, so that the program can
+    // try again.
+    let signals = Arc::new(Signals::new()?);
+    let io_context = runtime::ensure_context(io_threads())?;
+
     let opts = rb_self.options.lock().unwrap().take().unwrap_or_default();
-    let materialized = spawn_materialized(rb_self.socket_type, opts);
-    *rb_self.signals.lock().unwrap() = Some(materialized.signals.clone());
+    let materialized = spawn_materialized(&io_context, rb_self.socket_type, opts, signals.clone());
+    *rb_self.signals.lock().unwrap() = Some(signals);
     *slot = Some(materialized);
     Ok(())
 }
@@ -438,18 +449,19 @@ fn ensure_plain_auth_configured(rb_self: &RustSocket) -> RbResult<()> {
     Ok(())
 }
 
-/// Build the Ruby-facing rings and signals, then create the socket and
-/// its pumps on the runtime.
+/// Build the Ruby-facing rings, then create the socket and its pumps on the
+/// runtime.
 fn spawn_materialized(
+    io_context: &(tokio::runtime::Handle, omq_tokio::Context),
     socket_type: omq_tokio::SocketType,
     opts: omq_tokio::Options,
+    signals: Arc<Signals>,
 ) -> Materialized {
     let (send_prod, send_cons) =
         yring::async_spsc_growing(INITIAL_SLOTS, opts.send_queue_capacity());
     let (recv_prod, recv_cons) = omq_tokio::engine::queue_ring(opts.recv_queue_capacity());
     let recv_space = Arc::new(tokio::sync::Notify::new());
     let (monitor_events, monitor_rx) = flume::bounded(64);
-    let signals = Arc::new(Signals::new());
 
     let pumps = runtime::PumpChannels {
         send_cons,
@@ -458,7 +470,7 @@ fn spawn_materialized(
         monitor_events,
         signals: signals.clone(),
     };
-    let (socket, latest, tasks) = runtime::materialize(io_threads(), socket_type, opts, pumps);
+    let (socket, latest, tasks) = runtime::materialize(io_context, socket_type, opts, pumps);
 
     Materialized {
         generation: runtime::generation(),
@@ -1143,8 +1155,15 @@ fn rust_socket_close_start_impl(rb_self: &RustSocket, linger: CloseLinger) -> Rb
         return Ok(rb::qnil());
     };
 
+    let Ok(notify) = PipeNotify::new() else {
+        // Out of descriptors. This is how the program gets some back.
+        runtime::destroy_socket(io_threads(), teardown);
+        stop_auth_worker(rb_self)?;
+        return Ok(rb::qnil());
+    };
+
     let wait = Arc::new(CloseWait {
-        notify: PipeNotify::new(),
+        notify,
         done: AtomicBool::new(false),
     });
     let fd = wait.notify.read_fd();

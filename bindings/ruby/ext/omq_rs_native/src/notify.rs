@@ -1,3 +1,4 @@
+use std::io;
 use std::os::fd::RawFd;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -12,15 +13,15 @@ pub struct Signals {
 }
 
 impl Signals {
-    pub fn new() -> Self {
-        Self {
-            recv: PipeNotify::new(),
-            send: PipeNotify::new(),
-            monitor: PipeNotify::new(),
-            peer_connected: PipeNotify::new(),
-            all_peers_gone: PipeNotify::new(),
-            subscriber_joined: PipeNotify::new(),
-        }
+    pub fn new() -> io::Result<Self> {
+        Ok(Self {
+            recv: PipeNotify::new()?,
+            send: PipeNotify::new()?,
+            monitor: PipeNotify::new()?,
+            peer_connected: PipeNotify::new()?,
+            all_peers_gone: PipeNotify::new()?,
+            subscriber_joined: PipeNotify::new()?,
+        })
     }
 
     fn all(&self) -> [&PipeNotify; 6] {
@@ -68,21 +69,19 @@ unsafe impl Send for PipeNotify {}
 unsafe impl Sync for PipeNotify {}
 
 impl PipeNotify {
-    pub fn new() -> Self {
+    pub fn new() -> io::Result<Self> {
         let mut fds = [0i32; 2];
-        let ret = create_pipe(&mut fds);
-        assert!(
-            ret == 0,
-            "pipe2 failed: {}",
-            std::io::Error::last_os_error()
-        );
-        Self {
+        if create_pipe(&mut fds) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+
+        Ok(Self {
             read_fd: fds[0],
             write_fd: fds[1],
             parking: AtomicBool::new(false),
             waiters: AtomicUsize::new(0),
             fired: AtomicBool::new(false),
-        }
+        })
     }
 
     pub fn notify(&self) {

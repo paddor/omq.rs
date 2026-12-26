@@ -1,5 +1,6 @@
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::io;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -21,7 +22,6 @@ struct RuntimeState {
 }
 
 static RUNTIME: Mutex<Option<RuntimeState>> = Mutex::new(None);
-static TERMINATED: AtomicBool = AtomicBool::new(false);
 
 /// How many forks lie between this process and the one that loaded the binding.
 static GENERATION: AtomicU32 = AtomicU32::new(0);
@@ -43,47 +43,44 @@ pub fn generation() -> u32 {
     GENERATION.load(Ordering::Relaxed)
 }
 
+/// The IO threads of this process. A socket that is open keeps them running,
+/// so that nothing can fail here.
 fn ensure_runtime(io_threads: usize) -> Handle {
-    ensure_context(io_threads).0
+    ensure_context(io_threads)
+        .expect("omq-rs: the IO threads of an open socket")
+        .0
 }
 
-fn ensure_context(io_threads: usize) -> (Handle, omq_tokio::Context) {
-    assert!(
-        !TERMINATED.load(Ordering::Acquire),
-        "omq-rs: runtime terminated"
-    );
+/// The IO threads of this process and its inproc names. Fails when the system
+/// is short of threads or file descriptors.
+pub fn ensure_context(io_threads: usize) -> io::Result<(Handle, omq_tokio::Context)> {
     let mut guard = RUNTIME.lock().unwrap();
     let pid = std::process::id();
     if let Some(ref rt) = *guard
         && rt.pid == pid
     {
-        return (rt.handle.clone(), rt.context.clone());
+        return Ok((rt.handle.clone(), rt.context.clone()));
     }
     let (tx, rx) = flume::bounded::<()>(1);
-    let (handle_tx, handle_rx) = flume::bounded::<Handle>(1);
-    let n = io_threads.max(1);
+    let (handle_tx, handle_rx) = flume::bounded::<io::Result<Handle>>(1);
     thread::Builder::new()
         .name("omq-rust-tokio".into())
         .spawn(move || {
-            let rt = if n <= 1 {
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("omq-rs: tokio runtime build")
-            } else {
-                tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(n)
-                    .enable_all()
-                    .build()
-                    .expect("omq-rs: tokio runtime build")
+            let rt = match build_runtime(io_threads) {
+                Ok(rt) => rt,
+                Err(error) => {
+                    let _ = handle_tx.send(Err(error));
+                    return;
+                }
             };
-            let _ = handle_tx.send(rt.handle().clone());
+            let _ = handle_tx.send(Ok(rt.handle().clone()));
             rt.block_on(async move {
                 let _ = rx.recv_async().await;
             });
-        })
-        .expect("omq-rs: spawn tokio thread");
-    let handle = handle_rx.recv().expect("omq-rs: runtime handle");
+        })?;
+    let handle = handle_rx
+        .recv()
+        .unwrap_or_else(|_| Err(io::Error::other("omq-rs: the IO thread ended")))?;
     let context = {
         let _guard = handle.enter();
         omq_tokio::Context::current()
@@ -96,7 +93,20 @@ fn ensure_context(io_threads: usize) -> (Handle, omq_tokio::Context) {
         context: context.clone(),
         _keepalive: tx,
     });
-    (handle, context)
+    Ok((handle, context))
+}
+
+fn build_runtime(io_threads: usize) -> io::Result<tokio::runtime::Runtime> {
+    if io_threads <= 1 {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+    } else {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(io_threads)
+            .enable_all()
+            .build()
+    }
 }
 
 fn recv_blocking<T>(rx: flume::Receiver<T>, missing: &'static str) -> T {
@@ -364,8 +374,9 @@ pub struct SocketTasks {
     pub monitor: JoinHandle<()>,
 }
 
+/// Create a socket on the IO threads, and its pumps.
 pub fn materialize(
-    io_threads: usize,
+    (handle, context): &(Handle, omq_tokio::Context),
     socket_type: omq_tokio::SocketType,
     options: omq_tokio::Options,
     pumps: PumpChannels,
@@ -373,7 +384,6 @@ pub fn materialize(
     // Construction only spawns tasks. Keep the GVL while the caller holds
     // its materialization lock; waiting without it would let close take
     // the GVL and block on that same lock.
-    let (handle, context) = ensure_context(io_threads);
     let _guard = handle.enter();
     let sock = Arc::new(context.socket(socket_type, options));
     let signals = pumps.signals;

@@ -19,6 +19,9 @@ module OMQ
     SINGLE_FRAME_TYPES = %i[client server scatter gather channel].freeze
 
     # @api private
+    SEND_ONLY_TYPES = %i[push pub radio scatter].freeze
+
+    # @api private
     SOCKET_OPTIONS = %w[
       workload_profile
       send_hwm
@@ -487,10 +490,9 @@ module OMQ
       # @return [Array<String, Integer>] message frames; SERVER prepends routing ID
       # @raise [IO::TimeoutError] if receive timeout expires
       # @raise [IOError] if socket closes
+      # @raise [RuntimeError] if this type of socket only sends
       def recv
-        try_recv || wait_until(:recv_waiting, @recv_io, @recv_timeout, "receive timed out") do
-          try_recv
-        end
+        try_recv || wait_for_message
       end
       # Receives next message using {#recv}.
       # @see #recv
@@ -755,10 +757,13 @@ module OMQ
           end
         elsif SINGLE_FRAME_TYPES.include?(@socket_type) && parts.length != 1
           raise ArgumentError, "#{@socket_type.upcase} sockets require one message frame"
-        elsif @socket_type == :radio && parts.length != 2
-          raise ArgumentError, "RADIO send requires [group, body]"
+        elsif @socket_type == :radio
+          raise ArgumentError, "RADIO send requires [group, body]" if parts.length != 2
+          raise ArgumentError, "a RADIO group has at most 255 bytes" if parts[0].to_s.bytesize > 255
         elsif @socket_type == :stream && parts.length != 2
           raise ArgumentError, "STREAM send requires [routing_id, body]"
+        elsif parts.empty?
+          raise ArgumentError, "message needs at least one frame"
         end
       end
 
@@ -811,6 +816,14 @@ module OMQ
         ensure
           @native.public_send(waiting, false)
         end
+      end
+
+      def wait_for_message
+        if SEND_ONLY_TYPES.include?(@socket_type)
+          raise RuntimeError, "#{@socket_type.upcase} sockets cannot receive"
+        end
+
+        wait_until(:recv_waiting, @recv_io, @recv_timeout, "receive timed out") { try_recv }
       end
 
       # Waits for signals until the block returns a value.

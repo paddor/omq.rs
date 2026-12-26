@@ -251,6 +251,12 @@ pub const FrameMessage = struct {
     }
 };
 
+/// `struct iovec`, which `zmq.h` only declares.
+const IoVec = extern struct {
+    base: *const anyopaque,
+    len: usize,
+};
+
 pub const PollItem = c.zmq_pollitem_t;
 
 pub const PollEvent = struct {
@@ -559,11 +565,26 @@ pub const Socket = struct {
         return @intCast(received);
     }
 
+    /// Send all parts as one message, or none of them. With `SNDMORE` in
+    /// `flags`, the caller sends the rest of the message later.
     pub fn sendMultipart(self: *Socket, parts: []const []const u8, flags: i32) Error!void {
-        for (parts, 0..) |part, index| {
-            const more = if (index + 1 == parts.len) 0 else SNDMORE;
-            _ = try self.send(part, flags | more);
+        if (parts.len == 0) return Error.Invalid;
+        if (flags & SNDMORE != 0) {
+            for (parts) |part| _ = try self.send(part, flags);
+            return;
         }
+
+        var few: [16]IoVec = undefined;
+        const buffers = if (parts.len <= few.len)
+            few[0..parts.len]
+        else
+            std.heap.c_allocator.alloc(IoVec, parts.len) catch return Error.Unknown;
+        defer if (parts.len > few.len) std.heap.c_allocator.free(buffers);
+
+        for (buffers, parts) |*buffer, part| {
+            buffer.* = .{ .base = dataPtr(part), .len = part.len };
+        }
+        try check(c.zmq_sendiov(try self.ptr(), @ptrCast(buffers.ptr), buffers.len, flags | SNDMORE));
     }
 
     pub fn sendGroup(

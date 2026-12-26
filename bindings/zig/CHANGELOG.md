@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `sendMultipart` sends the whole message or nothing. When the last part would
+  have blocked or was too large, the parts before it went out in front of the
+  next message. Without parts it returns `error.Invalid`, not success.
+
 ## [0.2.6] - 2026-11-28
 
 ### Changed

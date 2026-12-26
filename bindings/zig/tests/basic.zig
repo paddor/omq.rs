@@ -540,6 +540,57 @@ test "extended option round trips" {
     try testing.expectEqualStrings("my-dict-bytes", dict);
 }
 
+test "a failed multipart send leaves no parts" {
+    var ctx = try omq.Context.init();
+    defer ctx.deinit();
+
+    // This socket reports a full subscriber at the last part only.
+    var xpub = try ctx.socket(omq.XPUB);
+    defer xpub.deinit();
+    try xpub.setLinger(0);
+    try xpub.setSendHighWaterMark(1);
+    try xpub.setXpubNoDrop(true);
+    try xpub.setReceiveTimeout(5000);
+    const bound = try xpub.bind(allocator, "inproc://zig-failed-multipart");
+    defer allocator.free(bound);
+
+    var sub = try ctx.socket(omq.SUB);
+    defer sub.deinit();
+    try sub.setReceiveHighWaterMark(1);
+    try sub.setReceiveTimeout(5000);
+    try sub.subscribe("");
+    try sub.connect(allocator, bound);
+    try expectParts(&xpub, &.{"\x01"});
+
+    var sent: usize = 0;
+    while (xpub.sendMultipart(&.{ "a", "b" }, omq.DONTWAIT)) {
+        sent += 1;
+        try testing.expect(sent < 10_000);
+    } else |err| try testing.expectEqual(error.Again, err);
+    for (0..sent) |_| try expectParts(&sub, &.{ "a", "b" });
+
+    _ = try xpub.send("next", 0);
+    try expectParts(&sub, &.{"next"});
+
+    try testing.expectError(error.Invalid, xpub.sendMultipart(&.{}, 0));
+
+    // The caller can still add the last part itself.
+    try xpub.sendMultipart(&.{ "a", "b" }, omq.SNDMORE);
+    _ = try xpub.send("c", 0);
+    try expectParts(&sub, &.{ "a", "b", "c" });
+
+    const many = [_][]const u8{"x"} ** 40;
+    try xpub.sendMultipart(&many, 0);
+    try expectParts(&sub, &many);
+}
+
+fn expectParts(socket: *omq.Socket, expected: []const []const u8) !void {
+    var got = try socket.recvMultipartAlloc(allocator, 0);
+    defer got.deinit();
+    try testing.expectEqual(expected.len, got.parts.len);
+    for (expected, got.parts) |want, part| try testing.expectEqualStrings(want, part);
+}
+
 test "identity and plain option bytes round trip" {
     var ctx = try omq.Context.init();
     defer ctx.deinit();

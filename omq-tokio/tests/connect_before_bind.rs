@@ -447,8 +447,9 @@ async fn radio_dish_connect_before_bind(ep: Endpoint) {
     dish.connect(ep.clone()).await.unwrap();
 
     let radio = Socket::new(SocketType::Radio, Options::default());
-    radio.bind(ep).await.unwrap();
-    test_support::wait_for_join(&radio).await;
+    // The bind connects an inproc DISH at once, so watch before.
+    let ((), bound) = tokio::join!(test_support::wait_for_join(&radio), radio.bind(ep));
+    bound.unwrap();
 
     let deadline = std::time::Instant::now() + TIMEOUT;
     loop {
@@ -627,4 +628,37 @@ async fn req_rep_connect_before_bind_ws() {
 #[tokio::test]
 async fn pub_sub_connect_before_bind_ws() {
     pub_sub_connect_before_bind(ws_ep(free_tcp_port())).await;
+}
+
+// -- inproc bind -------------------------------------------------------------
+
+/// No dialer tries again on its own, so only the bind can connect it.
+fn one_attempt() -> Options {
+    Options::default().reconnect(ReconnectPolicy::Disabled)
+}
+
+#[tokio::test]
+async fn an_inproc_bind_connects_the_sockets_that_wait() {
+    let ep = inproc_ep("cbb-waiting-push");
+    let push = Socket::new(SocketType::Push, one_attempt());
+    push.connect(ep.clone()).await.unwrap();
+    let pull = Socket::new(SocketType::Pull, Options::default());
+    pull.bind(ep).await.unwrap();
+    push.wait_connected(1, TIMEOUT).await.unwrap();
+
+    let ep = inproc_ep("cbb-waiting-pull");
+    let pulls = [(); 3].map(|()| Socket::new(SocketType::Pull, one_attempt()));
+    for pull in &pulls {
+        pull.connect(ep.clone()).await.unwrap();
+    }
+    let push = Socket::new(SocketType::Push, Options::default());
+    push.bind(ep).await.unwrap();
+    push.wait_connected(3, TIMEOUT).await.unwrap();
+    for pull in &pulls {
+        push.send(Message::single("hello")).await.unwrap();
+        pull.wait_connected(1, TIMEOUT).await.unwrap();
+    }
+    for pull in &pulls {
+        assert_eq!(pull.recv().await.unwrap(), Message::single("hello"));
+    }
 }

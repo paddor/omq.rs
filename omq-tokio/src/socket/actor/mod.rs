@@ -380,6 +380,7 @@ struct Routing {
 
 /// Runtime resources and receive sinks the actor hands to its peers.
 pub(crate) struct Resources {
+    compatibility: crate::routing::Compatibility,
     io_pool: crate::context::IoPoolHandle,
     inproc_registry: Arc<crate::transport::inproc::InprocRegistry>,
     #[cfg(feature = "iroh")]
@@ -412,6 +413,7 @@ impl SocketDriver {
             .and_then(|config| config.authenticated_sink());
 
         let resources = Resources {
+            compatibility: env.compatibility,
             io_pool: env.io_pool,
             inproc_registry: env.inproc_registry,
             #[cfg(feature = "iroh")]
@@ -681,7 +683,8 @@ impl SocketDriver {
         } else if endpoint_resolution::needs_dns(&endpoint) {
             self.start_endpoint_resolution(endpoint, options, endpoint_resolution::Ack::Bind(ack));
         } else {
-            let _ = ack.send(self.bind(endpoint, options).await);
+            let bound = self.bind(endpoint, options).await;
+            self.acknowledge_bind(bound, ack);
         }
     }
 

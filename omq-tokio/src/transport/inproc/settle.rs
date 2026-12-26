@@ -1,5 +1,7 @@
 //! Waits until an inproc peer has applied this side's commands.
 //!
+//! A `bind` also waits here, for the sockets that connected before it.
+//!
 //! Each direction of a connection has one queue. The side that sends
 //! commands (SUBSCRIBE, CANCEL, JOIN, LEAVE) registers its callers and
 //! sends a settle mark behind the commands. The other side completes them
@@ -148,6 +150,12 @@ impl InprocSettle {
         self.incoming.close();
     }
 
+    /// The connection has to wait, for longer than a caller should.
+    pub(crate) fn release_waiters(&self) {
+        self.outgoing.set_stalled(true);
+        self.incoming.set_stalled(true);
+    }
+
     /// Whether either side ended the connection, or started to.
     pub(crate) fn is_closed(&self) -> bool {
         self.outgoing.is_closed()
@@ -174,16 +182,22 @@ impl Drop for SettleGuard {
     }
 }
 
-/// Where a `connect` waits for the connection's first commands: on the
-/// side that sends them.
+/// Who waits for the first commands of each side of a new connection. A
+/// `connect` waits for the side that subscribes or joins, a `bind` for both.
 #[derive(Debug, Default)]
-pub(crate) enum ConnectSettle {
-    #[default]
-    None,
-    /// The connecting socket subscribes or joins.
-    Connector(SettleWaiter),
-    /// The connecting socket publishes; the bound one subscribes.
-    Listener(SettleWaiter),
+pub(crate) struct ConnectSettle {
+    pub(crate) connector: Option<SettleWaiter>,
+    pub(crate) listener: Option<SettleWaiter>,
+}
+
+impl ConnectSettle {
+    /// Wait until both sides are ready and applied the other's commands.
+    pub(crate) fn both(waiter: SettleWaiter) -> Self {
+        Self {
+            connector: Some(waiter.clone()),
+            listener: Some(waiter),
+        }
+    }
 }
 
 #[cfg(test)]

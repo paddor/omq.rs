@@ -54,6 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a Python buffer with `copy=False`. It could happen when `CONFLATE` on either
   side replaced such a message, and when a peer closed. `getsockopt(EVENTS)`
   releases the GIL while it looks at the socket.
+- Inproc sockets that connect before the other side binds are connected once
+  `bind()` returns, as in pyzmq. A `send()` with `NOBLOCK` right after raised
+  `Again`, a PUB sent its first messages to nobody, and with `RECONNECT_IVL` -1 no
+  connection came at all.
 
 ## [0.32.0] - 2026-12-13
 

@@ -606,6 +606,13 @@ impl InprocSender {
         }
     }
 
+    /// Move what fits of the connect-side backlog into the ring now.
+    pub(crate) fn move_backlog(&self) {
+        if self.has_backlog() {
+            let _ = self.flush_backlog();
+        }
+    }
+
     /// Take the next message into `stalled`, or say why there is none. A
     /// message cannot go back into the pipe, so it leaves only when the ring
     /// is open and has space. `Some` ends the flush.

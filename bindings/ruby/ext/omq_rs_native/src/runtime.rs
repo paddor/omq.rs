@@ -1,7 +1,7 @@
 use std::ffi::c_void;
 use std::future::Future;
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -188,7 +188,7 @@ pub struct Materialized {
     pub signals: Arc<Signals>,
     pub recv_space: Arc<tokio::sync::Notify>,
 
-    pub monitor_rx: flume::Receiver<MonitorEventData>,
+    pub monitor: MonitorQueue,
     pub tasks: SocketTasks,
 }
 
@@ -211,6 +211,55 @@ pub enum MonitorValue {
     Bytes(Bytes),
     Integer(u64),
     Text(String),
+}
+
+/// Monitor events on their way to Ruby. What finds no room is counted.
+#[derive(Clone)]
+pub struct MonitorQueue {
+    sender: flume::Sender<MonitorEventData>,
+    receiver: flume::Receiver<MonitorEventData>,
+    lost: Arc<AtomicU64>,
+}
+
+impl MonitorQueue {
+    pub fn new() -> Self {
+        let (sender, receiver) = flume::bounded(64);
+        Self {
+            sender,
+            receiver,
+            lost: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    fn push(&self, event: MonitorEventData) {
+        // The report of lost events takes their place.
+        let lost = self.lost.swap(0, Ordering::Relaxed);
+        let room = lost == 0 || self.sender.try_send(lagged_event(lost)).is_ok();
+        if !room {
+            self.lose(lost + 1);
+        } else if self.sender.try_send(event).is_err() {
+            self.lose(1);
+        }
+    }
+
+    fn lose(&self, count: u64) {
+        self.lost.fetch_add(count, Ordering::Relaxed);
+    }
+
+    pub fn try_recv(&self) -> Option<MonitorEventData> {
+        self.receiver.try_recv().ok().or_else(|| {
+            let lost = self.lost.swap(0, Ordering::Relaxed);
+            (lost > 0).then(|| lagged_event(lost))
+        })
+    }
+}
+
+fn lagged_event(count: u64) -> MonitorEventData {
+    MonitorEventData {
+        event_type: "lagged",
+        endpoint: None,
+        detail: vec![("count", MonitorValue::Integer(count))],
+    }
 }
 
 /// Map a monitor event to the Ruby-facing name, endpoint, and detail pairs.
@@ -388,7 +437,7 @@ pub struct PumpChannels {
     pub send_cons: yring::AsyncConsumer<omq_tokio::Message>,
     pub recv_prod: yring::Producer<omq_tokio::Message>,
     pub recv_space: Arc<tokio::sync::Notify>,
-    pub monitor_events: flume::Sender<MonitorEventData>,
+    pub monitor: MonitorQueue,
     /// See [`Materialized::routing`].
     pub routing: Option<Arc<AtomicBool>>,
     pub signals: Arc<Signals>,
@@ -444,7 +493,7 @@ pub fn materialize(
     let monitor_pump = tokio::spawn(run_monitor_pump(
         sock.clone(),
         stream,
-        pumps.monitor_events,
+        pumps.monitor,
         signals,
     ));
 
@@ -524,7 +573,7 @@ async fn run_recv_pump(
 async fn run_monitor_pump(
     sock: Arc<InnerSocket>,
     stream: omq_tokio::MonitorStream,
-    events: flume::Sender<MonitorEventData>,
+    events: MonitorQueue,
     signals: Arc<Signals>,
 ) {
     let first_peer = async {
@@ -543,7 +592,7 @@ async fn run_monitor_pump(
 async fn forward_monitor_events(
     sock: &InnerSocket,
     mut stream: omq_tokio::MonitorStream,
-    events: flume::Sender<MonitorEventData>,
+    events: MonitorQueue,
     signals: &Signals,
 ) {
     let mut peer_count: u32 = 0;
@@ -573,11 +622,12 @@ async fn forward_monitor_events(
                     _ => {}
                 }
 
-                let data = convert_monitor_event(&event);
-                let _ = events.try_send(data);
+                events.push(convert_monitor_event(&event));
                 signals.monitor.notify();
             }
-            Err(omq_tokio::MonitorRecvError::Lagged(_)) => {
+            Err(omq_tokio::MonitorRecvError::Lagged(count)) => {
+                events.lose(count);
+                signals.monitor.notify();
                 // The first subscription may be among the lost events.
                 if sock.wait_subscribed(1, Duration::ZERO).await.is_ok() {
                     signals.subscriber_joined.fire();

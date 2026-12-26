@@ -16,6 +16,25 @@ class MonitorTest < Minitest::Spec
       end
     end
 
+    it "reports events that were lost since nobody read them" do
+      pull = socket(:pull)
+      monitor = pull.monitor
+      count = 0
+      listen = ->(times) { times.times { pull.bind("inproc://ruby-monitor-#{count += 1}") } }
+
+      listen.call(300)
+      reported = 0
+      until reported == 300
+        event = monitor.recv(timeout: 2)
+        reported += event.fetch(:count, 1)
+        lost = event[:count] if event[:event] == :lagged
+      end
+      assert_operator lost, :>, 0
+
+      listen.call(1)
+      assert_equal "inproc://ruby-monitor-301", monitor.recv(timeout: 2)[:endpoint]
+    end
+
     it "wakes a receiver for an event published after an empty poll" do
       published = false
       event = { event: :listening }

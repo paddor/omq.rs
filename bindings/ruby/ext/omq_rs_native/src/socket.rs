@@ -461,7 +461,7 @@ fn spawn_materialized(
         yring::async_spsc_growing(INITIAL_SLOTS, opts.send_queue_capacity());
     let (recv_prod, recv_cons) = omq_tokio::engine::queue_ring(opts.recv_queue_capacity());
     let recv_space = Arc::new(tokio::sync::Notify::new());
-    let (monitor_events, monitor_rx) = flume::bounded(64);
+    let monitor = runtime::MonitorQueue::new();
     let direct = opts.router_mandatory
         || matches!(
             socket_type,
@@ -473,7 +473,7 @@ fn spawn_materialized(
         send_cons,
         recv_prod,
         recv_space: recv_space.clone(),
-        monitor_events,
+        monitor: monitor.clone(),
         routing: routing.clone(),
         signals: signals.clone(),
     };
@@ -488,7 +488,7 @@ fn spawn_materialized(
         routing,
         signals,
         recv_space,
-        monitor_rx,
+        monitor,
         tasks,
     }
 }
@@ -974,25 +974,23 @@ fn rust_socket_try_recv_monitor_impl(rb_self: &RustSocket) -> RbResult<VALUE> {
         return Ok(rb::qnil());
     };
 
-    match mat.monitor_rx.try_recv() {
-        Ok(data) => {
-            let hash = rb::hash_new()?;
-            rb::hash_aset(hash, rb::symbol("event")?, rb::symbol(data.event_type)?)?;
-            if let Some(ep) = data.endpoint {
-                rb::hash_aset(hash, rb::symbol("endpoint")?, rb::new_utf8_string(&ep)?)?;
-            }
-            for (key, value) in &data.detail {
-                let value = match value {
-                    runtime::MonitorValue::Bytes(value) => rb::new_binary_string(value)?,
-                    runtime::MonitorValue::Integer(value) => rb::u64_value(*value),
-                    runtime::MonitorValue::Text(value) => rb::new_utf8_string(value)?,
-                };
-                rb::hash_aset(hash, rb::symbol(key)?, value)?;
-            }
-            Ok(hash)
-        }
-        Err(_) => Ok(rb::qnil()),
+    let Some(data) = mat.monitor.try_recv() else {
+        return Ok(rb::qnil());
+    };
+    let hash = rb::hash_new()?;
+    rb::hash_aset(hash, rb::symbol("event")?, rb::symbol(data.event_type)?)?;
+    if let Some(ep) = data.endpoint {
+        rb::hash_aset(hash, rb::symbol("endpoint")?, rb::new_utf8_string(&ep)?)?;
     }
+    for (key, value) in &data.detail {
+        let value = match value {
+            runtime::MonitorValue::Bytes(value) => rb::new_binary_string(value)?,
+            runtime::MonitorValue::Integer(value) => rb::u64_value(*value),
+            runtime::MonitorValue::Text(value) => rb::new_utf8_string(value)?,
+        };
+        rb::hash_aset(hash, rb::symbol(key)?, value)?;
+    }
+    Ok(hash)
 }
 
 unsafe extern "C" fn rust_socket_try_recv_monitor(rb_self: VALUE) -> VALUE {

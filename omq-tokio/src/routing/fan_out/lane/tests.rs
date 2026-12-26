@@ -309,7 +309,7 @@ async fn dispatch_waits_for_space_signal_when_nodrop_ring_full() {
     tokio::pin!(send_second);
 
     tokio::select! {
-        () = &mut send_second => panic!("msg completed while ring stayed full"),
+        _ = &mut send_second => panic!("msg completed while ring stayed full"),
         () = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
     }
 
@@ -356,7 +356,7 @@ async fn nodrop_dispatch_returns_when_worker_exits_before_dropping_ring() {
     tokio::pin!(send_second);
 
     tokio::select! {
-        () = &mut send_second => panic!("msg completed while ring stayed full"),
+        _ = &mut send_second => panic!("msg completed while ring stayed full"),
         () = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
     }
 

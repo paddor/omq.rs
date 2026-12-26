@@ -112,9 +112,14 @@ impl Submitter {
         Some((snapshot.clone(), snapshot.has_lanes))
     }
 
-    pub(super) async fn dispatch_native_blocking(&self, snapshot: &Snapshot, message: &Message) {
+    /// `false` if the socket stopped admission before every peer had `message`.
+    pub(super) async fn dispatch_native_blocking(
+        &self,
+        snapshot: &Snapshot,
+        message: &Message,
+    ) -> bool {
         if snapshot.targets.is_empty() {
-            return;
+            return true;
         }
 
         let masks = snapshot
@@ -123,7 +128,7 @@ impl Submitter {
             .expect("blocking native fanout masks");
 
         let Some(mut pending) = self.take_native_mask(masks).await else {
-            return;
+            return false;
         };
 
         let mut remaining = snapshot.targets.len();
@@ -134,12 +139,12 @@ impl Submitter {
             let mut cursor = 0;
 
             while cursor < snapshot.targets.len() {
-                if self.lanes.admission_closed() {
-                    return;
-                }
-
                 {
                     let _publishing = self.shared.publish.lock().expect("fanout publish poisoned");
+                    if self.lanes.admission_closed() {
+                        return false;
+                    }
+
                     remaining -= pending.deliver_burst(&snapshot.targets, message, &mut cursor);
                 }
 
@@ -151,11 +156,13 @@ impl Submitter {
             if remaining != 0 {
                 tokio::select! {
                     biased;
-                    () = self.lanes.admission_stopped() => return,
+                    () = self.lanes.admission_stopped() => return false,
                     () = self.shared.native_progress.changed_after(seen) => {}
                 }
             }
         }
+
+        true
     }
 
     /// Borrow a delivery mask from the bounded pool, waiting while every

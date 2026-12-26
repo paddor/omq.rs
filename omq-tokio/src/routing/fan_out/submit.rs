@@ -194,6 +194,9 @@ impl Submitter {
         let fallback_targets = targets.as_slice();
         let _later = DropLater::begin();
         let _publishing = self.shared.publish.lock().expect("fanout publish poisoned");
+        if self.lanes.admission_closed() {
+            return Err(omq_proto::error::TrySendError::Closed);
+        }
 
         #[cfg(feature = "dart")]
         if matches!(targets, FallbackTargets::Native(_)) {
@@ -231,6 +234,8 @@ impl Submitter {
         Ok(())
     }
 
+    /// `Closed` means that a peer did not get the message because the socket
+    /// closed first.
     async fn dispatch_raw(
         &self,
         lanes: &FanOutLanes,
@@ -240,11 +245,8 @@ impl Submitter {
         // Fast path: no fallback peers, push raw message directly to lanes.
         if self.shared.fallback_peer_count.load(Ordering::Relaxed) == 0 {
             let lane_count = self.shared.lane_peer_count.load(Ordering::Acquire);
-            if lane_count > 0 {
-                lanes.dispatch(msg.clone()).await;
-            }
-
-            return Ok(());
+            let accepted = lane_count == 0 || lanes.dispatch(msg.clone()).await;
+            return accepted.then_some(()).ok_or(omq_proto::Error::Closed);
         }
 
         let topic = filter::first_frame_slice(msg);
@@ -257,25 +259,23 @@ impl Submitter {
         }
 
         if self.config.mute_policy == FanOutMutePolicy::Block {
-            self.dispatch_raw_blocking(lanes, msg, &targets, has_lane_peers)
+            let accepted = self
+                .dispatch_raw_blocking(lanes, msg, &targets, has_lane_peers)
                 .await;
-            return Ok(());
+            return accepted.then_some(()).ok_or(omq_proto::Error::Closed);
         }
 
         if !fallback_targets.is_empty() {
             self.publish_fallback_lossy(fallback_targets, msg);
         }
 
-        if has_lane_peers {
-            lanes.dispatch(msg.clone()).await;
-        }
-
-        Ok(())
+        let accepted = !has_lane_peers || lanes.dispatch(msg.clone()).await;
+        accepted.then_some(()).ok_or(omq_proto::Error::Closed)
     }
 
     /// Every fallback peer usually has space. Publish to them at once and
     /// only set up per-peer waits when one is full. Lane peers proceed
-    /// concurrently with those waits.
+    /// concurrently with those waits. `false` if admission stopped first.
     ///
     /// Known limit: fallback peers get `msg` before the lanes have space. When
     /// a subscriber moves from one of them to a lane during that wait, it gets
@@ -287,11 +287,15 @@ impl Submitter {
         msg: &Message,
         targets: &FallbackTargets,
         has_lane_peers: bool,
-    ) {
+    ) -> bool {
         let fallback_targets = targets.as_slice();
         let published = {
             let _later = DropLater::begin();
             let _publishing = self.shared.publish.lock().expect("fanout publish poisoned");
+            if self.lanes.admission_closed() {
+                return false;
+            }
+
             #[cfg(feature = "dart")]
             if matches!(targets, FallbackTargets::Native(_)) {
                 self.native
@@ -307,28 +311,22 @@ impl Submitter {
             Self::publish_fallback(fallback_targets, msg)
         };
 
-        let native = async {
-            if has_lane_peers {
-                lanes.dispatch(msg.clone()).await;
-            }
-        };
-
+        let native = async { !has_lane_peers || lanes.dispatch(msg.clone()).await };
         if published {
-            native.await;
-            return;
+            return native.await;
         }
 
         let fallback = async {
             #[cfg(feature = "dart")]
             if let FallbackTargets::Native(snapshot) = targets {
-                self.dispatch_native_blocking(snapshot, msg).await;
-                return;
+                return self.dispatch_native_blocking(snapshot, msg).await;
             }
 
-            fallback::dispatch_blocking(fallback_targets, msg, lanes, &self.shared.publish).await;
+            fallback::dispatch_blocking(fallback_targets, msg, lanes, &self.shared.publish).await
         };
 
-        tokio::join!(fallback, native);
+        let (fallback, native) = tokio::join!(fallback, native);
+        fallback && native
     }
 
     /// Publish to fallback peers under a lossy policy; full peers drop.
@@ -455,10 +453,6 @@ impl Submitter {
         let msg_bytes = msg.byte_len();
 
         self.dispatch_raw(&self.lanes, &msg, group).await?;
-        if self.lanes.admission_closed() {
-            return Err(omq_proto::Error::Closed);
-        }
-
         let target_count = self.shared.lane_peer_count.load(Ordering::Relaxed)
             + self.shared.fallback_peer_count.load(Ordering::Relaxed);
         self.maybe_yield(target_count, msg_bytes).await;

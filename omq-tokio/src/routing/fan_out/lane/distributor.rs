@@ -429,13 +429,14 @@ impl FanOutLanes {
         Ok(())
     }
 
-    pub(in crate::routing::fan_out) async fn dispatch(&self, mut msg: Message) {
+    /// Wait for space in every active lane. `false` once admission has stopped.
+    pub(in crate::routing::fan_out) async fn dispatch(&self, mut msg: Message) -> bool {
         let admission = self.mute_policy.lane_admission();
         loop {
             let wait = {
                 let mut dist = self.distributor.lock().expect("distributor poisoned");
                 if self.admission_closed.load(Ordering::Acquire) {
-                    return;
+                    return false;
                 }
 
                 // Snapshot before admission: any worker's release or exit
@@ -443,7 +444,7 @@ impl FanOutLanes {
                 let seen = dist.space.generation();
 
                 match self.publish(&mut dist, msg, admission) {
-                    Ok(()) => return,
+                    Ok(()) => return true,
                     Err(returned) => {
                         msg = returned;
                         (dist.space.clone(), seen)

@@ -1,10 +1,10 @@
 use std::cell::RefCell;
 use std::sync::Mutex;
 
+use crate::engine::PeerDriverData;
 use crate::engine::drop_later::DropLater;
 use crate::engine::send_pipe::SendPreparation;
 use crate::engine::transmit_slot::{PeerTransmitSlot, TryFrameResult};
-use crate::engine::{PeerDriverData, SendPipeError};
 use crate::routing::peer_outbound::PeerOutbound;
 use crate::transport::inproc::{Admission, InprocSender};
 use omq_proto::fan_out_frame::{FanOutEncoder, FanOutFrame};
@@ -21,13 +21,6 @@ fn any_ws(targets: &[PeerOutbound]) -> bool {
 #[cfg(not(feature = "ws"))]
 const fn any_ws(_targets: &[PeerOutbound]) -> bool {
     false
-}
-
-fn data_inbox(target: &PeerOutbound) -> Option<&crate::engine::data_inbox::Sender> {
-    match target {
-        PeerOutbound::Wire { inbox, .. } | PeerOutbound::Inbox(inbox) => Some(inbox),
-        PeerOutbound::Inproc(_) => None,
-    }
 }
 
 /// Space held for one fallback peer until the publication commits.
@@ -76,55 +69,58 @@ pub(super) fn try_reserve_targets(
     Some(reserved)
 }
 
-/// Wait until one fallback peer has taken the message or closed.
-async fn deliver_blocking(target: &PeerOutbound, mut msg: Message, publish: &Mutex<()>) {
-    let PeerOutbound::Inproc(sender) = target else {
-        if let Some(inbox) = data_inbox(target) {
-            let _ = inbox.send(PeerDriverData::SendMessage(msg)).await;
-        }
-
-        return;
-    };
-
+/// Wait until one fallback peer has taken the message or closed. `false` if
+/// the socket stopped admission first.
+async fn deliver_blocking(
+    target: &PeerOutbound,
+    msg: Message,
+    lanes: &super::lane::FanOutLanes,
+    publish: &Mutex<()>,
+) -> bool {
     loop {
-        let sent = {
+        {
             let _later = DropLater::begin();
             let _publishing = publish.lock().expect("fanout publish poisoned");
-            sender.try_send_prepared(msg, SendPreparation::Plain)
-        };
+            if lanes.admission_closed() {
+                return false;
+            }
 
-        match sent {
-            #[cfg(feature = "dart")]
-            Err(SendPipeError::Invalid(_)) => unreachable!("inproc has no DART validator"),
-            Ok(()) | Err(SendPipeError::Closed(_)) => return,
-            Err(SendPipeError::Full(returned)) => msg = returned,
+            if let Some(mut reserved) = try_reserve_targets(std::slice::from_ref(target)) {
+                // None for a peer that is gone.
+                if let Some(peer) = reserved.pop() {
+                    peer.send(msg);
+                }
+
+                return true;
+            }
         }
 
-        sender.wait_space().await;
+        target.wait_capacity().await;
     }
 }
 
 /// Each peer waits independently. A stalled peer cannot delay publication
 /// to another peer whose inbox has space, including a native wire lane.
+/// `false` if the socket stopped admission before every peer had the message.
 pub(super) async fn dispatch_blocking(
     targets: &[PeerOutbound],
     msg: &Message,
     lanes: &super::lane::FanOutLanes,
     publish: &Mutex<()>,
-) {
+) -> bool {
     use futures::{StreamExt, stream::FuturesUnordered};
     let mut pending = FuturesUnordered::new();
 
     for target in targets {
-        pending.push(deliver_blocking(target, msg.clone(), publish));
+        pending.push(deliver_blocking(target, msg.clone(), lanes, publish));
     }
 
     let mut budget = omq_proto::flow::DrainBudget::WORKER;
     while !pending.is_empty() {
         tokio::select! {
             biased;
-            () = lanes.admission_stopped() => return,
-            _ = pending.next() => {}
+            () = lanes.admission_stopped() => return false,
+            Some(accepted) = pending.next() => if !accepted { return false },
         }
 
         if !budget.account(msg.byte_len()) {
@@ -132,6 +128,8 @@ pub(super) async fn dispatch_blocking(
             budget.reset();
         }
     }
+
+    true
 }
 
 /// One publication to the fallback peers that matched it.

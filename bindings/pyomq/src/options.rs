@@ -22,7 +22,7 @@ pub(crate) fn int_to_bound(py: Python<'_>, v: i64) -> Bound<'_, PyAny> {
 }
 
 use crate::constants;
-use crate::error::not_implemented;
+use crate::error::{map_err, not_implemented};
 use omq_tokio as backend;
 use omq_tokio::SocketType;
 
@@ -1004,7 +1004,9 @@ pub fn getsockopt<'py>(
         constants::FD => {
             sock.materialize()?;
             let materialized_guard = sock.materialized.read();
-            let materialized = materialized_guard.as_ref().unwrap();
+            let materialized = materialized_guard
+                .as_ref()
+                .ok_or_else(|| map_err(omq_proto::error::Error::Closed))?;
             materialized.recv_ready.arm_persistent();
             Ok(int_to_bound(py, materialized.recv_ready.fd() as i64))
         }

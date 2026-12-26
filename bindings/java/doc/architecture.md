@@ -20,7 +20,7 @@ Java caller thread
 - `Socket` owns one native socket handle; a reentrant lock serializes API calls, while socket semantics live in Rust.
 - Native handles are atomic; close is idempotent. `Cleaner` is only a leak fallback.
 - `Context.shareKey()` exposes a process-local opaque `UUID` for the native `u128` context key.
-- `Context.fromShareKey(UUID)` imports a non-owning Java handle to the same native context core.
+- `Context.fromShareKey(UUID)` imports another Java handle to the same native context core. Closing a handle closes the sockets it created. The core ends with its last handle and socket, in whichever order `Cleaner` threads release dropped ones.
 - Rust materializes the real blocking socket lazily on first `bind`, `connect`, `send`, `receive`, async receive, or wait.
 - Socket options are pre-materialization setup; protocol or transport setters fail after materialization.
 

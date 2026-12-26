@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   requests loses nothing. `send`, `try_send`, and `wait_send_ready` of a REP
   that has a request to answer never wait. As its queues hold `send_hwm` replies
   now, a REP takes more memory for each client.
+- `send` of PUB, XPUB, and RADIO passes a message to the subscribers without a
+  copy of its handle and without a wait when all of them have space. With
+  one subscriber, messages of 16 B take about 20% less time over TCP and IPC and
+  9% less over inproc.
 
 ### Fixed
 

@@ -1129,9 +1129,10 @@ impl Socket {
         &self,
         py: Python<'_>,
         buffer: &Bound<'_, PyAny>,
-        nbytes: usize,
+        nbytes: isize,
         flags: i32,
     ) -> PyResult<usize> {
+        let target = conversions::RecvTarget::new(buffer, nbytes)?;
         let data = if matches!(self.inner.socket_type, omq_tokio::SocketType::Dish) {
             let msg = self.recv_flagged(py, flags)?;
             split_dish_message(msg)?.1
@@ -1141,7 +1142,7 @@ impl Socket {
             let msg = self.recv_flagged(py, flags)?;
             self.inner.split_head(msg).0
         };
-        conversions::copy_into_pybuffer(buffer, data.as_slice(), nbytes)
+        target.fill(data.as_slice())
     }
 
     #[pyo3(signature = (flags = 0))]

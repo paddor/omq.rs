@@ -338,17 +338,26 @@ class _SocketContext[S: _SocketScope]:
             self.socket.disconnect(self.addr)
 
 
-def _copy_received_into(buffer: Any, data: Buffer, nbytes: int) -> int:
+def _recv_target(buffer: Any, nbytes: int) -> memoryview:
+    """Where to copy a received frame. A bad buffer must not cost a message."""
     view = memoryview(buffer)
     if view.readonly:
-        raise TypeError("recv_into() requires a writable buffer")
+        raise BufferError("recv_into() requires a writable buffer")
+    if nbytes < 0:
+        raise ValueError("recv_into() requires nbytes >= 0")
     try:
         target = view.cast("B")
     except TypeError as e:
         raise BufferError("recv_into() requires a contiguous buffer") from e
+    if nbytes > target.nbytes:
+        raise ValueError(f"{nbytes=} is too big for a buffer of {target.nbytes} bytes")
+    return target[:nbytes] if nbytes else target
+
+
+def _copy_received(data: Buffer, target: memoryview) -> int:
     source = memoryview(data).cast("B")
-    limit = target.nbytes if nbytes == 0 else min(nbytes, target.nbytes)
-    target[: min(source.nbytes, limit)] = source[:limit]
+    size = min(source.nbytes, target.nbytes)
+    target[:size] = source[:size]
     return source.nbytes
 
 

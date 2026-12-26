@@ -43,10 +43,11 @@ from . import (
     Identity,
     MessageTracker,
     _BaseSocket,
-    _copy_received_into,
+    _copy_received,
     _deadline,
     _native,
     _PollerBase,
+    _recv_target,
     _retry_after_wake,
     _wait_readable,
     error,
@@ -570,7 +571,8 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
     async def recv_into(
         self, buffer: Any, /, *, nbytes: int = 0, flags: int = 0
     ) -> int:
-        return _copy_received_into(buffer, await self.recv(flags, copy=False), nbytes)
+        target = _recv_target(buffer, nbytes)
+        return _copy_received(await self.recv(flags, copy=False), target)
 
     if sys.platform == "win32":
 

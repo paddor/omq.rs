@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `recv_into()` checks its buffer before it takes a message. A read-only buffer
+  or one with gaps cost a message. It raises `BufferError` for both, as in pyzmq,
+  and `ValueError` for an `nbytes` that is negative or beyond the buffer.
 - Sockets and contexts take the names of options in any case, as in pyzmq, and
   `sub.subscribe = b"topic"`. `sock.LINGER = 0` and `sock.RCVTIMEO = 1000` only
   created an attribute, so the program waited for ever. An option that PyOMQ does

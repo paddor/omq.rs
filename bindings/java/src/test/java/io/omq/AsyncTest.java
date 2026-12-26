@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -413,6 +414,71 @@ final class AsyncTest {
                 assertTrue(System.nanoTime() < deadline, "received messages stay reachable");
                 System.gc();
             }
+        }
+    }
+
+    @Test
+    void callbackCanWaitForAnotherMessage() throws Exception {
+        try (Context context = OMQ.context();
+             Socket pull = context.socket(SocketType.PULL);
+             Socket push = context.socket(SocketType.PUSH)) {
+            push.connect(pull.bind("tcp://127.0.0.1:0"));
+            CountDownLatch waiting = new CountDownLatch(1);
+            CompletableFuture<String> second = pull.receiveAsync().thenApply(first -> {
+                waiting.countDown();
+                return pull.receive(Duration.ofSeconds(5)).map(Message::text).orElse("nothing");
+            });
+
+            push.send("one");
+            assertTrue(waiting.await(5, TimeUnit.SECONDS));
+            push.send("two");
+
+            assertEquals("two", second.get(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void callbackCanCloseSocketsAndContext() throws Exception {
+        Context context = OMQ.context();
+        try {
+            Socket pull = context.socket(SocketType.PULL);
+            Socket push = context.socket(SocketType.PUSH);
+            push.connect(pull.bind("tcp://127.0.0.1:0"));
+            CompletableFuture<Void> closed = pull.receiveAsync().thenAccept(message -> {
+                pull.close();
+                context.close();
+            });
+
+            push.send("last");
+
+            closed.get(5, TimeUnit.SECONDS);
+        } finally {
+            context.close();
+        }
+    }
+
+    @Test
+    void callbackDoesNotHoldUpAWaitingThread() throws Exception {
+        try (Context context = OMQ.context();
+             Socket pull = context.socket(SocketType.PULL);
+             Socket push = context.socket(SocketType.PUSH)) {
+            push.connect(pull.bind(TestSupport.inprocEndpoint("java-callback-wait")));
+            CompletableFuture<Message> received = pull.receiveAsync();
+            CountDownLatch joined = new CountDownLatch(1);
+            CompletableFuture<Boolean> callback = received.thenApply(message -> {
+                try {
+                    return joined.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    return false;
+                }
+            });
+            CompletableFuture<Void> sent = CompletableFuture.runAsync(() -> push.send("one"));
+
+            assertEquals("one", received.join().text());
+            joined.countDown();
+
+            assertTrue(callback.get(10, TimeUnit.SECONDS));
+            sent.get(5, TimeUnit.SECONDS);
         }
     }
 

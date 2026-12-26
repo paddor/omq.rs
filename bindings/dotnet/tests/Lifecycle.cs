@@ -72,6 +72,33 @@ static async Task CanceledSendTellsWhetherItWasSent()
     Check(received.Order().SequenceEqual(sent.Order()), $"sent {sent.Count} messages, {received.Count} arrived");
 }
 
+static async Task SendBeforeTheFirstConnectWaitsForAPeer()
+{
+    using var context = new Context();
+    using var push = context.CreateSocket(SocketType.Push, new SocketOptions { Linger = 0 });
+    using var pull = context.CreateSocket(SocketType.Pull, new SocketOptions { Linger = 0, ReceiveTimeout = TimeSpan.FromSeconds(5) });
+    Task pending = push.SendAsync(new Message([new byte[] { 1 }, new byte[] { 2 }]));
+    pull.Bind("inproc://dotnet-early-send");
+    push.Connect("inproc://dotnet-early-send");
+    await pending.WaitAsync(TimeSpan.FromSeconds(5));
+    Check(pull.Receive().PartCount == 2, "early async send mismatch");
+}
+
+static async Task FailedAsyncSendHasTheErrorOfSend()
+{
+    using var context = new Context();
+    using var router = context.CreateSocket(SocketType.Router, new SocketOptions { Linger = 0, RouterMandatory = true });
+    using var rep = context.CreateSocket(SocketType.Rep, new SocketOptions { Linger = 0 });
+    foreach (Socket socket in new[] { router, rep })
+    {
+        int[] errors = new int[2];
+        var message = new Message([new byte[] { 1 }, new byte[] { 2 }]);
+        try { socket.Send(message); } catch (OmqException error) { errors[0] = error.Errno; }
+        try { await socket.SendAsync(message).WaitAsync(TimeSpan.FromSeconds(5)); } catch (OmqException error) { errors[1] = error.Errno; }
+        Check(errors[0] != 0 && errors[0] == errors[1], $"{socket.Type}: Send failed with {errors[0]}, SendAsync with {errors[1]}");
+    }
+}
+
 static async Task ShutdownAndCancellationBoundPoll()
 {
     using var context = new Context();
@@ -251,6 +278,8 @@ static void SerializedThreadMigration()
 
 await AsyncSendUnderHwmIsBounded();
 await CanceledSendTellsWhetherItWasSent();
+await SendBeforeTheFirstConnectWaitsForAPeer();
+await FailedAsyncSendHasTheErrorOfSend();
 await ShutdownAndCancellationBoundPoll();
 await ShutdownCompletesPendingSend();
 await MonitorStopWakesReceive();

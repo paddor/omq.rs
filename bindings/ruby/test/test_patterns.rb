@@ -383,6 +383,72 @@ class PatternsTest < Minitest::Spec
       assert_equal [pub, pub], [first.call, second.call]
     end
 
+    it "raises for a message that a mandatory ROUTER cannot route" do
+      router = socket(:router, router_mandatory: true)
+      dealer = socket(:dealer, identity: "known", recv_timeout: 5)
+      dealer.connect(tcp_endpoint(router)).wait_for_peer(timeout: 2)
+      router.wait_for_peer(timeout: 2)
+
+      error = assert_raises(RuntimeError) { router << %w[unknown message] }
+      assert_equal "no route to peer", error.message
+      assert_raises(RuntimeError) { router.try_send("unknown", "message") }
+
+      router << %w[known message]
+      assert_equal ["message"], dealer.recv
+    end
+
+    it "keeps the messages of a mandatory ROUTER that wait for room" do
+      router = socket(:router, router_mandatory: true, send_hwm: 1, send_timeout: 5, sndbuf: 65_536)
+      dealer = socket(:dealer, identity: "slow", recv_hwm: 1, recv_timeout: 5, rcvbuf: 65_536)
+      dealer.connect(tcp_endpoint(router)).wait_for_peer(timeout: 2)
+      router.wait_for_peer(timeout: 2)
+
+      sent = 0
+      sent += 1 while router.try_send("slow", format("%0100000d", sent))
+      sender = Thread.new { 50.times { |number| router.send("slow", (sent + number).to_s) } }
+
+      assert_equal (0...sent + 50).to_a, Array.new(sent + 50) { dealer.recv.first.to_i }
+      assert sender.join(5)
+    end
+
+    it "raises for a message that is too large for a PEER" do
+      peers = %w[left right].map { |name| socket(:peer, identity: name, recv_timeout: 5) }
+      peers.last.connect(tcp_endpoint(peers.first))
+      peers.each { |peer| peer.wait_for_peer(timeout: 2) }
+
+      error = assert_raises(RuntimeError) { peers.first.send("right", "x" * 17_000_000) }
+      assert_match(/exceeds/, error.message)
+
+      peers.first.send("right", "small")
+      assert_equal "small", peers.last.recv.last
+    end
+
+    it "raises for a send or a receive that the pattern does not have" do
+      %i[pull sub dish gather].each do |type|
+        assert_raises(RuntimeError, type.to_s) { socket(type) << "message" }
+      end
+      %i[push pub radio scatter].each do |type|
+        error = assert_raises(RuntimeError, type.to_s) { socket(type, recv_timeout: 0.2).recv }
+        assert_match(/cannot receive/, error.message)
+      end
+    end
+
+    it "raises for a RADIO group that is too long" do
+      radio = socket(:radio)
+
+      error = assert_raises(ArgumentError) { radio.publish("g" * 256, "message") }
+      assert_match(/255 bytes/, error.message)
+      assert_raises(ArgumentError) { radio.try_send("\u00fc" * 128, "message") }
+      radio.publish("g" * 255, "message")
+    end
+
+    it "raises for a message without frames" do
+      req = socket(:req)
+
+      assert_raises(ArgumentError) { req << [] }
+      assert req.try_send("question")
+    end
+
     it "times out a receive" do
       pull = socket(:pull, recv_timeout: 0.02)
 

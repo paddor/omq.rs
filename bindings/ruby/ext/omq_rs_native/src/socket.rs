@@ -462,12 +462,15 @@ fn spawn_materialized(
     let (recv_prod, recv_cons) = omq_tokio::engine::queue_ring(opts.recv_queue_capacity());
     let recv_space = Arc::new(tokio::sync::Notify::new());
     let (monitor_events, monitor_rx) = flume::bounded(64);
+    let routing = (opts.router_mandatory || socket_type == omq_tokio::SocketType::Peer)
+        .then(|| Arc::new(AtomicBool::new(false)));
 
     let pumps = runtime::PumpChannels {
         send_cons,
         recv_prod,
         recv_space: recv_space.clone(),
         monitor_events,
+        routing: routing.clone(),
         signals: signals.clone(),
     };
     let (socket, latest, tasks) = runtime::materialize(io_context, socket_type, opts, pumps);
@@ -478,6 +481,7 @@ fn spawn_materialized(
         send_prod: Mutex::new(send_prod),
         recv_cons: Mutex::new(recv_cons),
         latest,
+        routing,
         signals,
         recv_space,
         monitor_rx,
@@ -1270,6 +1274,40 @@ fn ruby_parts_to_message(parts: VALUE) -> RbResult<omq_tokio::Message> {
     }
 }
 
+/// An XSUB sends subscriptions.
+fn can_send(socket_type: omq_tokio::SocketType) -> bool {
+    use omq_proto::routing::{SendCategory, send_category};
+
+    socket_type == omq_tokio::SocketType::XSub || send_category(socket_type) != SendCategory::None
+}
+
+/// Send without the queue, to learn whether there is a way to the peer. Only a
+/// message that has to wait for room goes through the queue.
+fn send_routed(mat: &Materialized, waits: &AtomicBool, msg: omq_tokio::Message) -> RbResult<VALUE> {
+    let mut prod = mat.send_prod.lock().unwrap();
+    if waits.load(Ordering::Acquire) {
+        mat.signals.send.park_begin();
+        if waits.load(Ordering::Acquire) {
+            return rb::symbol("full");
+        }
+        mat.signals.send.cancel_park();
+    }
+
+    match mat.socket.try_send(msg) {
+        Ok(()) => rb::symbol("ok"),
+        Err(omq_tokio::TrySendError::Full(msg)) => {
+            waits.store(true, Ordering::Release);
+            // The pump has taken the one before, so this one fits.
+            let queued = prod.push(msg);
+            debug_assert!(queued.is_ok());
+            prod.flush();
+            rb::symbol("ok")
+        }
+        Err(omq_tokio::TrySendError::Error(error)) => Err(map_err(error)),
+        Err(omq_tokio::TrySendError::Closed) => Err(map_err(omq_tokio::Error::Closed)),
+    }
+}
+
 fn enqueue_message(rb_self: &RustSocket, msg: omq_tokio::Message) -> RbResult<VALUE> {
     let mat_guard = rb_self.materialized.read().unwrap();
     let mat = open(mat_guard.as_ref())?;
@@ -1282,6 +1320,16 @@ fn enqueue_message(rb_self: &RustSocket, msg: omq_tokio::Message) -> RbResult<VA
             Err(omq_tokio::TrySendError::Error(error)) => Err(map_err(error)),
             Err(omq_tokio::TrySendError::Closed) => Err(map_err(omq_tokio::Error::Closed)),
         };
+    }
+
+    if let Some(waits) = &mat.routing {
+        return send_routed(mat, waits, msg);
+    }
+    if !can_send(rb_self.socket_type) {
+        return Err(RubyErr::runtime(format!(
+            "{} sockets cannot send",
+            rb_self.socket_type.as_str()
+        )));
     }
 
     let mut prod = mat.send_prod.lock().unwrap();

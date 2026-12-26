@@ -30,6 +30,14 @@
   of the parent returned although nobody was there.
 - An authenticator that was set before a fork is asked in the child, too. Its
   clients waited forever.
+- `send` raises when it cannot send. These messages were lost without a word:
+  - to an unknown peer with `router_mandatory: true`
+  - over 16 MiB on a PEER socket without `max_message_size`
+  - to a RADIO group with a name over 255 bytes
+  - without any frame. A REQ socket also waited for the reply.
+  - on PULL, SUB, DISH, and GATHER sockets
+- `recv` raises on PUSH, PUB, RADIO, and SCATTER sockets, and does not wait
+  forever.
 - `wait_readable` returns at once while messages wait. It could wait for the next
   one, if several had come at the same time.
 - Opening a socket without enough file descriptors raises `Errno::EMFILE`, and

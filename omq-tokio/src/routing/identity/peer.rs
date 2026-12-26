@@ -191,7 +191,7 @@ struct SendAddress<'a> {
     /// Explicit routing identity, or `None` to read it from the first frame.
     identity: Option<&'a [u8]>,
     /// Unknown identities fail instead of dropping the message.
-    mandatory: bool,
+    mandatory: &'a AtomicBool,
     preparation: SendPreparation,
 }
 
@@ -507,7 +507,7 @@ impl PeerRoutes {
     pub(super) fn try_send(
         &self,
         message: Message,
-        mandatory: bool,
+        mandatory: &AtomicBool,
         lanes: &SenderLanes,
     ) -> core::result::Result<(), TrySendError> {
         let address = SendAddress {
@@ -528,7 +528,7 @@ impl PeerRoutes {
         &self,
         identity: &[u8],
         message: Message,
-        mandatory: bool,
+        mandatory: &AtomicBool,
         lanes: &SenderLanes,
     ) -> Result<core::result::Result<(), SendRetry>> {
         let address = SendAddress {
@@ -566,7 +566,7 @@ impl PeerRoutes {
                 .ok_or(Error::Unroutable)?;
 
             let Some((identity, route)) = table.get_key_value(identity) else {
-                return if address.mandatory {
+                return if address.mandatory.load(Ordering::Relaxed) {
                     Err(Error::Unroutable)
                 } else {
                     Ok(Ok(()))

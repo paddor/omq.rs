@@ -13,6 +13,7 @@
 //! Identity recv prepends the peer identity. SERVER bypasses this path and
 //! attaches routing metadata in the connection driver.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rustc_hash::FxHashMap;
@@ -56,18 +57,28 @@ pub(crate) struct Submitter {
     data_lanes: crate::engine::data_inbox::SenderLanes,
     inner: Arc<Mutex<IdentityInner>>,
     changed: Arc<StateSignal>,
-    router_mandatory: bool,
-    reject_unroutable: bool,
-    drop_on_full: bool,
+    /// Shared with [`IdentitySend`]. A C socket changes it while it runs.
+    router_mandatory: Arc<AtomicBool>,
+    socket_type: SocketType,
     peer: Option<Arc<peer::PeerRoutes>>,
     lanes: peer::SenderLanes,
 }
 
 impl Submitter {
+    pub(crate) fn set_router_mandatory(&self, mandatory: bool) {
+        self.router_mandatory.store(mandatory, Ordering::Relaxed);
+        // A sender that waits for space may drop its message now.
+        self.changed.notify_changed();
+    }
+
+    fn rejects_unroutable(&self) -> bool {
+        self.router_mandatory.load(Ordering::Relaxed) || self.socket_type == SocketType::Stream
+    }
+
     /// Whether a message to `identity` can be sent now. Always, when the socket
     /// drops what it cannot send.
     pub(crate) fn check_route(&self, identity: &[u8]) -> Result<()> {
-        if !self.reject_unroutable {
+        if !self.rejects_unroutable() {
             return Ok(());
         }
 
@@ -89,9 +100,8 @@ impl Submitter {
             data_lanes: self.data_lanes.clone_shared(),
             inner: self.inner.clone(),
             changed: self.changed.clone(),
-            router_mandatory: self.router_mandatory,
-            reject_unroutable: self.reject_unroutable,
-            drop_on_full: self.drop_on_full,
+            router_mandatory: self.router_mandatory.clone(),
+            socket_type: self.socket_type,
             peer: self.peer.clone(),
             lanes: self.lanes.clone_shared(),
         }
@@ -118,7 +128,7 @@ impl Submitter {
             .and_then(|_| msg.part_bytes(0));
 
         if let Some(peer) = &self.peer {
-            return peer.try_send(msg, self.router_mandatory, &self.lanes);
+            return peer.try_send(msg, &self.router_mandatory, &self.lanes);
         }
 
         let Some(identity) = identity else {
@@ -252,7 +262,7 @@ impl Submitter {
         msg: Message,
     ) -> Result<core::result::Result<(), SendRetry>> {
         if let Some(peer) = &self.peer {
-            return peer.try_send_to(identity, msg, self.router_mandatory, &self.lanes);
+            return peer.try_send_to(identity, msg, &self.router_mandatory, &self.lanes);
         }
 
         let g = self.lock_open()?;
@@ -289,7 +299,9 @@ impl Submitter {
             .try_send_prepared(msg, preparation, &self.data_lanes)
         {
             Ok(()) => Ok(Ok(())),
-            Err(SendPipeError::Full(returned)) if self.drop_on_full => {
+            Err(SendPipeError::Full(returned))
+                if drops_when_full(self.socket_type, &self.router_mandatory) =>
+            {
                 // Payload owners may reenter routing when dropped.
                 drop(g);
                 drop(returned);
@@ -319,7 +331,7 @@ impl Submitter {
     /// An unknown route fails only when unroutable sends are rejected.
     #[inline]
     fn unroutable(&self) -> Result<core::result::Result<(), SendRetry>> {
-        if self.reject_unroutable {
+        if self.rejects_unroutable() {
             Err(Error::Unroutable)
         } else {
             Ok(Ok(()))
@@ -367,6 +379,15 @@ impl Submitter {
                 Ok(Err(SendRetry::Full(returned, space)))
             }
         }
+    }
+}
+
+/// Whether a message to a peer with a full queue is lost.
+fn drops_when_full(socket_type: SocketType, router_mandatory: &AtomicBool) -> bool {
+    match socket_type {
+        SocketType::Router => !router_mandatory.load(Ordering::Relaxed),
+        SocketType::Rep => true,
+        _ => false,
     }
 }
 
@@ -435,7 +456,7 @@ pub(crate) struct IdentitySend {
     inner: Arc<Mutex<IdentityInner>>,
     /// Peer table changes, for send readiness waits.
     changed: Arc<StateSignal>,
-    router_mandatory: bool,
+    router_mandatory: Arc<AtomicBool>,
     socket_type: SocketType,
     latency_profile: bool,
     rep_latency: bool,
@@ -524,7 +545,7 @@ impl IdentitySend {
                 discards: false,
             })),
             changed: Arc::new(StateSignal::new()),
-            router_mandatory: options.router_mandatory,
+            router_mandatory: Arc::new(AtomicBool::new(options.router_mandatory)),
             socket_type,
             latency_profile,
             rep_latency: socket_type == SocketType::Rep && latency_profile,
@@ -537,9 +558,8 @@ impl IdentitySend {
             data_lanes: crate::engine::data_inbox::SenderLanes::default(),
             inner: self.inner.clone(),
             changed: self.changed.clone(),
-            router_mandatory: self.router_mandatory,
-            reject_unroutable: self.router_mandatory || self.socket_type == SocketType::Stream,
-            drop_on_full: self.drops_when_full(),
+            router_mandatory: self.router_mandatory.clone(),
+            socket_type: self.socket_type,
             peer: self.peer.clone(),
             lanes: peer::SenderLanes::default(),
         }
@@ -555,11 +575,7 @@ impl IdentitySend {
 
     /// Whether a message to a peer with a full queue is lost.
     pub(crate) fn drops_when_full(&self) -> bool {
-        match self.socket_type {
-            SocketType::Router => !self.router_mandatory,
-            SocketType::Rep => true,
-            _ => false,
-        }
+        drops_when_full(self.socket_type, &self.router_mandatory)
     }
 
     pub(crate) fn supports_inproc_direct(&self) -> bool {

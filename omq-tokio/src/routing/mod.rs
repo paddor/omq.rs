@@ -209,6 +209,13 @@ impl SendSubmitter {
         }
     }
 
+    /// No-op except for identity routing.
+    pub(crate) fn set_router_mandatory(&self, mandatory: bool) {
+        if let Self::Identity(s) = self {
+            s.set_router_mandatory(mandatory);
+        }
+    }
+
     /// One synchronous attempt for routes whose [`send`](Self::send) starts
     /// with a plain `try_send`. Returns the message when the caller must await
     /// `send`, so a send with space never builds the large send future.

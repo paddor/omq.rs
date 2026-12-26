@@ -3,6 +3,8 @@ use std::time::Duration;
 use super::*;
 use crate::engine::send_pipe;
 
+static MANDATORY: AtomicBool = AtomicBool::new(true);
+
 #[test]
 fn direct_identity_send_returns_body_unchanged_when_full() {
     let routes = PeerRoutes::new();
@@ -11,10 +13,10 @@ fn direct_identity_send_returns_body_unchanged_when_full() {
     let lanes = SenderLanes::default();
     let body = Message::single("body");
     assert!(matches!(
-        routes.try_send_to(b"id", body.clone(), true, &lanes),
+        routes.try_send_to(b"id", body.clone(), &MANDATORY, &lanes),
         Ok(Ok(()))
     ));
-    let result = routes.try_send_to(b"id", body.clone(), true, &lanes);
+    let result = routes.try_send_to(b"id", body.clone(), &MANDATORY, &lanes);
 
     match result {
         Ok(Err(SendRetry::Full(returned, _))) => assert_eq!(returned, body),
@@ -33,9 +35,11 @@ async fn ring_progress_returns_when_another_sender_claims_shared_capacity() {
     let second = first.clone();
     let message = Message::multipart(["id", "body"]);
 
-    routes.try_send(message.clone(), true, &first).unwrap();
+    routes
+        .try_send(message.clone(), &MANDATORY, &first)
+        .unwrap();
     assert!(matches!(
-        routes.try_send(message.clone(), true, &first),
+        routes.try_send(message.clone(), &MANDATORY, &first),
         Err(TrySendError::Full(_))
     ));
 
@@ -44,12 +48,14 @@ async fn ring_progress_returns_when_another_sender_claims_shared_capacity() {
     assert!(wait.as_mut().now_or_never().is_none());
 
     receiver.drain_into(&mut Vec::new(), 1, usize::MAX);
-    routes.try_send(message.clone(), true, &second).unwrap();
+    routes
+        .try_send(message.clone(), &MANDATORY, &second)
+        .unwrap();
     assert!(wait.as_mut().now_or_never().is_some());
 
     // The retry now waits for the shared budget, not the empty first ring.
     assert!(matches!(
-        routes.try_send(message.clone(), true, &first),
+        routes.try_send(message.clone(), &MANDATORY, &first),
         Err(TrySendError::Full(_))
     ));
 
@@ -72,12 +78,14 @@ async fn registration_limit_waits_until_retired_sender_is_reclaimed() {
     let message = Message::multipart(["id", "body"]);
 
     for sender in &senders {
-        routes.try_send(message.clone(), true, sender).unwrap();
+        routes
+            .try_send(message.clone(), &MANDATORY, sender)
+            .unwrap();
     }
 
     let waiting_sender = SenderLanes::default();
     assert!(matches!(
-        routes.try_send(message.clone(), true, &waiting_sender),
+        routes.try_send(message.clone(), &MANDATORY, &waiting_sender),
         Err(TrySendError::Full(_))
     ));
 
@@ -97,7 +105,7 @@ async fn registration_limit_waits_until_retired_sender_is_reclaimed() {
         .expect("retirement must wake the registration waiter");
 
     routes
-        .try_send(message.clone(), true, &waiting_sender)
+        .try_send(message.clone(), &MANDATORY, &waiting_sender)
         .unwrap();
 }
 
@@ -111,7 +119,7 @@ fn handover_retires_every_clone_lane_and_ignores_old_disconnect() {
 
     for sender in [&first, &second] {
         routes
-            .try_send(Message::multipart(["id", "old"]), true, sender)
+            .try_send(Message::multipart(["id", "old"]), &MANDATORY, sender)
             .unwrap();
     }
 
@@ -139,7 +147,7 @@ fn handover_retires_every_clone_lane_and_ignores_old_disconnect() {
     routes.remove(1);
 
     routes
-        .try_send(Message::multipart(["id", "new"]), true, &first)
+        .try_send(Message::multipart(["id", "new"]), &MANDATORY, &first)
         .unwrap();
     assert_eq!(first.table.load().len(), 1, "retired cache entry reclaimed");
 
@@ -168,7 +176,7 @@ fn cached_lane_send_follows_a_replaced_or_removed_identity() {
     let (old, mut old_rx) = crate::engine::peer_send_pipe(4, &omq_proto::Options::default());
     routes.insert(1, Bytes::from_static(b"id"), PeerTarget::Pipe(old));
     routes
-        .try_send(Message::multipart(["id", "old"]), true, &lanes)
+        .try_send(Message::multipart(["id", "old"]), &MANDATORY, &lanes)
         .unwrap();
 
     // The cached lane of a replaced route holds no producer, so the next
@@ -176,7 +184,7 @@ fn cached_lane_send_follows_a_replaced_or_removed_identity() {
     let (new, mut new_rx) = crate::engine::peer_send_pipe(4, &omq_proto::Options::default());
     routes.insert(2, Bytes::from_static(b"id"), PeerTarget::Pipe(new));
     routes
-        .try_send(Message::multipart(["id", "new"]), true, &lanes)
+        .try_send(Message::multipart(["id", "new"]), &MANDATORY, &lanes)
         .unwrap();
 
     let mut received = Vec::new();
@@ -187,7 +195,7 @@ fn cached_lane_send_follows_a_replaced_or_removed_identity() {
     // A removed identity is unroutable even though this clone cached it.
     routes.remove(2);
     assert!(matches!(
-        routes.try_send(Message::multipart(["id", "gone"]), true, &lanes),
+        routes.try_send(Message::multipart(["id", "gone"]), &MANDATORY, &lanes),
         Err(TrySendError::Error(Error::Unroutable))
     ));
 }
@@ -213,7 +221,7 @@ fn unrelated_peer_send_ignores_update_and_other_peer_locks() {
     let worker = std::thread::spawn(move || {
         let result = sender.try_send(
             Message::multipart(["second", "body"]),
-            true,
+            &MANDATORY,
             &SenderLanes::default(),
         );
         done.send(result).unwrap();
@@ -259,7 +267,7 @@ fn retired_table_views_cannot_keep_old_peer_producers_alive() {
     assert!(matches!(
         routes.try_send(
             Message::multipart(["id", "body"]),
-            true,
+            &MANDATORY,
             &SenderLanes::default()
         ),
         Err(TrySendError::Closed)
@@ -287,7 +295,7 @@ fn no_send_succeeds_after_a_close_found_the_lanes_drained() {
                     if cached {
                         let first = Message::single("first");
                         assert!(matches!(
-                            routes.try_send_to(b"id", first, true, &lanes),
+                            routes.try_send_to(b"id", first, &MANDATORY, &lanes),
                             Ok(Ok(()))
                         ));
                         receiver.drain_into(&mut Vec::new(), 1, usize::MAX);
@@ -307,7 +315,7 @@ fn no_send_succeeds_after_a_close_found_the_lanes_drained() {
                     while started.load(Ordering::Acquire) <= round {
                         std::hint::spin_loop();
                     }
-                    let _ = routes.try_send_to(b"id", Message::single("late"), true, lanes);
+                    let _ = routes.try_send_to(b"id", Message::single("late"), &MANDATORY, lanes);
                     finished.store(round + 1, Ordering::Release);
                 }
             }

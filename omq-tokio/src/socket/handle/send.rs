@@ -442,6 +442,12 @@ impl Socket {
         self.send_submitter.set_nodrop(nodrop);
     }
 
+    /// libzmq's `ZMQ_ROUTER_MANDATORY`, for the next message on.
+    #[doc(hidden)]
+    pub fn set_router_mandatory(&self, mandatory: bool) {
+        self.send_submitter.set_router_mandatory(mandatory);
+    }
+
     /// Whether a REP holds a request that it has not answered.
     fn has_request(&self) -> bool {
         self.inner

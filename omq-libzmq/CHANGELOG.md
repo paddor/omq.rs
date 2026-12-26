@@ -41,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ZMQ_XPUB_NODROP` works at any time, as in libzmq. A PUB, XPUB, or RADIO that
   set it after `zmq_bind` or `zmq_connect` went on dropping messages for slow
   subscribers, without an error.
+- `ZMQ_ROUTER_MANDATORY` works at any time, as in libzmq. Set after `zmq_bind` or
+  `zmq_connect`, it had no effect, and messages to unknown peers were lost.
 
 ## [0.19.1] - 2026-12-26
 

@@ -228,6 +228,44 @@ fn msg_get_reports_shared_for_external_data_and_large_copy() {
     assert_eq!(zmq_msg_close(external.0.as_mut_ptr().cast()), 0);
 }
 
+/// An empty string would pass for the value of the peer.
+fn assert_no_properties(message: &ZmqMsg) {
+    for property in [
+        c"Socket-Type",
+        c"Identity",
+        c"Routing-Id",
+        c"Peer-Address",
+        c"User-Id",
+        c"Unknown",
+    ] {
+        // This sets another error than the one expected below.
+        assert_eq!(zmq_msg_get(std::ptr::null(), ZMQ_MORE), -1);
+        let value = zmq_msg_gets(message.0.as_ptr().cast(), property.as_ptr());
+        assert!(value.is_null(), "{property:?}");
+        assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
+    }
+}
+
+#[test]
+fn a_message_of_a_socket_without_zap_has_no_properties() {
+    let ctx = zmq_ctx_new();
+    let push = zmq_socket(ctx, ZMQ_PUSH);
+    let pull = zmq_socket(ctx, ZMQ_PULL);
+    let endpoint = helpers::bind_random_tcp(pull);
+    helpers::set_rcvtimeo(pull, 5000);
+    assert_eq!(zmq_connect(push, endpoint.as_ptr()), 0);
+    assert_eq!(zmq_send(push, c"hello".as_ptr().cast(), 5, 0), 5);
+
+    let mut message = ZmqMsg::new();
+    assert_eq!(zmq_msg_recv(message.0.as_mut_ptr().cast(), pull, 0), 5);
+    assert_no_properties(&message);
+
+    assert_eq!(zmq_msg_close(message.0.as_mut_ptr().cast()), 0);
+    assert_eq!(zmq_close(push), 0);
+    assert_eq!(zmq_close(pull), 0);
+    assert_eq!(zmq_ctx_term(ctx), 0);
+}
+
 #[test]
 fn msg_get_and_gets_validate_properties() {
     let mut m = ZmqMsg::new();
@@ -240,19 +278,7 @@ fn msg_get_and_gets_validate_properties() {
     assert_eq!(zmq_msg_get(std::ptr::null(), ZMQ_MORE), -1);
     assert_eq!(omq_zmq::zmq_errno(), libc::EFAULT);
 
-    for property in [
-        c"Socket-Type".as_ptr(),
-        c"Identity".as_ptr(),
-        c"Routing-Id".as_ptr(),
-        c"Peer-Address".as_ptr(),
-    ] {
-        let value = zmq_msg_gets(m.0.as_ptr().cast(), property);
-        assert!(!value.is_null());
-        assert_eq!(unsafe { std::ffi::CStr::from_ptr(value) }.to_bytes(), b"");
-    }
-
-    assert!(zmq_msg_gets(m.0.as_ptr().cast(), c"Unknown".as_ptr()).is_null());
-    assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
+    assert_no_properties(&m);
     assert!(zmq_msg_gets(std::ptr::null(), c"Socket-Type".as_ptr()).is_null());
     assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
     assert!(zmq_msg_gets(m.0.as_ptr().cast(), std::ptr::null()).is_null());

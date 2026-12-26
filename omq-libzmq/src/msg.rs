@@ -364,8 +364,9 @@ pub extern "C" fn zmq_msg_set(msg: *mut OmqMsgRepr, property: c_int, val: c_int)
     }
 }
 
-/// Return borrowed, null-terminated message metadata; null with errno indicates an invalid
-/// property.
+/// Return a borrowed, null-terminated property of the peer that sent the
+/// message, or null with `EINVAL` if it is not known. Only messages of a socket
+/// that uses ZAP have properties.
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_msg_gets(
     msg: *const OmqMsgRepr,
@@ -382,17 +383,11 @@ pub extern "C" fn zmq_msg_gets(
     // SAFETY: msg is non-null (checked above).
     let repr = unsafe { repr_ref(msg) };
 
-    if let Some(value) = repr.received_frame().and_then(|frame| frame.property(name)) {
-        return value;
-    }
-
-    match name {
-        b"Socket-Type" | b"Identity" | b"Routing-Id" | b"Peer-Address" => c"".as_ptr(),
-        _ => {
-            crate::error::set_errno(libc::EINVAL);
-            std::ptr::null()
-        }
-    }
+    let value = repr.received_frame().and_then(|frame| frame.property(name));
+    value.unwrap_or_else(|| {
+        crate::error::set_errno(libc::EINVAL);
+        std::ptr::null()
+    })
 }
 
 /// Routing ID lives in reserved bytes 0..4 as little-endian u32.

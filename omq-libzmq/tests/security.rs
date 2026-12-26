@@ -849,6 +849,9 @@ fn plain_zap_rep_receives_user_id_and_can_reply() {
     assert_eq!(zmq_msg_recv(request.0.as_mut_ptr().cast(), rep, 0), 4);
     assert_eq!(msg_bytes(&mut request), b"ping");
     assert_eq!(msg_property(&request, c"User-Id"), Some(b"alice".to_vec()));
+    // A REQ always tells its identity, and this one has none.
+    assert_eq!(msg_property(&request, c"Identity"), Some(Vec::new()));
+    assert_eq!(msg_property(&request, c"Routing-Id"), None);
     assert_eq!(zmq_send(rep, b"pong".as_ptr().cast(), 4, 0), 4);
 
     let mut reply = [0; 4];
@@ -1313,6 +1316,7 @@ fn null_zap_request_has_no_credentials() {
         msg_property(&message, c"Socket-Type"),
         Some(b"PUSH".to_vec())
     );
+    assert_eq!(msg_property(&message, c"Identity"), None);
     zmq_msg_close(message.0.as_mut_ptr().cast());
 
     zmq_close(push);

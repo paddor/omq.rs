@@ -72,7 +72,7 @@ impl SocketState {
             .map_err(|_| napi_error("socket lock poisoned"))?;
         guard
             .as_ref()
-            .cloned()
+            .map(omq_tokio::blocking::Socket::clone_shared)
             .ok_or_else(|| napi_error("socket closed"))
     }
 

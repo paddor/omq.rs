@@ -96,8 +96,9 @@ impl PipeNotify {
 
     /// Report something that happens once. Who comes later sees it, too.
     pub fn fire(&self) {
-        self.fired.store(true, Ordering::Release);
-        self.write_byte();
+        if !self.fired.swap(true, Ordering::AcqRel) {
+            self.write_byte();
+        }
     }
 
     pub fn has_fired(&self) -> bool {

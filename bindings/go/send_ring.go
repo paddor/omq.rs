@@ -42,6 +42,8 @@ type sendRing struct {
 	reclaimedHead uint64
 	payloadTail   uint64
 	payloadHead   uint64
+	// closing ends when the socket closes.
+	closing context.Context
 }
 
 func newSendRing(socket *nativeSocket, ringSize int) (*sendRing, error) {
@@ -129,8 +131,8 @@ func (r *sendRing) trySubmitted() error {
 	return ErrAgain
 }
 
-// waitSpace parks until the ring head moves past seenHead, the ring closes,
-// or ctx ends.
+// waitSpace parks until the ring head moves past seenHead, the ring or the
+// socket closes, or ctx ends.
 func (r *sendRing) waitSpace(ctx context.Context, seenHead uint64) error {
 	epoch := atomic.LoadUint64(r.wakeEpochPtr())
 	if r.headAcquire() != seenHead || r.closedAcquire() {
@@ -140,7 +142,7 @@ func (r *sendRing) waitSpace(ctx context.Context, seenHead uint64) error {
 }
 
 // waitSubmitted waits until the socket has taken every message sent through the
-// ring, the ring closes, or ctx ends. It spins before it parks. It doesn't
+// ring, the ring or the socket closes, or ctx ends. It spins before it parks. It doesn't
 // yield: the goroutine is locked to its thread, so that is slower than
 // parking.
 func (r *sendRing) waitSubmitted(ctx context.Context) error {
@@ -156,19 +158,18 @@ func (r *sendRing) waitSubmitted(ctx context.Context) error {
 	return r.park(ctx, func() { sendRingWaitSubmittedNative(r.handle, r.tail, epoch, -1) })
 }
 
-// park calls wait and makes it return when ctx ends.
+// park calls wait and makes it return when ctx ends or the socket closes.
 func (r *sendRing) park(ctx context.Context, wait func()) error {
-	woken := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() {
-		sendRingWakeNative(r.handle)
-		close(woken)
-	})
-	if errFromContext(ctx) == nil {
-		wait()
+	wake := func() { sendRingWakeNative(r.handle) }
+	defer whenDone(ctx, wake)()
+	defer whenDone(r.closing, wake)()
+	if err := errFromContext(ctx); err != nil {
+		return err
 	}
-	if !stop() {
-		<-woken
+	if r.closing.Err() != nil {
+		return ErrClosed
 	}
+	wait()
 	return errFromContext(ctx)
 }
 
@@ -186,27 +187,19 @@ func (r *sendRing) finished() bool {
 // waitFinished waits until the worker of a finishing ring has exited or ctx
 // ends.
 func (r *sendRing) waitFinished(ctx context.Context) error {
-	woken := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() {
-		sendRingWakeNative(r.handle)
-		close(woken)
-	})
+	defer whenDone(ctx, func() { sendRingWakeNative(r.handle) })()
 	for {
 		// Read the epoch before the checks: a wake that comes after a check
 		// ends the wait below.
 		epoch := atomic.LoadUint64(r.wakeEpochPtr())
-		if r.finished() || errFromContext(ctx) != nil {
-			break
+		if r.finished() {
+			return nil
+		}
+		if err := errFromContext(ctx); err != nil {
+			return err
 		}
 		sendRingWaitNative(r.handle, r.headAcquire(), epoch, -1)
 	}
-	if !stop() {
-		<-woken
-	}
-	if r.finished() {
-		return nil
-	}
-	return errFromContext(ctx)
 }
 
 // free stops the worker, dropping the messages it still holds, and frees the

@@ -129,8 +129,11 @@ Socket options fall into three groups:
   batch sizes, and busy-poll.
 
 `zmq_setsockopt()` fails with `EINVAL` for the values and socket types that
-libzmq refuses. `ZMQ_SOCKS_PROXY` fails for every proxy, as OMQ would connect
-directly.
+libzmq refuses. It also fails for what OMQ does not have:
+
+- `ZMQ_SOCKS_PROXY` for every proxy, as OMQ would connect directly.
+- `ZMQ_ROUTER_RAW` for every value but 0. Use a `ZMQ_STREAM` socket.
+- `ZMQ_METADATA`, as OMQ sends a peer no properties of the application.
 
 Options can change after the first bind or connect, as in libzmq.
 `ZMQ_SNDTIMEO`, `ZMQ_RCVTIMEO`, `ZMQ_LINGER`, `ZMQ_ROUTER_MANDATORY`,
@@ -151,15 +154,12 @@ options, so each endpoint can have its own mechanism. These differ:
 
 These options are accepted without an error and have no effect:
 
-- Routing and subscriptions: `ZMQ_ROUTER_RAW`, `ZMQ_ONLY_FIRST_SUBSCRIBE`.
-- Connection metadata: `ZMQ_METADATA`.
+- Subscriptions: `ZMQ_ONLY_FIRST_SUBSCRIBE` (always on). A subscription behind
+  another part of the same message is data.
 - Network and scheduling: `ZMQ_AFFINITY`, `ZMQ_TOS`, `ZMQ_PRIORITY`,
   `ZMQ_USE_FD`, `ZMQ_BUSY_POLL`, `ZMQ_IN_BATCH_SIZE`, `ZMQ_OUT_BATCH_SIZE`,
   `ZMQ_LOOPBACK_FASTPATH`, `ZMQ_RATE`, `ZMQ_RECOVERY_IVL`, and all
   `ZMQ_MULTICAST_*`, `ZMQ_VMCI_*` and `ZMQ_NORM_*` options.
-
-A program that depends on the first group does not work with OMQ.
-`ZMQ_METADATA` takes strings that libzmq refuses.
 
 `ZMQ_TOPICS_COUNT` of a PUB or XPUB goes down when a subscriber is lost. libzmq
 goes on counting the topics of that peer.

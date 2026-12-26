@@ -1216,6 +1216,14 @@ fn options_of_other_sockets_and_bad_values_are_refused() {
         refuse(push, *option, &one);
     }
 
+    // Metadata, which no peer would find.
+    refuse(push, 95, b"X-key:value");
+    // A ROUTER that speaks plain TCP.
+    let router = zmq_socket(ctx, ZMQ_ROUTER);
+    refuse(router, 41, &one);
+    assert_eq!(set_bytes(router, 41, &0_i32.to_ne_bytes()), 0);
+    zmq_close(router);
+
     // The traffic would not go through this proxy.
     refuse(push, 68, b"127.0.0.1:1080");
     assert_eq!(set_bytes(push, 68, b""), 0);

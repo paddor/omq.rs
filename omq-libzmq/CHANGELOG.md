@@ -57,6 +57,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ZMQ_CONFLATE`, `OMQ_ON_MUTE`, and `OMQ_WORKLOAD_PROFILE` fail with `EBUSY` when
   they change after the first bind, connect, send, or receive. They had no effect
   there, without an error, so a slow receiver still got all old messages.
+- `zmq_setsockopt()` fails with `EINVAL` for `ZMQ_METADATA`, and for
+  `ZMQ_ROUTER_RAW` with a value other than 0. OMQ has neither, and accepted them
+  without effect.
 - With `ZMQ_STREAM_NOTIFY` set to 0, a STREAM receives no empty messages when a
   peer connects or closes. The option was accepted without effect.
 - `ZMQ_XSUB_VERBOSE_UNSUBSCRIBE` works. It was accepted without effect. An XPUB

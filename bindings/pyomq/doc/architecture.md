@@ -283,7 +283,8 @@ values, and drains accepted sends within linger (see [Closing](#closing)).
 
 `recv()` tries to take a message at once and returns a resolved future. If
 there is none, it returns a `_RecvFuture`. This takes nothing by itself: only
-the task that awaits it, `done()` and, on Unix, the blocking `result()` do. A
+the task that awaits it, `done()` and, on Unix, the blocking `result()` do. While
+it has done callbacks, as in `asyncio.wait()`, a task of its own waits too. A
 send that finds the queue full works the same way.
 
 Awaiting enters the task into the `_Waits` of the socket and direction, in the

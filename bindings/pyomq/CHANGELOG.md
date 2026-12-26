@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `asyncio.wait()` takes receives and waiting sends of `pyomq.asyncio`, which also
+  got `cancel()`, `cancelled()`, `exception()` and `add_done_callback()`. It
+  raised `AttributeError` unless a message was there already.
 - `loop.run_until_complete(sock.recv())` and other receives that are called
   before the event loop of `pyomq.asyncio` runs return a message that was waiting.
   They raised `RuntimeError`, and the message was lost.

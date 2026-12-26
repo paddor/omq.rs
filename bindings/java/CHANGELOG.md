@@ -26,6 +26,12 @@
   `curveServer` rejected every client.
 - Every message that `receiveAsync` and `OMQ.receiveAny` returned stayed in
   memory until the context closed.
+- Callbacks on the futures of `sendAsync`, `receiveAsync`, `recvFromAsync` and
+  `OMQ.receiveAny` ran on the I/O thread of the context. One that waited for
+  another message or for room to send stopped the whole context, forever if it
+  had no timeout. One that bound, connected or closed a socket failed with
+  "native OMQ panic". Callbacks now run on the thread that waits for the
+  future or on one of a pool.
 
 ## [0.6.6] - 2026-12-06
 

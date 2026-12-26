@@ -331,7 +331,7 @@ public final class Socket implements AutoCloseable {
         operationLock.lock();
         try {
             Objects.requireNonNull(message, "message");
-            NativeFuture<Void> future = new NativeFuture<>();
+            NativeFuture<Void> future = NativeFuture.create();
             byte[][] parts = message.toNative();
             try {
                 long task;
@@ -369,7 +369,7 @@ public final class Socket implements AutoCloseable {
         try {
             requireIdentitySocket();
             if (Thread.currentThread().isVirtual()) {
-                return await(recvFromAsync());
+                return await(recvFromAsync(FOREVER, NativeFuture.internal()));
             }
             return withRecvRing((ring, handle) -> ring.receiveFrom(handle, FOREVER));
         } finally {
@@ -386,7 +386,7 @@ public final class Socket implements AutoCloseable {
             long timeoutMillis = millis(timeout);
             try {
                 if (Thread.currentThread().isVirtual()) {
-                    return Optional.of(await(recvFromAsync(timeout)));
+                    return Optional.of(await(recvFromAsync(timeoutMillis, NativeFuture.internal())));
                 }
                 synchronized (state) {
                     long handle = state.handle();
@@ -409,20 +409,20 @@ public final class Socket implements AutoCloseable {
 
     /** Receives a body and sender asynchronously; cancellation aborts the native receive. */
     public CompletableFuture<ReceivedMessage> recvFromAsync() {
-        return recvFromAsyncMillis(FOREVER);
+        return recvFromAsync(FOREVER, NativeFuture.create());
     }
 
     /** Receives a body and sender asynchronously before the timeout. */
     public CompletableFuture<ReceivedMessage> recvFromAsync(Duration timeout) {
         Objects.requireNonNull(timeout, "timeout");
-        return recvFromAsyncMillis(millis(timeout));
+        return recvFromAsync(millis(timeout), NativeFuture.create());
     }
 
-    private CompletableFuture<ReceivedMessage> recvFromAsyncMillis(long timeoutMillis) {
+    private CompletableFuture<ReceivedMessage> recvFromAsync(
+            long timeoutMillis, NativeFuture<ReceivedMessage> future) {
         operationLock.lock();
         try {
             requireIdentitySocket();
-            NativeFuture<ReceivedMessage> future = new NativeFuture<>();
             try {
                 synchronized (state) {
                     long handle = state.handle();
@@ -623,7 +623,7 @@ public final class Socket implements AutoCloseable {
     public CompletableFuture<Message> receiveAsync() {
         operationLock.lock();
         try {
-            NativeFuture<Message> future = new NativeFuture<>();
+            NativeFuture<Message> future = NativeFuture.create();
             try {
                 Optional<Message> cached = tryReceiveCachedMessage();
                 if (cached.isPresent()) {
@@ -647,7 +647,7 @@ public final class Socket implements AutoCloseable {
         operationLock.lock();
         try {
             Objects.requireNonNull(timeout, "timeout");
-            NativeFuture<Message> future = new NativeFuture<>();
+            NativeFuture<Message> future = NativeFuture.create();
             long timeoutMillis = millis(timeout);
             try {
                 Optional<Message> cached = tryReceiveCachedMessage();
@@ -1740,7 +1740,7 @@ public final class Socket implements AutoCloseable {
         }
     }
 
-    void leaveMessagesTo(CompletableFuture<?> receive) {
+    void leaveMessagesTo(NativeFuture<?> receive) {
         state.recvRing.leaveMessagesTo(receive);
     }
 
@@ -1859,7 +1859,7 @@ public final class Socket implements AutoCloseable {
             if (cached.isPresent()) {
                 return cached.orElseThrow();
             }
-            future = new NativeFuture<>();
+            future = NativeFuture.internal();
             long task = Native.socketRecvAsync(handle, timeoutMillis, future);
             future.setNativeTask(task);
         }

@@ -8,7 +8,6 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.ReadOnlyBufferException;
 import java.util.Optional;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 
 final class RecvRing implements AutoCloseable {
@@ -140,9 +139,9 @@ final class RecvRing implements AutoCloseable {
      * Takes no more than it returns until {@code receive} is done, which waits
      * in native code and does not see the messages in the ring.
      */
-    void leaveMessagesTo(CompletableFuture<?> receive) {
+    void leaveMessagesTo(NativeFuture<?> receive) {
         waitingAsync.incrementAndGet();
-        receive.whenComplete((message, error) -> waitingAsync.decrementAndGet());
+        receive.whenDone(waitingAsync::decrementAndGet);
     }
 
     private Desc next(long timeoutMillis) {

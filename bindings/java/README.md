@@ -111,7 +111,9 @@ under `io/omq/native/...`.
   native OMQ runtime tasks, not Java worker threads. Cancel the returned
   future, or give it an `orTimeout`, to abort the native task: it then takes or
   sends no message. A stage that depends on the future does not abort it, and
-  neither does a `get` that times out.
+  neither does a `get` that times out. Callbacks may block and may use sockets:
+  they run on the thread that waits for the future or on one of a pool, never
+  on an I/O thread.
 - Socket calls are serialized with a reentrant lock. Treat a socket as a single-thread
   object; create more sockets for more concurrent flows.
 

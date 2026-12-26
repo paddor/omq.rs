@@ -376,6 +376,34 @@ class LifecycleTest < Minitest::Spec
       RUBY
     end
 
+    # A child crashed or not depending on where the memory of its parent lay.
+    it "opens sockets in the children of several parents with IO threads" do
+      skip "fork unavailable" unless Process.respond_to?(:fork)
+
+      assert_equal "ok\n" * 12, run_script(<<~'RUBY')
+        $stdout.sync = true
+        OMQ::Rust.io_threads = 3
+        work = lambda do |seed, count|
+          $memory = Array.new(seed * 50) { |i| "x" * (100 + i * 13 % 1500) }
+          pull = OMQ.rs(:pull, recv_timeout: 20)
+          push = OMQ.rs(:push)
+          push.connect(pull.bind("tcp://127.0.0.1:0"))
+          count.times { push << "message"; pull.recv }
+        end
+        parents = 12.times.map do |parent|
+          fork do
+            work.call(parent, 1)
+            sleep 0.05 # Its IO threads go to sleep.
+            children = 6.times.map { |child| fork { work.call(child, 30); exit!(0) } }
+            Timeout.timeout(30) { children.each { |child| Process.wait(child); $?.success? or exit!(1) } }
+            print "ok\n"
+            exit!(0)
+          end
+        end
+        parents.each { |parent| Process.wait(parent) }
+      RUBY
+    end
+
     it "asks an authenticator of the parent in a forked child" do
       skip "fork unavailable" unless Process.respond_to?(:fork)
 
@@ -396,7 +424,7 @@ class LifecycleTest < Minitest::Spec
     # Runs a script in a process of its own and returns its output.
     def run_script(script)
       library = $LOADED_FEATURES.grep(%r{/omq/rs\.rb\z}).first
-      output = IO.popen([RbConfig.ruby, "-W0", "-r", library, "-e", script], err: %i[child out], pgroup: true)
+      output = IO.popen([RbConfig.ruby, "-W0", "-r", "timeout", "-r", library, "-e", script], err: %i[child out], pgroup: true)
       text = Timeout.timeout(60) { output.read }
       output.close
       assert $?.success?, "script failed: #{$?.inspect} #{text}"

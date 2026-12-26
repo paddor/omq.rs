@@ -69,6 +69,7 @@ pub(crate) fn split_dish_message(msg: omq_tokio::Message) -> PyResult<(String, P
 #[cfg(unix)]
 extern "C" fn atfork_child() {
     FORK_GEN.fetch_add(1, Ordering::Relaxed);
+    crate::callback::forget_after_fork();
 }
 
 /// How many forks lie between this process and the first one.

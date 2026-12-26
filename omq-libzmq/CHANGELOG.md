@@ -169,6 +169,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `zmq_has` returns 1 for `WS`, `WSS` and `draft`, as libzmq spells them. Those
   transports and the draft functions were there, but a program that asks first
   did not use them.
+- `zmq_msg_send` fails with `ETERM` after `zmq_ctx_shutdown` or `zmq_ctx_term`,
+  as `zmq_send` does. It went on to succeed, so a thread that only sends never
+  closed its socket, and `zmq_ctx_term` waited for ever.
+- Sends and receives on a null socket fail with `ENOTSOCK`, as documented, not
+  with `EFAULT`.
+- `zmq_msg_more` still works after `zmq_msg_close`, as documented. It returned 0
+  there, so a loop that closes each part before it asks took the rest of a
+  multipart message for new messages.
+- `zmq_msg_set_routing_id` refuses the routing ID 0 with `EINVAL`, as in libzmq.
 - `zmq_z85_decode` refuses an empty string with `EINVAL`, as in libzmq. It
   reported success and wrote nothing, so a missing CURVE key went unnoticed.
 - `zmq_strerror` has the text of libzmq for `EHOSTUNREACH`, which a mandatory

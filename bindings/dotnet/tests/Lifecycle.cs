@@ -99,6 +99,28 @@ static async Task FailedAsyncSendHasTheErrorOfSend()
     }
 }
 
+static void FailedMultipartSendLeavesNoFrames()
+{
+    // An XPUB that must not drop reports a full subscriber after it has
+    // taken the first frames.
+    using var context = new Context();
+    using var xpub = context.CreateSocket(SocketType.XPub, new SocketOptions { Linger = 0, SendHwm = 1, XPubNoDrop = true, ReceiveTimeout = TimeSpan.FromSeconds(5) });
+    using var sub = context.CreateSocket(SocketType.Sub, new SocketOptions { Linger = 0, ReceiveHwm = 1, ReceiveTimeout = TimeSpan.FromSeconds(5) });
+    xpub.Bind("inproc://dotnet-failed-multipart");
+    sub.Subscribe("");
+    sub.Connect("inproc://dotnet-failed-multipart");
+    xpub.Receive();
+
+    var message = new Message([new byte[] { 1 }, new byte[] { 2 }]);
+    int sent = 0;
+    while (sent < 10000 && xpub.TrySend(message)) sent++;
+    Check(sent < 10000, "the subscriber never got full");
+    for (int i = 0; i < sent; i++) Check(sub.Receive().PartCount == 2, "multipart mismatch");
+    xpub.SendText("next");
+    Message next = sub.Receive();
+    Check(next.PartCount == 1 && next.ToString() == "next", $"a message starts with frames of a failed one: {next}");
+}
+
 static async Task ShutdownAndCancellationBoundPoll()
 {
     using var context = new Context();
@@ -280,6 +302,7 @@ await AsyncSendUnderHwmIsBounded();
 await CanceledSendTellsWhetherItWasSent();
 await SendBeforeTheFirstConnectWaitsForAPeer();
 await FailedAsyncSendHasTheErrorOfSend();
+FailedMultipartSendLeavesNoFrames();
 await ShutdownAndCancellationBoundPoll();
 await ShutdownCompletesPendingSend();
 await MonitorStopWakesReceive();

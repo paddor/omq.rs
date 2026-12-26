@@ -20,6 +20,14 @@ internal static partial class Native
         internal short Revents;
     }
 
+    /// The C <c>struct iovec</c>.
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Buffer
+    {
+        internal IntPtr Data;
+        internal nuint Length;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     internal struct PlainCredential
     {
@@ -46,6 +54,7 @@ internal static partial class Native
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zmq_unbind")] internal static extern int Unbind(IntPtr socket, IntPtr endpoint);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zmq_disconnect")] internal static extern int Disconnect(IntPtr socket, IntPtr endpoint);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)] internal static extern int zmq_send(IntPtr socket, IntPtr buffer, nuint length, int flags);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)] internal static extern int zmq_sendiov(IntPtr socket, IntPtr buffers, nuint count, int flags);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)] internal static extern int zmq_recv(IntPtr socket, IntPtr buffer, nuint length, int flags);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)] internal static extern int zmq_msg_init_size(ref Message message, nuint size);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)] internal static extern int zmq_msg_init(ref Message message);

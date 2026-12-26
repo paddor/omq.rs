@@ -46,25 +46,35 @@ export class Pub extends Socket {
     name: string,
     body: Uint8Array,
   ): void {
-    if (name === "SUBSCRIBE") {
-      let subs = this.peerSubscriptions.get(conn);
-      if (!subs) {
-        subs = [];
-        this.peerSubscriptions.set(conn, subs);
-      }
-      subs.push(body.slice());
-    } else if (name === "CANCEL") {
-      const subs = this.peerSubscriptions.get(conn);
-      if (subs) {
-        const idx = subs.findIndex(
-          (s) =>
-            s.byteLength === body.byteLength &&
-            prefixMatches(s, body) &&
-            prefixMatches(body, s),
-        );
-        if (idx >= 0) subs.splice(idx, 1);
-      }
+    this.changeSubscription(conn, name, body);
+  }
+
+  /**
+   * Apply a SUBSCRIBE or CANCEL. A peer holds each prefix once, and one CANCEL
+   * ends it. Returns whether the peer's subscriptions changed.
+   *
+   * @ignore
+   */
+  protected changeSubscription(
+    conn: PeerConnection,
+    name: string,
+    prefix: Uint8Array,
+  ): boolean {
+    const subs = this.peerSubscriptions.get(conn) ?? [];
+    const index = subs.findIndex(
+      (held) =>
+        held.byteLength === prefix.byteLength && prefixMatches(held, prefix),
+    );
+    if (name === "SUBSCRIBE" && index < 0) {
+      subs.push(prefix.slice());
+      this.peerSubscriptions.set(conn, subs);
+      return true;
     }
+    if (name === "CANCEL" && index >= 0) {
+      subs.splice(index, 1);
+      return true;
+    }
+    return false;
   }
 
   /** @ignore */

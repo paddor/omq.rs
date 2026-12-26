@@ -36,18 +36,11 @@ export class XPub extends Pub {
     name: string,
     body: Uint8Array,
   ): void {
-    super.onCommand(conn, name, body);
+    if (!this.changeSubscription(conn, name, body)) return;
 
-    if (name === "SUBSCRIBE") {
-      const frame = new Uint8Array(1 + body.byteLength);
-      frame[0] = 0x01;
-      frame.set(body, 1);
-      this.enqueueMessage(conn, Message.fromParts([frame]));
-    } else if (name === "CANCEL") {
-      const frame = new Uint8Array(1 + body.byteLength);
-      frame[0] = 0x00;
-      frame.set(body, 1);
-      this.enqueueMessage(conn, Message.fromParts([frame]));
-    }
+    const frame = new Uint8Array(1 + body.byteLength);
+    frame[0] = name === "SUBSCRIBE" ? 0x01 : 0x00;
+    frame.set(body, 1);
+    this.enqueueMessage(conn, Message.fromParts([frame]));
   }
 }

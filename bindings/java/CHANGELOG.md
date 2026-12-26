@@ -41,6 +41,10 @@
   ends with its last handle.
 - A `Context` and its sockets that were dropped without `close` could print a
   native panic when they were collected.
+- Closing dropped messages of `Socket.send(byte[])` and `send(String)` on
+  PUSH and SCATTER that the socket had not taken yet, whatever the linger, for
+  example all beyond the high water mark while no peer was there. The linger
+  now covers them, also in `Context.close()`.
 
 ## [0.6.6] - 2026-12-06
 

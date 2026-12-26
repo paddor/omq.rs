@@ -76,6 +76,7 @@ ring path and use native owned storage or JNI fallback.
 - A native worker drains descriptors and submits OMQ messages on the same Rust path as JNI sends.
 - Multipart, large, timeout, async, and non-`PUSH`/`SCATTER` sends use JNI.
 - JNI sends first wait until the socket has taken queued FFM sends, so blocking, timed and try sends preserve call order.
+- Closing hands over the queued FFM sends before it closes the native socket. One linger covers both.
 - `sendAsync` has its place in that order only once its future has completed. Until then, a later send can overtake it.
 
 ## Async Path

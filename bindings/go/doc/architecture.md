@@ -67,9 +67,15 @@ socket in the background. Later sends wait for it, so they keep their
 order, and close waits for it up to the linger.
 
 Hot `BoundSocket` receives use a native SPSC receive ring. Rust refills the
-ring with `try_recv_many_into`, `recv_many_into`, or `recv_many_timeout_into`
-and Go drains scalar `RecvInto` calls from ring descriptors. No public batch
-API is exposed.
+ring with `try_recv_many_into` or `recv_many_registered_cancelable_into` and
+Go drains scalar `RecvInto` calls from ring descriptors. No public batch API
+is exposed. When `Run` returns, messages left in the ring go back to the
+socket.
+
+All receives of a socket share its `ReadAhead`: messages taken from the engine
+in a batch and not returned yet. While one receive waits in the engine, the
+others take single messages, because the waiting one does not see the
+`ReadAhead`.
 
 OPTIMIZE: the current hot path still copies payload bytes at the Go/native
 boundary. Single-part sends copy into the native send ring. Single-part

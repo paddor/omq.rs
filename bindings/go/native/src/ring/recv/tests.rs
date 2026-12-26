@@ -5,7 +5,7 @@ use std::mem::{align_of, offset_of, size_of};
 fn ring(capacity: usize) -> OmqGoRecvRing {
     let context = Context::new();
     let socket = context.blocking_socket(SocketType::Pull, Options::default());
-    OmqGoRecvRing::new(socket, capacity, 4096)
+    OmqGoRecvRing::new(socket, Arc::default(), capacity, 4096)
 }
 
 fn body(ring: &OmqGoRecvRing, index: usize) -> &[u8] {
@@ -113,4 +113,40 @@ fn receive_ring_layout_matches_go_memory_access() {
     assert_eq!(offset_of!(RecvRingDesc, part_count), 24);
     assert_eq!(offset_of!(RecvRingDesc, flags), 32);
     assert_eq!(offset_of!(RecvRingDesc, payload_end), 40);
+    assert_eq!(offset_of!(RecvRingDesc, routing_id), 48);
+}
+
+#[test]
+fn unread_messages_go_back_in_order_and_unchanged() {
+    let messages = [
+        Message::single("read"),
+        Message::single("small"),
+        Message::multipart(["", "two", "three"]).with_routing_id(7),
+        Message::new(),
+        Message::single(vec![b'x'; 5000]).with_routing_id(u32::MAX),
+        Message::multipart([vec![b'y'; 5000], vec![b'z'; 100]]),
+        Message::single(""),
+    ];
+    let mut ring = ring(16);
+    let socket = ring.socket.clone();
+    let read_ahead = Arc::clone(&ring.read_ahead);
+    read_ahead.put_back([Message::single("later")].into_iter());
+    ring.fill_with(messages.len(), |_, max, out| {
+        out.extend(messages.iter().cloned());
+        Ok(Some(max))
+    })
+    .unwrap();
+    ring.control.head.store(1, Ordering::Release);
+    drop(ring);
+
+    for expected in &messages[1..] {
+        let message = read_ahead.next(&socket).unwrap().unwrap();
+        assert_eq!(message.routing_id(), expected.routing_id());
+        assert_eq!(message.len(), expected.len());
+        for part in 0..expected.len() {
+            assert_eq!(message.part_slice(part), expected.part_slice(part));
+        }
+    }
+    let message = read_ahead.next(&socket).unwrap().unwrap();
+    assert_eq!(message.part_slice(0).unwrap(), b"later");
 }

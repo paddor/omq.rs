@@ -7,24 +7,12 @@ use crate::ffi::{OmqGoMessage, OmqGoStatus};
 use crate::message::message_to_c;
 use crate::socket::OmqGoSocket;
 use crate::socket::read_ahead::Next;
+use futures::future::{Either, select, select_all};
 use omq_tokio::blocking::{BlockingRecvCancel, Socket as BlockingSocket};
 use omq_tokio::{Error, Message};
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{ptr, slice};
-
-pub(crate) fn recv_many_into(
-    native: &BlockingSocket,
-    max: usize,
-    timeout_millis: i64,
-    out: &mut Vec<Message>,
-) -> Result<usize, Error> {
-    match timeout_millis {
-        i64::MIN..=-1 => native.recv_many_into(max, out),
-        0 => native.try_recv_many_into(max, out),
-        _ => native.recv_many_timeout_into(max, Duration::from_millis(timeout_millis as u64), out),
-    }
-}
 
 fn recv_ready(socket: &OmqGoSocket) -> Result<Message, Error> {
     if socket.closed.load(Ordering::Acquire) {
@@ -66,32 +54,45 @@ async fn receive_any_loop(
     entries: Vec<ReceiveAnyEntry<'_>>,
     timeout: Option<Duration>,
 ) -> Result<Option<(usize, Message)>, Error> {
-    let mut waiting = Vec::with_capacity(entries.len());
-    for entry in &entries {
-        if entry.socket.closed.load(Ordering::Acquire) {
-            return Err(Error::Closed);
+    let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
+    loop {
+        // From before the look at the sockets, so that it misses nothing.
+        let put_back = select_all(
+            entries
+                .iter()
+                .map(|entry| Box::pin(entry.socket.read_ahead.next_put_back())),
+        );
+        let mut waiting = Vec::with_capacity(entries.len());
+        for entry in &entries {
+            if entry.socket.closed.load(Ordering::Acquire) {
+                return Err(Error::Closed);
+            }
+            match entry.socket.read_ahead.next_or_wait(&entry.native)? {
+                Next::Message(message) => return Ok(Some((entry.index, message))),
+                Next::Wait(wait) => waiting.push(wait),
+            }
         }
-        match entry.socket.read_ahead.next_or_wait(&entry.native)? {
-            Next::Message(message) => return Ok(Some((entry.index, message))),
-            Next::Wait(wait) => waiting.push(wait),
+        if timeout.is_some_and(|timeout| timeout.is_zero()) {
+            return Ok(None);
         }
-    }
-    if timeout.is_some_and(|timeout| timeout.is_zero()) {
-        return Ok(None);
-    }
-    // Async receives are cancel-safe: the losers consume nothing.
-    let receives = entries.iter().map(|entry| {
-        let index = entry.index;
-        let socket = entry.native.clone_shared().into_async();
-        Box::pin(async move { socket.recv().await.map(|message| (index, message)) })
-    });
-    let any = futures::future::select_all(receives);
-    match timeout {
-        None => any.await.0.map(Some),
-        Some(timeout) => match tokio::time::timeout(timeout, any).await {
-            Ok((result, _, _)) => result.map(Some),
-            Err(_) => Ok(None),
-        },
+
+        // Async receives are cancel-safe: the losers consume nothing.
+        let received = select_all(entries.iter().map(|entry| {
+            let index = entry.index;
+            let socket = entry.native.clone_shared().into_async();
+            Box::pin(async move { socket.recv().await.map(|message| (index, message)) })
+        }));
+        let woken = select(received, put_back);
+        let woken = match deadline {
+            None => woken.await,
+            Some(deadline) => match tokio::time::timeout_at(deadline.into(), woken).await {
+                Ok(woken) => woken,
+                Err(_) => return Ok(None),
+            },
+        };
+        if let Either::Left(((result, _, _), _)) = woken {
+            return result.map(Some);
+        }
     }
 }
 

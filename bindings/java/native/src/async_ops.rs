@@ -11,7 +11,7 @@ use jni::objects::{GlobalRef, JClass, JLongArray, JObject, JObjectArray, JValue}
 use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jlong, jobject};
 use jni::{JNIEnv, JavaVM};
 use omq_tokio::blocking::Socket as BlockingSocket;
-use omq_tokio::{Error, Message, Socket};
+use omq_tokio::{Error, Message};
 use std::future::poll_fn;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -278,6 +278,18 @@ pub extern "system" fn Java_io_omq_Native_receiveAnyAsyncOptional(
     })
 }
 
+async fn within<T>(
+    timeout: Option<Duration>,
+    work: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    match timeout {
+        Some(timeout) => tokio::time::timeout(timeout, work)
+            .await
+            .unwrap_or(Err(Error::Timeout)),
+        None => work.await,
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_omq_Native_socketSendAsync(
     mut env: JNIEnv<'_>,
@@ -285,11 +297,13 @@ pub extern "system" fn Java_io_omq_Native_socketSendAsync(
     handle: jlong,
     parts: JObjectArray<'_>,
     routing_id: jint,
+    timeout_millis: jlong,
     future: JObject<'_>,
 ) -> jlong {
     guard(&mut env, 0, |env| {
         let task = (|| {
             let socket = socket_from_handle(handle)?;
+            let timeout = optional_duration_from_millis(timeout_millis)?;
             let future = PendingFuture::new(env, &future)?;
             let message = java_message(bytes_from_parts(env, parts)?, routing_id)?;
             let runtime = socket.context().handle();
@@ -299,19 +313,14 @@ pub extern "system" fn Java_io_omq_Native_socketSendAsync(
                 earlier.await?;
                 socket.send(message).await
             };
-            Ok(future.complete_with(runtime, send, |_env, ()| Ok(JObject::null())))
+            Ok(
+                future.complete_with(runtime, within(timeout, send), |_env, ()| {
+                    Ok(JObject::null())
+                }),
+            )
         })();
         task_or_throw(env, task)
     })
-}
-
-async fn recv(socket: Socket, timeout: Option<Duration>) -> Result<Message, Error> {
-    match timeout {
-        Some(timeout) => tokio::time::timeout(timeout, socket.recv())
-            .await
-            .unwrap_or(Err(Error::Timeout)),
-        None => socket.recv().await,
-    }
 }
 
 /// Starts a receive that completes `future` with the message as `to_java`
@@ -329,7 +338,8 @@ fn start_receive(
     let timeout = optional_duration_from_millis(timeout_millis)?;
     let future = PendingFuture::new(env, future)?;
     let runtime = socket.context().handle();
-    let receive = recv(socket.materialize()?.into_async(), timeout);
+    let socket = socket.materialize()?.into_async();
+    let receive = within(timeout, async move { socket.recv().await });
     Ok(future.complete_with(runtime, receive, to_java))
 }
 

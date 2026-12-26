@@ -97,6 +97,10 @@ public final class Socket implements AutoCloseable {
     /** Sends a single-part binary message by copying {@code body}. */
     public Socket send(byte[] body) {
         Objects.requireNonNull(body, "body");
+        if (Thread.currentThread().isVirtual()) {
+            sendVirtual(body);
+            return this;
+        }
         synchronized (state) {
             long handle = state.handle();
             if (usesSendRing() && state.sendRing.send(handle, body)) {
@@ -144,6 +148,10 @@ public final class Socket implements AutoCloseable {
         operationLock.lock();
         try {
             Objects.requireNonNull(message, "message");
+            if (Thread.currentThread().isVirtual()) {
+                sendVirtual(message, FOREVER);
+                return this;
+            }
             byte[][] parts = message.toNative();
             synchronized (state) {
                 long handle = state.handle();
@@ -205,8 +213,11 @@ public final class Socket implements AutoCloseable {
         try {
             Objects.requireNonNull(message, "message");
             Objects.requireNonNull(timeout, "timeout");
-            byte[][] parts = message.toNative();
             long timeoutMillis = millis(timeout);
+            if (Thread.currentThread().isVirtual()) {
+                return sendVirtual(message, timeoutMillis);
+            }
+            byte[][] parts = message.toNative();
             synchronized (state) {
                 long handle = state.handle();
                 if (!drainSendRing(timeoutMillis)) {
@@ -329,19 +340,60 @@ public final class Socket implements AutoCloseable {
         operationLock.lock();
         try {
             Objects.requireNonNull(message, "message");
-            NativeFuture<Void> future = NativeFuture.create();
-            byte[][] parts = message.toNative();
-            try {
-                long task;
-                synchronized (state) {
-                    task = Native.socketSendAsync(
-                            state.handle(), parts, message.routingId().orElse(0), future);
-                }
-                future.setNativeTask(task);
-            } catch (OMQException error) {
-                future.completeExceptionally(error);
+            return startSend(message, FOREVER, NativeFuture.create());
+        } finally {
+            operationLock.unlock();
+        }
+    }
+
+    private NativeFuture<Void> startSend(
+            Message message, long timeoutMillis, NativeFuture<Void> future) {
+        byte[][] parts = message.toNative();
+        int routingId = message.routingId().orElse(0);
+        try {
+            synchronized (state) {
+                future.setNativeTask(Native.socketSendAsync(
+                        state.handle(), parts, routingId, timeoutMillis, future));
             }
-            return future;
+        } catch (OMQException error) {
+            future.completeExceptionally(error);
+        }
+        return future;
+    }
+
+    /**
+     * Sends from a virtual thread. A native call that waits would keep the carrier thread from the
+     * other virtual threads, so this waits for a native task instead.
+     */
+    private boolean sendVirtual(Message message, long timeoutMillis) {
+        synchronized (state) {
+            long handle = state.handle();
+            if (drainSendRing(0) && Native.socketTrySendMultipart(
+                    handle, message.toNative(), message.routingId().orElse(0)) != 0) {
+                return true;
+            }
+        }
+        if (timeoutMillis == 0) {
+            return false;
+        }
+        try {
+            await(startSend(message, timeoutMillis, NativeFuture.internal()));
+            return true;
+        } catch (TimeoutException timeoutError) {
+            return false;
+        }
+    }
+
+    private void sendVirtual(byte[] body) {
+        operationLock.lock();
+        try {
+            synchronized (state) {
+                long handle = state.handle();
+                if (usesSendRing() && state.sendRing.trySend(handle, body)) {
+                    return;
+                }
+            }
+            sendVirtual(Message.fromNative(body, 0), FOREVER);
         } finally {
             operationLock.unlock();
         }

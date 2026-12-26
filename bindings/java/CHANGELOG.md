@@ -52,6 +52,10 @@
   caller until the socket had taken all earlier messages: forever without a
   peer, because `connect` had to wait too. It now returns at once, and its
   future waits for the earlier messages.
+- A blocking send on a virtual thread held its carrier thread while it waited.
+  As many waiting sends as carriers, by default one per CPU, stopped all
+  virtual threads of the process, also those that would have received the
+  messages. Such a send now parks like a blocking receive.
 
 ## [0.6.6] - 2026-12-06
 

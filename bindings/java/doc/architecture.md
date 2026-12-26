@@ -68,7 +68,7 @@ ring path and use native owned storage or JNI fallback.
 - When Java's cache is empty, Rust fills descriptors and payload storage with `recv_many_into()` and reuses one internal `Vec<Message>`.
 - Java drains cached descriptors through `MemorySegment` views.
 - Blocking scalar receives use this hidden batch path. Timed and try receives drain cached descriptors before reading directly through JNI.
-- On virtual threads, blocking receives drain cached ring data first; if empty, they wait through native async receive so the JVM can park the virtual thread.
+- On virtual threads, blocking receives drain cached ring data first; if empty, they wait through native async receive so the JVM can park the virtual thread. Blocking sends likewise use the ring or a native try first, then native async send.
 
 ## Send Path
 
@@ -86,7 +86,7 @@ ring path and use native owned storage or JNI fallback.
 - Completion attaches the runtime thread to the JVM as a daemon and calls the future, which fetches the result through JNI. Only in a call from Java does native code see the class loader of OMQ.java, and only its return frees local references. The thread that waits for the future does that, or one of a cached pool: a callback that blocks on the I/O thread would stop the context. Authenticators get their `PeerInfo` the same way.
 - Canceling or externally completing the Java future gives up the native task. The task is polled under a lock, so either it finishes and the future gets its result, or it takes or sends no message.
 - Async receive first drains any message already cached in the FFM receive ring. While one waits, sync receives put no further messages in the ring, because it would not see them.
-- Blocking virtual-thread receives wait for native futures while holding the API lock, without holding a Java monitor.
+- Blocking sends and receives on virtual threads wait for native futures while holding the API lock, without holding a Java monitor.
 
 ## Java Runtime Compatibility
 

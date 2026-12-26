@@ -82,15 +82,10 @@ impl SocketDriver {
     }
 
     async fn handle_peer_closed(&mut self, peer_id: u64, reason: DisconnectReason) {
-        let refused = matches!(reason, DisconnectReason::HandshakeRefused(_));
-        let ending = self.peers.get(&peer_id).map_or(
-            if refused {
-                Ending::Stop
-            } else {
-                Ending::Redial
-            },
-            |peer| peer.ending(refused),
-        );
+        let Some(peer) = self.peers.get(&peer_id) else {
+            return;
+        };
+        let ending = peer.ending(&reason);
         self.publish_close_failure(peer_id, &reason, ending == Ending::Stop);
 
         let Some(peer) = PeerLifecycle::new(self).remove_peer(peer_id, reason) else {
@@ -165,9 +160,8 @@ impl SocketDriver {
         let Some(completion) = peer.progress.completion.as_ref() else {
             return;
         };
-        let refused = matches!(completion.reason, DisconnectReason::HandshakeRefused(_));
-        let ending = peer.ending(refused);
-        // Removal handles a refused peer, a disabled reconnect and DART.
+        let ending = peer.ending(&completion.reason);
+        // Removal handles a refused or closed peer, a disabled reconnect and DART.
         if ending == Ending::Stop
             || peer.progress.redialed
             || !peer.origin.side.is_connect()

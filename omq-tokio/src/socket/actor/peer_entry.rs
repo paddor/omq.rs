@@ -5,7 +5,8 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 
 use super::{
-    Endpoint, MonitorEvent, Options, PeerDriverHandle, PeerIdent, PeerInfo, ReconnectPolicy,
+    DisconnectReason, Endpoint, MonitorEvent, Options, PeerDriverHandle, PeerIdent, PeerInfo,
+    ReconnectPolicy,
 };
 use crate::engine::peer_completion::PeerCompletion;
 use crate::socket::recv::latest::Lane;
@@ -194,13 +195,13 @@ impl PeerEntry {
         self.handshake.admission.is_some()
     }
 
-    /// What follows this connection, which its peer `refused` or which ended
-    /// otherwise.
-    pub(super) fn ending(&self, refused: bool) -> Ending {
-        if self.stop_after_handshake_failure() {
+    /// What follows this connection, which ended for `reason`. `LocalClose`
+    /// means that the application closed it with an empty STREAM message.
+    pub(super) fn ending(&self, reason: &DisconnectReason) -> Ending {
+        if *reason == DisconnectReason::LocalClose || self.stop_after_handshake_failure() {
             return Ending::Stop;
         }
-        if !refused {
+        if !matches!(reason, DisconnectReason::HandshakeRefused(_)) {
             return Ending::Redial;
         }
 

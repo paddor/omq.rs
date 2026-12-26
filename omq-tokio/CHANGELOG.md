@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A STREAM connection that the application closes with an empty message stays
+  closed, as in libzmq. A `connect()` dialed again at once, so the peer got a new
+  connection for each one that was closed. The closing socket also no longer
+  receives an empty message about it.
 - Two ROUTER or two PEER sockets that connect to each other stay connected.
   When both connected at once, each could close the connection that the other
   one kept, and neither dialed again. A `connect()` whose connection was

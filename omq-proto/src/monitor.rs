@@ -124,7 +124,8 @@ pub enum MonitorEvent {
         attempt: u32,
     },
     /// Automatic connection attempts stopped after a fatal refusal or a configured handshake stop,
-    /// or because the endpoint leads back to the socket itself.
+    /// because the endpoint leads back to the socket itself, or because the application closed the
+    /// connection with an empty STREAM message.
     /// After a failed handshake, a preceding `HandshakeFailed` event retains the human-readable reason.
     ConnectStopped {
         /// Endpoint whose automatic connection attempts stopped.

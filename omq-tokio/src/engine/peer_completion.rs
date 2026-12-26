@@ -65,11 +65,16 @@ impl CompletionProgress {
             return Err(reason);
         };
 
+        // The application needs no message about a close that it asked for.
+        let stream_disconnect = match reason {
+            DisconnectReason::LocalClose => StreamDisconnect::None,
+            _ => self.stream_disconnect,
+        };
         let _ = sender.send(PeerCompletion {
             peer_id: self.peer_id,
             admitted_events: self.admitted_events,
             reason,
-            stream_disconnect: self.stream_disconnect,
+            stream_disconnect,
         });
 
         Ok(())

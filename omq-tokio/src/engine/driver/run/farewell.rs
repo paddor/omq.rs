@@ -1,4 +1,4 @@
-//! The message that a socket receives when a connection is lost.
+//! The messages that a socket receives when a connection is lost.
 
 use super::{MessageDelivery, Session};
 use omq_proto::error::Result;
@@ -12,14 +12,14 @@ impl Session<'_> {
             && (result.is_err() || self.input_ended || self.control.peer_closed_first())
     }
 
-    /// Deliver the message for a lost connection behind what the peer sent.
+    /// Deliver the messages for a lost connection behind what the peer sent.
     /// Waits for space as other messages do, unless the socket closes.
-    pub(super) async fn deliver_farewell(&mut self, result: &Result<()>) {
-        if self.messages.farewell.is_none() || !self.is_lost(result) {
+    pub(super) async fn deliver_farewells(&mut self, result: &Result<()>) {
+        if self.messages.farewells.is_empty() || !self.is_lost(result) {
             return;
         }
 
-        while self.push_farewell() {
+        while self.push_farewells() {
             let socket = self.delivery.close_state.as_ref();
             let closed = async {
                 match socket {
@@ -43,9 +43,9 @@ impl Session<'_> {
         }
     }
 
-    /// Push the messages that wait and then the farewell. True if some of them
+    /// Push the messages that wait and then the farewells. True if some of them
     /// still wait for space.
-    fn push_farewell(&mut self) -> bool {
+    fn push_farewells(&mut self) -> bool {
         loop {
             let waiting = self.delivery.pending.take();
             let mut delivery = MessageDelivery {
@@ -64,7 +64,7 @@ impl Session<'_> {
                 return true;
             }
 
-            let Some(message) = waiting.or_else(|| self.messages.farewell.take()) else {
+            let Some(message) = waiting.or_else(|| self.messages.farewells.pop_front()) else {
                 return false;
             };
             if !delivery.send(message, false, &mut false) {

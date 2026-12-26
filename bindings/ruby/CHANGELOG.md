@@ -38,6 +38,9 @@
 - `close` waits only for the authenticator call that runs. It let the socket ask
   for all clients that waited, and ignored a `Timeout.timeout` or a `Thread#kill`
   meanwhile.
+- A very large `send_hwm` or `recv_hwm`, such as 1,000,000,000, ended the process,
+  because the socket reserved memory for all messages. With a HWM of zero, which
+  means no limit, `try_send` could report a full queue.
 - `conflate: true` on a receiving socket keeps only the last message of each
   peer. The socket kept all of them, up to its HWM, unless they arrived together.
 

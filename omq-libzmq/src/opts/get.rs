@@ -390,11 +390,11 @@ fn get_network_option(
 ) -> Result<bool, c_int> {
     match option {
         ZMQ_SNDBUF => {
-            let v = overlay(sock_arc)?.sndbuf.map_or(0, |n| n as i32);
+            let v = overlay(sock_arc)?.sndbuf.map_or(-1, |n| n as i32);
             out.i32(v)
         }
         ZMQ_RCVBUF => {
-            let v = overlay(sock_arc)?.rcvbuf.map_or(0, |n| n as i32);
+            let v = overlay(sock_arc)?.rcvbuf.map_or(-1, |n| n as i32);
             out.i32(v)
         }
         ZMQ_IPV6 => {
@@ -614,6 +614,7 @@ fn get_fixed_option(_sock: &Arc<OmqSocket>, option: c_int, out: OptOut) -> Resul
         ZMQ_MULTICAST_MAXTPDU => out.i32(1500),
         ZMQ_USE_FD => out.i32(-1),
         _ if ONE_I32.contains(&option) => out.i32(1),
+        ZMQ_THREAD_SAFE | ZMQ_TOPICS_COUNT => out.i32(0),
         _ if ZERO_I32.contains(&option) => out.i32(0),
         _ if ZERO_I64.contains(&option) => out.i64(0),
         _ if EMPTY_STRING.contains(&option) => out.string(b""),

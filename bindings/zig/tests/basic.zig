@@ -420,6 +420,27 @@ test "extended option round trips" {
     var ctx = try omq.Context.init();
     defer ctx.deinit();
 
+    var router = try ctx.socket(omq.ROUTER);
+    defer router.deinit();
+    try router.setRouterMandatory(true);
+    try testing.expect(try router.routerMandatory());
+    try router.setRouterHandover(true);
+    try testing.expect(try router.routerHandover());
+    try router.setProbeRouter(true);
+    try testing.expect(try router.probeRouter());
+
+    var xpub = try ctx.socket(omq.XPUB);
+    defer xpub.deinit();
+    try xpub.setXpubVerbose(true);
+    try testing.expect(try xpub.xpubVerbose());
+
+    var req = try ctx.socket(omq.REQ);
+    defer req.deinit();
+    try req.setReqCorrelate(true);
+    try testing.expect(try req.reqCorrelate());
+    try req.setReqRelaxed(true);
+    try testing.expect(try req.reqRelaxed());
+
     var push = try ctx.socket(omq.PUSH);
     defer push.deinit();
 
@@ -431,9 +452,6 @@ test "extended option round trips" {
 
     try push.setReceiveBufferSize(32768);
     try testing.expectEqual(@as(i32, 32768), try push.receiveBufferSize());
-
-    try push.setRouterMandatory(true);
-    try testing.expect(try push.routerMandatory());
 
     try push.setConflate(true);
     try testing.expect(try push.conflate());
@@ -493,19 +511,9 @@ test "extended option round trips" {
     try push.setMaxPeerSubscriptions(-1);
     try testing.expectEqual(@as(i32, -1), try push.maxPeerSubscriptions());
 
-    try push.setXpubVerbose(true);
-    try testing.expect(try push.xpubVerbose());
-    try push.setProbeRouter(true);
-    try testing.expect(try push.probeRouter());
-    try push.setReqCorrelate(true);
-    try testing.expect(try push.reqCorrelate());
-    try push.setReqRelaxed(true);
-    try testing.expect(try push.reqRelaxed());
-    try push.setRouterHandover(true);
-    try testing.expect(try push.routerHandover());
-    try push.setRate(0);
+    try push.setRate(100);
     try push.setRecoveryInterval(0);
-    try push.setMulticastHops(0);
+    try push.setMulticastHops(1);
     try push.setZapDomain(allocator, "");
 
     try push.setArenaThreshold(2048);

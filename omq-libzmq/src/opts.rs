@@ -19,6 +19,7 @@ use crate::socket::DEFAULT_HWM;
 #[cfg(feature = "quic")]
 mod quic;
 
+mod check;
 mod codes;
 mod get;
 mod raw;

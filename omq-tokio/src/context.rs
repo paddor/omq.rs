@@ -489,6 +489,14 @@ impl Context {
         self.new_socket(caller, socket_type, options, build)
     }
 
+    /// Whether `conflate` has an effect for the C API. In libzmq it has none on
+    /// the other types, nor on XPUB and XSUB.
+    #[doc(hidden)]
+    pub fn conflates_for_libzmq(socket_type: SocketType) -> bool {
+        crate::routing::supports_conflate(socket_type)
+            && !matches!(socket_type, SocketType::XPub | SocketType::XSub)
+    }
+
     /// Construct a binding socket with libzmq send and polling semantics.
     #[doc(hidden)]
     pub fn socket_for_libzmq(
@@ -497,10 +505,7 @@ impl Context {
         mut options: Options,
         recv_sink_config: Option<Arc<crate::engine::RecvSinkConfig>>,
     ) -> Socket {
-        // In libzmq the option has no effect on the other types, nor on XPUB
-        // and XSUB.
-        options.conflate &= crate::routing::supports_conflate(socket_type)
-            && !matches!(socket_type, SocketType::XPub | SocketType::XSub);
+        options.conflate &= Self::conflates_for_libzmq(socket_type);
         let build = Build {
             recv_sink_config,
             compatibility: crate::routing::Compatibility::Libzmq,

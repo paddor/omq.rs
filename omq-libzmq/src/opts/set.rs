@@ -6,7 +6,6 @@ use super::LingerSetting;
     reason = "option code table; the lint skips test builds"
 )]
 use super::codes::*;
-use super::overlay;
 #[cfg(feature = "quic")]
 use super::quic;
 use super::raw::OptIn;
@@ -14,6 +13,7 @@ use super::set_security::{
     set_curve_client_option, set_curve_option, set_plain_client_option, set_plain_server_option,
     set_ws_option, set_wss_option,
 };
+use super::{SocketOverlay, overlay};
 use crate::error::c_try;
 use crate::socket::OmqSocket;
 use bytes::Bytes;
@@ -164,8 +164,12 @@ fn set_message_option(
             };
         }
         ZMQ_CONFLATE => {
-            let v = optval.i32()?;
-            overlay(sock_arc)?.conflate = v != 0;
+            let conflate = optval.i32()? != 0;
+            if omq_tokio::Context::conflates_for_libzmq(sock_arc.socket_type) {
+                set_shared(sock_arc, conflate, |overlay| &mut overlay.conflate)?;
+            } else {
+                overlay(sock_arc)?.conflate = conflate;
+            }
         }
         OMQ_ON_MUTE => {
             let v = optval.i32()?;
@@ -176,7 +180,7 @@ fn set_message_option(
                 _ => return Err(libc::EINVAL),
             };
 
-            overlay(sock_arc)?.on_mute = on_mute;
+            set_shared(sock_arc, on_mute, |overlay| &mut overlay.on_mute)?;
         }
         _ => return Ok(false),
     }
@@ -203,6 +207,24 @@ fn set_peer_limit_option(
     }
 
     Ok(true)
+}
+
+/// Set an option that shapes the queues and routes which all endpoints share.
+/// The socket fixes it when it starts, so a later change fails with `EBUSY`
+/// instead of silently not applying.
+fn set_shared<T: PartialEq>(
+    sock: &OmqSocket,
+    value: T,
+    field: impl FnOnce(&mut SocketOverlay) -> &mut T,
+) -> Result<(), c_int> {
+    let mut overlay = overlay(sock)?;
+    let current = field(&mut overlay);
+    if *current != value && sock.inner.get().is_some() {
+        return Err(libc::EBUSY);
+    }
+
+    *current = value;
+    Ok(())
 }
 
 /// A peer limit: positive, or -1 for no limit. The backend fixes its limits
@@ -251,12 +273,13 @@ fn set_tuning_option(
         }
         OMQ_WORKLOAD_PROFILE => {
             let v = optval.i32()?;
-            overlay(sock_arc)?.workload_profile = match v {
+            let profile = match v {
                 OMQ_WORKLOAD_DEFAULT => None,
                 OMQ_WORKLOAD_THROUGHPUT => Some(WorkloadProfile::Throughput),
                 OMQ_WORKLOAD_LATENCY => Some(WorkloadProfile::Latency),
                 _ => return Err(libc::EINVAL),
             };
+            set_shared(sock_arc, profile, |overlay| &mut overlay.workload_profile)?;
         }
         _ => return Ok(false),
     }

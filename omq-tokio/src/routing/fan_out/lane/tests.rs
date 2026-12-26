@@ -21,6 +21,7 @@ use super::{
 };
 use crate::engine::control_queue::ControlQueue;
 use crate::engine::transmit_slot::SlotConfig;
+use crate::routing::fan_out::MutePolicy;
 use crate::test_util::{counting_waker, poll_once};
 
 const ONE_PEER: FanOutCost = FanOutCost {
@@ -298,7 +299,7 @@ async fn dispatch_waits_for_space_signal_when_nodrop_ring_full() {
             space: data_space.clone(),
         }),
         admission_closed: AtomicBool::new(false),
-        mute_policy: FanOutMutePolicy::Block,
+        mute_policy: MutePolicy::new(true, FanOutMutePolicy::DropNewest),
     };
 
     lanes
@@ -345,7 +346,7 @@ async fn nodrop_dispatch_returns_when_worker_exits_before_dropping_ring() {
             space: data_space.clone(),
         }),
         admission_closed: AtomicBool::new(false),
-        mute_policy: FanOutMutePolicy::Block,
+        mute_policy: MutePolicy::new(true, FanOutMutePolicy::DropNewest),
     };
 
     lanes
@@ -400,7 +401,7 @@ async fn nodrop_dispatch_returns_if_worker_exited_before_send() {
                 space: data_space.clone(),
             }),
             admission_closed: AtomicBool::new(false),
-            mute_policy: FanOutMutePolicy::Block,
+            mute_policy: MutePolicy::new(true, FanOutMutePolicy::DropNewest),
         };
 
         lanes
@@ -804,7 +805,7 @@ pub(super) fn test_lanes(count: usize) -> FanOutLanes {
             space: Arc::new(crate::engine::signal::StateSignal::new()),
         }),
         admission_closed: AtomicBool::new(false),
-        mute_policy: FanOutMutePolicy::DropNewest,
+        mute_policy: MutePolicy::new(false, FanOutMutePolicy::DropNewest),
     }
 }
 

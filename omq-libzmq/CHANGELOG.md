@@ -38,6 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Over inproc, a socket with several peers has a message as soon as `zmq_send`
   returns, as with one peer. Only `ZMQ_ROUTER`, `ZMQ_DISH`, `ZMQ_XPUB` and sockets
   with `ZMQ_CONFLATE` can still get it a moment later.
+- `ZMQ_XPUB_NODROP` works at any time, as in libzmq. A PUB, XPUB, or RADIO that
+  set it after `zmq_bind` or `zmq_connect` went on dropping messages for slow
+  subscribers, without an error.
 
 ## [0.19.1] - 2026-12-26
 

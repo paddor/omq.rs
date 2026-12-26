@@ -15,7 +15,7 @@ use crate::engine::signal::{DataSignal, StateSignal};
 use omq_proto::message::Message;
 use omq_proto::options::Options;
 
-use super::super::FanOutMutePolicy;
+use super::super::MutePolicy;
 use super::super::codec_group::MAX_CODEC_GROUPS;
 use super::super::filter::FanOutMode;
 use super::{LaneAdmission, LaneControl, LanePeerAdd, LaneWorker};
@@ -80,7 +80,8 @@ pub(in crate::routing::fan_out) struct FanOutLanes {
     pub(super) active_flags: Arc<Vec<AtomicBool>>,
     pub(super) distributor: Mutex<LaneDistributor>,
     pub(super) admission_closed: AtomicBool,
-    pub(super) mute_policy: FanOutMutePolicy,
+    /// Each lane worker has a copy, see [`Self::apply_mute_policy`].
+    pub(in crate::routing::fan_out) mute_policy: MutePolicy,
 }
 
 impl std::fmt::Debug for LaneDistributor {
@@ -121,7 +122,6 @@ struct LaneTemplate {
     space: Arc<StateSignal>,
     pipe_cap: usize,
     mode: FanOutMode,
-    mute_policy: FanOutMutePolicy,
 }
 
 impl LaneTemplate {
@@ -130,6 +130,7 @@ impl LaneTemplate {
     fn spawn_lane(
         &self,
         index: usize,
+        mute_policy: &MutePolicy,
         io_pool: &crate::context::IoPoolHandle,
     ) -> (LaneInput, LaneEndpoint) {
         let (data_tx, data_rx) = crate::engine::queue_ring(self.pipe_cap);
@@ -137,7 +138,7 @@ impl LaneTemplate {
             data_rx,
             self.space.clone(),
             self.mode,
-            self.mute_policy,
+            mute_policy.get(),
             #[cfg(target_os = "linux")]
             self.shm_pool.clone(),
         );
@@ -166,7 +167,7 @@ impl FanOutLanes {
     pub(in crate::routing::fan_out) fn spawn(
         options: &Options,
         mode: FanOutMode,
-        mute_policy: FanOutMutePolicy,
+        mute_policy: MutePolicy,
         io_pool: &crate::context::IoPoolHandle,
     ) -> Arc<Self> {
         let pipe_cap = options.send_queue_capacity();
@@ -176,7 +177,6 @@ impl FanOutLanes {
             space: Arc::new(StateSignal::new()),
             pipe_cap,
             mode,
-            mute_policy,
         };
 
         let lane_count = io_pool.thread_count().max(1);
@@ -188,7 +188,7 @@ impl FanOutLanes {
 
         // One worker per IO thread; endpoints keep only control handles.
         let (inputs, endpoints): (Vec<_>, Vec<_>) = (0..lane_count)
-            .map(|lane| template.spawn_lane(lane, io_pool))
+            .map(|lane| template.spawn_lane(lane, &mute_policy, io_pool))
             .unzip();
 
         Arc::new(Self {
@@ -429,10 +429,26 @@ impl FanOutLanes {
         Ok(())
     }
 
+    /// Hand the changed mute policy to the lanes. It applies to every message
+    /// published from now on, and to those that a lane still holds.
+    pub(in crate::routing::fan_out) fn apply_mute_policy(&self) {
+        {
+            let state = self.state.lock().expect("fanout lanes poisoned");
+            let policy = self.mute_policy.get();
+            for endpoint in &state.endpoints {
+                Self::push_control(endpoint, LaneControl::MutePolicy(policy));
+            }
+        }
+
+        // For senders that wait under the old policy.
+        let distributor = self.distributor.lock().expect("distributor poisoned");
+        distributor.space.notify_changed();
+    }
+
     /// Wait for space in every active lane. `false` once admission has stopped.
     pub(in crate::routing::fan_out) async fn dispatch(&self, mut msg: Message) -> bool {
-        let admission = self.mute_policy.lane_admission();
         loop {
+            let admission = self.mute_policy.get().lane_admission();
             let wait = {
                 let mut dist = self.distributor.lock().expect("distributor poisoned");
                 if self.admission_closed.load(Ordering::Acquire) {

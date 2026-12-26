@@ -481,8 +481,11 @@ fn set_pubsub_option(
             options.xpub_verboser = v != 0;
         }
         ZMQ_XPUB_NODROP => {
-            let v = optval.i32()?;
-            overlay(sock_arc)?.xpub_nodrop = v != 0;
+            let nodrop = optval.i32()? != 0;
+            overlay(sock_arc)?.xpub_nodrop = nodrop;
+            if let Some(inner) = sock_arc.inner.get() {
+                inner.set_xpub_nodrop(nodrop);
+            }
         }
         _ => return Ok(false),
     }

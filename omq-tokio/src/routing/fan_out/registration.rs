@@ -86,7 +86,7 @@ impl FanOutSend {
 
         // Oldest eviction cannot discard an already published SHM lease.
         // Keep that policy on the raw-message driver queue.
-        if slot.is_shm() && self.config.mute_policy == super::FanOutMutePolicy::DropOldest {
+        if slot.is_shm() && self.lanes.mute_policy.lossy == super::FanOutMutePolicy::DropOldest {
             return None;
         }
 

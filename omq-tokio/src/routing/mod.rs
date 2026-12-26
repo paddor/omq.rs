@@ -201,6 +201,14 @@ impl SendSubmitter {
         each_route!(self, none => {}, s => s.shutdown());
     }
 
+    /// Whether publications wait for a full subscriber. No-op except for
+    /// fan-out, and for `conflate`, which never fills up.
+    pub(crate) fn set_nodrop(&self, nodrop: bool) {
+        if let Self::FanOut(s) = self {
+            s.set_nodrop(nodrop);
+        }
+    }
+
     /// One synchronous attempt for routes whose [`send`](Self::send) starts
     /// with a plain `try_send`. Returns the message when the caller must await
     /// `send`, so a send with space never builds the large send future.

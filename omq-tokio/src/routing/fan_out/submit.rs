@@ -72,9 +72,38 @@ impl Clone for Submitter {
 }
 
 impl Submitter {
-    fn try_admission(&self) -> LaneAdmission {
-        if self.config.compatibility == Compatibility::Libzmq && self.config.mute_policy.is_lossy()
+    #[inline]
+    pub(super) fn mute_policy(&self) -> FanOutMutePolicy {
+        self.lanes.mute_policy.get()
+    }
+
+    /// Let a subscriber with a full queue hold back the publisher from now on,
+    /// or lose messages again.
+    pub(crate) fn set_nodrop(&self, nodrop: bool) {
         {
+            let mut inner = self.shared.inner.lock().expect("fanout inner poisoned");
+            let policy = &self.lanes.mute_policy;
+            if policy.nodrop.swap(nodrop, Ordering::Relaxed) == nodrop {
+                return;
+            }
+
+            // Only a lossy policy skips a muted peer. A lane does the same
+            // for its own peers.
+            for peer in inner.peers.values_mut().filter(|peer| peer.lane.is_none()) {
+                peer.fanout_active = true;
+                if let PeerOutbound::Wire { slot, .. } = &peer.target {
+                    slot.reset_fanout_active();
+                }
+            }
+
+            self.shared.bump_generation();
+        }
+
+        self.lanes.apply_mute_policy();
+    }
+
+    fn try_admission(&self) -> LaneAdmission {
+        if self.config.compatibility == Compatibility::Libzmq && self.mute_policy().is_lossy() {
             LaneAdmission::Drop
         } else {
             LaneAdmission::Backpressure
@@ -110,14 +139,22 @@ impl Submitter {
     }
 
     fn deactivate_target(&self, target: &PeerOutbound) {
-        self.shared.deactivate_target(target);
+        self.shared
+            .deactivate_target(target, &self.lanes.mute_policy);
     }
 
-    fn fallback_targets(&self, topic: &[u8], group: Option<&[u8]>) -> (FallbackTargets, bool) {
+    /// The fallback peers for a message, whether other peers have lanes, and
+    /// the policy for all of them.
+    fn fallback_targets(
+        &self,
+        topic: &[u8],
+        group: Option<&[u8]>,
+    ) -> (FallbackTargets, bool, FanOutMutePolicy) {
         let g = self.shared.inner.lock().expect("fanout inner poisoned");
+        let policy = self.mute_policy();
         #[cfg(feature = "dart")]
         if let Some((targets, has_lanes)) = self.native_targets(&g) {
-            return (FallbackTargets::Native(targets), has_lanes);
+            return (FallbackTargets::Native(targets), has_lanes, policy);
         }
 
         let all_subscribe_all =
@@ -134,7 +171,7 @@ impl Submitter {
         }
 
         let has_lane_peers = g.peers.values().any(|peer| peer.lane.is_some());
-        (FallbackTargets::Inline(targets), has_lane_peers)
+        (FallbackTargets::Inline(targets), has_lane_peers, policy)
     }
 
     fn try_dispatch_raw(
@@ -144,7 +181,7 @@ impl Submitter {
         admission: LaneAdmission,
     ) -> core::result::Result<(), omq_proto::error::TrySendError> {
         let topic = filter::first_frame_slice(msg);
-        let (targets, has_lane_peers) = self.fallback_targets(topic, group);
+        let (targets, has_lane_peers, policy) = self.fallback_targets(topic, group);
         let fallback_targets = targets.as_slice();
 
         #[cfg(feature = "dart")]
@@ -154,7 +191,7 @@ impl Submitter {
                 .map_err(omq_proto::TrySendError::Error)?;
         }
 
-        if self.config.mute_policy == FanOutMutePolicy::Block {
+        if policy == FanOutMutePolicy::Block {
             return self.try_dispatch_blocking(msg, &targets, has_lane_peers, admission);
         }
 
@@ -165,7 +202,7 @@ impl Submitter {
         }
 
         if !fallback_targets.is_empty() {
-            self.publish_fallback_lossy(fallback_targets, msg);
+            self.publish_fallback_lossy(fallback_targets, msg, policy);
         }
 
         Ok(())
@@ -239,7 +276,7 @@ impl Submitter {
         }
 
         let topic = filter::first_frame_slice(msg);
-        let (targets, has_lane_peers) = self.fallback_targets(topic, group);
+        let (targets, has_lane_peers, policy) = self.fallback_targets(topic, group);
         let fallback_targets = targets.as_slice();
 
         #[cfg(feature = "dart")]
@@ -247,7 +284,7 @@ impl Submitter {
             target.validate_dart(msg, false)?;
         }
 
-        if self.config.mute_policy == FanOutMutePolicy::Block {
+        if policy == FanOutMutePolicy::Block {
             let accepted = self
                 .dispatch_raw_blocking(lanes, msg, &targets, has_lane_peers)
                 .await;
@@ -255,7 +292,7 @@ impl Submitter {
         }
 
         if !fallback_targets.is_empty() {
-            self.publish_fallback_lossy(fallback_targets, msg);
+            self.publish_fallback_lossy(fallback_targets, msg, policy);
         }
 
         let accepted = !has_lane_peers || lanes.dispatch(msg.clone()).await;
@@ -319,11 +356,16 @@ impl Submitter {
     }
 
     /// Publish to fallback peers under a lossy policy; full peers drop.
-    fn publish_fallback_lossy(&self, targets: &[PeerOutbound], msg: &Message) {
+    fn publish_fallback_lossy(
+        &self,
+        targets: &[PeerOutbound],
+        msg: &Message,
+        policy: FanOutMutePolicy,
+    ) {
         let publication = fallback::FallbackPublication {
             targets,
             msg,
-            policy: self.config.mute_policy,
+            policy,
         };
         publication.dispatch(&mut |target| self.deactivate_target(target));
     }
@@ -348,7 +390,7 @@ impl Submitter {
     }
 
     fn blocked_fallback(&self) -> Option<PeerOutbound> {
-        if self.config.mute_policy.is_lossy()
+        if self.mute_policy().is_lossy()
             || self.shared.fallback_peer_count.load(Ordering::Acquire) == 0
         {
             return None;
@@ -374,11 +416,11 @@ impl Submitter {
     }
 
     pub(crate) async fn wait_send_ready(&self) {
-        if self.try_admission() == LaneAdmission::Drop {
-            return;
-        }
-
         loop {
+            if self.try_admission() == LaneAdmission::Drop {
+                return;
+            }
+
             let (_, space) = self.lanes.dispatch_space();
             // Observe membership and lane releases before choosing a peer.
             // Removal must wake us even if its retained queue stays full.
@@ -412,7 +454,7 @@ impl Submitter {
         &self,
         msg: Message,
     ) -> core::result::Result<(), omq_proto::error::TrySendError> {
-        self.try_send_with_admission(msg, self.config.mute_policy.lane_admission())
+        self.try_send_with_admission(msg, self.mute_policy().lane_admission())
     }
 
     fn try_send_with_admission(

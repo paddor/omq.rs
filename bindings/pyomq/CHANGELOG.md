@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Sockets and contexts take the names of options in any case, as in pyzmq, and
+  `sub.subscribe = b"topic"`. `sock.LINGER = 0` and `sock.RCVTIMEO = 1000` only
+  created an attribute, so the program waited for ever. An option that PyOMQ does
+  not have, such as `sock.xpub_nodrop`, raises `AttributeError`.
 - `ZMQStream.close()` closes the socket, as in pyzmq. It left the socket open and
   its endpoint bound.
 - `ZMQStream.send()` and `send_multipart()` no longer block the event loop when

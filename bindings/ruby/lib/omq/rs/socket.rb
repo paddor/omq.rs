@@ -345,7 +345,7 @@ module OMQ
       # @return [String] resolved endpoint, including assigned ephemeral port
       def bind(endpoint)
         ensure_materialized
-        @native.bind(String(endpoint))
+        beside_fibers { @native.bind(String(endpoint)) }
       end
 
       # Connects socket to an endpoint.
@@ -354,7 +354,7 @@ module OMQ
       # @return [Socket] self
       def connect(endpoint)
         ensure_materialized
-        @native.connect(String(endpoint))
+        beside_fibers { @native.connect(String(endpoint)) }
         self
       end
 
@@ -726,6 +726,18 @@ module OMQ
           @send_io = signal_io(@native.send_fd)
           @materialized = true
         end
+      end
+
+      # Runs a native call that takes as long as the lookup of a name. A fiber
+      # scheduler gets on with the other fibers meanwhile.
+      def beside_fibers(&call)
+        return call.call unless Fiber.respond_to?(:current_scheduler) && Fiber.current_scheduler
+
+        thread = Thread.new do
+          Thread.current.report_on_exception = false
+          call.call
+        end
+        thread.value
       end
 
       def normalize_parts(message, more)

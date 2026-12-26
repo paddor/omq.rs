@@ -26,6 +26,29 @@ class FiberSchedulerTest < Minitest::Spec
       end.wait
     end
 
+    # As when a name server takes its time to answer.
+    it "yields to another fiber while binding and connecting" do
+      Async do |task|
+        pair = socket(:pair)
+        pair.monitor
+        native = pair.instance_variable_get(:@native)
+        looked_up = Queue.new
+        answers = []
+        %i[bind connect].each do |call|
+          native.define_singleton_method(call) do |endpoint|
+            answers << Fiber.blocking { looked_up.pop(timeout: 2) }
+            super(endpoint)
+          end
+          opening = task.async { pair.public_send(call, "inproc://ruby-beside-fibers-#{call}") }
+          looked_up << call
+          opening.wait
+        end
+
+        assert_equal %i[bind connect], answers
+        assert_raises(ArgumentError) { pair.connect("nowhere") }
+      end.wait
+    end
+
     it "ends the receives of other fibers on close" do
       Async do |task|
         pull = socket(:pull)

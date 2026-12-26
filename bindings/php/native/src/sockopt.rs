@@ -15,7 +15,8 @@ const ZMQ_SNDHWM: c_int = 23;
 const ZMQ_RCVHWM: c_int = 24;
 /// ext-zmq's alias that sets both high-water marks.
 const SOCKOPT_HWM: c_int = 2001;
-const STRING_CAPACITY: usize = 256;
+/// The longest value: a compression dictionary.
+const STRING_CAPACITY: usize = 8 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {

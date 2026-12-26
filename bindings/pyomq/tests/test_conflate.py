@@ -187,3 +187,45 @@ pull.close()
 ctx.term()
 """
     subprocess.run([sys.executable, "-c", script], check=True, timeout=60)
+
+
+@pytest.mark.parametrize("context", [pyomq.Context, pyomq.asyncio.Context])
+@pytest.mark.parametrize("option", [pyomq.SUBSCRIBE, None])
+@pytest.mark.parametrize("kinds", [(pyomq.PUB, pyomq.SUB), (pyomq.RADIO, pyomq.DISH)])
+async def test_options_apply_after_subscribe_and_join(context, option, kinds):
+    """As in pyzmq, options count until the first bind or connect."""
+
+    async def result(value):
+        return (
+            await value
+            if asyncio.iscoroutine(value) or asyncio.isfuture(value)
+            else value
+        )
+
+    with context() as ctx:
+        sender, receiver = (ctx.socket(kind) for kind in kinds)
+        if kinds[1] == pyomq.DISH:
+            receiver.join("t")
+        elif option is None:
+            receiver.subscribe(b"")
+        else:
+            receiver.setsockopt(option, b"")
+        receiver.conflate = 1
+        for sock in (sender, receiver):
+            sock.linger = 0
+            sock.sndtimeo = sock.rcvtimeo = 20_000
+        sender.bind("inproc://late-options")
+        # Returns once the sender knows the subscription.
+        receiver.connect("inproc://late-options")
+
+        group = {"group": "t"} if kinds[0] == pyomq.RADIO else {}
+        for number in range(1, LAST + 1):
+            await result(sender.send(b"%d" % number, **group))
+        await asyncio.sleep(0.2)
+
+        received = [int(await result(receiver.recv()))]
+        while received[-1] != LAST:
+            received.append(int(await result(receiver.recv())))
+        assert len(received) < 10
+        sender.close()
+        receiver.close()

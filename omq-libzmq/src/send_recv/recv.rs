@@ -548,6 +548,36 @@ impl RecvWait {
     }
 }
 
+/// A receive that nothing can end fails at once, as in libzmq: `ENOTSUP` for a
+/// type that only sends, `EFSM` for a REQ without an open request.
+fn check_receivable(sock: &OmqSocket) -> Result<(), c_int> {
+    use omq_tokio::SocketType;
+    match sock.socket_type {
+        SocketType::Push | SocketType::Pub | SocketType::Radio | SocketType::Scatter => {
+            Err(crate::error::ENOTSUP)
+        }
+        SocketType::Req if !req_expects_reply(sock) => Err(crate::error::EFSM),
+        _ => Ok(()),
+    }
+}
+
+/// Whether a reply to the REQ `sock` can still be received.
+fn req_expects_reply(sock: &OmqSocket) -> bool {
+    sock.inner
+        .get()
+        .is_some_and(|inner| inner.req_expects_reply())
+}
+
+/// Drop what waits for a REQ without an open request, such as a second reply.
+/// It is no input for the application.
+pub(crate) fn discard_unexpected_replies(sock: &OmqSocket) -> bool {
+    if sock.socket_type != omq_tokio::SocketType::Req || req_expects_reply(sock) {
+        return false;
+    }
+    let _ = super::try_recv_message(sock);
+    true
+}
+
 /// Wait for `try_pop` to yield a value, or `EAGAIN` right away for a
 /// nonblocking call.
 fn block_recv_result<T>(
@@ -555,6 +585,7 @@ fn block_recv_result<T>(
     wait: RecvWait,
     mut try_pop: impl FnMut() -> Result<Option<T>, c_int>,
 ) -> Result<T, c_int> {
+    check_receivable(sock)?;
     if wait.nonblocking {
         return Err(libc::EAGAIN);
     }

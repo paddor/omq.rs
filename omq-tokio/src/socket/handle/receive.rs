@@ -150,6 +150,13 @@ impl Socket {
         }
     }
 
+    /// Whether a REQ has a request open that a reply may still answer, also
+    /// after the peer has gone.
+    #[doc(hidden)]
+    pub fn req_expects_reply(&self) -> bool {
+        self.inner.shared.req_awaiting_reply.expects_reply()
+    }
+
     pub(crate) fn register_recv_waker(
         &self,
         waker: std::task::Waker,

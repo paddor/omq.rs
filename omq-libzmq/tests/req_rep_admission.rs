@@ -346,3 +346,93 @@ fn direct_receive_does_not_starve_queued_fallback_messages() {
         "a continuously readable direct ring must not starve the relay ring"
     );
 }
+
+fn recv_errno(socket: *mut c_void, flags: i32) -> i32 {
+    let mut buffer = [0_u8; 64];
+    assert_eq!(
+        zmq_recv(socket, buffer.as_mut_ptr().cast(), buffer.len(), flags),
+        -1
+    );
+    zmq_errno()
+}
+
+fn poll_in(socket: *mut c_void, timeout_ms: libc::c_long) -> bool {
+    let mut item = PollItem {
+        socket,
+        fd: PollFd::MAX,
+        events: 1,
+        revents: 0,
+    };
+    zmq_poll((&raw mut item).cast(), 1, timeout_ms) == 1
+}
+
+/// Nothing can end such a receive, so it fails at once, as in libzmq. The
+/// sockets have a receive timeout, or the old behavior would hang the test.
+#[test]
+fn receive_without_an_open_request_fails_at_once() {
+    const DONTWAIT: i32 = 1;
+    let mut sockets = Sockets::new();
+    let req = sockets.socket(3);
+    let router = sockets.socket(6);
+    assert_eq!(recv_errno(req, 0), ZMQ_EFSM, "before bind or connect");
+    let endpoint = helpers::bind_random_tcp(router);
+    assert_eq!(zmq_connect(req, endpoint.as_ptr()), 0);
+    assert_eq!(recv_errno(req, DONTWAIT), ZMQ_EFSM, "before the request");
+
+    send(req, b"one");
+    assert_eq!(recv_errno(req, DONTWAIT), libc::EAGAIN, "request open");
+    let request = recv_parts(router);
+    for reply in [&[b"a".as_slice(), b"b"][..], &[b"second"]] {
+        let mut parts = vec![request[0].as_slice(), b""];
+        parts.extend(reply);
+        send_parts(router, &parts);
+    }
+
+    readable(req);
+    assert_eq!(recv(req), b"a");
+    assert!(poll_in(req, 0), "the rest of the reply");
+    assert_eq!(recv(req), b"b");
+    // The second reply belongs to no request.
+    assert!(!poll_in(req, 200), "no request is open");
+    assert_eq!(recv_errno(req, 0), ZMQ_EFSM);
+
+    send(req, b"two");
+    let request = recv_parts(router);
+    assert_eq!(request[2], b"two");
+    send_parts(router, &[&request[0], b"", b"reply to two"]);
+    readable(req);
+    assert_eq!(recv(req), b"reply to two");
+}
+
+/// A request that its peer took with it can still not be answered by an
+/// error: a receive waits, as in libzmq.
+#[test]
+fn receive_waits_while_the_peer_of_an_open_request_is_gone() {
+    let mut sockets = Sockets::new();
+    let req = sockets.socket(3);
+    let context = zmq_ctx_new();
+    let rep = zmq_socket(context, 4);
+    let linger = 0_i32;
+    assert_eq!(
+        zmq_setsockopt(rep, 17, (&raw const linger).cast(), size_of::<i32>()),
+        0
+    );
+    let endpoint = helpers::bind_random_tcp(rep);
+    assert_eq!(zmq_connect(req, endpoint.as_ptr()), 0);
+    send(req, b"lost");
+    assert_eq!(recv(rep), b"lost");
+    assert_eq!(zmq_close(rep), 0);
+    assert_eq!(zmq_ctx_term(context), 0);
+
+    assert_eq!(recv_errno(req, 0), libc::EAGAIN, "timed out");
+}
+
+#[test]
+fn receive_on_a_socket_that_only_sends_fails_at_once() {
+    let mut sockets = Sockets::new();
+    for kind in [1, 8, 14, 17] {
+        let socket = sockets.socket(kind);
+        assert_eq!(recv_errno(socket, 0), libc::ENOTSUP, "type {kind}");
+        assert_eq!(recv_errno(socket, 1), libc::ENOTSUP, "type {kind}");
+    }
+}

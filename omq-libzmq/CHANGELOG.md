@@ -103,6 +103,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `zmq_ctx_term`, as in libzmq. `ZMQ_EVENTS` read as 0 while `ZMQ_FD` stayed
   readable, so an event loop used a whole core and never closed its socket, and
   `zmq_ctx_term` waited for ever.
+- `zmq_recv` on a `ZMQ_REQ` without an open request fails with `EFSM`, and on a
+  `ZMQ_PUSH`, `ZMQ_PUB`, `ZMQ_RADIO` or `ZMQ_SCATTER` with `ENOTSUP`, as in
+  libzmq. A blocking call waited for ever, a nonblocking one said `EAGAIN`. A
+  second reply to a request no longer makes `zmq_poll` report `ZMQ_POLLIN`.
 
 ## [0.19.0] - 2026-12-24
 

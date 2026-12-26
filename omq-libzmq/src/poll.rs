@@ -92,7 +92,13 @@ pub(crate) fn recv_ready(sock: &OmqSocket) -> bool {
             .drain_nonempty
             .load(std::sync::atomic::Ordering::Relaxed)
     };
-    drain_nonempty || sock.recv_has_data() || crate::send_recv::authenticated_recv_has_data(sock)
+    if drain_nonempty || crate::send_recv::authenticated_recv_has_more(sock) {
+        return true;
+    }
+    if crate::send_recv::discard_unexpected_replies(sock) {
+        return false;
+    }
+    sock.recv_has_data() || crate::send_recv::authenticated_recv_has_data(sock)
 }
 
 /// After a wait: keep `POLLIN` only for sockets with buffered input and

@@ -73,6 +73,27 @@ class PatternsTest < Minitest::Spec
       assert_raises(RuntimeError) { rep.try_send("early") }
     end
 
+    it "asks another server on REQ after its server has left" do
+      first, second = 2.times.map { socket(:rep, recv_timeout: 5) }
+      req = socket(:req, recv_timeout: 5)
+      endpoint = tcp_endpoint(first)
+      req.connect(endpoint) << "question"
+      assert_equal ["question"], first.recv
+      assert_raises(RuntimeError) { req << "too early" }
+
+      first.close
+      req.disconnect(endpoint).connect(tcp_endpoint(second))
+      Timeout.timeout(5) do
+        req << "again"
+      rescue RuntimeError
+        sleep 0.01
+        retry
+      end
+      assert_equal ["again"], second.recv
+      second << "answer"
+      assert_equal ["answer"], req.recv
+    end
+
     it "keeps an unanswered request's route when REP prefetches" do
       rep = socket(:rep, recv_timeout: 2)
       endpoint = tcp_endpoint(rep)

@@ -768,7 +768,9 @@ module OMQ
       end
 
       def validate_pattern_state_before_send!
-        if @socket_type == :req && @request_waiting
+        # A request that was sent is left to the native socket, which knows
+        # whether its server is still there.
+        if @socket_type == :req && @request_waiting && @native.send_queued?
           raise RuntimeError, "REQ must receive before sending again"
         end
         if @socket_type == :rep && !@reply_ready

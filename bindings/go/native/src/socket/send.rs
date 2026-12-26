@@ -122,6 +122,8 @@ pub extern "C" fn omq_go_socket_send_one(
     }
 }
 
+/// Sends messages until one does not go. `sent` counts those before it, also if
+/// this returns the error of that one.
 #[unsafe(no_mangle)]
 pub extern "C" fn omq_go_socket_try_send_batch(
     socket: *mut OmqGoSocket,
@@ -152,11 +154,15 @@ pub extern "C" fn omq_go_socket_try_send_batch(
                 }
                 Ok(())
             }
-            Err(error) => Err(match error {
-                TrySendError::Full(_) => Error::WouldBlock,
-                TrySendError::Closed => Error::Closed,
-                TrySendError::Error(error) => error,
-            }),
+            Err(TrySendError::Full(_)) => Err(Error::WouldBlock),
+            Err(TrySendError::Closed) => Err(Error::Closed),
+            Err(TrySendError::Error(error)) => {
+                // Neither the sent ones nor the refused one are in the queue.
+                unsafe {
+                    *sent = message_count.saturating_sub(queue.len() + 1);
+                }
+                Err(error)
+            }
         }
     })();
     status_from_result(result)

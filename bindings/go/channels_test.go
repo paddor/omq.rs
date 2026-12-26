@@ -2,6 +2,7 @@ package omq
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -175,5 +176,77 @@ func TestSendRxKeepsMessageWithRoomAfterCancel(t *testing.T) {
 	}
 	if got := len(rx); got != cap(rx) {
 		t.Fatalf("Rx kept %d of %d received messages", got, cap(rx))
+	}
+}
+
+func TestChannelsDropOnlyTheMessageThatCannotBeSent(t *testing.T) {
+	ctx := openTestContext(t)
+	defer closeContext(t, ctx)
+	router := newTestSocket(t, ctx, Router, RouterMandatory(true))
+	defer closeSocket(t, router)
+	dealer := newTestSocket(t, ctx, Dealer, Identity([]byte("dealer")))
+	defer closeSocket(t, dealer)
+	endpoint, err := router.Bind("inproc://go-channels-refused-message")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dealer.Connect(endpoint); err != nil {
+		t.Fatal(err)
+	}
+	if err := dealer.SendTimeout(String("hello"), time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := router.RecvTimeout(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	to := func(peer string, body string) Message { return Multipart([]byte(peer), []byte(body)) }
+	batch := []Message{to("dealer", "0"), to("dealer", "1"), to("nobody", "x"), to("dealer", "2")}
+	sent, err := router.trySendBatch(batch)
+	if sent != 2 || err == nil {
+		t.Fatalf("trySendBatch = %d, %v, want 2 and an error", sent, err)
+	}
+
+	channels, err := router.Channels(context.Background(), ChannelOptions{Capacity: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer channels.Close()
+	err = finishes(t, "Tx", func() error {
+		for i := 2; i < 40; i++ {
+			channels.Tx <- to("nobody", "x")
+			channels.Tx <- to("dealer", strconv.Itoa(i))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 40 {
+		assertRecvString(t, dealer, strconv.Itoa(i))
+	}
+	if err := <-channels.Errors; err == nil {
+		t.Fatal("no error for the messages to nobody")
+	}
+}
+
+func TestChannelsEndWithTheirSocket(t *testing.T) {
+	ctx := openTestContext(t)
+	defer closeContext(t, ctx)
+	socket := newTestSocket(t, ctx, Pair)
+	channels, err := socket.Channels(context.Background(), ChannelOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeSocket(t, socket)
+
+	err = finishes(t, "a channel worker", func() error {
+		for err := range channels.Errors {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

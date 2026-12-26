@@ -232,13 +232,19 @@ unsafe fn parse_group_args<'a>(
     Ok((sock, Bytes::copy_from_slice(group)))
 }
 
-/// The socket's options as they are now, for the endpoint of one call.
+/// The socket's options as they are now, for the endpoint of one call. Security
+/// has no meaning at the one of the ZAP handler, so that does without.
 fn options_for_endpoint(
     sock: &OmqSocket,
     overlay: &SocketOverlay,
     endpoint: &Endpoint,
 ) -> Result<CurrentOptions, c_int> {
-    let current = CurrentOptions::new(sock, overlay)?;
+    let is_handler = matches!(endpoint, Endpoint::Inproc { name } if name == crate::zap::NAME);
+    let current = if is_handler && crate::zap::can_handle(sock.socket_type) {
+        CurrentOptions::without_security(overlay)?
+    } else {
+        CurrentOptions::new(sock, overlay)?
+    };
     omq_tokio::CompressionKind::for_endpoint_with_mechanism(endpoint, &current.options.mechanism)
         .map_err(|_| libc::EINVAL)?;
 
@@ -263,21 +269,7 @@ fn prepared<'a>(
 pub extern "C" fn zmq_bind(sock_ptr: *mut c_void, addr: *const libc::c_char) -> c_int {
     let (sock, addr_str, mut endpoint) = c_try!(unsafe { parse_endpoint_args(sock_ptr, addr) });
 
-    if addr_str == crate::zap::ENDPOINT {
-        c_try!(sock.ctx.zap.bind(&sock));
-        sock.zap_handler.store(true, Ordering::Release);
-        sock.endpoints
-            .bound_or_connected
-            .store(true, Ordering::Release);
-
-        if let Ok(mut ep) = sock.endpoints.last.lock() {
-            *ep = Some(addr_str);
-        }
-
-        return 0;
-    }
-
-    if sock.is_zap_handler() {
+    if addr_str == crate::zap::ENDPOINT && !crate::zap::can_handle(sock.socket_type) {
         return fail(libc::EINVAL);
     }
 
@@ -324,14 +316,6 @@ pub extern "C" fn zmq_bind(sock_ptr: *mut c_void, addr: *const libc::c_char) -> 
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_connect(sock_ptr: *mut c_void, addr: *const libc::c_char) -> c_int {
     let (sock, addr_str, endpoint) = c_try!(unsafe { parse_endpoint_args(sock_ptr, addr) });
-
-    if addr_str == crate::zap::ENDPOINT {
-        return fail(libc::EINVAL);
-    }
-
-    if sock.is_zap_handler() {
-        return fail(libc::EINVAL);
-    }
 
     c_try!(check_transport(&sock, &endpoint, SocketType::Radio));
     c_try!(check_path_length(&endpoint));
@@ -423,20 +407,7 @@ fn unknown_endpoint(errno: c_int) -> c_int {
 /// Remove a bound endpoint by its null-terminated URI; return zero or -1 with errno.
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_unbind(sock_ptr: *mut c_void, addr: *const libc::c_char) -> c_int {
-    let (sock, addr_str, endpoint) = c_try!(unsafe { parse_endpoint_args(sock_ptr, addr) });
-
-    if addr_str == crate::zap::ENDPOINT && sock.zap_handler.swap(false, Ordering::AcqRel) {
-        sock.ctx.zap.unbind(sock.id);
-        sock.endpoints
-            .bound_or_connected
-            .store(false, Ordering::Release);
-
-        if let Ok(mut endpoint) = sock.endpoints.last.lock() {
-            *endpoint = None;
-        }
-
-        return 0;
-    }
+    let (sock, _addr_str, endpoint) = c_try!(unsafe { parse_endpoint_args(sock_ptr, addr) });
 
     let Some(inner) = sock.inner.get() else {
         return fail(libc::ENOENT);

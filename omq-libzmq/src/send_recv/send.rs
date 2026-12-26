@@ -8,7 +8,7 @@ use std::time::Instant;
 use bytes::Bytes;
 use omq_tokio::proto::Command;
 
-use super::{SendCall, ZmqIovec, c_int_len, ensure_libzmq_send_route, fd_edge, send_zap_bytes};
+use super::{SendCall, ZmqIovec, c_int_len, ensure_libzmq_send_route, fd_edge};
 #[cfg(unix)]
 use super::{arm_progress_wake, arm_send_wake, park_for_send, send_deadline};
 use crate::consts::ZMQ_SNDMORE;
@@ -25,10 +25,6 @@ pub(crate) fn send_bytes(sock: &Arc<OmqSocket>, data: &[u8], flags: c_int) -> c_
 
     if sock.ctx.options.refuses_size(len) {
         return fail(libc::EMSGSIZE);
-    }
-
-    if sock.is_zap_handler() {
-        return send_zap_bytes(sock, data, flags, ret_len);
     }
 
     let call = SendCall::new(sock, ret_len, flags);
@@ -383,17 +379,6 @@ pub(crate) fn send_message(
 ) -> c_int {
     if sock.ctx.options.refuses_size(msg.byte_len()) {
         return fail(libc::EMSGSIZE);
-    }
-
-    if sock.is_zap_handler() {
-        let response: Vec<Bytes> = (0..msg.len())
-            .filter_map(|index| msg.part_bytes(index))
-            .collect();
-
-        return match sock.ctx.zap.respond(sock.id, &response) {
-            Ok(()) => ret_len,
-            Err(error) => fail(error),
-        };
     }
 
     let call = SendCall::new(sock, ret_len, flags);

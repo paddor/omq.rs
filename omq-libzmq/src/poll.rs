@@ -124,16 +124,12 @@ pub(crate) fn recv_ready(sock: &OmqSocket) -> bool {
     input_ready(sock)
 }
 
-/// As [`recv_ready`], for a caller with the receive turn. A ZAP handler reads
-/// requests from the context instead of its drain.
+/// As [`recv_ready`], for a caller with the receive turn.
 pub(crate) fn input_ready(sock: &OmqSocket) -> bool {
-    let drain_nonempty = if sock.is_zap_handler() {
-        sock.ctx.zap.has_input(sock.id)
-    } else {
-        sock.recv
-            .drain_nonempty
-            .load(std::sync::atomic::Ordering::Relaxed)
-    };
+    let drain_nonempty = sock
+        .recv
+        .drain_nonempty
+        .load(std::sync::atomic::Ordering::Relaxed);
     if drain_nonempty || crate::send_recv::authenticated_recv_has_more(sock) {
         return true;
     }

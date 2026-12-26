@@ -93,6 +93,14 @@ struct Names {
     ended: bool,
 }
 
+impl Names {
+    fn is_bound(&self, name: &str) -> bool {
+        self.bound
+            .get(name)
+            .is_some_and(|binding| !binding.tx.is_closed())
+    }
+}
+
 impl InprocRegistry {
     pub(crate) fn new() -> Self {
         Self::default()
@@ -106,14 +114,14 @@ impl InprocRegistry {
         self.names.lock().expect("inproc registry poisoned")
     }
 
+    pub(crate) fn is_bound(&self, name: &str) -> bool {
+        self.names().is_bound(name)
+    }
+
     /// Wait for a bind of `name`. `None` if it is bound.
     pub(crate) fn wait_for_bind<'a>(&'a self, name: &'a str) -> Option<BindWait<'a>> {
         let mut names = self.names();
-        if names
-            .bound
-            .get(name)
-            .is_some_and(|binding| !binding.tx.is_closed())
-        {
+        if names.is_bound(name) {
             return None;
         }
 
@@ -208,9 +216,7 @@ pub(crate) fn bind(
 
     let waiting = {
         let mut names = registry.names();
-        if let Some(existing) = names.bound.get(name)
-            && !existing.tx.is_closed()
-        {
+        if names.is_bound(name) {
             return Err(Error::Io(std::io::Error::new(
                 std::io::ErrorKind::AddrInUse,
                 format!("inproc name already bound: {name}"),

@@ -35,23 +35,38 @@ fn response_accepts_all_standard_statuses() {
             omq_tokio::AuthenticationStatus::InternalError,
         ),
     ] {
-        let frames = [b"1.0".as_slice(), b"1", wire, b"", b"", b""].map(Bytes::copy_from_slice);
-        assert_eq!(parse_response(&frames, b"1").unwrap().status, expected);
+        let frames = [b"".as_slice(), b"1.0", b"1", wire, b"", b"", b""];
+        let frames = frames.map(Bytes::copy_from_slice);
+        assert_eq!(parse_response(&frames).unwrap().status, expected);
     }
 }
 
 #[test]
 fn response_rejects_bad_envelope() {
     for frames in [
-        vec![b"1.0".as_slice(), b"1", b"200", b"", b""],
-        vec![b"1.0".as_slice(), b"1", b"200", b"", b"", b"", b"extra"],
-        vec![b"1.1".as_slice(), b"1", b"200", b"", b"", b""],
-        vec![b"1.0".as_slice(), b"2", b"200", b"", b"", b""],
-        vec![b"1.0".as_slice(), b"1", b"201", b"", b"", b""],
-        vec![b"1.0".as_slice(), b"1", b"500", b"", b"", b"metadata"],
+        vec![],
+        vec![b"".as_slice()],
+        vec![b"1.0".as_slice(), b"1", b"200", b"", b"", b""],
+        vec![b"1.0".as_slice(), b"1", b"200", b"", b"", b"", b""],
+        vec![b"".as_slice(), b"1.0", b"1", b"200", b"", b""],
+        vec![
+            b"".as_slice(),
+            b"1.0",
+            b"1",
+            b"200",
+            b"",
+            b"",
+            b"",
+            b"extra",
+        ],
+        vec![b"x".as_slice(), b"1.0", b"1", b"200", b"", b"", b""],
+        vec![b"".as_slice(), b"1.1", b"1", b"200", b"", b"", b""],
+        vec![b"".as_slice(), b"1.0", b"2", b"200", b"", b"", b""],
+        vec![b"".as_slice(), b"1.0", b"1", b"201", b"", b"", b""],
+        vec![b"".as_slice(), b"1.0", b"1", b"500", b"", b"", b"metadata"],
     ] {
         let frames: Vec<Bytes> = frames.into_iter().map(Bytes::copy_from_slice).collect();
-        assert!(parse_response(&frames, b"1").is_err());
+        assert!(parse_response(&frames).is_err(), "{frames:?}");
     }
 }
 
@@ -68,8 +83,8 @@ fn response_strings_do_not_change_the_status() {
         (b"400", AuthenticationStatus::Denied, None),
         (b"500", AuthenticationStatus::InternalError, None),
     ] {
-        let frames = [b"1.0".as_slice(), b"1", status, b"\xc3\xbc", name, b""];
-        let result = parse_response(&frames.map(Bytes::copy_from_slice), b"1").unwrap();
+        let frames = [b"".as_slice(), b"1.0", b"1", status, b"\xc3\xbc", name, b""];
+        let result = parse_response(&frames.map(Bytes::copy_from_slice)).unwrap();
         assert_eq!(result.status, expected);
         assert_eq!(result.user_id.as_deref(), user_id);
     }
@@ -79,6 +94,7 @@ fn response_strings_do_not_change_the_status() {
 fn response_parses_user_id_and_metadata() {
     let encoded = metadata(b"Role", b"admin");
     let frames = [
+        Bytes::new(),
         Bytes::from_static(b"1.0"),
         Bytes::from_static(b"1"),
         Bytes::from_static(b"200"),
@@ -87,7 +103,7 @@ fn response_parses_user_id_and_metadata() {
         Bytes::from(encoded),
     ];
 
-    let result = parse_response(&frames, b"1").unwrap();
+    let result = parse_response(&frames).unwrap();
     assert_eq!(result.user_id.as_deref(), Some(b"alice".as_slice()));
     assert_eq!(
         result.metadata,
@@ -111,17 +127,18 @@ fn request_shape_matches_each_standard_mechanism() {
         &peer(omq_tokio::proto::MechanismName::NULL),
     )
     .unwrap();
-    assert_eq!(null.len(), 6);
-    assert_eq!(null[5], b"NULL".as_slice());
+    assert_eq!(null.len(), 7);
+    assert!(null[0].is_empty());
+    assert_eq!(null[6], b"NULL".as_slice());
 
     let mut plain_peer = peer(omq_tokio::proto::MechanismName::PLAIN);
     plain_peer.username = Some("alice".into());
     plain_peer.password = Some("secret".into());
     let plain = build_request("global", "::1", b"", &plain_peer).unwrap();
-    assert_eq!(plain.len(), 8);
-    assert_eq!(plain[3], b"::1".as_slice());
-    assert_eq!(plain[6], b"alice".as_slice());
-    assert_eq!(plain[7], b"secret".as_slice());
+    assert_eq!(plain.len(), 9);
+    assert_eq!(plain[4], b"::1".as_slice());
+    assert_eq!(plain[7], b"alice".as_slice());
+    assert_eq!(plain[8], b"secret".as_slice());
 
     let curve = build_request(
         "global",
@@ -130,8 +147,8 @@ fn request_shape_matches_each_standard_mechanism() {
         &peer(omq_tokio::proto::MechanismName::CURVE),
     )
     .unwrap();
-    assert_eq!(curve.len(), 7);
-    assert_eq!(curve[6].as_ref(), &[7; 32]);
+    assert_eq!(curve.len(), 8);
+    assert_eq!(curve[7].as_ref(), &[7; 32]);
 }
 
 #[test]
@@ -145,20 +162,11 @@ fn request_rejects_invalid_rfc_string_fields() {
     // A peer without an IP address, such as an IPC peer, has an empty
     // address frame.
     let ipc = build_request("global", "/tmp/omq.sock", b"", &null).expect("IPC request");
-    assert!(ipc[3].is_empty());
+    assert!(ipc[4].is_empty());
     assert!(build_request("global", "127.0.0.1", &[0; 256], &null).is_err());
 
     let mut plain = peer(omq_tokio::proto::MechanismName::PLAIN);
     plain.username = Some("has space".into());
     plain.password = Some("secret".into());
     assert!(build_request("global", "127.0.0.1", b"", &plain).is_err());
-}
-
-#[test]
-fn router_response_route_is_independent_of_the_req_delimiter() {
-    let route = 42u64.to_be_bytes();
-    let valid = [Bytes::copy_from_slice(&route), Bytes::new()];
-    assert_eq!(parse_router_response_route(&valid).unwrap(), 42);
-    assert_eq!(parse_router_response_route(&valid[..1]).unwrap(), 42);
-    assert!(parse_router_response_route(&[Bytes::new()]).is_err());
 }

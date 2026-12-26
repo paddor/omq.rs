@@ -55,8 +55,8 @@ fn restore(turn: &RecvTurn<'_>) -> bool {
 
 /// The application is about to learn that there is no input. The descriptor
 /// can be readable all the same: the signal for a message can land after the
-/// message was taken, and one for a ZAP request stays. An event loop would then
-/// run without a pause. Returns whether input has arrived.
+/// message was taken. An event loop would then run without a pause. Returns
+/// whether input has arrived.
 pub(crate) fn settle(turn: &RecvTurn<'_>) -> bool {
     let sock = turn.socket();
     // A wake for a writer stays until that looks at the socket.

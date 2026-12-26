@@ -27,7 +27,6 @@ pub(crate) struct OmqContext {
     /// The open sockets by their ID.
     sockets: Mutex<FxHashMap<u64, Weak<crate::socket::OmqSocket>>>,
     pub(crate) options: ContextOptions,
-    pub(crate) zap: Arc<crate::zap::ZapService>,
     owns_io_context: bool,
 }
 
@@ -103,7 +102,6 @@ impl OmqContext {
                 configured_io_threads: AtomicI32::new(io_threads),
                 ..ContextOptions::default()
             },
-            zap: Arc::new(crate::zap::ZapService::default()),
             owns_io_context,
         }
     }
@@ -288,7 +286,6 @@ impl OmqContext {
 
         self.terminated.store(true, Ordering::Release);
         self.shutdown_signal.notify_changed();
-        self.zap.shutdown();
 
         let notifies = self
             .sockets

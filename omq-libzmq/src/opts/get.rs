@@ -154,13 +154,11 @@ fn get_state_option(sock_arc: &Arc<OmqSocket>, option: c_int, out: OptOut) -> Re
     Ok(true)
 }
 
-/// `ZMQ_RCVMORE` for whichever receive path this socket uses: ZAP handler,
-/// authenticated receive, or the plain receive drain.
+/// `ZMQ_RCVMORE` for whichever receive path this socket uses: authenticated
+/// receive or the plain receive drain.
 fn rcvmore(sock_arc: &OmqSocket) -> bool {
     let _turn = sock_arc.recv_turn();
-    if sock_arc.is_zap_handler() {
-        sock_arc.ctx.zap.has_more(sock_arc.id)
-    } else if crate::send_recv::authenticated_recv_configured(sock_arc) {
+    if crate::send_recv::authenticated_recv_configured(sock_arc) {
         crate::send_recv::authenticated_recv_has_more(sock_arc)
     } else {
         sock_arc

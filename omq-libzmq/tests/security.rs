@@ -12,7 +12,7 @@ use omq_zmq::{
     zmq_bind, zmq_close, zmq_connect, zmq_ctx_new, zmq_ctx_set, zmq_ctx_term, zmq_curve_keypair,
     zmq_curve_public, zmq_getsockopt, zmq_msg_close, zmq_msg_copy, zmq_msg_data, zmq_msg_gets,
     zmq_msg_init, zmq_msg_more, zmq_msg_recv, zmq_msg_size, zmq_recv, zmq_send, zmq_setsockopt,
-    zmq_socket, zmq_unbind, zmq_z85_decode, zmq_z85_encode,
+    zmq_socket, zmq_z85_decode, zmq_z85_encode,
 };
 
 const ZMQ_PUSH: i32 = 8;
@@ -916,7 +916,8 @@ fn plain_zap_router_exposes_and_requires_routing_envelope() {
     let ctx = zmq_ctx_new();
     let zap = start_zap_handler(ctx, ZMQ_ROUTER, |request| {
         assert_eq!(request.len(), 10);
-        assert_eq!(request[0].len(), size_of::<u64>());
+        // As libzmq generates them.
+        assert_eq!(request[0].len(), 5);
         assert_eq!(request[1], [] as [u8; 0]);
 
         vec![
@@ -1454,37 +1455,6 @@ fn a_client_tries_again_until_the_zap_handler_answers() {
         zmq_close(pull);
         zmq_ctx_term(ctx);
     }
-}
-
-#[test]
-fn zap_endpoint_requires_a_dedicated_rep_or_router_socket() {
-    let ctx = zmq_ctx_new();
-
-    let push = zmq_socket(ctx, ZMQ_PUSH);
-    assert_eq!(zmq_bind(push, c"inproc://zeromq.zap.01".as_ptr()), -1);
-    assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
-
-    let zap = zmq_socket(ctx, ZMQ_REP);
-    assert_eq!(zmq_bind(zap, c"inproc://zeromq.zap.01".as_ptr()), 0);
-    assert_eq!(zmq_bind(zap, c"tcp://127.0.0.1:0".as_ptr()), -1);
-    assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
-    assert_eq!(zmq_unbind(zap, c"inproc://zeromq.zap.01".as_ptr()), 0);
-    assert_eq!(zmq_bind(zap, c"inproc://zeromq.zap.01".as_ptr()), 0);
-
-    assert_eq!(zmq_unbind(zap, c"inproc://zeromq.zap.01".as_ptr()), 0);
-    let router = zmq_socket(ctx, ZMQ_ROUTER);
-    assert_eq!(zmq_bind(router, c"inproc://zeromq.zap.01".as_ptr()), 0);
-
-    let regular = zmq_socket(ctx, ZMQ_REP);
-    let _ = helpers::bind_random_tcp(regular);
-    assert_eq!(zmq_bind(regular, c"inproc://zeromq.zap.01".as_ptr()), -1);
-    assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
-
-    zmq_close(regular);
-    zmq_close(router);
-    zmq_close(zap);
-    zmq_close(push);
-    zmq_ctx_term(ctx);
 }
 
 #[test]

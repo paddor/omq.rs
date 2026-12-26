@@ -52,6 +52,8 @@ performance, or support for every draft/platform feature.
 - `inproc://` has no security. A socket with PLAIN, CURVE or a `ZMQ_ZAP_DOMAIN`
   gets `EINVAL` from `zmq_bind()` and `zmq_connect()` there; libzmq ignores these
   options over inproc. Use another socket for it.
+- The ZAP handler at `inproc://zeromq.zap.01` has to be a REP or a ROUTER. Its own
+  security options have no effect there, only on its other endpoints.
 - Over inproc, only sockets of matching types connect, as over the network. In
   libzmq a `ZMQ_PAIR` can send to a `ZMQ_PULL` there. Here the calls succeed, but
   no message arrives.
@@ -100,10 +102,11 @@ with `EINTR`.
 ## Monitor Events
 
 `ZMQ_EVENT_HANDSHAKE_FAILED_PROTOCOL` always has the value
-`ZMQ_PROTOCOL_ERROR_ZMTP_UNSPECIFIED`. A ZAP handler that is missing, does not
-answer or sends a malformed reply counts as status 300, so it is reported as
+`ZMQ_PROTOCOL_ERROR_ZMTP_UNSPECIFIED`. A ZAP handler that is missing, closes or
+sends a malformed reply counts as status 300, so it is reported as
 `ZMQ_EVENT_HANDSHAKE_FAILED_AUTH`. Events that carry a file descriptor in libzmq
-have the value 0. Inproc connections are reported too.
+have the value 0. Inproc connections are reported too, except those of the ZAP
+handler.
 
 ## Message Metadata
 
@@ -250,7 +253,7 @@ are not part of upstream libzmq and are not covered by the compatibility
 promise:
 
 - `omq_ctx_share_key()` / `omq_ctx_from_share_key()` share an OMQ context
-  between compatible binding instances;
+  between compatible binding instances, with its inproc names and ZAP handler;
 - `omq_socket_send_async()` submits an atomically encoded multipart message to
   the OMQ Tokio runtime and invokes a caller-supplied C callback on completion;
 - `omq_async_task_cancel()` requests cancellation of that task;

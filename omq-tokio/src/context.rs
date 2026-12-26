@@ -637,6 +637,12 @@ impl Context {
         self.inner.io_threads
     }
 
+    /// Whether a socket is bound to `inproc://<name>`.
+    #[doc(hidden)]
+    pub fn is_inproc_bound(&self, name: &str) -> bool {
+        self.inner.inproc_registry.is_bound(name)
+    }
+
     /// No socket binds an inproc name any more. Sockets that wait for one give
     /// up, with the messages for it, so that a lingering close can end.
     #[doc(hidden)]

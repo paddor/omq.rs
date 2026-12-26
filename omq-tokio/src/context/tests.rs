@@ -361,3 +361,14 @@ fn termination_from_an_owned_io_thread_does_not_wait_on_itself() {
         }
     }
 }
+
+#[test]
+fn an_inproc_name_is_bound_until_its_socket_unbinds() {
+    let (context, _) = owned_context(1);
+    let socket = context.blocking_socket(crate::SocketType::Rep, crate::Options::default());
+    assert!(!context.is_inproc_bound("handler"));
+    socket.bind("inproc://handler").unwrap();
+    assert!(context.is_inproc_bound("handler"));
+    socket.unbind("inproc://handler").unwrap();
+    assert!(!context.is_inproc_bound("handler"));
+}

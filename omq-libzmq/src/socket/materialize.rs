@@ -157,6 +157,17 @@ impl CurrentOptions {
             keeps_properties,
         })
     }
+
+    pub(super) fn without_security(overlay: &SocketOverlay) -> Result<Self, c_int> {
+        let mut options = overlay.to_options();
+        options.mechanism = omq_tokio::MechanismSetup::Null;
+        options.validate().map_err(|_| libc::EINVAL)?;
+
+        Ok(Self {
+            options,
+            keeps_properties: false,
+        })
+    }
 }
 
 /// Route server-side authentication through the context's ZAP handler. PLAIN
@@ -186,10 +197,9 @@ fn configure_zap_authentication(
     }
 
     let identity = overlay.identity.clone();
-    let zap = Arc::clone(&sock.ctx.zap);
     // A connection keeps the receive path of its socket, so the cheaper one
     // stays for servers that start without a handler.
-    let keeps_properties = needs_handler || zap.is_bound();
+    let keeps_properties = needs_handler || crate::zap::is_handler_bound(&sock.ctx);
     let without_handler = if needs_handler {
         // The client tries again, and the handler may be there by then.
         AuthenticationStatus::TemporaryFailure
@@ -200,6 +210,8 @@ fn configure_zap_authentication(
         .handshake_timeout
         .unwrap_or(std::time::Duration::from_secs(30));
 
+    // The context holds the socket, which holds this.
+    let ctx = Arc::downgrade(&sock.ctx);
     let authenticator = omq_tokio::Authenticator::new_with_result(move |peer| {
         let query = crate::zap::ZapQuery {
             domain: &domain,
@@ -209,7 +221,7 @@ fn configure_zap_authentication(
             without_handler,
         };
 
-        let mut result = zap.authorize(&query, timeout);
+        let mut result = crate::zap::authorize(&ctx, &query, timeout);
         // For `zmq_msg_gets`. A peer cannot claim this property itself.
         let address = query.address.parse::<std::net::IpAddr>();
         result.metadata.push((
@@ -250,15 +262,13 @@ fn with_authenticator(
 
 /// Send and receive calls on a socket without endpoints. libzmq treats it
 /// as a socket without peers, so the backend socket is created for it.
-/// That fixes the options that bind and connect would fix. ZAP handler
-/// sockets have no backend socket.
+/// That fixes the options that bind and connect would fix.
 #[inline]
 pub(crate) fn materialize_for_io(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
     // Relaxed: only this socket's application thread materializes it. Of a
     // thread-safe socket, another thread may be in the middle of that.
     let started = sock.endpoints.bound_or_connected.load(Ordering::Relaxed);
-    let ready = started && (sock.shared.is_none() || sock.inner.get().is_some());
-    if ready || sock.is_zap_handler() {
+    if started && (sock.shared.is_none() || sock.inner.get().is_some()) {
         return Ok(());
     }
     ensure_materialized(sock)
@@ -302,10 +312,6 @@ fn apply_early_topics(sock: &OmqSocket) -> Result<(), c_int> {
 /// Materialize the omq-tokio socket on the io thread with current overlay
 /// options, then start the recv pump. The caller holds the setup lock.
 fn materialize(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
-    if sock.is_zap_handler() {
-        return Err(libc::EINVAL);
-    }
-
     let Some(ctx) = sock.ctx.io_context().cloned() else {
         return Err(ETERM);
     };

@@ -14,6 +14,16 @@ assert(parts[1] == "one")
 assert(parts[2] == "two")
 assert(parts[3] == "three")
 
+-- A part over the limit costs the whole message, not only the parts up to it.
+push:send({ "one", "too large", "three" })
+push:send({ "a", "b" })
+local ok, err = pcall(function()
+  pull:recv_parts(4)
+end)
+assert(not ok and string.find(tostring(err), "exceeded Lua receive limit", 1, true), err)
+parts = pull:recv_parts(4)
+assert(#parts == 2 and parts[1] == "a" and parts[2] == "b", table.concat(parts, ","))
+
 push:close()
 pull:close()
 ctx:term()

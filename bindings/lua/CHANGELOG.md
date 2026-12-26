@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- When a part of a message exceeds the limit given to `recv_parts`, the whole
+  message is dropped. The parts after it came back as the next message.
+
 ## [0.3.6] - 2026-11-28
 
 ### Changed

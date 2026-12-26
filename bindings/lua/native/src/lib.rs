@@ -36,6 +36,7 @@ const ZMQ_DONTWAIT: i32 = 1;
 const ZMQ_SNDMORE: i32 = 2;
 const ZMQ_SUBSCRIBE: i32 = 6;
 const ZMQ_UNSUBSCRIBE: i32 = 7;
+const ZMQ_RCVMORE: i32 = 13;
 const ZMQ_LINGER: i32 = 17;
 const ZMQ_SNDHWM: i32 = 23;
 const ZMQ_RCVHWM: i32 = 24;
@@ -699,7 +700,10 @@ impl NativeSocket {
     ) -> LuaResult<Vec<LuaString>> {
         let mut parts = Vec::new();
         loop {
-            let Some((part, more, _)) = self.recv_lua_frame(lua, max_size, flags)? else {
+            let frame = self
+                .recv_lua_frame(lua, max_size, flags)
+                .inspect_err(|_| self.drop_rest())?;
+            let Some((part, more, _)) = frame else {
                 break;
             };
             parts.push(part);
@@ -708,6 +712,19 @@ impl NativeSocket {
             }
         }
         Ok(parts)
+    }
+
+    /// Drop the frames that are left of the message in progress, so that they
+    /// do not look like the next one.
+    fn drop_rest(&self) {
+        let Ok(sock) = self.inner.ptr() else {
+            return;
+        };
+        while self.get_i32(ZMQ_RCVMORE).is_ok_and(|more| more != 0) {
+            if omq_zmq::zmq_recv(sock, ptr::null_mut(), 0, ZMQ_DONTWAIT) < 0 {
+                return;
+            }
+        }
     }
 
     fn recv_lua_frame(
@@ -1610,9 +1627,8 @@ unsafe extern "C-unwind" fn raw_socket_recv_parts(state: *mut ffi::lua_State) ->
     raw_finish(
         state,
         (|| -> Result<c_int, String> {
-            let socket = raw_socket_mut(state)?;
-            let inner = socket.inner()?;
-            let sock = inner.ptr().map_err(|err| err.to_string())?;
+            let socket = raw_socket_mut(state)?.socket()?;
+            let sock = socket.inner.ptr().map_err(|err| err.to_string())?;
             let max_size = lua_optional_usize(state, 2)?;
             let flags = lua_optional_i32(state, 3, 0)?;
             unsafe {
@@ -1620,7 +1636,8 @@ unsafe extern "C-unwind" fn raw_socket_recv_parts(state: *mut ffi::lua_State) ->
             }
             let mut idx = 1_i64;
             loop {
-                let more = raw_socket_recv_frame(state, sock, max_size, flags)?;
+                let more = raw_socket_recv_frame(state, sock, max_size, flags)
+                    .inspect_err(|_| socket.drop_rest())?;
                 if more.is_none() {
                     break;
                 }

@@ -26,8 +26,8 @@ pub(super) fn set(
 ) -> PyResult<()> {
     // Materialization takes its slot lock before the overlay. Hold both read
     // guards through the update, so setup cannot capture an earlier snapshot.
-    let asynchronous = sock.materialized.read().unwrap();
-    let blocking = sock.blocking_materialized.read().unwrap();
+    let asynchronous = sock.materialized.read();
+    let blocking = sock.blocking_materialized.read();
     if asynchronous.is_some() || blocking.is_some() {
         return Err(crate::error::map_err(omq_proto::Error::Io(
             std::io::Error::new(

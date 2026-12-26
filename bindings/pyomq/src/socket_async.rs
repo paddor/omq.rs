@@ -17,6 +17,7 @@ use std::sync::Mutex;
 
 use bytes::Bytes;
 use omq_proto::error::Error as PError;
+use omq_proto::proto::Command;
 
 use crate::error::timeout_err;
 use crate::outbound::{self, Outbound, SendArgs};
@@ -25,7 +26,7 @@ use pyo3::types::{PyBytes, PyDict, PyList, PyType};
 
 use crate::conversions;
 use crate::dispatch;
-use crate::error::map_err;
+use crate::error::{map_err, send_err};
 use crate::frame::Frame;
 use crate::runtime::ContextInner;
 use crate::socket::{SocketInner, split_dish_message};
@@ -50,7 +51,7 @@ impl PendingSend {
     fn retry(&mut self) -> PyResult<Option<Py<PyAny>>> {
         self.inner.materialize()?;
         let (socket, queue) = {
-            let guard = self.inner.materialized.read().unwrap();
+            let guard = self.inner.materialized.read();
             let state = guard.as_ref().ok_or_else(|| map_err(PError::Closed))?;
             (state.socket.clone(), state.send_queue.clone())
         };
@@ -65,13 +66,21 @@ impl PendingSend {
                 Err(timeout_err())
             }
             Err(omq_tokio::TrySendError::Closed) => Err(map_err(PError::Closed)),
-            Err(omq_tokio::TrySendError::Error(error)) => Err(map_err(error)),
+            Err(omq_tokio::TrySendError::Error(error)) => {
+                Err(send_err(self.inner.socket_type, error))
+            }
         }
     }
 
-    fn cancel(&mut self) {
+    /// Drop the message. `restage` keeps the frames before the final one for
+    /// a caller that retries that frame.
+    #[pyo3(signature = (restage = false))]
+    fn cancel(&mut self, restage: bool) {
         let message = self.message.lock().unwrap().take();
         self.tracker.take();
+        if let Some(message) = message.as_ref().filter(|_| restage) {
+            self.inner.restage(message);
+        }
         // Releasing a Python exporter can close the socket and revisit this
         // pending entry, so the message lock must already be released.
         drop(message);
@@ -90,12 +99,11 @@ fn submit(
         omq_tokio::SocketType::Req | omq_tokio::SocketType::Rep
     ) && !inner.rxbuf.lock().unwrap().is_empty()
     {
-        return Err(map_err(PError::Protocol(
-            "receive remaining multipart frames before sending".into(),
-        )));
+        let error = PError::Protocol("receive remaining multipart frames before sending".into());
+        return Err(send_err(inner.socket_type, error));
     }
     let (socket, queue) = {
-        let guard = inner.materialized.read().unwrap();
+        let guard = inner.materialized.read();
         let state = guard.as_ref().ok_or_else(|| map_err(PError::Closed))?;
         (state.socket.clone(), state.send_queue.clone())
     };
@@ -126,7 +134,7 @@ fn submit(
             Err(error)
         }
         Err(omq_tokio::TrySendError::Closed) => Err(map_err(PError::Closed)),
-        Err(omq_tokio::TrySendError::Error(error)) => Err(map_err(error)),
+        Err(omq_tokio::TrySendError::Error(error)) => Err(send_err(inner.socket_type, error)),
     }
 }
 
@@ -158,8 +166,8 @@ impl AsyncSocket {
 
 #[pymethods]
 impl AsyncSocket {
-    fn socket_id(&self) -> PyResult<u64> {
-        self.inner.ensure_id()
+    fn socket_id(&self) -> u64 {
+        self.inner.id
     }
 
     fn bind(&self, py: Python<'_>, endpoint: &str) -> PyResult<String> {
@@ -171,7 +179,10 @@ impl AsyncSocket {
 
     fn connect(&self, py: Python<'_>, endpoint: &str) -> PyResult<()> {
         let ep = SocketInner::parse_endpoint(endpoint)?;
-        dispatch::sync_unit(&self.inner, py, |s| async move { s.connect(ep).await })
+        let dialed = ep.clone();
+        dispatch::sync_unit(&self.inner, py, |s| async move { s.connect(ep).await })?;
+        self.inner.dialed.lock().unwrap().push(dialed);
+        Ok(())
     }
 
     fn unbind(&self, py: Python<'_>, endpoint: &str) -> PyResult<()> {
@@ -181,10 +192,19 @@ impl AsyncSocket {
 
     fn disconnect(&self, py: Python<'_>, endpoint: &str) -> PyResult<()> {
         let ep = SocketInner::parse_endpoint(endpoint)?;
-        dispatch::sync_unit(&self.inner, py, |s| async move { s.disconnect(ep).await })
+        let left = ep.clone();
+        dispatch::sync_unit(&self.inner, py, |s| async move { s.disconnect(ep).await })?;
+        self.inner.dialed.lock().unwrap().retain(|to| *to != left);
+        Ok(())
     }
 
     // ── Send (sync push into yring) ─────────────────────────────────
+
+    /// Blocking sends only: give `Again` at the first `SNDMORE` frame.
+    fn _admit_first_frame(&self, py: Python<'_>, flags: i32) -> PyResult<()> {
+        self.inner
+            .admit_first_frame(py, flags, SocketInner::materialize)
+    }
 
     #[pyo3(signature = (payload, flags = 0, copy = true, track = false))]
     fn send(
@@ -378,7 +398,7 @@ impl AsyncSocket {
     #[pyo3(name = "_recv_fd")]
     fn recv_fd(&self) -> PyResult<i32> {
         self.inner.materialize()?;
-        let materialized_guard = self.inner.materialized.read().unwrap();
+        let materialized_guard = self.inner.materialized.read();
         let materialized = materialized_guard
             .as_ref()
             .ok_or_else(|| crate::error::map_err(PError::Closed))?;
@@ -399,11 +419,18 @@ impl AsyncSocket {
         )))
     }
 
+    /// Whether another receive would not wait: there is a message, or the
+    /// socket is closed.
+    #[pyo3(name = "_recv_left")]
+    fn recv_left(&self) -> bool {
+        self.inner.is_closed() || crate::poll::recv_ready(&self.inner)
+    }
+
     #[cfg(unix)]
     #[pyo3(name = "_send_fd")]
     fn send_fd(&self) -> PyResult<i32> {
         self.inner.materialize()?;
-        let materialized_guard = self.inner.materialized.read().unwrap();
+        let materialized_guard = self.inner.materialized.read();
         let materialized = materialized_guard
             .as_ref()
             .ok_or_else(|| crate::error::map_err(PError::Closed))?;
@@ -478,27 +505,23 @@ impl AsyncSocket {
     // ── Subscriptions / groups (sync) ───────────────────────────────
 
     fn subscribe(&self, py: Python<'_>, prefix: &Bound<'_, PyAny>) -> PyResult<()> {
-        let bytes = Bytes::copy_from_slice(prefix.extract::<&[u8]>()?);
-        dispatch::sync_unit(&self.inner, py, |s| async move { s.subscribe(bytes).await })
+        let prefix = Bytes::copy_from_slice(prefix.extract::<&[u8]>()?);
+        self.inner.change_topics(py, Command::Subscribe(prefix))
     }
 
     fn unsubscribe(&self, py: Python<'_>, prefix: &Bound<'_, PyAny>) -> PyResult<()> {
-        let bytes = Bytes::copy_from_slice(prefix.extract::<&[u8]>()?);
-        dispatch::sync_unit(
-            &self.inner,
-            py,
-            |s| async move { s.unsubscribe(bytes).await },
-        )
+        let prefix = Bytes::copy_from_slice(prefix.extract::<&[u8]>()?);
+        self.inner.change_topics(py, Command::Cancel(prefix))
     }
 
     fn join(&self, py: Python<'_>, group: &Bound<'_, PyAny>) -> PyResult<()> {
-        let bytes = Bytes::copy_from_slice(group.extract::<&[u8]>()?);
-        dispatch::sync_unit(&self.inner, py, |s| async move { s.join(bytes).await })
+        let group = Bytes::copy_from_slice(group.extract::<&[u8]>()?);
+        self.inner.change_topics(py, Command::Join(group))
     }
 
     fn leave(&self, py: Python<'_>, group: &Bound<'_, PyAny>) -> PyResult<()> {
-        let bytes = Bytes::copy_from_slice(group.extract::<&[u8]>()?);
-        dispatch::sync_unit(&self.inner, py, |s| async move { s.leave(bytes).await })
+        let group = Bytes::copy_from_slice(group.extract::<&[u8]>()?);
+        self.inner.change_topics(py, Command::Leave(group))
     }
 
     // ── Introspection (sync) ────────────────────────────────────────
@@ -506,11 +529,9 @@ impl AsyncSocket {
     fn connections<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let sock = self.inner.ensure_socket()?;
         let ctx = self.inner.ctx.clone();
-        let statuses: Vec<omq_tokio::ConnectionStatus> = py.detach(|| {
-            ctx.with_socket(&sock, |s| async move {
-                s.connections().await.unwrap_or_default()
-            })
-        });
+        let statuses: Vec<omq_tokio::ConnectionStatus> = py
+            .detach(|| ctx.with_socket(&sock, |s| async move { s.connections().await }))
+            .unwrap_or_default();
         // Temporary allocation to be able to propagate errors
         let temp = statuses
             .iter()
@@ -526,11 +547,14 @@ impl AsyncSocket {
     ) -> PyResult<Bound<'py, PyAny>> {
         let sock = self.inner.ensure_socket()?;
         let ctx = self.inner.ctx.clone();
-        let status: Option<omq_tokio::ConnectionStatus> = py.detach(|| {
-            ctx.with_socket(&sock, move |s| async move {
-                s.connection_info(connection_id).await.ok().flatten()
+        let status: Option<omq_tokio::ConnectionStatus> = py
+            .detach(|| {
+                ctx.with_socket(&sock, move |s| async move {
+                    s.connection_info(connection_id).await
+                })
             })
-        });
+            .ok()
+            .flatten();
         match status {
             Some(cs) => crate::socket::connection_status_to_dict(py, &cs).map(|d| d.into_any()),
             None => Ok(py.None().bind(py).clone()),
@@ -540,8 +564,10 @@ impl AsyncSocket {
     fn monitor(&self, py: Python<'_>) -> PyResult<crate::socket::Monitor> {
         let sock = self.inner.ensure_socket()?;
         let ctx = self.inner.ctx.clone();
-        let stream = py.detach(|| ctx.with_socket(&sock, |s| async move { s.monitor() }));
-        Ok(crate::socket::Monitor::from_stream(&self.inner.ctx, stream))
+        let stream = py
+            .detach(|| ctx.with_socket(&sock, |s| async move { Ok(s.monitor()) }))
+            .map_err(map_err)?;
+        crate::socket::Monitor::from_stream(&self.inner.ctx, stream)
     }
 
     // ── Options ─────────────────────────────────────────────────────
@@ -596,9 +622,8 @@ impl AsyncSocket {
             return Ok(());
         };
         let ctx = self.inner.ctx.clone();
-        py.detach(|| {
-            ctx.destroy_socket(m, linger);
-        });
+        let dials = self.inner.dials();
+        py.detach(|| ctx.destroy_socket(m, dials, linger));
         Ok(())
     }
 

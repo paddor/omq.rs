@@ -15,14 +15,18 @@ For asynchronous code::
 
 from __future__ import annotations
 
+import atexit
+import contextlib
 import errno as _errno
 import itertools
 import json
 import os
 import pickle
+import random
 import select as _select
 import sys
 import threading
+import time
 import types
 import weakref
 from collections.abc import Buffer, Callable, Iterable, Iterator
@@ -135,7 +139,7 @@ if TYPE_CHECKING:
 POLLIN: Final = 1
 POLLOUT: Final = 2
 POLLERR: Final = 4
-POLLPRI: Final = 32
+POLLPRI: Final = 8
 HWM: Final = 1
 
 # Windows specific constants
@@ -178,11 +182,19 @@ NULL: Final = 0
 PLAIN: Final = 1
 CURVE: Final = 2
 
-ETERM: Final = 156384765
-ENOTSOCK: Final = 108
 COPY_THRESHOLD: Final = 65536
 
 # errno constants (pyzmq exposes these at top level)
+EFSM: Final = 156384763
+ENOCOMPATPROTO: Final = 156384764
+ETERM: Final = error.ETERM
+EMTHREAD: Final = 156384766
+ENOTSOCK: Final[int] = _errno.ENOTSOCK
+EPROTONOSUPPORT: Final[int] = _errno.EPROTONOSUPPORT
+ENOBUFS: Final[int] = _errno.ENOBUFS
+ENETDOWN: Final[int] = _errno.ENETDOWN
+ECONNREFUSED: Final[int] = _errno.ECONNREFUSED
+EINPROGRESS: Final[int] = _errno.EINPROGRESS
 EAGAIN: Final[int] = _errno.EAGAIN
 ENOTSUP: Final[int] = _errno.ENOTSUP
 EINVAL: Final[int] = _errno.EINVAL
@@ -213,15 +225,27 @@ from ._typing import (
     MonitorEvent,
     PlainAuth,
     Sendable,
+    SupportsFileno,
     _BytesOption,
     _IntOption,
 )
 
+# A program may end without term() while a peer is being authenticated.
+atexit.register(_native._end_callbacks)
+
 # ── Top-level functions ──────────────────────────────────────────────
 
 
+_STRERROR: Final[dict[int, str]] = {
+    EFSM: "Operation cannot be accomplished in current state",
+    ENOCOMPATPROTO: "The protocol is not compatible with the socket type",
+    ETERM: "Context was terminated",
+    EMTHREAD: "No thread available",
+}
+
+
 def strerror(errno: int) -> str:
-    return os.strerror(errno)
+    return _STRERROR.get(errno) or os.strerror(errno)
 
 
 def zmq_version() -> str:
@@ -335,17 +359,26 @@ class _SocketContext[S: _SocketScope]:
             self.socket.disconnect(self.addr)
 
 
-def _copy_received_into(buffer: Any, data: Buffer, nbytes: int) -> int:
+def _recv_target(buffer: Any, nbytes: int) -> memoryview:
+    """Where to copy a received frame. A bad buffer must not cost a message."""
     view = memoryview(buffer)
     if view.readonly:
-        raise TypeError("recv_into() requires a writable buffer")
+        raise BufferError("recv_into() requires a writable buffer")
+    if nbytes < 0:
+        raise ValueError("recv_into() requires nbytes >= 0")
     try:
         target = view.cast("B")
     except TypeError as e:
         raise BufferError("recv_into() requires a contiguous buffer") from e
+    if nbytes > target.nbytes:
+        raise ValueError(f"{nbytes=} is too big for a buffer of {target.nbytes} bytes")
+    return target[:nbytes] if nbytes else target
+
+
+def _copy_received(data: Buffer, target: memoryview) -> int:
     source = memoryview(data).cast("B")
-    limit = target.nbytes if nbytes == 0 else min(nbytes, target.nbytes)
-    target[: min(source.nbytes, limit)] = source[:limit]
+    size = min(source.nbytes, target.nbytes)
+    target[:size] = source[:size]
     return source.nbytes
 
 
@@ -484,6 +517,36 @@ class _SocketOptionsBase[
     plain_username = _SocketOptionDescriptor[bytes](PLAIN_USERNAME)
     plain_password = _SocketOptionDescriptor[bytes](PLAIN_PASSWORD)
     zap_domain = _SocketOptionDescriptor[bytes](ZAP_DOMAIN)
+    probe_router = _SocketOptionDescriptor[int](PROBE_ROUTER)
+    req_correlate = _SocketOptionDescriptor[int](REQ_CORRELATE)
+    req_relaxed = _SocketOptionDescriptor[int](REQ_RELAXED)
+    router_handover = _SocketOptionDescriptor[int](ROUTER_HANDOVER)
+    xpub_verbose = _SocketOptionDescriptor[int](XPUB_VERBOSE)
+    xpub_verboser = _SocketOptionDescriptor[int](XPUB_VERBOSER)
+    connect_timeout = _SocketOptionDescriptor[int](CONNECT_TIMEOUT)
+    reconnect_stop = _SocketOptionDescriptor[int](RECONNECT_STOP)
+    tcp_maxrt = _SocketOptionDescriptor[int](TCP_MAXRT)
+
+    # pyzmq takes the names of options in any case, and `sub.subscribe = b"x"`.
+    if not TYPE_CHECKING:
+
+        def __setattr__(self, name: str, value: Any) -> None:
+            if name in _MISSING_OPTIONS:
+                raise AttributeError(f"PyOMQ does not have the option {name!r}")
+            option = _OPTION_NAMES.get(name)
+            if option is None:
+                object.__setattr__(self, name, value)
+                return
+            if option in (SUBSCRIBE, UNSUBSCRIBE) and isinstance(value, str):
+                value = value.encode()
+            self.setsockopt(option, value)
+
+        def __getattr__(self, name: str) -> Any:
+            option = _OPTION_NAMES.get(name) or _STATE_OPTIONS.get(name)
+            if option is None:
+                kind = type(self).__name__
+                raise AttributeError(f"{kind!r} object has no attribute {name!r}")
+            return self.getsockopt(option)
 
     # ── Shared properties ────────────────────────────────────────────
 
@@ -574,6 +637,48 @@ class _SocketOptionsBase[
     get_string = getsockopt_string
 
 
+def _in_any_case(options: dict[str, int]) -> dict[str, int]:
+    return options | {name.upper(): option for name, option in options.items()}
+
+
+_OPTION_NAMES = _in_any_case(
+    {
+        name: option.option_code
+        for name, option in vars(_SocketOptionsBase).items()
+        if isinstance(option, _SocketOptionDescriptor)
+    }
+    | {"subscribe": SUBSCRIBE, "unsubscribe": UNSUBSCRIBE}
+)
+_STATE_OPTIONS = _in_any_case(
+    {"fd": FD, "events": EVENTS, "type": TYPE, "last_endpoint": LAST_ENDPOINT}
+)
+# An attribute of that name would look like the option and do nothing.
+_MISSING_OPTIONS = _in_any_case(
+    dict.fromkeys(
+        (
+            "bindtodevice",
+            "connect_rid",
+            "connect_routing_id",
+            "disconnect_msg",
+            "hello_msg",
+            "hiccup_msg",
+            "invert_matching",
+            "router_notify",
+            "router_raw",
+            "socks_proxy",
+            "stream_notify",
+            "tos",
+            "xpub_manual",
+            "xpub_manual_last_value",
+            "xpub_nodrop",
+            "xpub_welcome_msg",
+            "zap_enforce_domain",
+        ),
+        0,
+    )
+)
+
+
 class _BaseSocket[
     NativeSocketT: _NativeSocket,
     SocketContextT: _SocketOwnerContext,
@@ -644,6 +749,7 @@ class _BaseSocket[
         return self.getsockopt(SNDHWM)
 
     hwm = property(get_hwm, set_hwm)
+    HWM = hwm
 
     # ── Shared I/O methods ───────────────────────────────────────────
 
@@ -677,11 +783,29 @@ class _BaseSocket[
         max_port: int = 65536,
         max_tries: int = 100,
     ) -> int:
-        self.bind(f"{addr}:0")
-        endpoint = self.last_endpoint
-        if not endpoint:
-            raise RuntimeError("bind did not report an endpoint")
-        return int(endpoint.decode().rsplit(":", 1)[1])
+        """Bind to a free port in ``range(min_port, max_port)`` and return it.
+
+        The system chooses it unless a limit is given.
+        """
+        if (min_port, max_port) == (49152, 65536):
+            self.bind(f"{addr}:0")
+            endpoint = self.last_endpoint
+            if not endpoint:
+                raise RuntimeError("bind did not report an endpoint")
+            return int(endpoint.decode().rsplit(":", 1)[1])
+        busy = {_errno.EADDRINUSE}
+        if sys.platform == "win32":
+            busy.add(_errno.WSAEACCES)  # the system reserves some ranges
+        for _ in range(max_tries):
+            port = random.randrange(min_port, max_port)
+            try:
+                self.bind(f"{addr}:{port}")
+            except ZMQError as e:
+                if e.errno not in busy:
+                    raise
+            else:
+                return port
+        raise error.ZMQBindError("Could not bind socket to random port.")
 
     def connect(
         self,
@@ -1108,16 +1232,75 @@ class Socket(_BaseSocket[_native.Socket, "Context[Socket]"], metaclass=_SocketMe
         return deserialize(frames)
 
     def poll(self, timeout: int | None = None, flags: int = POLLIN) -> int:
-        p = Poller()
-        p.register(self, flags)
-        evts = p.poll(timeout)
-        for sock, mask in evts:
-            if sock is self:
-                return mask
-        return 0
+        socks: list[Any] = [self._sock]
+        t = None if (timeout is None or timeout < 0) else int(timeout)
+        ready = _native.wait_ready(
+            socks if flags & POLLIN else [], socks if flags & POLLOUT else [], t
+        )
+        return ready[0][1] if ready else 0
 
 
 # ── Shadow socket (sync recv bridge over async handle) ──────────────
+
+
+def _retry_after_wake[T](
+    fd: int, try_fn: Callable[[], T | None], more: Callable[[], bool] | None = None
+) -> T | None:
+    """Retry once the readiness fd of an async socket turned readable.
+
+    All waiters on one socket share this wake, and one wake can stand for
+    several messages or free slots. Leave the fd readable while there is
+    something to take, so the other waiters look too. ``more`` tells whether
+    there is after a success. Without it, there may be.
+    """
+    result = try_fn()
+    if result is not None and (more is None or more()):
+        return result
+    try:
+        os.read(fd, 8)
+    except OSError:
+        pass
+    # The read can also remove a wake that came after the look above, or the
+    # only one that close() sends. Put it back, also when the retry raises.
+    left = True
+    try:
+        if result is None:
+            result = try_fn()
+        left = result is not None and (more is None or more())
+        return result
+    finally:
+        if left:
+            try:
+                os.write(fd, b"\x01\x00\x00\x00\x00\x00\x00\x00")
+            except OSError:
+                pass
+
+
+def _wait_readable(fd: int, seconds: float | None) -> bool:
+    """Wait for ``fd``, at most 24 days. ``select()`` only takes fds up to 1023."""
+    assert sys.platform != "win32"  # waits on event handles instead
+    waiter = _select.poll()
+    waiter.register(fd, _select.POLLIN)
+    return bool(
+        waiter.poll(None if seconds is None else min(seconds * 1000, 2**31 - 1))
+    )
+
+
+def _deadline(flags: int, timeout_ms: int) -> float | None:
+    """When a call that would block raises Again. None: never."""
+    if flags & NOBLOCK:
+        timeout_ms = 0
+    return None if timeout_ms < 0 else time.monotonic() + timeout_ms / 1000
+
+
+def _seconds_left(deadline: float | None) -> float | None:
+    """How long to sleep at most. Raises Again once the deadline is over."""
+    if deadline is None:
+        return None
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise error.from_native(_native.ZMQError(EAGAIN))
+    return min(left, threading.TIMEOUT_MAX)
 
 
 class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
@@ -1225,7 +1408,7 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
 
     if sys.platform == "win32":
 
-        def _blocking_recv(self, try_fn: Callable[[], Any]) -> Any:
+        def _blocking_recv(self, try_fn: Callable[[], Any], flags: int) -> Any:
             if self._recv_waiter_pending:
                 raise RuntimeError(
                     "cannot have more than one pending recv waiter on a shadow socket"
@@ -1243,7 +1426,9 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
                 if result is not None:
                     return result
 
+                deadline = _deadline(flags, self.rcvtimeo)
                 while True:
+                    timeout = _seconds_left(deadline)
                     self._recv_wakeup_event.clear()
                     try:
                         result = try_fn()
@@ -1251,7 +1436,7 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
                         raise error.from_native(e) from None
                     if result is not None:
                         return result
-                    self._recv_wakeup_event.wait()
+                    self._recv_wakeup_event.wait(timeout)
                     try:
                         result = try_fn()
                     except _native.ZMQError as e:
@@ -1265,7 +1450,7 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
                 )
     else:
 
-        def _blocking_recv(self, try_fn: Callable[[], Any]) -> Any:
+        def _blocking_recv(self, try_fn: Callable[[], Any], flags: int) -> Any:
             try:
                 result = try_fn()
             except _native.ZMQError as e:
@@ -1273,6 +1458,8 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
             if result is not None:
                 return result
 
+            deadline = _deadline(flags, self.rcvtimeo)
+            _seconds_left(deadline)
             fd = self._native._recv_fd()
             try:
                 try:
@@ -1283,13 +1470,9 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
                     return result
 
                 while True:
-                    _select.select([fd], [], [])
+                    _wait_readable(fd, _seconds_left(deadline))
                     try:
-                        os.read(fd, 8)
-                    except OSError:
-                        pass
-                    try:
-                        result = try_fn()
+                        result = _retry_after_wake(fd, try_fn)
                     except _native.ZMQError as e:
                         raise error.from_native(e) from None
                     if result is not None:
@@ -1318,13 +1501,7 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
     ) -> tuple[Identity, list[bytes] | list[Frame]]: ...
 
     def recv_from(self, flags=0, copy=True):
-        def try_recv():
-            result = self._native._try_recv_from(copy)
-            if result is None and flags & NOBLOCK:
-                raise _native.ZMQError(EAGAIN)
-            return result
-
-        return self._blocking_recv(try_recv)
+        return self._blocking_recv(lambda: self._native._try_recv_from(copy), flags)
 
     def send_to(
         self,
@@ -1356,8 +1533,8 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
 
     def recv(self, flags=0, copy=True, track=False):
         if copy:
-            return self._blocking_recv(self._native._try_recv)
-        frame = self._blocking_recv(self._native._try_recv_frame)
+            return self._blocking_recv(self._native._try_recv, flags)
+        frame = self._blocking_recv(self._native._try_recv_frame, flags)
         if track:
             frame._track_received()
         return frame
@@ -1384,8 +1561,8 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
 
     def recv_multipart(self, flags=0, copy=True, track=False):
         if copy:
-            return self._blocking_recv(self._native._try_recv_multipart)
-        frames = self._blocking_recv(self._native._try_recv_multipart_frames)
+            return self._blocking_recv(self._native._try_recv_multipart, flags)
+        frames = self._blocking_recv(self._native._try_recv_multipart_frames, flags)
         if track:
             for frame in frames:
                 frame._track_received()
@@ -1404,16 +1581,25 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
             if routing_id is not None:
                 raise ValueError("routing_id and group are mutually exclusive")
             return self._blocking_send(
-                lambda: self._native._send_with_group(data, group, flags, copy, track)
+                lambda: self._native._send_with_group(data, group, flags, copy, track),
+                flags,
             )
         if routing_id is None:
+            if flags & SNDMORE:
+                try:
+                    self._native._admit_first_frame(flags)
+                except _native.ZMQError as e:
+                    raise error.from_native(e) from None
             return self._blocking_send(
-                lambda: self._native.send(data, flags, copy, track)
+                lambda: self._native.send(data, flags, copy, track),
+                flags,
+                True,
             )
         return self._blocking_send(
             lambda: self._native._send_with_routing(
                 data, routing_id, flags, copy, track
-            )
+            ),
+            flags,
         )
 
     def send_multipart(
@@ -1431,22 +1617,46 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
             return self._blocking_send(
                 lambda: self._native._send_multipart_with_group(
                     msg_parts, group, flags, copy, track
-                )
+                ),
+                flags,
             )
         if routing_id is None:
             return self._blocking_send(
-                lambda: self._native.send_multipart(msg_parts, flags, copy, track)
+                lambda: self._native.send_multipart(msg_parts, flags, copy, track),
+                flags,
             )
         return self._blocking_send(
             lambda: self._native._send_multipart_with_routing(
                 msg_parts, routing_id, flags, copy, track
-            )
+            ),
+            flags,
         )
+
+    def _blocking_send(
+        self,
+        send_fn: Callable[[], MessageTracker | None],
+        flags: int = 0,
+        restage: bool = False,
+    ) -> MessageTracker | None:
+        try:
+            return send_fn()
+        except _native.ZMQError as e:
+            if getattr(e, "errno", None) != _errno.EAGAIN:
+                raise error.from_native(e) from None
+            pending = e._pending_send
+
+        deadline = _deadline(flags, self.sndtimeo)
+        try:
+            _seconds_left(deadline)
+            return self._wait_send(pending, deadline)
+        except BaseException:
+            pending.cancel(restage)
+            raise
 
     if sys.platform == "win32":
 
-        def _blocking_send(
-            self, send_fn: Callable[[], MessageTracker | None]
+        def _wait_send(
+            self, pending: _native.PendingSend, deadline: float | None
         ) -> MessageTracker | None:
             if self._send_waiter_pending:
                 raise RuntimeError(
@@ -1458,31 +1668,14 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
                 send_mode=_WAKEUP_MODE_SYNC,
             )
             try:
-                try:
-                    return send_fn()
-                except _native.ZMQError as e:
-                    if getattr(e, "errno", None) != _errno.EAGAIN:
-                        raise error.from_native(e) from None
-                    if hasattr(e, "_pending_send"):
-                        send_fn = e._pending_send.retry
-
                 while True:
                     self._send_wakeup_event.clear()
                     try:
-                        return send_fn()
+                        return pending.retry()
                     except _native.ZMQError as e:
                         if getattr(e, "errno", None) != _errno.EAGAIN:
                             raise error.from_native(e) from None
-                        if hasattr(e, "_pending_send"):
-                            send_fn = e._pending_send.retry
-                    self._send_wakeup_event.wait()
-                    try:
-                        return send_fn()
-                    except _native.ZMQError as e:
-                        if getattr(e, "errno", None) != _errno.EAGAIN:
-                            raise error.from_native(e) from None
-                        if hasattr(e, "_pending_send"):
-                            send_fn = e._pending_send.retry
+                    self._send_wakeup_event.wait(_seconds_left(deadline))
             finally:
                 self._send_waiter_pending = False
                 self._async_socket._clear_wakeup_modes(
@@ -1490,40 +1683,24 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
                 )
     else:
 
-        def _blocking_send(
-            self, send_fn: Callable[[], MessageTracker | None]
+        def _wait_send(
+            self, pending: _native.PendingSend, deadline: float | None
         ) -> MessageTracker | None:
-            try:
-                return send_fn()
-            except _native.ZMQError as e:
-                if getattr(e, "errno", None) != _errno.EAGAIN:
-                    raise error.from_native(e) from None
-                if hasattr(e, "_pending_send"):
-                    send_fn = e._pending_send.retry
-
-            fd = self._native._send_fd()
-            try:
+            def try_send() -> tuple[MessageTracker | None] | None:
                 try:
-                    return send_fn()
+                    return (pending.retry(),)
                 except _native.ZMQError as e:
                     if getattr(e, "errno", None) != _errno.EAGAIN:
                         raise error.from_native(e) from None
-                    if hasattr(e, "_pending_send"):
-                        send_fn = e._pending_send.retry
+                    return None
 
-                while True:
-                    _select.select([fd], [], [])
-                    try:
-                        os.read(fd, 8)
-                    except OSError:
-                        pass
-                    try:
-                        return send_fn()
-                    except _native.ZMQError as e:
-                        if getattr(e, "errno", None) != _errno.EAGAIN:
-                            raise error.from_native(e) from None
-                        if hasattr(e, "_pending_send"):
-                            send_fn = e._pending_send.retry
+            fd = self._native._send_fd()
+            try:
+                sent = try_send()
+                while sent is None:
+                    _wait_readable(fd, _seconds_left(deadline))
+                    sent = _retry_after_wake(fd, try_send)
+                return sent[0]
             finally:
                 os.close(fd)
 
@@ -1556,7 +1733,12 @@ class Context[SocketT: _BaseSocket[Any, Any]](metaclass=_ContextMeta):
     _is_shadow: bool
     _closed: bool
     _sockets: weakref.WeakSet[SocketT]
+    # The ``term()`` of the owner closes the sockets of its shadows too.
+    _owner: Context[Any] | None
+    _shadows: weakref.WeakSet[Context[Any]]
     _ctx_id: int
+    # Options that new sockets get. ``ctx.linger = 0`` sets one, as in pyzmq.
+    sockopts: dict[int, int | bytes]
 
     @overload
     def __init__(self: Context[Socket], io_threads: int = 1): ...
@@ -1594,11 +1776,17 @@ class Context[SocketT: _BaseSocket[Any, Any]](metaclass=_ContextMeta):
         else:
             self._ctx = _native.Context(io_threads)
             self._is_shadow = False
+        self._init_state(_shadow_ctx)
+
+    def _init_state(self, shadow: Context[Any] | None = None) -> None:
         self._closed = False
         self._sockets = weakref.WeakSet()
-        self._ctx_id = (
-            _shadow_ctx._ctx_id if _shadow_ctx is not None else next(_next_ctx_id)
-        )
+        self._shadows = weakref.WeakSet()
+        self._owner = (shadow._owner or shadow) if shadow is not None else None
+        if self._owner is not None:
+            self._owner._shadows.add(self)
+        self._ctx_id = shadow._ctx_id if shadow is not None else next(_next_ctx_id)
+        self.sockopts = {}
 
     def _namespace_inproc[T: (str, bytes)](self, endpoint: T) -> T:
         # `inproc://` names are scoped by the native context core. Keep the
@@ -1621,6 +1809,10 @@ class Context[SocketT: _BaseSocket[Any, Any]](metaclass=_ContextMeta):
 
     def socket(self, socket_type, socket_class=None, **kwargs):
         s = self._new_socket(socket_type, socket_class)
+        for option, value in self.sockopts.items():
+            # Some options do not fit every socket type.
+            with contextlib.suppress(error.ZMQError):
+                s.setsockopt(option, value)
         self._sockets.add(s)
         if _zap._active:
             _zap.attach(s, first_use=False)
@@ -1636,6 +1828,28 @@ class Context[SocketT: _BaseSocket[Any, Any]](metaclass=_ContextMeta):
         s._last_endpoint = b""
         s._pid = os.getpid()
         return s
+
+    def setsockopt(self, option: int, value: int | bytes) -> None:
+        """Set an option for the sockets that this context creates from now on."""
+        self.sockopts[option] = value
+
+    def getsockopt(self, option: int) -> int | bytes:
+        """What ``setsockopt()`` has set. ``KeyError`` if nothing."""
+        return self.sockopts[option]
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        option = _OPTION_NAMES.get(name)
+        if option is None:
+            super().__setattr__(name, value)
+        else:
+            self.sockopts[option] = value
+
+    def __getattr__(self, name: str) -> Any:
+        option = _OPTION_NAMES.get(name)
+        if option is None or option not in self.sockopts:
+            kind = type(self).__name__
+            raise AttributeError(f"{kind!r} object has no attribute {name!r}")
+        return self.sockopts[option]
 
     @classmethod
     def shadow(cls, address: Context[Any] | int) -> Self:
@@ -1656,9 +1870,7 @@ class Context[SocketT: _BaseSocket[Any, Any]](metaclass=_ContextMeta):
         obj = object.__new__(cls)
         obj._ctx = _native.Context.from_share_key(key)
         obj._is_shadow = True
-        obj._closed = False
-        obj._sockets = weakref.WeakSet()
-        obj._ctx_id = next(_next_ctx_id)
+        obj._init_state()
         return obj
 
     @classmethod
@@ -1669,6 +1881,27 @@ class Context[SocketT: _BaseSocket[Any, Any]](metaclass=_ContextMeta):
             return cast(Self, cls._instance)
 
     def term(self) -> None:
+        """Close the sockets and wait until all closed ones have sent their messages.
+
+        ``LINGER`` limits that. If a signal handler raises, this can be called
+        again.
+        """
+        for ctx in (*self._shadows, self):
+            ctx._close_sockets()
+        if not self._is_shadow:
+            self._ctx.term()
+
+    def destroy(self, linger: int | None = None) -> None:
+        """``term()`` with another ``LINGER`` for the sockets that are open."""
+        for ctx in (*self._shadows, self):
+            for s in list(ctx._sockets):
+                if not s.closed:
+                    if linger is not None:
+                        s.setsockopt(LINGER, linger)
+                    s.close()
+        self.term()
+
+    def _close_sockets(self) -> None:
         self._closed = True
         for s in list(self._sockets):
             if not s.closed:
@@ -1676,20 +1909,11 @@ class Context[SocketT: _BaseSocket[Any, Any]](metaclass=_ContextMeta):
         self._sockets.clear()
         if not self._is_shadow:
             _zap.forget(self)
-            self._ctx.term()
-
-    def destroy(self, linger: int | None = None) -> None:
-        for s in list(self._sockets):
-            if not s.closed:
-                if linger is not None:
-                    s.setsockopt(LINGER, linger)
-                s.close()
-        self._sockets.clear()
-        self.term()
 
     def __del__(self) -> None:
+        # The native context waits in the background for what the sockets send.
         if not self._closed:
-            self.term()
+            self._close_sockets()
 
     def __enter__(self) -> Self:
         return self
@@ -1707,44 +1931,112 @@ class Context[SocketT: _BaseSocket[Any, Any]](metaclass=_ContextMeta):
 # ── Poller ───────────────────────────────────────────────────────────
 
 
-class Poller:
-    """Synchronous poller for ZMQ sockets."""
+class _PollerBase[S: _BaseSocket[Any, Any]]:
+    """What a poller watches: sockets, and on Unix descriptors.
 
-    _sockets: dict[int, tuple[Socket, int]]
+    A descriptor is an ``int`` or an object with ``fileno()``. Its events come
+    with the ``int``, as in pyzmq. The types only tell of sockets, for the sake
+    of the programs that watch nothing else.
+    """
+
+    # By socket ID or ~descriptor, as ``_native.wait_ready()`` returns them.
+    _sockets: dict[int, tuple[S | int, int]]
+    # The objects of descriptors, which lose their number when they close.
+    _files: dict[int, SupportsFileno]
+    # What ``_interest()`` found, until something changes.
+    _wanted: tuple[list[Any], list[Any], list[tuple[int, int]]] | None
 
     def __init__(self) -> None:
-        self._sockets = {}  # native_socket_id -> (Socket, flags)
+        self._sockets = {}
+        self._files = {}
+        self._wanted = None
 
-    def register(self, socket: Socket, flags: int = POLLIN) -> None:
-        self._sockets[socket._sock.socket_id()] = (socket, flags)
+    def _key(self, socket: S | int | SupportsFileno) -> int:
+        if isinstance(socket, int):
+            return ~socket
+        native = getattr(socket, "_sock", None)
+        if native is not None:
+            return native.socket_id()
+        file = cast(SupportsFileno, socket)
+        known = (key for key, seen in self._files.items() if seen is file)
+        key = next(known, None)
+        return ~file.fileno() if key is None else key
 
-    def unregister(self, socket: Socket) -> None:
-        self._sockets.pop(socket._sock.socket_id(), None)
+    def __contains__(self, socket: S | int | SupportsFileno) -> bool:
+        return self._key(socket) in self._sockets
 
-    def modify(self, socket: Socket, flags: int) -> None:
-        k = socket._sock.socket_id()
-        if k in self._sockets:
-            self._sockets[k] = (socket, flags)
+    def register(
+        self, socket: S | int | SupportsFileno, flags: int = POLLIN | POLLOUT
+    ) -> None:
+        """Watch a socket or descriptor, or change its flags. 0 removes it."""
+        key = self._key(socket)
+        self._wanted = None
+        if not flags:
+            self._sockets.pop(key, None)
+            self._files.pop(key, None)
+            return
+        if key >= 0:
+            self._sockets[key] = (socket, flags)  # type: ignore[ty:invalid-assignment]
+            return
+        self._sockets[key] = (~key, flags)
+        if not isinstance(socket, int):
+            self._files[key] = cast(SupportsFileno, socket)
+
+    def unregister(self, socket: S | int | SupportsFileno) -> None:
+        """Raises ``KeyError`` if the socket is not registered."""
+        key = self._key(socket)
+        self._wanted = None
+        del self._sockets[key]
+        self._files.pop(key, None)
+
+    def modify(
+        self, socket: S | int | SupportsFileno, flags: int = POLLIN | POLLOUT
+    ) -> None:
+        self.register(socket, flags)
 
     @property
-    def sockets(self) -> list[tuple[Socket, int]]:
-        return [(s, f) for s, f in self._sockets.values()]
+    def sockets(self) -> list[tuple[S, int]]:
+        return [(cast(S, socket), flags) for socket, flags in self._sockets.values()]
 
-    def _results(self, ready: list[tuple[int, int]]) -> list[tuple[Socket, int]]:
+    def _interest(self) -> tuple[list[Any], list[Any], list[tuple[int, int]]]:
+        """The sockets to receive from, those to send to, and the descriptors."""
+        if self._wanted is not None:
+            return self._wanted
+        pollin: list[Any] = []
+        pollout: list[Any] = []
+        fds: list[tuple[int, int]] = []
+        for socket, flags in self._sockets.values():
+            if isinstance(socket, int):
+                fds.append((socket, flags))
+                continue
+            if flags & POLLIN:
+                pollin.append(socket._sock)
+            if flags & POLLOUT:
+                pollout.append(socket._sock)
+        self._wanted = pollin, pollout, fds
+        return self._wanted
+
+    def _results(self, ready: list[tuple[int, int]]) -> list[tuple[S, int]]:
+        if not ready:
+            return []
         events = dict(ready)
         return [
-            (s, events[k] & f)
-            for k, (s, f) in self._sockets.items()
-            if events.get(k, 0) & f
+            (cast(S, socket), seen)
+            for key, (socket, flags) in self._sockets.items()
+            if (seen := events.get(key, 0) & (flags | POLLERR))
         ]
+
+
+class Poller(_PollerBase[Socket]):
+    """Synchronous poller for ZMQ sockets."""
 
     def poll(self, timeout: int | None = None) -> list[tuple[Socket, int]]:
         if not self._sockets:
+            time.sleep(max(timeout or 0, 0) / 1000)
             return []
-        pollin = [s._sock for s, f in self._sockets.values() if f & POLLIN]
-        pollout = [s._sock for s, f in self._sockets.values() if f & POLLOUT]
+        pollin, pollout, fds = self._interest()
         t = None if (timeout is None or timeout < 0) else int(timeout)
-        return self._results(_native.wait_ready(pollin, pollout, t))
+        return self._results(_native.wait_ready(pollin, pollout, t, None, fds))
 
 
 # ── select ──────────────────────────────────────────────────────────
@@ -1761,10 +2053,11 @@ def select(
     else:
         timeout_ms = None
     p = Poller()
-    for s in rlist:
-        p.register(s, POLLIN)
+    flags = dict.fromkeys(rlist, POLLIN)
     for s in wlist:
-        p.register(s, POLLOUT)
+        flags[s] = flags.get(s, 0) | POLLOUT
+    for s, wanted in flags.items():
+        p.register(s, wanted)
     evts = p.poll(timeout_ms)
     rready: list[Socket] = []
     wready: list[Socket] = []
@@ -1956,6 +2249,16 @@ __all__ = [  # noqa: RUF022
     "pyomq_version",
     "pyomq_version_info",
     # errno constants
+    "EFSM",
+    "ENOCOMPATPROTO",
+    "ETERM",
+    "EMTHREAD",
+    "ENOTSOCK",
+    "EPROTONOSUPPORT",
+    "ENOBUFS",
+    "ENETDOWN",
+    "ECONNREFUSED",
+    "EINPROGRESS",
     "EAGAIN",
     "ENOTSUP",
     "EINVAL",
@@ -1979,8 +2282,6 @@ __all__ = [  # noqa: RUF022
     "Message",
     "Frame",
     # extra constants
-    "ETERM",
-    "ENOTSOCK",
     "COPY_THRESHOLD",
     # curve
     "curve_keypair",

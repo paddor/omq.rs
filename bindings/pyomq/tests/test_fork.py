@@ -131,3 +131,79 @@ def test_pre_materialized_socket_works_after_fork():
                 push.close()
                 pull.close()
         assert msg == b"child-msg"
+
+
+def test_child_leaves_the_fd_of_its_parent_alone():
+    ctx = zmq.Context()
+    push, pull = ctx.socket(zmq.PUSH), ctx.socket(zmq.PULL)
+    try:
+        push.bind("tcp://127.0.0.1:0")
+        pull.connect(push.last_endpoint)
+        fd = pull.getsockopt(zmq.FD)
+        push.send(b"for the parent")
+        assert select.select([fd], [], [], FORK_TIMEOUT_S)[0]
+
+        pid = os.fork()  # ty: ignore[missing-attribute, unused-ignore-comment, unused-ignore-comment]
+        if pid == 0:
+            # Both processes share the descriptor behind this number.
+            pull.getsockopt(zmq.EVENTS)
+            os._exit(0 if pull.getsockopt(zmq.FD) != fd else 1)
+        _waitpid_timeout(pid)
+        assert select.select([fd], [], [], 0)[0]
+        assert pull.recv(zmq.NOBLOCK) == b"for the parent"
+    finally:
+        push.close(linger=0)
+        pull.close(linger=0)
+
+
+def test_child_does_not_take_up_an_endpoint_that_was_left():
+    ctx, peer_ctx = zmq.Context(), zmq.Context()
+    left, used = peer_ctx.socket(zmq.PUSH), peer_ctx.socket(zmq.PUSH)
+    pull = ctx.socket(zmq.PULL)
+    pull.rcvtimeo = FORK_TIMEOUT_MS
+    for push in (left, used):
+        push.bind("tcp://127.0.0.1:0")
+        pull.connect(push.last_endpoint)
+    pull.disconnect(left.last_endpoint)
+    # Until it sees that, a send still goes to the old connection.
+    deadline = time.monotonic() + FORK_TIMEOUT_S
+    while left.poll(0, zmq.POLLOUT) and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    pid = os.fork()  # ty: ignore[missing-attribute, unused-ignore-comment, unused-ignore-comment]
+    if pid == 0:
+        try:
+            os._exit(pull.recv() != b"used")
+        finally:
+            os._exit(1)
+    try:
+        # The child is the only one that reads, and it would connect to both.
+        pull.close()
+        with pytest.raises(zmq.Again):
+            left.sndtimeo = 300
+            left.send(b"left")
+        used.send(b"used")
+        _waitpid_timeout(pid)
+    finally:
+        peer_ctx.destroy(linger=0)
+        ctx.term()
+
+
+def test_child_does_not_bind_an_endpoint_that_was_left():
+    with zmq.Context() as ctx, zmq.Context() as other_ctx:
+        pull, other = ctx.socket(zmq.PULL), other_ctx.socket(zmq.PULL)
+        pull.rcvtimeo = 10
+        pull.bind("tcp://127.0.0.1:0")
+        endpoint = pull.last_endpoint
+        pull.unbind(endpoint)
+        other.bind(endpoint)
+
+        pid = os.fork()  # ty: ignore[missing-attribute, unused-ignore-comment, unused-ignore-comment]
+        if pid == 0:
+            try:
+                pull.recv()
+            except zmq.Again:
+                os._exit(0)
+            finally:
+                os._exit(1)
+        _waitpid_timeout(pid)

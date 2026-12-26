@@ -386,7 +386,7 @@ def test_server_in_use_before_start_fails_closed_at_bind(ctx, use):
     with contextlib.suppress(zmq.Again):
         {
             "send": lambda: server.send(b"x", zmq.NOBLOCK),
-            "poll": lambda: server.poll(0),
+            "poll": lambda: server.poll(1),
             "fd": lambda: server.getsockopt(zmq.FD),
         }[use]()
     authenticator = Authenticator(ctx)

@@ -1,9 +1,11 @@
 //! Bytes <-> Message conversion. Hot path; avoid copies.
 
+use std::mem::ManuallyDrop;
+
 use bytes::Bytes;
 use omq_proto::message::{Message, Payload};
 use pyo3::buffer::PyUntypedBuffer;
-use pyo3::exceptions::{PyBufferError, PyTypeError};
+use pyo3::exceptions::{PyBufferError, PyIndexError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes, PyList};
 
@@ -58,9 +60,18 @@ impl AsRef<[u8]> for PyBytesOwner {
 /// - `copy=False` callers are responsible for not mutating the backing
 ///   object until the send completes, matching PyZMQ's zero-copy contract.
 struct PyBufferOwner {
-    _buffer: PyUntypedBuffer,
+    buffer: ManuallyDrop<PyUntypedBuffer>,
     ptr: *const u8,
     len: usize,
+}
+
+impl Drop for PyBufferOwner {
+    /// Mostly on a thread of the runtime. Releasing the buffer runs Python code
+    /// of the exporter. Once Python ends, nobody needs the buffer any more.
+    fn drop(&mut self) {
+        // SAFETY: nothing uses the buffer after this.
+        crate::callback::call(|_| unsafe { ManuallyDrop::drop(&mut self.buffer) });
+    }
 }
 
 unsafe impl Send for PyBufferOwner {}
@@ -96,7 +107,7 @@ pub fn bytes_from_pyany(b: &Bound<'_, PyAny>, copy: bool) -> PyResult<Bytes> {
         return Ok(Bytes::from_owner(PyBufferOwner {
             ptr: buffer.buf_ptr().cast(),
             len: buffer.len_bytes(),
-            _buffer: buffer,
+            buffer: ManuallyDrop::new(buffer),
         }));
     }
     // The export pins the allocation. The critical section also prevents a
@@ -135,9 +146,7 @@ fn payload_with_completion(
         let mut frame = frame.try_borrow_mut()?;
         let tracker = frame.tracker_clone(b.py());
         if track && tracker.is_none() {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "Not a tracked message",
-            ));
+            return Err(PyValueError::new_err("Not a tracked message"));
         }
         return Ok((frame.share_bytes(), tracker));
     }
@@ -162,51 +171,79 @@ pub fn group_from_pyany(b: &Bound<'_, PyAny>) -> Option<String> {
         .and_then(|frame| frame.borrow().group_value())
 }
 
-/// Copy one received frame directly into a writable Python buffer.
-pub fn copy_into_pybuffer(
-    target: &Bound<'_, PyAny>,
-    data: &[u8],
-    nbytes: usize,
-) -> PyResult<usize> {
-    if let Ok(bytearray) = target.cast::<PyByteArray>() {
-        pyo3::sync::critical_section::with_critical_section(bytearray, || {
-            let limit = if nbytes == 0 {
-                bytearray.len()
-            } else {
-                nbytes.min(bytearray.len())
-            };
-            let copy_len = data.len().min(limit);
-            // SAFETY: the bytearray's critical section prevents concurrent
-            // resize or access while the mutable slice is live.
-            (unsafe { bytearray.as_bytes_mut() })[..copy_len].copy_from_slice(&data[..copy_len]);
-        });
-        return Ok(data.len());
-    }
-    let buffer = PyUntypedBuffer::get(target)?;
-    if buffer.readonly() {
-        return Err(PyTypeError::new_err(
-            "recv_into() requires a writable buffer",
-        ));
-    }
-    if !buffer.is_c_contiguous() {
-        return Err(PyBufferError::new_err(
-            "recv_into() requires a contiguous buffer",
-        ));
-    }
-    let limit = if nbytes == 0 {
-        buffer.len_bytes()
-    } else {
-        nbytes.min(buffer.len_bytes())
-    };
-    let copy_len = data.len().min(limit);
-    pyo3::sync::critical_section::with_critical_section(target, || {
-        // SAFETY: the exported buffer is writable and C-contiguous, and both
-        // source and destination remain valid for the duration of this copy.
-        unsafe {
-            std::ptr::copy_nonoverlapping(data.as_ptr(), buffer.buf_ptr().cast::<u8>(), copy_len);
+/// A writable Python buffer for one received frame. Checks the buffer before
+/// the caller takes a message, which would be lost if the copy failed.
+pub struct RecvTarget<'a, 'py> {
+    object: &'a Bound<'py, PyAny>,
+    /// None for a `bytearray`, which the program can resize meanwhile.
+    buffer: Option<PyUntypedBuffer>,
+    limit: Option<usize>,
+}
+
+impl<'a, 'py> RecvTarget<'a, 'py> {
+    /// `nbytes` limits the copy, 0 does not.
+    pub fn new(object: &'a Bound<'py, PyAny>, nbytes: isize) -> PyResult<Self> {
+        let nbytes = usize::try_from(nbytes)
+            .map_err(|_| PyValueError::new_err("recv_into() requires nbytes >= 0"))?;
+        let buffer = if object.is_instance_of::<PyByteArray>() {
+            None
+        } else {
+            let buffer = PyUntypedBuffer::get(object)?;
+            if buffer.readonly() {
+                return Err(PyBufferError::new_err(
+                    "recv_into() requires a writable buffer",
+                ));
+            }
+            if !buffer.is_c_contiguous() {
+                return Err(PyBufferError::new_err(
+                    "recv_into() requires a contiguous buffer",
+                ));
+            }
+            Some(buffer)
+        };
+        let len = match &buffer {
+            Some(buffer) => buffer.len_bytes(),
+            None => object.len()?,
+        };
+        if nbytes > len {
+            return Err(PyValueError::new_err(format!(
+                "nbytes={nbytes} is too big for a buffer of {len} bytes"
+            )));
         }
-    });
-    Ok(data.len())
+        Ok(Self {
+            object,
+            buffer,
+            limit: (nbytes > 0).then_some(nbytes),
+        })
+    }
+
+    /// Copies what fits. Returns the length of `data`.
+    pub fn fill(self, data: &[u8]) -> PyResult<usize> {
+        let limit = |len: usize| {
+            self.limit
+                .map_or(len, |limit| limit.min(len))
+                .min(data.len())
+        };
+        let Some(buffer) = &self.buffer else {
+            let bytearray = self.object.cast::<PyByteArray>()?;
+            pyo3::sync::critical_section::with_critical_section(bytearray, || {
+                let len = limit(bytearray.len());
+                // SAFETY: the bytearray's critical section prevents concurrent
+                // resize or access while the mutable slice is live.
+                (unsafe { bytearray.as_bytes_mut() })[..len].copy_from_slice(&data[..len]);
+            });
+            return Ok(data.len());
+        };
+        let len = limit(buffer.len_bytes());
+        pyo3::sync::critical_section::with_critical_section(self.object, || {
+            // SAFETY: the exported buffer is writable and C-contiguous, and both
+            // source and destination remain valid for the duration of this copy.
+            unsafe {
+                std::ptr::copy_nonoverlapping(data.as_ptr(), buffer.buf_ptr().cast::<u8>(), len);
+            }
+        });
+        Ok(data.len())
+    }
 }
 
 /// Build a multipart `Message` from a Python iterable of bytes-like values.
@@ -224,7 +261,7 @@ pub fn message_from_pyiterable(
         let part_routing_id = routing_id_from_pyany(&part);
         if part_routing_id != 0 {
             if routing_id.is_some_and(|current| current != part_routing_id) {
-                return Err(pyo3::exceptions::PyValueError::new_err(
+                return Err(PyValueError::new_err(
                     "multipart frames have conflicting routing IDs",
                 ));
             }
@@ -237,7 +274,8 @@ pub fn message_from_pyiterable(
         }
     }
     let message = match collected.len() {
-        0 => Message::new(),
+        // It would not even arrive over a transport other than inproc.
+        0 => return Err(PyIndexError::new_err("a message needs at least one part")),
         1 => Message::single(collected.into_iter().next().unwrap()),
         _ => Message::multipart(collected),
     };
@@ -263,16 +301,14 @@ pub fn radio_message_from_pyiterable(
     let part = parts
         .next()
         .transpose()?
-        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("RADIO requires one body"))?;
+        .ok_or_else(|| PyValueError::new_err("RADIO requires one body"))?;
     if parts.next().transpose()?.is_some() {
-        return Err(pyo3::exceptions::PyValueError::new_err(
+        return Err(PyValueError::new_err(
             "RADIO requires exactly one message part",
         ));
     }
     let group = group_from_pyany(&part).ok_or_else(|| {
-        pyo3::exceptions::PyValueError::new_err(
-            "RADIO requires a group; pass group= or set Frame.group",
-        )
+        PyValueError::new_err("RADIO requires a group; pass group= or set Frame.group")
     })?;
     let (body, tracker) = payload_with_tracker(&part, copy, track)?;
     Ok((Message::with_group(group, body), tracker))

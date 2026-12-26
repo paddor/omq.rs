@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -77,7 +77,7 @@ mod unix;
 mod windows;
 
 #[cfg(unix)]
-pub(crate) use unix::EventFdSignal as UnixSignal;
+pub(crate) use unix::{EventFdSignal as UnixSignal, poll};
 #[cfg(windows)]
 pub(crate) use windows::WindowsSignal;
 
@@ -153,6 +153,12 @@ type SignalBackend = WindowsSignal;
 /// The `parking` flag avoids syscalls on the hot path. The consumer
 /// sets it before sleeping; the producer only writes to the backend
 /// wake transport when it sees the flag.
+///
+/// Both sides store, then load: the consumer its flag or subscription, then
+/// the queue; the producer the queue, then the flag and subscriptions. A
+/// sequentially consistent fence between the two steps on each side makes
+/// sure at least one of them sees the other. Release and acquire alone let
+/// both miss, and the consumer sleeps with a message queued.
 pub(crate) struct ReadinessSignal {
     parking: AtomicBool,
     backend: SignalBackend,
@@ -170,7 +176,10 @@ impl ReadinessSignal {
         }
     }
 
+    /// Wake waiters after a queue or protocol state change.
     pub fn signal(&self) {
+        // Order the caller's change before both loads below.
+        fence(Ordering::SeqCst);
         #[cfg(unix)]
         {
             self.backend.signal(self.parking.load(Ordering::Acquire));
@@ -194,6 +203,7 @@ impl ReadinessSignal {
 
     /// Give each blocking waiter its own wake transport. A receive signal
     /// wakes every waiter, even when another thread drains the shared fd.
+    /// Check the queue after this call and before waiting.
     pub fn subscribe(&self) -> Arc<Self> {
         let listener = Arc::new(Self::new());
         let mut listeners = self.listeners.lock().unwrap();
@@ -201,6 +211,8 @@ impl ReadinessSignal {
         listeners.push(Arc::downgrade(&listener));
         self.listener_count
             .store(listeners.len(), Ordering::Release);
+        drop(listeners);
+        fence(Ordering::SeqCst);
         listener
     }
 
@@ -213,8 +225,11 @@ impl ReadinessSignal {
         self.backend.mark_drain_complete();
     }
 
+    /// Ask for a wake on the next [`signal`](Self::signal). Check the queue
+    /// after this call and before waiting.
     pub fn park_begin(&self) {
         self.parking.store(true, Ordering::Release);
+        fence(Ordering::SeqCst);
     }
 
     pub fn park_end(&self) {
@@ -262,14 +277,15 @@ impl ReadinessSignal {
     /// Permanently arm the signal so wakeups are emitted even when no
     /// thread is currently parked in the wait loop.
     pub fn arm_persistent(&self) {
-        self.parking.store(true, Ordering::Release);
+        self.park_begin();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{CallbackDispatch, ReadinessSignal};
-    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
     #[test]
@@ -284,6 +300,68 @@ mod tests {
         assert!(second.wait_timeout(Duration::ZERO));
         first.park_end();
         second.park_end();
+    }
+
+    /// Race a waiter that announces itself and then checks the queue against
+    /// a producer that fills the queue and then signals. An empty check must
+    /// come with a wake. Without the fences this fails under Miri, and now and
+    /// then on a CPU that runs an acquire load before an earlier store.
+    fn waiter_never_misses(announce: fn(&Arc<ReadinessSignal>) -> Arc<ReadinessSignal>) {
+        let rounds = if cfg!(miri) { 20 } else { 100_000 };
+        let slot = std::sync::Mutex::new((Arc::default(), Arc::new(ReadinessSignal::new())));
+        let (started, finished) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let missed = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for round in 1..=rounds {
+                    let (queued, signal): (Arc<AtomicBool>, Arc<ReadinessSignal>);
+                    loop {
+                        if started.load(Ordering::Acquire) == round {
+                            (queued, signal) = slot.lock().unwrap().clone();
+                            break;
+                        }
+                        std::thread::yield_now();
+                    }
+                    finished.store(2 * round - 1, Ordering::Release);
+                    for _ in 0..round % 32 {
+                        std::hint::spin_loop();
+                    }
+                    queued.store(true, Ordering::Release);
+                    signal.signal();
+                    finished.store(2 * round, Ordering::Release);
+                }
+            });
+            (1..=rounds)
+                .filter(|&round| {
+                    let queued = Arc::new(AtomicBool::new(false));
+                    let signal = Arc::new(ReadinessSignal::new());
+                    *slot.lock().unwrap() = (queued.clone(), signal.clone());
+                    started.store(round, Ordering::Release);
+                    while finished.load(Ordering::Acquire) < 2 * round - 1 {
+                        std::thread::yield_now();
+                    }
+                    let waiter = announce(&signal);
+                    let sleeps = !queued.load(Ordering::Acquire);
+                    while finished.load(Ordering::Acquire) < 2 * round {
+                        std::thread::yield_now();
+                    }
+                    sleeps && !waiter.wait_timeout(Duration::ZERO)
+                })
+                .count()
+        });
+        assert_eq!(missed, 0, "waits without a wake although a message came");
+    }
+
+    #[test]
+    fn first_park_never_misses_a_message() {
+        waiter_never_misses(|signal| {
+            signal.park_begin();
+            signal.clone()
+        });
+    }
+
+    #[test]
+    fn new_subscriber_never_misses_a_message() {
+        waiter_never_misses(|signal| signal.subscribe());
     }
 
     #[test]

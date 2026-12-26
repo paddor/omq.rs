@@ -9,16 +9,121 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `Poller.register()` watches `POLLIN | POLLOUT` by default, as in pyzmq. It was
+  `POLLIN`, so a poll of a sender never returned. Pass `POLLIN` for sockets that
+  you only want to receive from.
+- `Poller.register(sock, 0)` removes the socket, `modify()` adds it, `unregister()`
+  raises `KeyError` for one that is not there, and a poll without any socket
+  sleeps for its timeout.
+- `LINGER` is -1 by default, as in pyzmq, except on SUB, XSUB and DISH. It was 0,
+  so `close()` dropped the messages that the peer had not taken yet, and a program
+  that sent, closed and ended lost most of them. `Context.term()` now waits for
+  the peer, for ever if there is none. Set `ctx.linger = 0`, or a time in
+  milliseconds, before you create the sockets to limit that.
 - `REP` drops a reply when `SNDHWM` replies already wait for that client, as in
   libzmq. `send` waited instead, so a client that read no replies kept all others
   waiting.
+- With many tasks that wait on one `pyomq.asyncio` socket, a message wakes one of
+  them. It ran a callback for each task.
 
 ### Fixed
 
-- A SUB that subscribed to a topic several times keeps it until its last
-  unsubscribe, also with a libzmq publisher, which lost it with the first one.
-  An XPUB now reports the unsubscribe of a libzmq SUB that had subscribed
-  several times.
+- `send_multipart([])` raises `IndexError`, as in pyzmq. It returned as if the
+  message was sent, and only an inproc peer got one.
+- `bind_to_random_port()` keeps to `min_port`, `max_port` and `max_tries`, and
+  raises `ZMQBindError` if none of them is free. It took any port.
+- An option value with an `__index__()` in Python no longer hangs the process if
+  another thread uses the socket at that time.
+- `Context.term()` and `destroy()` close the sockets of `Context.shadow()` too and
+  wait for their messages. It dropped the ones that the peer had not taken yet.
+- `sock.mechanism` tells `PLAIN` and `CURVE`. It was always `NULL`.
+- `recv()` on a REQ without an open request raises `ZMQError` with `zmq.EFSM`, and
+  on a type that only sends with `zmq.ENOTSUP`. It waited for ever.
+- Errors have the `errno` of pyzmq: `zmq.ETERM` for a closed socket or context,
+  `zmq.EFSM` for a send of a REQ or REP in the wrong state, and `ENOTSUP` for a
+  send on a type that only receives. A worker that ends on
+  `error.errno == zmq.ETERM` did not end. `EFSM`, `ENOCOMPATPROTO`, `EMTHREAD`,
+  `ENOBUFS`, `ENETDOWN`, `ECONNREFUSED`, `EINPROGRESS` and `EPROTONOSUPPORT` are
+  new, and `ENOTSOCK` is the number of the system.
+- `IMMEDIATE`, `PROBE_ROUTER`, `REQ_RELAXED`, `REQ_CORRELATE` and
+  `ROUTER_HANDOVER` work as in pyzmq. PyOMQ accepted and ignored them, so half of
+  the messages went to a peer that was not there, or a REQ could not ask again.
+  Only the default of `ROUTER_HANDOVER` stays 1.
+- A program that sends buffers with `copy=False` and ends without
+  `Context.term()` no longer hangs at exit.
+- A `ZMQStream` whose messages come as fast as its callback takes them lets the
+  event loop run after 10 ms. Timers and other sockets waited until it was empty.
+- `asyncio.wait()` takes receives and waiting sends of `pyomq.asyncio`, which also
+  got `cancel()`, `cancelled()`, `exception()` and `add_done_callback()`. It
+  raised `AttributeError` unless a message was there already.
+- `loop.run_until_complete(sock.recv())` and other receives that are called
+  before the event loop of `pyomq.asyncio` runs return a message that was waiting.
+  They raised `RuntimeError`, and the message was lost.
+- A program that ends without `Context.term()` while a callback of
+  `set_curve_auth()`, `set_plain_auth()` or `pyomq.auth` runs no longer crashes
+  at exit.
+- `asyncio.wait_for(sock.send(msg), 0)` returns if the message was sent. It raised
+  `TimeoutError`, so a program that tried again sent the message twice. The same
+  held for a task around the send that was canceled at once.
+- `recv_into()` checks its buffer before it takes a message. A read-only buffer
+  or one with gaps cost a message. It raises `BufferError` for both, as in pyzmq,
+  and `ValueError` for an `nbytes` that is negative or beyond the buffer.
+- Sockets and contexts take the names of options in any case, as in pyzmq, and
+  `sub.subscribe = b"topic"`. `sock.LINGER = 0` and `sock.RCVTIMEO = 1000` only
+  created an attribute, so the program waited for ever. An option that PyOMQ does
+  not have, such as `sock.xpub_nodrop`, raises `AttributeError`.
+- `ZMQStream.close()` closes the socket, as in pyzmq. It left the socket open and
+  its endpoint bound.
+- `ZMQStream.send()` and `send_multipart()` no longer block the event loop when
+  the queue of the socket is full. The message goes out once there is space, and
+  the callback of `on_send()` runs then, as in pyzmq. `sending()` and
+  `receiving()` exist.
+- `ZMQStream` goes on with the next message after a callback has raised. The
+  messages that had arrived waited for the next one.
+- A forked child no longer connects a synchronous socket to an endpoint that the
+  parent had left with `disconnect()`, nor binds one it had left with `unbind()`.
+- `Poller` and `select()` watch descriptors and objects with `fileno()` next to
+  sockets, as in pyzmq, except on Windows. They raised `AttributeError`.
+  `sock in poller` works.
+- `POLLPRI` is 8, as in libzmq.
+- `Poller.register()` and a `poll(0)` no longer fix the options of a socket that
+  has no endpoint yet: options such as `IDENTITY` and `RCVHWM` that were set after
+  them had no effect. `Poller.unregister()` takes a closed socket.
+- `select()` reports both directions of a socket that is in both lists. It never
+  reported input.
+- A program ends while a `poll()` of `pyomq.asyncio` still waits. It hung at exit
+  when the event loop had stopped without `asyncio.run()`.
+- All calls raise the documented subclass of `ZMQError`. `poll()`, `proxy()`,
+  `connections()` and the `recv()` of a monitor raised a bare `ZMQError`, which
+  `except Again` or `except ContextTerminated` did not catch. `proxy()` does so
+  whenever its context ends, and no longer returns now and then.
+- `poll()`, `Poller.poll()` and `select()` raise `ContextTerminated` when another
+  thread ends the context or closes the socket, as in pyzmq. They waited for ever.
+- Options set on a `Context`, such as `ctx.linger = 0` or `ctx.setsockopt()`, are
+  the defaults of the sockets that it creates from then on, as in pyzmq. The
+  attributes had no effect, and the method did not exist.
+- `close()` returns at once, as in pyzmq, and the socket sends its messages in the
+  background for up to `LINGER`. `Context.term()` waits for that. A `close()` with
+  `LINGER` set blocked for that time while its peer took nothing, which hung a
+  program that reads the messages in the same thread or event loop. Ctrl+C ends
+  `term()`, and it can be called again.
+- Ctrl+C ends a blocking call in the main thread, as in pyzmq: `recv()`,
+  `send()`, `poll()`, `proxy()`, `MessageTracker.wait()` and the `recv()` of a
+  monitor. Other signal handlers run while such a call waits. Python programs
+  that waited for a message could only be killed.
+- `NOBLOCK`, `RCVTIMEO` and `SNDTIMEO` work on `pyomq.asyncio` sockets, as in
+  pyzmq: the call raises `Again`, and nothing is received or sent later. Receives
+  waited for ever, and only `recv_from()` took `NOBLOCK`.
+- Blocking calls on a shadow of a `pyomq.asyncio` socket, and `result()` of its
+  futures, work in a process with more than 1,000 open files. They raised
+  `ValueError: filedescriptor out of range in select()`.
+- Threads that use a new socket at the same time no longer hang the process, and
+  a `close()` meanwhile ends their calls with `ContextTerminated`.
+- `Context.term()` and `destroy()` no longer hang the process while a PLAIN,
+  CURVE or `pyomq.auth` callback runs, nor while a message sent with
+  `copy=False` is freed. When the context ends during a proxy or another call in
+  a second thread, that call raises `ContextTerminated` instead of a
+  `PanicException`.
 - PAIR and CHANNEL sockets of `pyomq.asyncio` return the messages of successive
   connections in order. When the application read late, the messages of the
   third and later connections came mixed with those of earlier ones.
@@ -26,9 +131,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each other for ever when both have a full receive queue. A closing socket now
   drops what it still receives. Other sockets do so once the peer has taken
   nothing for 10 seconds.
-- With heartbeats and unlimited linger, a socket that closes while output waits no
-  longer waits for ever for a peer that hangs. It drops one that takes no output
-  and sends nothing for the heartbeat timeout, but at least 10 seconds.
 - A PUB, XPUB or RADIO that closes no longer takes the whole linger time while
   several peers go on sending subscriptions or joins without a pause.
 - A closing STREAM reads no more input while its output waits. After the output,
@@ -43,25 +145,78 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Until then its output waits, so go on receiving also where only the output
   matters. `pyomq.asyncio` sockets wait without limit. Any other socket that has
   never received gives up its unread messages once output has waited a minute.
+- A SUB that subscribed to a topic several times keeps it until its last
+  unsubscribe, also with a libzmq publisher, which lost it with the first one.
+  An XPUB now reports the unsubscribe of a libzmq SUB that had subscribed
+  several times.
 - A SUB, XSUB or DISH that subscribes or joins over `ws://` or `wss://` while the
   publisher closes receives the last messages. They were lost.
 - `CONFLATE` has an effect only on DEALER, PULL, PUSH, PUB and SUB, as in pyzmq,
   and on RADIO, DISH, SCATTER and GATHER. An XSUB with the option kept only the
   latest message.
+- Options set after `subscribe` or `join` and before the first bind or connect
+  apply, as in pyzmq. `CONFLATE`, `RCVHWM`, `MAXMSGSIZE` and others were stored but
+  had no effect.
 - `CONFLATE` on a receiving socket keeps only the last message of each peer, as
   in pyzmq. A `pyomq.asyncio` socket kept all that did not arrive together, up to
   its HWM. A synchronous one kept a single message for all peers, so a busy peer
   made the last message of a quiet one vanish.
 - A receiving socket with `CONFLATE` returns the last message after a `poll()`
   too, and no longer the one that the poll saw.
-- A socket no longer hangs the process when it frees a message that was sent from
-  a Python buffer with `copy=False`. It could happen when `CONFLATE` on either
-  side replaced such a message, and when a peer closed. `getsockopt(EVENTS)`
-  releases the GIL while it looks at the socket.
 - Inproc sockets that connect before the other side binds are connected once
   `bind()` returns, as in pyzmq. A `send()` with `NOBLOCK` right after raised
   `Again`, a PUB sent its first messages to nobody, and with `RECONNECT_IVL` -1 no
   connection came at all.
+- With heartbeats and unlimited linger, a socket that closes while output waits no
+  longer waits for ever for a peer that hangs. It drops one that takes no output
+  and sends nothing for the heartbeat timeout, but at least 10 seconds.
+- A socket no longer hangs the process when it frees a message that was sent from
+  a Python buffer with `copy=False`. It could happen when `CONFLATE` on either
+  side replaced such a message, and when a peer closed. `getsockopt(EVENTS)`
+  releases the GIL while it looks at the socket.
+- The first `recv()` on an asyncio socket, `poll()` with asyncio sockets and
+  the `FD` option could miss a message that arrived at the same moment, and
+  then wait until a later message or forever.
+- `asyncio.wait_for(sock.recv(), timeout)` lost a message that arrived together
+  with the end of the timeout, most often with a busy event loop. The same holds
+  for `asyncio.timeout()` and canceled tasks, and for the other receive methods.
+  The message now stays in the socket. A send that times out or is canceled is
+  not sent; it could go out although the caller saw the timeout.
+- Several asyncio receives that wait on one socket get the messages in order, as
+  in pyzmq, and waiting sends go out in order. The last one was served first.
+- An asyncio send that finds the queue full goes out only when it is awaited, on
+  Windows too. A pending receive or send there is no longer an
+  `asyncio.Future`, so `asyncio.wait()` needs `asyncio.ensure_future()` around
+  it, as on the other platforms.
+- A `poll()` on asyncio sockets without its own timeout that was canceled or
+  timed out by `asyncio.wait_for()` kept a thread waiting. Later polls hung once
+  all threads of the event loop were taken, and the program did not end. The
+  same happened if a socket was closed during the poll, which now raises
+  `ZMQError`.
+- Any number of `poll()` calls on asyncio sockets can wait at once. They took
+  the threads of the event loop, at most 32 and fewer on small machines, so
+  further polls and `asyncio.to_thread()` had to wait until one ended.
+- `.result()` of an asyncio send could block forever when the queue got space
+  between the full send and the wait.
+- With several receives or sends waiting on one asyncio socket, a finished
+  `.result()` or a blocking call on its shadow socket could leave the others
+  waiting although messages or space were there, or the socket had closed.
+- Reading the `FD` option of a synchronous socket created a second, empty
+  socket. The descriptor never turned readable, and `EVENTS`, `poll()`,
+  `Poller` and `ZMQStream` saw nothing from then on, for receiving and for
+  sending. The descriptor now follows the socket, as in pyzmq.
+- A message sent frame by frame with `SNDMORE` lost its first frames when the
+  final one gave `Again`. A full `PUSH`, `DEALER` or `PAIR` socket now gives
+  `Again` at the first frame, as in pyzmq. If the final frame still gives it,
+  retry that frame or restart the message.
+- Blocking calls on the shadow (`Socket.shadow`) of an asyncio socket ignored
+  `NOBLOCK`, `RCVTIMEO` and `SNDTIMEO` and waited forever. They raise `Again`
+  now, as in pyzmq.
+- `stop_on_recv()` in the callback of a `ZMQStream` lost the next message, and
+  the callback error stopped the stream.
+- A `ZMQStream` did not hand out messages that were queued before `on_recv()`
+  when it used the shadow of an asyncio socket or had been stopped before.
+  They waited until another message came.
 
 ## [0.32.0] - 2026-12-13
 

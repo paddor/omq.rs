@@ -31,7 +31,7 @@ class Again(ZMQError):
 
 
 class ContextTerminated(ZMQError):
-    """Operation issued against a terminated Context (``ETERM`` ≈ 156)."""
+    """Operation issued against a closed socket or Context (``ETERM``)."""
 
 
 class NotImplementedError(ZMQError):
@@ -50,16 +50,20 @@ class ZMQVersionError(builtins.NotImplementedError, ZMQBaseError):
     """Feature requires a newer libzmq than the emulated version."""
 
 
+ETERM: Final = 156384765
+
 _BY_ERRNO: Final[dict[int, type[ZMQError]]] = {
     _errno.EAGAIN: Again,
     _errno.ETIMEDOUT: Again,
-    156: ContextTerminated,
+    ETERM: ContextTerminated,
     _errno.ENOSYS: NotImplementedError,
 }
 
 
 def from_native(exc: ZMQError) -> ZMQError:
     """Promote a native ZMQError to the most specific subclass."""
+    if type(exc) is not ZMQError:
+        return exc  # is one already
     cls = _BY_ERRNO.get(getattr(exc, "errno", None) or -1, ZMQError)
     new = cls(str(exc))
     new.errno = getattr(exc, "errno", None)  # type: ignore[attr-defined]

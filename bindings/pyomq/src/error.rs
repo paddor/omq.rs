@@ -1,9 +1,12 @@
 //! ZMQError exception class + Error → errno mapping.
 
 use omq_proto::error::Error;
+use omq_proto::proto::SocketType;
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyDict, PyType};
 
 create_exception!(
     _native,
@@ -13,9 +16,9 @@ create_exception!(
 );
 create_exception!(_native, ZMQError, ZMQBaseError, "ZMQ error with errno.");
 
-// libzmq's ETERM constant. POSIX errno 156 isn't standard so libzmq
-// picks a value in the range that doesn't collide on supported OSes.
-pub const ETERM: i32 = 156;
+// Errors that only libzmq has, with its numbers.
+const EFSM: i32 = 156_384_763;
+const ETERM: i32 = 156_384_765;
 
 // Python's Windows socket errno constants use Winsock codes, not CRT codes.
 #[cfg(windows)]
@@ -52,30 +55,66 @@ pub fn map_err(e: Error) -> PyErr {
         ),
         _ => (libc::EIO, "internal error".into()),
     };
-    let py_err = ZMQError::new_err(msg);
-    Python::attach(|py| {
-        let inst = py_err.value(py);
-        let _ = inst.setattr("errno", errno);
-    });
-    py_err
+    with_errno(errno, msg)
+}
+
+/// The error of a send. pyzmq tells a wrong state from a wrong socket type.
+pub fn send_err(socket_type: SocketType, e: Error) -> PyErr {
+    match (socket_type, e) {
+        (SocketType::Req | SocketType::Rep, Error::Protocol(m)) => with_errno(EFSM, m),
+        (
+            SocketType::Pull | SocketType::Sub | SocketType::Dish | SocketType::Gather,
+            Error::Protocol(m),
+        ) => with_errno(libc::ENOTSUP, m),
+        (_, e) => map_err(e),
+    }
+}
+
+pub fn cannot_recv_err() -> PyErr {
+    with_errno(
+        libc::ENOTSUP,
+        "this socket type does not receive".to_string(),
+    )
+}
+
+pub fn no_request_err() -> PyErr {
+    with_errno(
+        EFSM,
+        "REQ socket must send a request before receiving".to_string(),
+    )
 }
 
 pub fn timeout_err() -> PyErr {
-    let e = ZMQError::new_err("operation would block");
-    Python::attach(|py| {
-        let inst = e.value(py);
-        let _ = inst.setattr("errno", libc::EAGAIN);
-    });
-    e
+    with_errno(libc::EAGAIN, "operation would block".into())
 }
 
 pub fn not_implemented(name: &str) -> PyErr {
-    let e = ZMQError::new_err(format!("option {name} is not implemented in pyomq v0.1"));
+    with_errno(
+        libc::ENOSYS,
+        format!("option {name} is not implemented in pyomq v0.1"),
+    )
+}
+
+fn with_errno(errno: i32, msg: String) -> PyErr {
     Python::attach(|py| {
-        let inst = e.value(py);
-        let _ = inst.setattr("errno", libc::ENOSYS);
-    });
-    e
+        let err = PyErr::from_type(class_of(py, errno), msg);
+        let _ = err.value(py).setattr("errno", errno);
+        err
+    })
+}
+
+/// The subclass of `ZMQError` for `errno`, such as `Again`.
+fn class_of(py: Python<'_>, errno: i32) -> Bound<'_, PyType> {
+    static BY_ERRNO: PyOnceLock<Py<PyDict>> = PyOnceLock::new();
+    let class = || -> PyResult<Bound<'_, PyType>> {
+        let classes = BY_ERRNO.get_or_try_init(py, || -> PyResult<_> {
+            let classes = py.import("pyomq.error")?.getattr("_BY_ERRNO")?;
+            Ok(classes.cast_into::<PyDict>()?.unbind())
+        })?;
+        let class = classes.bind(py).as_any().get_item(errno)?;
+        Ok(class.cast_into::<PyType>()?)
+    };
+    class().unwrap_or_else(|_| py.get_type::<ZMQError>())
 }
 
 pub fn register(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {

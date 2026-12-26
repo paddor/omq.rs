@@ -12,6 +12,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use omq_proto::TrySendError;
 use omq_proto::error::Error as PError;
+use omq_proto::proto::Command;
 use omq_tokio::{MonitorEvent, Payload};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -20,17 +21,25 @@ use tokio::task::JoinHandle;
 
 use crate::conversions;
 use crate::dispatch;
-use crate::error::{map_err, timeout_err};
+use crate::error::{cannot_recv_err, map_err, no_request_err, send_err, timeout_err};
+use crate::fd::{self, SocketFd};
 use crate::frame::Frame;
+use crate::interrupt;
 use crate::notify::ReadinessSignal;
 use crate::options;
 use crate::outbound::{self, Outbound, SendArgs};
+use crate::poll::{self, PollSet};
 use crate::runtime::ContextInner;
+use crate::slot::{Slot, detached};
+use crate::topics::Topics;
 
 /// Per-socket scratchpad for SNDMORE-style multipart construction.
 #[derive(Default)]
 pub(crate) struct SendBuffer {
     pub parts: Vec<Bytes>,
+    /// The final frame of `parts` gave `Again`. The caller may retry that
+    /// frame or restart the message.
+    retry: bool,
 }
 
 use std::sync::atomic::AtomicU32;
@@ -60,6 +69,12 @@ pub(crate) fn split_dish_message(msg: omq_tokio::Message) -> PyResult<(String, P
 #[cfg(unix)]
 extern "C" fn atfork_child() {
     FORK_GEN.fetch_add(1, Ordering::Relaxed);
+    crate::callback::forget_after_fork();
+}
+
+/// How many forks lie between this process and the first one.
+pub(crate) fn fork_gen() -> u32 {
+    FORK_GEN.load(Ordering::Relaxed)
 }
 
 #[cfg(unix)]
@@ -77,8 +92,7 @@ pub(crate) fn register_atfork() {
 /// State that exists once the underlying omq Socket is materialized.
 /// Held inside `Mutex<Option<...>>` so close() can drop it from `&self`.
 pub(crate) struct Materialized {
-    pub id: u64,
-    fork_gen: u32,
+    pub(crate) fork_gen: u32,
     pub socket: Arc<omq_tokio::Socket>,
     pub send_queue: Arc<crate::send::SendQueue>,
     pub send_pump: JoinHandle<()>,
@@ -94,26 +108,38 @@ pub(crate) struct Materialized {
 }
 
 pub(crate) struct BlockingMaterialized {
-    pub id: u64,
-    fork_gen: u32,
+    pub(crate) fork_gen: u32,
     pub socket: omq_tokio::blocking::Socket,
+}
+
+impl Materialized {
+    /// Whether this process built it. A forked child cannot use it.
+    pub(crate) fn is_current(&self) -> bool {
+        self.fork_gen == fork_gen()
+    }
 }
 
 /// Shared state for sync (`Socket`) and async (`AsyncSocket`) wrappers.
 /// Both pyclasses hold an `Arc<SocketInner>` and route I/O through the
 /// helpers below.
 pub(crate) struct SocketInner {
+    pub id: u64,
     pub ctx: Arc<ContextInner>,
     pub socket_type: omq_tokio::SocketType,
     pub overlay: Mutex<options::Overlay>,
-    pub subscriptions: Mutex<Vec<Bytes>>,
+    /// What to receive, for the backends that the first use or a fork builds.
+    pub topics: Mutex<Topics>,
     pub endpoints: Mutex<Vec<(omq_tokio::Endpoint, bool)>>,
+    /// What an asyncio socket is connected to.
+    pub dialed: Mutex<Vec<omq_tokio::Endpoint>>,
     pub sndbuf: Mutex<SendBuffer>,
     pub rxbuf: Mutex<Vec<Payload>>,
     pub rxmsgs: Mutex<Vec<omq_tokio::Message>>,
     pub pending_sends: Mutex<Vec<std::sync::Weak<crate::socket_async::PendingMessage>>>,
-    pub materialized: std::sync::RwLock<Option<Materialized>>,
-    pub blocking_materialized: std::sync::RwLock<Option<BlockingMaterialized>>,
+    pub materialized: Slot<Materialized>,
+    pub blocking_materialized: Slot<BlockingMaterialized>,
+    /// Set when `FD` is read, under the write lock of the blocking socket.
+    fd: Mutex<Option<Arc<SocketFd>>>,
     /// Serializes `set_ip_allowlist` calls.
     ip_allowlist_setter: Mutex<()>,
     closed: AtomicBool,
@@ -121,19 +147,22 @@ pub(crate) struct SocketInner {
 
 impl SocketInner {
     pub fn new(ctx: Arc<ContextInner>, socket_type: omq_tokio::SocketType) -> Arc<Self> {
-        let overlay = options::Overlay::from_options(&options::socket_defaults());
+        let overlay = options::Overlay::from_options(&options::socket_defaults(socket_type));
         Arc::new(Self {
+            id: crate::runtime::next_id(),
             ctx,
             socket_type,
             overlay: Mutex::new(overlay),
-            subscriptions: Mutex::new(Vec::new()),
+            topics: Mutex::new(Topics::default()),
             endpoints: Mutex::new(Vec::new()),
+            dialed: Mutex::new(Vec::new()),
             sndbuf: Mutex::new(SendBuffer::default()),
             rxbuf: Mutex::new(Vec::new()),
             rxmsgs: Mutex::new(Vec::new()),
             pending_sends: Mutex::new(Vec::new()),
-            materialized: std::sync::RwLock::new(None),
-            blocking_materialized: std::sync::RwLock::new(None),
+            materialized: Slot::new(),
+            blocking_materialized: Slot::new(),
+            fd: Mutex::new(None),
             ip_allowlist_setter: Mutex::new(()),
             closed: AtomicBool::new(false),
         })
@@ -148,26 +177,30 @@ impl SocketInner {
     /// child. The `pthread_atfork` child handler increments `FORK_GEN`;
     /// we detect the mismatch here and re-materialize.
     pub fn materialize(&self) -> PyResult<()> {
-        if self.closed.load(Ordering::Relaxed) || self.ctx.is_terminated() {
+        if self.is_closed() {
             return Err(map_err(omq_proto::error::Error::Closed));
         }
-        let fork_gen = FORK_GEN.load(Ordering::Relaxed);
+        let fork_gen = fork_gen();
         {
-            let slot = self.materialized.read().unwrap();
+            let slot = self.materialized.read();
             if slot.as_ref().is_some_and(|m| m.fork_gen == fork_gen) {
                 return Ok(());
             }
         }
-        let mut slot = self.materialized.write().unwrap();
+        let mut slot = self.materialized.write();
         if slot.as_ref().is_some_and(|m| m.fork_gen == fork_gen) {
             return Ok(());
+        }
+        // close() came first, and nobody would close another backend.
+        if self.is_closed() {
+            return Err(map_err(PError::Closed));
         }
         // Inherited tasks/queue locks may belong to vanished parent threads.
         // Match the blocking materialization's fork recovery contract.
         if let Some(inherited) = slot.take() {
             std::mem::forget(inherited);
         }
-        let opts = self.overlay.lock().unwrap().to_options()?;
+        let opts = self.backend_options()?;
         let recv_cap = opts.recv_queue_capacity();
         let (recv_prod, pump_cons) = omq_tokio::engine::queue_ring(recv_cap);
         let (fast_prod, fast_cons) = omq_tokio::engine::queue_ring(recv_cap);
@@ -219,11 +252,16 @@ impl SocketInner {
             ready: recv_ready.clone(),
             space: recv_space.clone(),
         };
-        let (id, socket, send_pump, recv_pump) =
-            self.ctx.materialize(socket_type, opts, send, recv)?;
+        let (socket, send_pump, recv_pump) = self.ctx.materialize(socket_type, opts, send, recv)?;
+        self.apply_rules(&socket);
         let latest = socket.latest_receiver(signal_latest);
+        let topics = self.topics.lock().unwrap().clone();
+        let replayed = if topics.is_empty() {
+            Ok(())
+        } else {
+            detached(|| self.ctx.with_socket(&socket, |s| topics.replay(s)))
+        };
         *slot = Some(Materialized {
-            id,
             fork_gen,
             socket,
             send_queue,
@@ -239,7 +277,46 @@ impl SocketInner {
             recv_space,
             recv_pump,
         });
-        Ok(())
+        replayed.map_err(map_err)
+    }
+
+    /// Takes the GIL before the lock, as every other user of the overlay. A
+    /// callback in it needs the GIL.
+    fn backend_options(&self) -> PyResult<omq_tokio::Options> {
+        Python::attach(|_| self.overlay.lock().unwrap().to_options())
+    }
+
+    /// Set the options that `omq_tokio::Options` does not have. As in libzmq,
+    /// they count at any time, `IMMEDIATE` for the endpoints that follow.
+    fn apply_rules(&self, socket: &omq_tokio::Socket) {
+        let (immediate, relaxed, correlate) = Python::attach(|_| {
+            let overlay = self.overlay.lock().unwrap();
+            (
+                overlay.immediate,
+                overlay.req_relaxed,
+                overlay.req_correlate,
+            )
+        });
+        if immediate {
+            socket.queue_only_for_connections();
+        }
+        if self.socket_type == omq_tokio::SocketType::Req {
+            socket.set_req_rules(relaxed, correlate);
+        }
+    }
+
+    pub(crate) fn apply_rules_to_backends(&self) {
+        let fork_gen = fork_gen();
+        if let Some(live) = self.materialized.read().as_ref()
+            && live.fork_gen == fork_gen
+        {
+            self.apply_rules(&live.socket);
+        }
+        if let Some(live) = self.blocking_materialized.read().as_ref()
+            && live.fork_gen == fork_gen
+        {
+            self.apply_rules(live.socket.as_ref());
+        }
     }
 
     /// Take transport items under queue locks; admit and drop them outside
@@ -249,7 +326,7 @@ impl SocketInner {
         let mut bytes = 0;
         for _ in 0..256 {
             let (popped, protocol_socket) = {
-                let guard = self.materialized.read().unwrap();
+                let guard = self.materialized.read();
                 let state = guard.as_ref().ok_or_else(|| map_err(PError::Closed))?;
                 let request_reply = matches!(
                     self.socket_type,
@@ -285,7 +362,6 @@ impl SocketInner {
         let ready = self
             .materialized
             .read()
-            .unwrap()
             .as_ref()
             .map(|state| state.recv_ready.clone());
         // A bounded malformed scan must retain readiness for the next poll.
@@ -295,58 +371,70 @@ impl SocketInner {
         Ok(None)
     }
 
-    pub fn ensure_id(&self) -> PyResult<u64> {
-        let fork_gen = FORK_GEN.load(Ordering::Relaxed);
-        if let Some(m) = self.blocking_materialized.read().unwrap().as_ref()
-            && m.fork_gen == fork_gen
+    /// The blocking socket if there is something to poll: it is built, or a
+    /// forked child has to build it again. A poll that looked and did not wait
+    /// would otherwise fix the options before the first bind or connect.
+    pub(crate) fn blocking_socket_in_use(&self) -> Option<omq_tokio::blocking::Socket> {
+        let fork_gen = fork_gen();
+        if let Some(built) = self.blocking_materialized.read().as_ref()
+            && built.fork_gen == fork_gen
         {
-            return Ok(m.id);
+            return Some(built.socket.clone_shared());
         }
-        self.materialize()?;
-        Ok(self.materialized.read().unwrap().as_ref().unwrap().id)
+        if self.endpoints.lock().unwrap().is_empty() {
+            return None;
+        }
+        self.ensure_blocking_socket().ok()
     }
 
     pub fn materialize_blocking(&self) -> PyResult<()> {
-        if self.closed.load(Ordering::Relaxed) || self.ctx.is_terminated() {
+        if self.is_closed() {
             return Err(map_err(omq_proto::error::Error::Closed));
         }
-        let fork_gen = FORK_GEN.load(Ordering::Relaxed);
+        let fork_gen = fork_gen();
         if self
             .blocking_materialized
             .read()
-            .unwrap()
             .as_ref()
             .is_some_and(|m| m.fork_gen == fork_gen)
         {
             return Ok(());
         }
-        let mut slot = self.blocking_materialized.write().unwrap();
+        let mut slot = self.blocking_materialized.write();
         if slot.as_ref().is_some_and(|m| m.fork_gen == fork_gen) {
             return Ok(());
+        }
+        // close() came first, and nobody would close another backend.
+        if self.is_closed() {
+            return Err(map_err(PError::Closed));
         }
         // The inherited blocking socket owns the parent's runtime. Dropping
         // it after fork would try to join threads that do not exist here.
         if let Some(stale) = slot.take() {
             std::mem::forget(stale);
         }
-        let opts = self.overlay.lock().unwrap().to_options()?;
-        let (id, socket) = self.ctx.materialize_blocking(self.socket_type, opts)?;
+        let opts = self.backend_options()?;
+        let socket = self.ctx.materialize_blocking(self.socket_type, opts)?;
+        self.apply_rules(socket.as_ref());
+        if let Some(fd) = self.blocking_fd() {
+            fd.attach(&socket);
+        }
         // Subscribe before the endpoints, so no peer misses a prefix.
-        for prefix in self.subscriptions.lock().unwrap().clone() {
-            socket.subscribe(prefix).map_err(map_err)?;
-        }
-        for (endpoint, is_bind) in self.endpoints.lock().unwrap().clone() {
-            if is_bind {
-                socket.bind(endpoint).map_err(map_err)?;
-            } else {
-                socket.connect(endpoint).map_err(map_err)?;
+        let topics = self.topics.lock().unwrap().clone();
+        let endpoints = self.endpoints.lock().unwrap().clone();
+        detached(|| {
+            topics.replay_blocking(&socket)?;
+            for (endpoint, is_bind) in endpoints {
+                if is_bind {
+                    socket.bind(endpoint)?;
+                } else {
+                    socket.connect(endpoint)?;
+                }
             }
-        }
-        *slot = Some(BlockingMaterialized {
-            id,
-            fork_gen,
-            socket,
-        });
+            Ok(())
+        })
+        .map_err(map_err)?;
+        *slot = Some(BlockingMaterialized { fork_gen, socket });
         Ok(())
     }
 
@@ -358,20 +446,18 @@ impl SocketInner {
         py: Python<'_>,
         allowlist: Option<omq_proto::IpAllowlist>,
     ) -> PyResult<()> {
-        if self.closed.load(Ordering::Relaxed) || self.ctx.is_terminated() {
+        if self.is_closed() {
             return Err(map_err(PError::Closed));
         }
 
         py.detach(|| {
             // Lock order: setter, async slot, blocking slot, overlay, as in
             // materialization and set_plain_auth. Held slots keep a new
-            // backend from taking the overlay before it changes. Nothing here
-            // may take the GIL: close() and first use wait on these slots
-            // while holding it.
+            // backend from taking the overlay before it changes.
             let _setter = self.ip_allowlist_setter.lock().unwrap();
-            let fork_gen = FORK_GEN.load(Ordering::Relaxed);
-            let materialized = self.materialized.read().unwrap();
-            let blocking = self.blocking_materialized.read().unwrap();
+            let fork_gen = fork_gen();
+            let materialized = self.materialized.read();
+            let blocking = self.blocking_materialized.read();
 
             if let Some(live) = materialized.as_ref().filter(|m| m.fork_gen == fork_gen) {
                 let socket = live.socket.clone();
@@ -393,54 +479,152 @@ impl SocketInner {
 
     pub fn ensure_blocking_socket(&self) -> PyResult<omq_tokio::blocking::Socket> {
         self.materialize_blocking()?;
-        Ok(self
-            .blocking_materialized
-            .read()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .socket
-            .clone_shared())
+        // Another thread may close the socket at any time.
+        let slot = self.blocking_materialized.read();
+        let built = slot.as_ref().ok_or_else(|| map_err(PError::Closed))?;
+        Ok(built.socket.clone_shared())
     }
 
-    pub fn ensure_blocking_id(&self) -> PyResult<u64> {
-        self.materialize_blocking()?;
-        Ok(self
-            .blocking_materialized
-            .read()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .id)
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed) || self.ctx.is_terminated()
+    }
+
+    /// Whether an open socket has no backend yet, so nothing can be queued.
+    pub fn is_unbuilt(&self) -> bool {
+        self.blocking_materialized.read().is_none() && !self.is_closed()
+    }
+
+    /// The state behind `FD`, once the option was read. A forked child has
+    /// its own: the parent still waits on the inherited one.
+    pub fn blocking_fd(&self) -> Option<Arc<SocketFd>> {
+        let fork_gen = fork_gen();
+        let fd = self.fd.lock().unwrap();
+        fd.as_ref().filter(|fd| fd.fork_gen == fork_gen).cloned()
+    }
+
+    /// The state behind `FD`, and whether this call attached it to a socket.
+    /// Does not build the socket: options set after `FD` was read still count.
+    pub fn open_blocking_fd(&self) -> PyResult<(Arc<SocketFd>, bool)> {
+        // Keeps another thread from building the socket meanwhile.
+        let slot = self.blocking_materialized.write();
+        if self.is_closed() {
+            return Err(map_err(PError::Closed));
+        }
+        if let Some(fd) = self.blocking_fd() {
+            return Ok((fd, false));
+        }
+        let fork_gen = fork_gen();
+        let fd = Arc::new(SocketFd::new(fork_gen));
+        let built = slot.as_ref().filter(|m| m.fork_gen == fork_gen);
+        if let Some(state) = built {
+            fd.attach(&state.socket);
+        }
+        // Only a fork leaves one here. It belongs to the parent's runtime.
+        std::mem::forget(self.fd.lock().unwrap().replace(fd.clone()));
+        Ok((fd, built.is_some()))
+    }
+
+    /// Whether a change can wait for the first use: this process has not built
+    /// the backend whose fork generation is `built`.
+    pub(crate) fn unused(&self, built: Option<u32>) -> bool {
+        built != Some(fork_gen()) && !self.is_closed()
     }
 
     /// Return the Arc<Socket> after materializing. Used by dispatch.
     pub fn ensure_socket(&self) -> PyResult<Arc<omq_tokio::Socket>> {
         self.materialize()?;
-        Ok(self
-            .materialized
-            .read()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .socket
-            .clone())
+        let slot = self.materialized.read();
+        let built = slot.as_ref().ok_or_else(|| map_err(PError::Closed))?;
+        Ok(built.socket.clone())
     }
 
     /// Push `bytes` onto the SNDMORE buffer. Returns `Some(msg)` if the
     /// caller flushes (non-SNDMORE flag), `None` if buffered.
     pub fn build_or_buffer(&self, bytes: Bytes, flags: i32) -> Option<omq_tokio::Message> {
+        let mut buf = self.sndbuf.lock().unwrap();
+        let retry = std::mem::take(&mut buf.retry);
         if flags & crate::constants::SNDMORE != 0 {
-            self.sndbuf.lock().unwrap().parts.push(bytes);
+            let restarted = retry.then(|| std::mem::take(&mut buf.parts));
+            buf.parts.push(bytes);
+            // Releasing a Python exporter can reenter the socket.
+            drop(buf);
+            drop(restarted);
             return None;
         }
-        let mut buf = self.sndbuf.lock().unwrap();
         if buf.parts.is_empty() {
             Some(omq_tokio::Message::single(bytes))
         } else {
             let parts: Vec<Bytes> = buf.parts.drain(..).chain(std::iter::once(bytes)).collect();
             Some(omq_tokio::Message::multipart(parts))
         }
+    }
+
+    /// Give the frames before the final one back to the `SNDMORE` buffer
+    /// after `Again`, so that a retry sends the whole message.
+    pub fn restage(&self, message: &omq_tokio::Message) {
+        // The first frame of a RADIO message is its group.
+        if message.len() < 2 || self.socket_type == omq_tokio::SocketType::Radio {
+            return;
+        }
+        let parts = (0..message.len() - 1).filter_map(|index| message.part_bytes(index));
+        *self.sndbuf.lock().unwrap() = SendBuffer {
+            parts: parts.collect(),
+            retry: true,
+        };
+    }
+
+    /// libzmq applies the high water mark at the first frame of a message, so
+    /// `Again` never splits one. Give `Again` here, unless there is space
+    /// within `SNDTIMEO`. Call it for `SNDMORE` frames. `build` makes the
+    /// socket if there is none yet.
+    pub fn admit_first_frame(
+        self: &Arc<Self>,
+        py: Python<'_>,
+        flags: i32,
+        build: fn(&Self) -> PyResult<()>,
+    ) -> PyResult<()> {
+        if !self.starts_message() {
+            return Ok(());
+        }
+        let timeout = if flags & crate::constants::NOBLOCK != 0 {
+            Some(Duration::ZERO)
+        } else {
+            self.overlay.lock().unwrap().sndtimeo
+        };
+        // Without a timeout the final frame waits as long as it takes.
+        let Some(timeout) = timeout else {
+            return Ok(());
+        };
+        build(self)?;
+        if poll::send_ready(self) {
+            return Ok(());
+        }
+        let set = PollSet {
+            pollout: vec![self.clone()],
+            ..PollSet::default()
+        };
+        interrupt::wait(py, Some(timeout), |timeout| {
+            match poll::wait_ready(&set, timeout, None) {
+                Ok(ready) if ready.is_empty() => None,
+                ready => Some(ready),
+            }
+        })?
+        .ok_or_else(timeout_err)?
+        .map(drop)
+        .map_err(map_err)
+    }
+
+    /// Whether the next frame is the first one, on a socket type that can
+    /// only lack space. REQ and REP report a wrong state at the final frame,
+    /// and readiness does not tell the two apart.
+    fn starts_message(&self) -> bool {
+        use omq_tokio::SocketType;
+        let buf = self.sndbuf.lock().unwrap();
+        (buf.parts.is_empty() || buf.retry)
+            && matches!(
+                self.socket_type,
+                SocketType::Push | SocketType::Dealer | SocketType::Pair
+            )
     }
 
     /// Pop the head of any leftover RCVMORE frames; `Some` when one
@@ -504,8 +688,8 @@ impl SocketInner {
     /// the next op and exit; the registry entry is removed separately.
     pub fn take_materialized(&self) -> Option<Materialized> {
         self.closed.store(true, Ordering::Relaxed);
-        let materialized = self.materialized.write().unwrap().take();
-        let fork_gen = FORK_GEN.load(Ordering::Relaxed);
+        let materialized = self.materialized.write().take();
+        let fork_gen = fork_gen();
         if materialized
             .as_ref()
             .is_some_and(|state| state.fork_gen != fork_gen)
@@ -523,10 +707,14 @@ impl SocketInner {
 
     pub fn take_blocking_materialized(&self) -> Option<BlockingMaterialized> {
         self.closed.store(true, Ordering::Relaxed);
-        let materialized = self.blocking_materialized.write().unwrap().take();
+        let materialized = self.blocking_materialized.write().take();
+        let fork_gen = fork_gen();
+        let fd = self.fd.lock().unwrap().take();
+        // As the inherited socket, an inherited descriptor stays the parent's.
+        std::mem::forget(fd.filter(|fd| fd.fork_gen != fork_gen));
         if materialized
             .as_ref()
-            .is_some_and(|state| state.fork_gen != FORK_GEN.load(Ordering::Relaxed))
+            .is_some_and(|state| state.fork_gen != fork_gen)
         {
             std::mem::forget(materialized);
             return None;
@@ -551,6 +739,17 @@ impl SocketInner {
         drop((parts, received, messages));
     }
 
+    /// A forked child does not take up an endpoint that the socket has left.
+    fn forget_endpoint(&self, left: &omq_tokio::Endpoint, is_bind: bool) {
+        let mut endpoints = self.endpoints.lock().unwrap();
+        endpoints.retain(|(endpoint, bound)| *bound != is_bind || endpoint != left);
+    }
+
+    /// Whether an asyncio socket dials an endpoint.
+    pub fn dials(&self) -> bool {
+        !self.dialed.lock().unwrap().is_empty()
+    }
+
     pub fn close_linger(&self, linger: Option<i64>) -> Option<Duration> {
         linger.map_or_else(
             || self.overlay.lock().unwrap().linger,
@@ -562,7 +761,6 @@ impl SocketInner {
     fn wakeup_signals(&self) -> Option<(Arc<ReadinessSignal>, Arc<ReadinessSignal>)> {
         self.materialized
             .read()
-            .unwrap()
             .as_ref()
             .map(|state| (state.recv_ready.clone(), state.send_ready.clone()))
     }
@@ -634,28 +832,26 @@ impl Monitor {
     pub(crate) fn from_stream(
         ctx: &Arc<ContextInner>,
         mut stream: omq_tokio::MonitorStream,
-    ) -> Self {
+    ) -> PyResult<Self> {
         let (tx, rx) = flume::unbounded();
         let lagged = Arc::new(AtomicU64::new(0));
         let lagged2 = lagged.clone();
-        ctx.runtime_handle()
-            .expect("pyomq: context terminated")
-            .spawn(async move {
-                loop {
-                    match stream.recv().await {
-                        Ok(ev) => {
-                            if tx.send(ev).is_err() {
-                                break;
-                            }
+        ctx.runtime_handle()?.spawn(async move {
+            loop {
+                match stream.recv().await {
+                    Ok(ev) => {
+                        if tx.send(ev).is_err() {
+                            break;
                         }
-                        Err(omq_tokio::MonitorRecvError::Lagged(n)) => {
-                            lagged2.fetch_add(n, Ordering::Relaxed);
-                        }
-                        Err(_) => break,
                     }
+                    Err(omq_tokio::MonitorRecvError::Lagged(n)) => {
+                        lagged2.fetch_add(n, Ordering::Relaxed);
+                    }
+                    Err(_) => break,
                 }
-            });
-        Self { rx, lagged }
+            }
+        });
+        Ok(Self { rx, lagged })
     }
 }
 
@@ -755,18 +951,11 @@ impl Monitor {
             d.set_item("count", n)?;
             return Ok(d);
         }
-        let ev = py.detach(|| {
-            if timeout_ms < 0 {
-                self.rx.recv().map_err(|_| ())
-            } else {
-                self.rx
-                    .recv_timeout(Duration::from_millis(timeout_ms as u64))
-                    .map_err(|_| ())
-            }
-        });
-        match ev {
-            Ok(ev) => monitor_event_to_dict(py, &ev),
-            Err(()) => Err(timeout_err()),
+        let timeout = u64::try_from(timeout_ms).ok().map(Duration::from_millis);
+        let event = interrupt::receive(py, &self.rx, timeout)?;
+        match event.flatten() {
+            Some(event) => monitor_event_to_dict(py, &event),
+            None => Err(timeout_err()),
         }
     }
 
@@ -817,8 +1006,8 @@ impl Socket {
 
 #[pymethods]
 impl Socket {
-    fn socket_id(&self) -> PyResult<u64> {
-        self.inner.ensure_blocking_id()
+    fn socket_id(&self) -> u64 {
+        self.inner.id
     }
 
     fn bind(&self, py: Python<'_>, endpoint: &str) -> PyResult<String> {
@@ -847,12 +1036,18 @@ impl Socket {
 
     fn unbind(&self, py: Python<'_>, endpoint: &str) -> PyResult<()> {
         let ep = SocketInner::parse_endpoint(endpoint)?;
-        dispatch::blocking_unit(&self.inner, py, move |s| s.unbind(ep))
+        let left = ep.clone();
+        dispatch::blocking_unit(&self.inner, py, move |s| s.unbind(ep))?;
+        self.inner.forget_endpoint(&left, true);
+        Ok(())
     }
 
     fn disconnect(&self, py: Python<'_>, endpoint: &str) -> PyResult<()> {
         let ep = SocketInner::parse_endpoint(endpoint)?;
-        dispatch::blocking_unit(&self.inner, py, move |s| s.disconnect(ep))
+        let left = ep.clone();
+        dispatch::blocking_unit(&self.inner, py, move |s| s.disconnect(ep))?;
+        self.inner.forget_endpoint(&left, false);
+        Ok(())
     }
 
     #[expect(clippy::too_many_arguments, reason = "Python signature mirrors pyzmq")]
@@ -866,8 +1061,21 @@ impl Socket {
         track: bool,
     ) -> PyResult<Option<Py<PyAny>>> {
         let args = SendArgs { flags, copy, track };
-        let message = outbound::frame(&self.inner, payload, args)?;
-        self.send_outbound(py, message, flags)
+        if flags & crate::constants::SNDMORE != 0 {
+            self.admit_first_frame(py, flags)?;
+        }
+        let (message, tracker) = outbound::frame(&self.inner, payload, args)?;
+        let Some(message) = message else {
+            return Ok(tracker);
+        };
+        self.send_message(py, message, flags).map_err(|unsent| {
+            if let Some(message) = unsent.message {
+                self.inner.restage(&message);
+            }
+            unsent.error
+        })?;
+
+        Ok(tracker)
     }
 
     #[expect(clippy::too_many_arguments, reason = "Python signature mirrors pyzmq")]
@@ -969,9 +1177,10 @@ impl Socket {
         &self,
         py: Python<'_>,
         buffer: &Bound<'_, PyAny>,
-        nbytes: usize,
+        nbytes: isize,
         flags: i32,
     ) -> PyResult<usize> {
+        let target = conversions::RecvTarget::new(buffer, nbytes)?;
         let data = if matches!(self.inner.socket_type, omq_tokio::SocketType::Dish) {
             let msg = self.recv_flagged(py, flags)?;
             split_dish_message(msg)?.1
@@ -981,7 +1190,7 @@ impl Socket {
             let msg = self.recv_flagged(py, flags)?;
             self.inner.split_head(msg).0
         };
-        conversions::copy_into_pybuffer(buffer, data.as_slice(), nbytes)
+        target.fill(data.as_slice())
     }
 
     #[pyo3(signature = (flags = 0))]
@@ -1057,32 +1266,25 @@ impl Socket {
     /// Subscribe the blocking socket, then record the prefix. Building the
     /// socket replays the recorded ones, also after a fork.
     fn subscribe(&self, py: Python<'_>, prefix: &Bound<'_, PyAny>) -> PyResult<()> {
-        let bytes = Bytes::copy_from_slice(prefix.extract::<&[u8]>()?);
-        let recorded = bytes.clone();
-        dispatch::blocking_unit(&self.inner, py, move |s| s.subscribe(bytes))?;
-        self.inner.subscriptions.lock().unwrap().push(recorded);
-        Ok(())
+        let prefix = Bytes::copy_from_slice(prefix.extract::<&[u8]>()?);
+        self.inner
+            .change_topics_blocking(py, Command::Subscribe(prefix))
     }
 
     fn unsubscribe(&self, py: Python<'_>, prefix: &Bound<'_, PyAny>) -> PyResult<()> {
-        let bytes = Bytes::copy_from_slice(prefix.extract::<&[u8]>()?);
-        let recorded = bytes.clone();
-        dispatch::blocking_unit(&self.inner, py, move |s| s.unsubscribe(bytes))?;
-        let mut subscriptions = self.inner.subscriptions.lock().unwrap();
-        if let Some(index) = subscriptions.iter().position(|p| *p == recorded) {
-            subscriptions.remove(index);
-        }
-        Ok(())
+        let prefix = Bytes::copy_from_slice(prefix.extract::<&[u8]>()?);
+        self.inner
+            .change_topics_blocking(py, Command::Cancel(prefix))
     }
 
     fn join(&self, py: Python<'_>, group: &Bound<'_, PyAny>) -> PyResult<()> {
-        let bytes = Bytes::copy_from_slice(group.extract::<&[u8]>()?);
-        dispatch::blocking_unit(&self.inner, py, move |s| s.join(bytes))
+        let group = Bytes::copy_from_slice(group.extract::<&[u8]>()?);
+        self.inner.change_topics_blocking(py, Command::Join(group))
     }
 
     fn leave(&self, py: Python<'_>, group: &Bound<'_, PyAny>) -> PyResult<()> {
-        let bytes = Bytes::copy_from_slice(group.extract::<&[u8]>()?);
-        dispatch::blocking_unit(&self.inner, py, move |s| s.leave(bytes))
+        let group = Bytes::copy_from_slice(group.extract::<&[u8]>()?);
+        self.inner.change_topics_blocking(py, Command::Leave(group))
     }
 
     /// Return a list of dicts describing every live peer connection.
@@ -1124,7 +1326,7 @@ impl Socket {
     fn monitor(&self, _py: Python<'_>) -> PyResult<Monitor> {
         let sock = self.inner.ensure_blocking_socket()?;
         let stream = sock.monitor();
-        Ok(Monitor::from_stream(&self.inner.ctx, stream))
+        Monitor::from_stream(&self.inner.ctx, stream)
     }
 
     fn setsockopt(&self, py: Python<'_>, option: i32, value: &Bound<'_, PyAny>) -> PyResult<()> {
@@ -1137,7 +1339,13 @@ impl Socket {
     }
 
     fn getsockopt<'py>(&self, py: Python<'py>, option: i32) -> PyResult<Bound<'py, PyAny>> {
-        options::getsockopt(self.inner.as_ref(), py, option)
+        // Both follow the blocking socket, as every other call here does.
+        let value = match option {
+            crate::constants::FD => fd::open(&self.inner)?,
+            crate::constants::EVENTS => fd::events(&self.inner),
+            _ => return options::getsockopt(self.inner.as_ref(), py, option),
+        };
+        Ok(options::int_to_bound(py, i64::from(value)))
     }
 
     #[cfg(feature = "curve")]
@@ -1175,15 +1383,13 @@ impl Socket {
     #[pyo3(signature = (linger=None))]
     fn close(&self, py: Python<'_>, linger: Option<i64>) -> PyResult<()> {
         let linger = self.inner.close_linger(linger);
-        if let Some(m) = self.inner.take_blocking_materialized()
-            && self.inner.ctx.can_drive_runtime()
-        {
-            py.detach(|| m.socket.close_with_linger(linger))
-                .map_err(map_err)?;
+        let ctx = &self.inner.ctx;
+        if let Some(m) = self.inner.take_blocking_materialized() {
+            py.detach(|| ctx.close_socket(m.socket.into_async(), None, linger));
         }
         if let Some(m) = self.inner.take_materialized() {
-            let ctx = self.inner.ctx.clone();
-            py.detach(|| ctx.destroy_socket(m, linger));
+            let dials = self.inner.dials();
+            py.detach(|| ctx.destroy_socket(m, dials, linger));
         }
         Ok(())
     }
@@ -1206,7 +1412,79 @@ impl Socket {
     }
 }
 
+/// Why a message was not sent. `Again` hands it back.
+struct Unsent {
+    error: PyErr,
+    message: Option<omq_tokio::Message>,
+}
+
+impl From<PyErr> for Unsent {
+    fn from(error: PyErr) -> Self {
+        Self {
+            error,
+            message: None,
+        }
+    }
+}
+
+impl From<Unsent> for PyErr {
+    fn from(unsent: Unsent) -> Self {
+        unsent.error
+    }
+}
+
+/// Fail as pyzmq does if no message can come, for a call that found none.
+fn check_receivable(
+    socket_type: omq_tokio::SocketType,
+    socket: Option<&omq_tokio::Socket>,
+) -> PyResult<()> {
+    use omq_tokio::SocketType;
+    match socket_type {
+        SocketType::Push | SocketType::Pub | SocketType::Radio | SocketType::Scatter => {
+            Err(cannot_recv_err())
+        }
+        SocketType::Req if !socket.is_some_and(omq_tokio::Socket::req_expects_reply) => {
+            Err(no_request_err())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Send `msg` once there is space for it. A caller that gives up gets it back.
+fn wait_send(
+    py: Python<'_>,
+    sock: &omq_tokio::blocking::Socket,
+    msg: omq_tokio::Message,
+    timeout: Option<Duration>,
+) -> Result<(), Unsent> {
+    let waited = interrupt::wait(py, timeout, |timeout| {
+        // A send that times out drops its message.
+        let sent = match timeout {
+            None => sock.send(msg.clone()),
+            Some(timeout) => sock.send_timeout(msg.clone(), timeout),
+        };
+        (!matches!(sent, Err(PError::Timeout))).then_some(sent)
+    });
+    match waited {
+        Ok(Some(sent)) => sent.map_err(|e| Unsent::from(send_err(sock.socket_type(), e))),
+        Ok(None) => Err(Unsent {
+            error: timeout_err(),
+            message: Some(msg),
+        }),
+        Err(error) => Err(Unsent {
+            error,
+            message: Some(msg),
+        }),
+    }
+}
+
 impl Socket {
+    fn admit_first_frame(&self, py: Python<'_>, flags: i32) -> PyResult<()> {
+        self.inner
+            .admit_first_frame(py, flags, SocketInner::materialize_blocking)
+            .inspect_err(|_| fd::send_blocked(&self.inner))
+    }
+
     /// Send a built message, if complete, and return its tracker.
     fn send_outbound(
         &self,
@@ -1221,29 +1499,38 @@ impl Socket {
         Ok(tracker)
     }
 
-    fn send_message(&self, py: Python<'_>, msg: omq_tokio::Message, flags: i32) -> PyResult<()> {
+    fn send_message(
+        &self,
+        py: Python<'_>,
+        msg: omq_tokio::Message,
+        flags: i32,
+    ) -> Result<(), Unsent> {
         if matches!(
             self.inner.socket_type,
             omq_tokio::SocketType::Req | omq_tokio::SocketType::Rep
         ) && !self.inner.rxbuf.lock().unwrap().is_empty()
         {
-            return Err(map_err(PError::Protocol(
-                "receive remaining multipart frames before sending".into(),
-            )));
+            let error =
+                PError::Protocol("receive remaining multipart frames before sending".into());
+            return Err(Unsent::from(send_err(self.inner.socket_type, error)));
         }
         let no_block = flags & crate::constants::NOBLOCK != 0;
         let sock = self.inner.ensure_blocking_socket()?;
         let timeout = self.inner.overlay.lock().unwrap().sndtimeo;
-        match sock.try_send(msg) {
-            Ok(()) => Ok(()),
-            Err(TrySendError::Closed) => Err(map_err(PError::Closed)),
-            Err(TrySendError::Error(e)) => Err(map_err(e)),
-            Err(TrySendError::Full(_)) if no_block => Err(timeout_err()),
-            Err(TrySendError::Full(msg)) => py.detach(|| match timeout {
-                None => sock.send(msg).map_err(map_err),
-                Some(timeout) => sock.send_timeout(msg, timeout).map_err(map_err),
+        let result = match sock.try_send(msg) {
+            Ok(()) => return Ok(()),
+            Err(TrySendError::Closed) => Err(Unsent::from(map_err(PError::Closed))),
+            Err(TrySendError::Error(e)) => Err(Unsent::from(send_err(self.inner.socket_type, e))),
+            Err(TrySendError::Full(msg)) if no_block => Err(Unsent {
+                error: timeout_err(),
+                message: Some(msg),
             }),
+            Err(TrySendError::Full(msg)) => wait_send(py, &sock, msg, timeout),
+        };
+        if result.is_err() {
+            fd::send_blocked(&self.inner);
         }
+        result
     }
 
     /// The next message staged by an earlier poll, if it is still valid.
@@ -1262,11 +1549,17 @@ impl Socket {
 
     /// Receive a message, without waiting under `NOBLOCK`.
     fn recv_flagged(&self, py: Python<'_>, flags: i32) -> PyResult<omq_tokio::Message> {
-        if flags & crate::constants::NOBLOCK != 0 {
+        let mut result = if flags & crate::constants::NOBLOCK != 0 {
             self.try_recv_message()
         } else {
             self.recv_message(py)
+        };
+        if result.is_err()
+            && let Some(msg) = fd::recv_blocked(&self.inner)
+        {
+            result = Ok(msg);
         }
+        result
     }
 
     fn recv_message(&self, py: Python<'_>) -> PyResult<omq_tokio::Message> {
@@ -1284,18 +1577,35 @@ impl Socket {
             }
             Err(_) => {}
         }
-        py.detach(|| match timeout {
-            None => sock.recv(),
-            Some(timeout) => sock.recv_timeout(timeout),
-        })
-        .map_err(map_err)
+        check_receivable(self.inner.socket_type, Some(sock.as_ref()))?;
+        let received = interrupt::wait(py, timeout, |timeout| {
+            let received = match timeout {
+                None => sock.recv(),
+                Some(timeout) => sock.recv_timeout(timeout),
+            };
+            (!matches!(received, Err(PError::Timeout | PError::WouldBlock))).then_some(received)
+        })?;
+        received.unwrap_or(Err(PError::Timeout)).map_err(map_err)
     }
 
     fn try_recv_message(&self) -> PyResult<omq_tokio::Message> {
+        // Leave later options a chance: they count until the socket is built.
+        if self.inner.is_unbuilt() {
+            check_receivable(self.inner.socket_type, None)?;
+            return Err(timeout_err());
+        }
         if let Some(msg) = self.take_staged()? {
             return Ok(msg);
         }
         let sock = self.inner.ensure_blocking_socket()?;
-        sock.try_recv().map_err(map_err)
+        sock.try_recv().map_err(|error| {
+            match (
+                &error,
+                check_receivable(self.inner.socket_type, Some(sock.as_ref())),
+            ) {
+                (PError::WouldBlock, Err(reason)) => reason,
+                _ => map_err(error),
+            }
+        })
     }
 }

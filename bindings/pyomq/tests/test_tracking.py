@@ -313,6 +313,7 @@ def test_close_releases_unreceived_multipart_tail():
 async def test_pending_send_releases_export_on_cancel_or_close(cancel):
     with azmq.Context() as ctx, ctx.socket(zmq.PUSH) as push:
         push.sndhwm = 1
+        push.linger = 0
         push.bind("inproc://pending-release")
         await _fill_send_ring(push)
         data = bytearray(100_000)
@@ -506,25 +507,3 @@ async def run():
 asyncio.run(run())
 """
     subprocess.run([sys.executable, "-c", code, __file__], check=True, timeout=5)
-
-
-@pytest.mark.asyncio
-async def test_cleanup_future_marks_cancelled_before_cleanup():
-    states = []
-    future = None
-    waiter = None
-
-    def cleanup():
-        assert future is not None
-        assert waiter is not None
-        states.append(future.cancelled())
-        waiter.fail(RuntimeError("reentrant close"))
-
-    future = azmq._CleanupFuture(
-        loop=asyncio.get_running_loop(),
-        cleanup=cleanup,
-    )
-    waiter = azmq._WindowsWaiter(future, lambda: None, cleanup)
-    future.set_cleanup(waiter.release)
-    assert future.cancel()
-    assert states == [True]

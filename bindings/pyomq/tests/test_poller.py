@@ -1,9 +1,15 @@
 """Poller tests."""
 
+import inspect
+import queue
+import socket
+import sys
 import threading
 import time
 
 import pyomq as zmq
+import pyomq.asyncio as zmq_asyncio
+import pytest
 
 
 def test_poll_returns_ready(tcp_endpoint):
@@ -291,3 +297,144 @@ def test_socket_id_exposed():
     finally:
         sock.close()
         ctx.term()
+
+
+@pytest.mark.parametrize(
+    "end",
+    [lambda ctx, sock: ctx.term(), lambda ctx, sock: sock.close()],
+    ids=["term", "close"],
+)
+@pytest.mark.parametrize(
+    "wait",
+    [
+        lambda sock: sock.poll(),
+        lambda sock: sock.poll(flags=zmq.POLLOUT),
+        lambda sock: zmq.select([sock], [], []),
+    ],
+    ids=["input", "output", "select"],
+)
+def test_poll_ends_when_another_thread_closes_the_socket(wait, end):
+    ctx = zmq.Context()
+    sock = ctx.socket(zmq.PAIR)
+    sock.bind("tcp://127.0.0.1:0")
+    ended = queue.Queue()
+
+    def poll():
+        with pytest.raises(zmq.ContextTerminated):
+            wait(sock)
+        ended.put(True)
+
+    threading.Thread(target=poll, daemon=True).start()
+    with pytest.raises(queue.Empty):
+        ended.get(timeout=0.05)
+    end(ctx, sock)
+    assert ended.get(timeout=10)
+    ctx.term()
+
+
+async def look(poller, timeout=0):
+    ready = poller.poll(timeout)
+    return await ready if inspect.isawaitable(ready) else ready
+
+
+@pytest.mark.parametrize("module", [zmq, zmq_asyncio], ids=["sync", "asyncio"])
+async def test_options_set_after_a_look_still_count(module, tcp_endpoint):
+    with module.Context() as ctx, zmq.Context() as peer_ctx:
+        router = peer_ctx.socket(zmq.ROUTER)
+        router.rcvtimeo = 10_000
+        router.bind(tcp_endpoint)
+        dealer = ctx.socket(zmq.DEALER)
+        poller = module.Poller()
+        poller.register(dealer)
+        assert await look(poller) == []
+        assert dealer.getsockopt(zmq.EVENTS) == 0
+        dealer.identity = b"me"
+        dealer.connect(router.last_endpoint)
+        dealer.send(b"hello")
+        assert router.recv_multipart() == [b"me", b"hello"]
+
+
+@pytest.mark.parametrize("module", [zmq, zmq_asyncio], ids=["sync", "asyncio"])
+async def test_a_poller_forgets_closed_sockets(module):
+    with module.Context() as ctx:
+        poller = module.Poller()
+        socks = [ctx.socket(zmq.PULL) for _ in range(2)]
+        for sock in socks:
+            poller.register(sock, zmq.POLLIN)
+        socks[0].close()
+        with pytest.raises(zmq.ContextTerminated):
+            await look(poller)
+        poller.unregister(socks[0])
+        assert await look(poller) == []
+        assert poller.sockets == [(socks[1], zmq.POLLIN)]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no descriptors on Windows")
+@pytest.mark.parametrize("module", [zmq, zmq_asyncio], ids=["sync", "asyncio"])
+@pytest.mark.parametrize("as_file", [False, True])
+async def test_a_poller_watches_descriptors(module, as_file):
+    async def poll(timeout=10_000):
+        ready = poller.poll(timeout)
+        return await ready if inspect.isawaitable(ready) else ready
+
+    with module.Context() as ctx, zmq.Context.shadow(ctx) as sync_ctx:
+        push, pull = sync_ctx.socket(zmq.PUSH), ctx.socket(zmq.PULL)
+        pull.bind("inproc://descriptors")
+        push.connect("inproc://descriptors")
+        near, far = socket.socketpair()
+        with near, far:
+            poller = module.Poller()
+            poller.register(near if as_file else near.fileno(), zmq.POLLIN)
+            poller.register(pull, zmq.POLLIN)
+            assert await poll(0) == []
+            assert await poll(20) == []
+            threading.Timer(0.05, far.send, [b"x"]).start()
+            assert await poll() == [(near.fileno(), zmq.POLLIN)]
+            near.recv(1)
+            threading.Timer(0.05, push.send, [b"x"]).start()
+            assert await poll() == [(pull, zmq.POLLIN)]
+            poller.modify(near if as_file else near.fileno(), zmq.POLLOUT)
+            assert len(await poll()) == 2
+            fd = near.fileno()
+        assert (near if as_file else fd) in poller
+        poller.unregister(near if as_file else fd)
+        assert (near if as_file else fd) not in poller
+        assert poller.sockets == [(pull, zmq.POLLIN)]
+
+
+def test_select_watches_a_socket_in_both_lists():
+    with zmq.Context() as ctx:
+        a, b = ctx.socket(zmq.PAIR), ctx.socket(zmq.PAIR)
+        a.bind("inproc://both-lists")
+        b.connect("inproc://both-lists")
+        b.send(b"x")
+        assert zmq.select([a], [a], [], 10) == ([a], [a], [])
+
+
+def test_event_bits():
+    # As in libzmq.
+    assert (zmq.POLLIN, zmq.POLLOUT, zmq.POLLERR, zmq.POLLPRI) == (1, 2, 4, 8)
+
+
+@pytest.mark.parametrize("module", [zmq, zmq_asyncio], ids=["sync", "asyncio"])
+async def test_registration_is_that_of_pyzmq(module, inproc_endpoint):
+    with module.Context() as ctx:
+        first, second = ctx.socket(zmq.PAIR), ctx.socket(zmq.PAIR)
+        first.bind(inproc_endpoint)
+        second.connect(inproc_endpoint)
+        poller = module.Poller()
+        # Without flags, a poller watches both directions.
+        poller.register(first)
+        assert await look(poller) == [(first, zmq.POLLOUT)]
+        poller.modify(second, zmq.POLLIN)
+        assert second in poller
+        poller.register(first, 0)
+        assert first not in poller
+        poller.register(first, 0)
+        with pytest.raises(KeyError):
+            poller.unregister(first)
+        poller.unregister(second)
+        # Nothing is left. A loop around the poll still has to sleep.
+        start = time.monotonic()
+        assert await look(poller, 50) == []
+        assert time.monotonic() - start >= 0.045

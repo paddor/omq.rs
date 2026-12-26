@@ -17,8 +17,7 @@ python/pyomq/
 src/
   lib.rs            module root: classes, constants, wait_any, proxy,
                     curve_keypair, has_feature
-  runtime.rs        tokio runtime on dedicated thread; materialize,
-                    wait_any, proxy
+  runtime.rs        tokio runtime on dedicated thread; materialize, proxy
   socket.rs         sync Socket + SocketInner + ReadinessSignal (platform
                     abstraction) + Monitor (connection event stream)
   socket_async.rs   AsyncSocket: native admission, fallback send, _try_recv,
@@ -31,12 +30,20 @@ src/
     windows.rs      Windows WindowsSignal: Win32 event handles + async callback
   context.rs        Context / AsyncContext (stateless factories)
   options.rs        setsockopt/getsockopt: Overlay cache, option dispatch
+  fd.rs             FD and EVENTS options of synchronous sockets
+  poll.rs           readiness of sockets and descriptors: poll(), EVENTS
+  poll_cancel.rs    ends the readiness wait of an asyncio poll
+  interrupt.rs      blocking waits that a signal can end
+  linger.rs         closed sockets that still send
+  slot.rs           holds a built socket; waits for its lock without the GIL
+  topics.rs         subscriptions and groups before the socket is built
   dispatch.rs       shared bind/connect/subscribe dispatch helpers
   constants.rs      libzmq-compatible socket type + option constants
   conversions.rs    zero-copy PyBytes via PyBytesOwner + Bytes::from_owner
   frame.rs          native Frame/Message object backed by an OMQ payload
   error.rs          ZMQError with errno (EAGAIN, ETERM, etc.)
   auth.rs           NULL/PLAIN/CURVE authenticators from Python policies
+  callback.rs       Python callbacks on runtime threads, and their end at exit
 ```
 
 ## Threading model
@@ -122,7 +129,9 @@ Materialization:
    child socket; inherited queue locks may belong to vanished threads.
 
 This lets Python code do `setsockopt` freely before the socket exists
-on the tokio thread.
+on the tokio thread. Subscriptions and groups wait in `SocketInner::topics`
+and are replayed before the first endpoint. A poll that only looks does not
+build the socket, but one that waits does.
 
 ## Fallback queue workers
 
@@ -165,8 +174,8 @@ targets, including macOS, it uses a nonblocking close-on-exec pipe. The shared
 `ReadinessSignal` owns the `AtomicBool parking` flag.
 
 - `signal()`: writes to the backend fd only if `parking` is true. On the
-  hot path (consumer not parked), this is a single atomic load with no
-  syscall.
+  hot path (consumer not parked), this is a fence and an atomic load with
+  no syscall.
 - `park_begin()` / `park_end()`: arm/disarm the parking flag.
 - `wait_timeout(dur)`: `poll(2)` on the backend fd with a timeout.
 - `force_wake()`: unconditional write. Used on socket close to unblock
@@ -175,12 +184,13 @@ targets, including macOS, it uses a nonblocking close-on-exec pipe. The shared
 
 The parking flag is set before re-checking the consumer. This closes
 the race where a notification arrives between the consumer check and
-the park.
+the park. A sequentially consistent fence follows the flag write, and one
+precedes the flag read in `signal()`.
 
 **Async integration:** Python's `asyncio.py` calls `_recv_fd()` to get
-a dup'd backend fd, then registers it with `loop.add_reader(callback)`.
-Direct sinks and receive relays write the fd when wake hints require it; the kernel
-wakes the event loop, `callback` fires, and `_try_recv()` is invoked.
+a dup'd backend fd, then registers it with `loop.add_reader()`. Direct sinks and
+receive relays write the fd when wake hints require it. The kernel wakes the
+event loop, and that wakes a waiting task, which calls `_try_recv()`.
 
 ### Windows backend: WindowsSignal (Win32 event handles + async callbacks)
 
@@ -213,14 +223,13 @@ claim so later readiness changes can retry.
 3. Rust calls `signal()` when data arrives.
 4. If `mode & WAKEUP_MODE_ASYNC`, `signal()` invokes the Python callback
    directly (via PyO3).
-5. Python callback drains the waiter queue.
-6. Python calls `_mark_send_drain_complete()` / `_mark_recv_drain_complete()`
-   to finish the callback claim and re-trigger if more work arrived.
+5. The Python callback queues a drain on the event loop. It calls
+   `_mark_send_drain_complete()` / `_mark_recv_drain_complete()` to finish the
+   callback claim and re-trigger if more work arrived, and wakes a waiting task.
 
 An asyncio socket binds to the first event loop that waits on it. Later waits
 from another loop fail instead of routing readiness callbacks to the wrong
-loop. A canceled future's done callback removes its waiter and clears the wake
-mode when the queue becomes empty.
+loop. The last task that stops waiting clears the wake mode.
 
 **Wakeup modes:**
 - `WAKEUP_MODE_ASYNC`: callback-based. Used by async code.
@@ -237,6 +246,8 @@ Sync sockets use the native blocking API. Sends first try native admission,
 then release the GIL while waiting for capacity, respecting SNDTIMEO. Receives
 use native blocking waits and RCVTIMEO. Multipart remainders live in `rxbuf`;
 `recv()` returns one frame and `recv_multipart()` returns the remainder.
+In the main thread, these waits come back ten times a second to let Python run
+its signal handlers (`interrupt.rs`), so Ctrl+C ends them.
 
 Sync polling may stage a raw item using `try_recv_for_external_recv()`.
 `prepare_external_recv()` runs only when the application consumes that item,
@@ -244,6 +255,11 @@ so polling cannot advance REQ/REP state or select a REP reply route.
 `Poller` reports POLLOUT when a nonblocking send would be accepted. Polls with
 async sockets subscribe private wait signals to the process receive signal;
 each waiting thread wakes on readiness without consuming another thread's wake.
+
+The first read of `FD` creates a descriptor that wakers on the blocking socket
+signal once it is built. It turns readable when a message arrives, and once
+when a blocked send can proceed. Reading `EVENTS` consumes the wake, as in
+libzmq, and so does a receive or send that would block.
 
 ## Async send/recv
 
@@ -259,93 +275,48 @@ its send-space waker and returns EAGAIN with a `PendingSend` holding the already
 converted message and tracker. Retries reuse those values; cancellation drops
 them outside binding locks.
 
-The Python wrapper queues a waiter and arms send readiness before retrying.
-Releasing a fallback slot wakes registered senders. Unix signals the fd;
-Windows defers Python hook dispatch to its notification task, then schedules
-`_drain_send_waiters` through `loop.call_soon_threadsafe`. Close forces wakeups,
-releases unaccepted pending values, and drains accepted sends within linger.
+The Python wrapper arms send readiness before each retry. Releasing a fallback
+slot wakes registered senders. Close forces wakeups, releases unaccepted pending
+values, and drains accepted sends within linger (see [Closing](#closing)).
 
-### Async recv with waiter queue
+### Waiting tasks
 
-**Setup (registration once per socket):**
+`recv()` tries to take a message at once and returns a resolved future. If
+there is none, it returns a `_RecvFuture`. This takes nothing by itself: only
+the task that awaits it, `done()` and, on Unix, the blocking `result()` do. While
+it has done callbacks, as in `asyncio.wait()`, a task of its own waits too. A
+send that finds the queue full works the same way.
 
-```python
-_register_wakeup_hooks()
-  -> sock._set_wakeup_hooks(
-       recv_async=_schedule_recv_drain,
-       send_async=_schedule_send_drain,
-       recv_event=_recv_wakeup_event,
-       send_event=_send_wakeup_event
-     )
-```
+Awaiting enters the task into the `_Waits` of the socket and direction, in the
+order of arrival and per event loop. A wake lets the oldest task run, which then
+tries to receive or send. If it cannot, it keeps its place and sleeps again. A
+task that is canceled between the wake and its run has taken nothing.
 
-This is called once; Rust stores callbacks and event handles.
+On Unix, `_FdWaits` watches one duplicate of the readiness fd per event loop, for
+all tasks. The fd stays readable while there may be something left, so the next
+task looks too, and so do other event loops and blocking waits. Only a task that
+finds nothing, or takes the last message, drains it. The watch goes on between
+waits, until a wake finds no task. On Windows, a task that leaves wakes the next
+one itself.
 
-**Recv with message ready:**
+`poll()` waits in a thread of a separate pool instead, because it can watch
+several sockets. A `PollCancel` ends that wait when the task is canceled, a
+socket closes, or Python ends.
 
-```
-AsyncSocket._try_recv()
-  -> refresh and fairly drain direct/fallback yring sources
-  -> prepare_external_recv() at application admission
-      if Some(msg): return msg
-      else: return None
-```
+## Closing
 
-**Recv with waiter (no message):**
+`close()` returns once the endpoints of the socket are free. A task on the
+runtime (`linger.rs`) then goes on for up to LINGER: it lets the send pump hand
+over the fallback queue, and closes the native socket. `Lingering` counts these
+tasks. `Context.term()` waits until there are none and only then ends the
+runtime. A context that is dropped without `term()` leaves that to a thread.
+Contexts from `from_share_key()` count for the owner of the runtime. If no
+PyOMQ context owns it, `close()` itself waits.
 
-```
-AsyncSocket._add_recv_event(try_fn=_try_recv)
-  -> _add_waitable(try_fn, waiters=_recv_waiters, set_mode)
-```
-
-Similar to send: appends waiter, sets mode, returns future.
-
-**Wakeup path (Unix):**
-- Waiter future is pending, registered with `loop.add_reader(fd, callback)`.
-- Direct producer or receive relay publishes data and signals when required.
-- `EventFdSignal.signal()` writes to the backend fd.
-- Kernel wakes asyncio event loop.
-- Registered fd callback fires:
-  - Calls `_drain_recv_waiters()` directly (no intermediate deferral).
-  - `_drain_recv_waiters()` pops waiters, invokes each:
-    - Waiter calls `_try_recv()` -> succeeds, future resolved.
-- After draining, clears the parking flag and may re-enable recv in the
-  ReadinessSignal.
-
-**Wakeup path (Windows):**
-- Waiter future is pending.
-- Direct producer or receive relay publishes data and signals when required.
-- Notification task calls `WindowsSignal.signal()` outside producer locks.
-  With `mode & WAKEUP_MODE_ASYNC`, it invokes `_schedule_recv_drain`.
-- Callback queues `_drain_recv_waiters()` to the asyncio event loop.
-- Event loop invokes `_drain_recv_waiters()` in main thread context:
-  - Pops waiters and invokes each.
-- After draining, calls `_mark_recv_drain_complete()` to clear Rust state.
-
-### Waiter queue drain logic (platform-independent)
-
-Both Unix and Windows converge on the same Python code for draining:
-
-```python
-def _drain_send_waiters(self):
-    try:
-        waiters = self._send_waiters
-        while waiters and waiters[0]():
-            waiters.popleft()
-    finally:
-        self._sock._mark_send_drain_complete()
-        # Race window: re-check for notifications that arrived
-        # between the loop end and mark_drain_complete().
-        while waiters and waiters[0]():
-            waiters.popleft()
-        # If waiters remain, re-enable async mode.
-        if waiters:
-            self._set_wakeup_modes(send_mode=_WAKEUP_MODE_ASYNC)
-```
-
-Each waiter is a closure that attempts the operation (send/recv) and
-returns `True` if done or `False` if blocked. The drain stops when a
-waiter returns False, preserving queue order (fairness).
+A message ends with its last possible peer, as in libzmq. A closed socket goes
+on dialing, but does not listen any more. One exception: an asyncio socket
+accepts messages before it has any peer. If it closes with those, its endpoints
+stay bound until a peer has come for them.
 
 ## Zero-copy conversions
 
@@ -416,8 +387,15 @@ Post-materialization `setsockopt` for SUBSCRIBE/UNSUBSCRIBE dispatches
 to the tokio thread (the socket must process it). Most other options
 are read-only after materialization.
 
-Some options are accepted as no-ops for pyzmq compatibility: IMMEDIATE,
-IPV6, RATE, PROBE_ROUTER. AFFINITY raises ENOSYS.
+`apply_rules()` hands IMMEDIATE, REQ_RELAXED and REQ_CORRELATE to a new or live
+backend: `omq_tokio::Options` does not have them. An asyncio socket with
+IMMEDIATE still takes sends into its own queue without a connection.
+
+ROUTER_HANDOVER is 1 by default, and 0 in pyzmq. A peer with another
+authenticated identity never takes over a connection.
+
+Some options are accepted as no-ops for pyzmq compatibility: IPV6, RATE,
+CONNECT_TIMEOUT. AFFINITY raises ENOSYS.
 
 ## Authentication
 
@@ -454,9 +432,10 @@ codes:
 
 | Rust error        | errno         | Python exception      |
 |-------------------|---------------|-----------------------|
-| `Closed`          | ETERM (156)   | `ContextTerminated`   |
+| `Closed`          | ETERM         | `ContextTerminated`   |
 | `Timeout`         | EAGAIN        | `Again`               |
 | `HandshakeFailed` | EPROTO        | `ZMQError`            |
+| `Protocol`        | EPROTO; in sends EFSM for REQ and REP, ENOTSUP for types that only receive | `ZMQError` |
 | `Unroutable`      | EHOSTUNREACH  | `ZMQError`            |
 | `MessageTooLarge` | EMSGSIZE      | `ZMQError`            |
 | `InvalidEndpoint` | EINVAL        | `ZMQError`            |
@@ -479,7 +458,7 @@ that drains the tokio broadcast channel into a `flume::Receiver`. A
 
 ## Known limitations
 
-- `wait_ready` and `wait_any` return socket IDs, not file descriptors.
+- `wait_ready` and `wait_any` return socket IDs, and `!fd` for descriptors.
 
 ## Direct-path measurements
 

@@ -59,7 +59,20 @@ sock = ctx.socket(pyomq.PUSH)
 sock.connect("tcp://127.0.0.1:5555")
 await sock.send(b"hello")
 sock.close()
+ctx.term()
 ```
+
+`close()` returns at once, and the socket goes on sending what is queued.
+`ctx.term()` waits until that is done, for ever if no peer takes it. `LINGER`
+limits it, for a socket or, before its sockets are created, for a whole context:
+`ctx.linger = 1000` (in milliseconds). With 0, messages that wait are dropped.
+
+A receive that is canceled takes no message, and a send that is canceled sends
+none. A timeout by `asyncio.wait_for()` or `asyncio.timeout()` is a cancellation
+too. Put it around the socket call itself: around a task or an
+`asyncio.gather()`, it can drop the result of a receive that has just finished,
+as with any awaitable. A send that finds the queue full goes out only when you
+await it. Several waiting receives or sends are served in order.
 
 Zguide-style runnable examples live in [examples/zguide/](examples/zguide/).
 

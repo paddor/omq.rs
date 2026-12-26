@@ -9,12 +9,13 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use omq_proto::options::{KeepAlive, OnMute, ReconnectPolicy};
+use omq_proto::options::{KeepAlive, OnMute, ReconnectPolicy, RouterHandover};
+use omq_proto::proto::Command;
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyInt};
 
 /// Helper: turn an `i64` into a `Bound<PyAny>` for `getsockopt` returns.
-fn int_to_bound(py: Python<'_>, v: i64) -> Bound<'_, PyAny> {
+pub(crate) fn int_to_bound(py: Python<'_>, v: i64) -> Bound<'_, PyAny> {
     // This conversion cannot fail,
     // since `v` is a valid `i64` and `PyLong` can represent any `i64`.
     v.into_pyobject(py).unwrap().into_any()
@@ -23,6 +24,7 @@ fn int_to_bound(py: Python<'_>, v: i64) -> Bound<'_, PyAny> {
 use crate::constants;
 use crate::error::{map_err, not_implemented};
 use omq_tokio as backend;
+use omq_tokio::SocketType;
 
 #[cfg(feature = "quic")]
 mod quic;
@@ -63,6 +65,12 @@ pub struct Overlay {
     pub max_message_parts: Option<usize>,
     pub max_peer_subscriptions: Option<usize>,
     pub router_mandatory: bool,
+    pub router_handover: bool,
+    pub probe_router: bool,
+    /// The next three do not live on `Options`: see `apply_rules()`.
+    pub immediate: bool,
+    pub req_relaxed: bool,
+    pub req_correlate: bool,
     pub backlog: u32,
     pub heartbeat_ivl: Option<Duration>,
     pub heartbeat_ttl: Option<Duration>,
@@ -117,6 +125,11 @@ impl Default for Overlay {
             max_message_parts: Some(DEFAULT_MAX_MESSAGE_PARTS),
             max_peer_subscriptions: Some(omq_proto::options::DEFAULT_MAX_PEER_SUBSCRIPTIONS),
             router_mandatory: false,
+            router_handover: true,
+            probe_router: false,
+            immediate: false,
+            req_relaxed: false,
+            req_correlate: false,
             backlog: omq_proto::options::DEFAULT_BACKLOG,
             heartbeat_ivl: None,
             heartbeat_ttl: None,
@@ -156,8 +169,17 @@ impl Default for Overlay {
 
 /// The options a new socket starts from: omq-tokio defaults with pyzmq's
 /// limits.
-pub fn socket_defaults() -> backend::Options {
-    backend::Options::default().max_message_parts(Some(DEFAULT_MAX_MESSAGE_PARTS))
+pub fn socket_defaults(socket_type: SocketType) -> backend::Options {
+    // As in libzmq. Nobody misses the subscriptions of a closed socket.
+    let linger = match socket_type {
+        SocketType::Sub | SocketType::XSub | SocketType::Dish => Some(Duration::ZERO),
+        _ => None,
+    };
+    backend::Options {
+        linger,
+        ..backend::Options::default()
+    }
+    .max_message_parts(Some(DEFAULT_MAX_MESSAGE_PARTS))
 }
 
 impl Overlay {
@@ -174,6 +196,13 @@ impl Overlay {
             max_message_parts: self.max_message_parts,
             max_peer_subscriptions: self.max_peer_subscriptions,
             router_mandatory: self.router_mandatory,
+            // As in omq-libzmq, one identity never takes over another's peer.
+            router_handover: if self.router_handover {
+                RouterHandover::SamePrincipal
+            } else {
+                RouterHandover::Reject
+            },
+            probe_router: self.probe_router,
             backlog: self.backlog,
             heartbeat_interval: self.heartbeat_ivl,
             heartbeat_ttl: self.heartbeat_ttl,
@@ -312,6 +341,21 @@ impl Overlay {
         Ok(opts)
     }
 
+    /// `NULL`, `PLAIN` or `CURVE`, as `to_options()` chooses.
+    fn mechanism(&self) -> i64 {
+        let curve = self.curve_server
+            || self.curve_publickey.is_some()
+            || self.curve_secretkey.is_some()
+            || self.curve_serverkey.is_some();
+        let plain =
+            self.plain_server || self.plain_username.is_some() || self.plain_password.is_some();
+        match (curve, plain) {
+            (true, _) => 2,
+            (false, true) => 1,
+            (false, false) => 0,
+        }
+    }
+
     pub fn from_options(o: &backend::Options) -> Self {
         let (keepalive_idle, keepalive_intvl, keepalive_cnt) = keepalive_knobs(o.tcp_keepalive);
         Self {
@@ -330,6 +374,11 @@ impl Overlay {
             max_message_parts: o.max_message_parts,
             max_peer_subscriptions: o.max_peer_subscriptions,
             router_mandatory: o.router_mandatory,
+            router_handover: o.router_handover != RouterHandover::Reject,
+            probe_router: o.probe_router,
+            immediate: false,
+            req_relaxed: false,
+            req_correlate: false,
             backlog: o.backlog,
             heartbeat_ivl: o.heartbeat_interval,
             heartbeat_ttl: o.heartbeat_ttl,
@@ -449,6 +498,12 @@ pub fn setsockopt(
     option: i32,
     value: &Bound<'_, PyAny>,
 ) -> PyResult<()> {
+    // `__index__()` may run Python code. That lets other threads run, and they
+    // must not find the overlay locked.
+    let index = (!value.is_instance_of::<PyInt>())
+        .then(|| value.call_method0("__index__").ok())
+        .flatten();
+    let value = index.as_ref().unwrap_or(value);
     #[cfg(feature = "quic")]
     if quic::is_option(option) {
         return quic::set(sock, option, value);
@@ -474,32 +529,15 @@ pub fn setsockopt(
             ov.identity = Bytes::copy_from_slice(v);
         }
         // Only AsyncSocket gets here: Socket::setsockopt handles its own.
-        constants::SUBSCRIBE => {
-            let v: &[u8] = value.extract()?;
-            let bytes = Bytes::copy_from_slice(v);
-            sock.subscriptions.lock().unwrap().push(bytes.clone());
+        constants::SUBSCRIBE | constants::UNSUBSCRIBE => {
+            let prefix = Bytes::copy_from_slice(value.extract()?);
             drop(ov);
-            let ctx = sock.ctx.clone();
-            let s = sock.ensure_socket()?;
-            let r =
-                py.detach(|| ctx.with_socket(&s, move |s| async move { s.subscribe(bytes).await }));
-            return r.map_err(map_err);
-        }
-        constants::UNSUBSCRIBE => {
-            let v: &[u8] = value.extract()?;
-            let bytes = Bytes::copy_from_slice(v);
-            {
-                let mut subscriptions = sock.subscriptions.lock().unwrap();
-                if let Some(index) = subscriptions.iter().position(|p| p == &bytes) {
-                    subscriptions.remove(index);
-                }
-            }
-            drop(ov);
-            let ctx = sock.ctx.clone();
-            let s = sock.ensure_socket()?;
-            let r = py
-                .detach(|| ctx.with_socket(&s, move |s| async move { s.unsubscribe(bytes).await }));
-            return r.map_err(map_err);
+            let change = if option == constants::SUBSCRIBE {
+                Command::Subscribe(prefix)
+            } else {
+                Command::Cancel(prefix)
+            };
+            return sock.change_topics(py, change);
         }
         constants::RCVTIMEO => {
             ov.rcvtimeo = duration_from_millis(value.extract::<i64>()?);
@@ -509,6 +547,23 @@ pub fn setsockopt(
         }
         constants::ROUTER_MANDATORY => {
             ov.router_mandatory = value.extract::<i64>()? != 0;
+        }
+        constants::ROUTER_HANDOVER => {
+            ov.router_handover = value.extract::<i64>()? != 0;
+        }
+        constants::PROBE_ROUTER => {
+            ov.probe_router = value.extract::<i64>()? != 0;
+        }
+        constants::IMMEDIATE | constants::REQ_RELAXED | constants::REQ_CORRELATE => {
+            let enabled = value.extract::<i64>()? != 0;
+            match option {
+                constants::IMMEDIATE => ov.immediate = enabled,
+                constants::REQ_RELAXED => ov.req_relaxed = enabled,
+                _ => ov.req_correlate = enabled,
+            }
+            drop(ov);
+            // Another thread can hold a lock of the socket and wait for the GIL.
+            py.detach(|| sock.apply_rules_to_backends());
         }
         constants::BACKLOG => {
             ov.backlog = u32::try_from(value.extract::<i64>()?).map_err(|_| {
@@ -692,15 +747,10 @@ pub fn setsockopt(
             ov.compression_auto_train = value.extract::<i64>()? != 0;
         }
         // No-ops accepted for source-compat with pyzmq:
-        constants::IMMEDIATE
-        | constants::IPV6
+        constants::IPV6
         | constants::IPV4ONLY
         | constants::RATE
         | constants::CONNECT_TIMEOUT
-        | constants::PROBE_ROUTER
-        | constants::REQ_CORRELATE
-        | constants::REQ_RELAXED
-        | constants::ROUTER_HANDOVER
         | constants::TCP_ACCEPT_FILTER
         | constants::MULTICAST_HOPS
         | constants::RECOVERY_IVL => {}
@@ -806,6 +856,26 @@ pub fn getsockopt<'py>(
         }
         constants::ROUTER_MANDATORY => {
             let v = sock.overlay.lock().unwrap().router_mandatory as i64;
+            Ok(int_to_bound(py, v))
+        }
+        constants::ROUTER_HANDOVER => {
+            let v = sock.overlay.lock().unwrap().router_handover as i64;
+            Ok(int_to_bound(py, v))
+        }
+        constants::PROBE_ROUTER => {
+            let v = sock.overlay.lock().unwrap().probe_router as i64;
+            Ok(int_to_bound(py, v))
+        }
+        constants::IMMEDIATE => {
+            let v = sock.overlay.lock().unwrap().immediate as i64;
+            Ok(int_to_bound(py, v))
+        }
+        constants::REQ_RELAXED => {
+            let v = sock.overlay.lock().unwrap().req_relaxed as i64;
+            Ok(int_to_bound(py, v))
+        }
+        constants::REQ_CORRELATE => {
+            let v = sock.overlay.lock().unwrap().req_correlate as i64;
             Ok(int_to_bound(py, v))
         }
         constants::BACKLOG => {
@@ -993,14 +1063,13 @@ pub fn getsockopt<'py>(
             let v = sock.overlay.lock().unwrap().compression_auto_train as i64;
             Ok(int_to_bound(py, v))
         }
+        constants::MECHANISM => {
+            let v = sock.overlay.lock().unwrap().mechanism();
+            Ok(int_to_bound(py, v))
+        }
         // Compat no-ops: return sensible defaults.
-        constants::MECHANISM => Ok(int_to_bound(py, 0_i64)),
         constants::RATE
         | constants::CONNECT_TIMEOUT
-        | constants::PROBE_ROUTER
-        | constants::REQ_CORRELATE
-        | constants::REQ_RELAXED
-        | constants::ROUTER_HANDOVER
         | constants::MULTICAST_HOPS
         | constants::RECOVERY_IVL => Ok(int_to_bound(py, 0_i64)),
         constants::RECONNECT_STOP => Ok(int_to_bound(
@@ -1009,27 +1078,17 @@ pub fn getsockopt<'py>(
         )),
         constants::FD => {
             sock.materialize()?;
-            let materialized_guard = sock.materialized.read().unwrap();
-            let materialized = materialized_guard.as_ref().unwrap();
+            let materialized_guard = sock.materialized.read();
+            let materialized = materialized_guard
+                .as_ref()
+                .ok_or_else(|| map_err(omq_proto::error::Error::Closed))?;
             materialized.recv_ready.arm_persistent();
             Ok(int_to_bound(py, materialized.recv_ready.fd() as i64))
         }
         constants::EVENTS => {
             // Another thread can hold a lock of the socket and wait for the GIL.
-            let (readable, writable) = py.detach(|| {
-                (
-                    crate::runtime::recv_ready(sock),
-                    crate::runtime::send_ready(sock),
-                )
-            });
-            let mut flags = 0;
-            if readable {
-                flags |= crate::runtime::POLLIN;
-            }
-            if writable {
-                flags |= crate::runtime::POLLOUT;
-            }
-            Ok(int_to_bound(py, i64::from(flags)))
+            let events = py.detach(|| crate::poll::events(sock));
+            Ok(int_to_bound(py, i64::from(events)))
         }
         constants::ZAP_DOMAIN => {
             let v = sock.overlay.lock().unwrap().zap_domain.clone();

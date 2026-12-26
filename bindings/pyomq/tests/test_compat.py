@@ -1,5 +1,7 @@
 """pyzmq-compatible API surface tests."""
 
+import contextlib
+
 import pyomq as zmq
 import pyomq.asyncio as zmq_async
 import pytest
@@ -397,6 +399,21 @@ def test_bind_to_random_port(ctx_factory):
     finally:
         sock.close()
         ctx.term()
+
+
+@pytest.mark.parametrize("ctx_factory", [zmq.Context, zmq.asyncio.Context])
+def test_bind_to_random_port_keeps_to_its_range(ctx_factory):
+    address = "tcp://127.0.0.1"
+    with ctx_factory() as ctx, ctx.socket(zmq.PULL) as first:
+        port = first.bind_to_random_port(address)
+        with ctx.socket(zmq.PULL) as second:
+            limits = {"min_port": port, "max_port": port + 1}
+            with pytest.raises(zmq.ZMQBindError):
+                second.bind_to_random_port(address, max_tries=3, **limits)
+            first.unbind(f"{address}:{port}")
+            assert second.bind_to_random_port(address, **limits) == port
+        with pytest.raises(zmq.ZMQError):
+            first.bind_to_random_port("tcp://999.999.999.999", 5000, 5001)
 
 
 def test_bind_to_random_port_returns_different_ports():
@@ -831,6 +848,11 @@ def test_zmq_version_error():
 # ── proxy ────────────────────────────────────────────────────────────
 
 
+def _proxy_until_term(*sockets):
+    with contextlib.suppress(zmq.ContextTerminated):
+        zmq.proxy(*sockets)
+
+
 def test_proxy_req_rep(tcp_endpoint):
     import threading
     import time
@@ -852,7 +874,7 @@ def test_proxy_req_rep(tcp_endpoint):
         client.connect(fe_ep)
 
         proxy_thread = threading.Thread(
-            target=zmq.proxy,
+            target=_proxy_until_term,
             args=(frontend, backend),
             daemon=True,
         )
@@ -895,7 +917,7 @@ def test_proxy_req_rep_two_clients_preserves_routes(tcp_endpoint):
         client_b.connect(fe_ep)
 
         proxy_thread = threading.Thread(
-            target=zmq.proxy,
+            target=_proxy_until_term,
             args=(frontend, backend),
             daemon=True,
         )
@@ -947,7 +969,7 @@ def test_proxy_with_capture(tcp_endpoint):
         client.connect(fe_ep)
 
         proxy_thread = threading.Thread(
-            target=zmq.proxy,
+            target=_proxy_until_term,
             args=(frontend, backend, capture),
             daemon=True,
         )

@@ -332,8 +332,8 @@ def test_poll_ends_when_another_thread_closes_the_socket(wait, end):
     ctx.term()
 
 
-async def look(poller):
-    ready = poller.poll(0)
+async def look(poller, timeout=0):
+    ready = poller.poll(timeout)
     return await ready if inspect.isawaitable(ready) else ready
 
 
@@ -360,7 +360,7 @@ async def test_a_poller_forgets_closed_sockets(module):
         poller = module.Poller()
         socks = [ctx.socket(zmq.PULL) for _ in range(2)]
         for sock in socks:
-            poller.register(sock)
+            poller.register(sock, zmq.POLLIN)
         socks[0].close()
         with pytest.raises(zmq.ContextTerminated):
             await look(poller)
@@ -414,3 +414,27 @@ def test_select_watches_a_socket_in_both_lists():
 def test_event_bits():
     # As in libzmq.
     assert (zmq.POLLIN, zmq.POLLOUT, zmq.POLLERR, zmq.POLLPRI) == (1, 2, 4, 8)
+
+
+@pytest.mark.parametrize("module", [zmq, zmq_asyncio], ids=["sync", "asyncio"])
+async def test_registration_is_that_of_pyzmq(module, inproc_endpoint):
+    with module.Context() as ctx:
+        first, second = ctx.socket(zmq.PAIR), ctx.socket(zmq.PAIR)
+        first.bind(inproc_endpoint)
+        second.connect(inproc_endpoint)
+        poller = module.Poller()
+        # Without flags, a poller watches both directions.
+        poller.register(first)
+        assert await look(poller) == [(first, zmq.POLLOUT)]
+        poller.modify(second, zmq.POLLIN)
+        assert second in poller
+        poller.register(first, 0)
+        assert first not in poller
+        poller.register(first, 0)
+        with pytest.raises(KeyError):
+            poller.unregister(first)
+        poller.unregister(second)
+        # Nothing is left. A loop around the poll still has to sleep.
+        start = time.monotonic()
+        assert await look(poller, 50) == []
+        assert time.monotonic() - start >= 0.045

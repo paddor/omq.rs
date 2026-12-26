@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `select()` reports both directions of a socket that is in both lists. It never
+  reported input.
 - A program ends while a `poll()` of `pyomq.asyncio` still waits. It hung at exit
   when the event loop had stopped without `asyncio.run()`.
 - All calls raise the documented subclass of `ZMQError`. `poll()`, `proxy()`,

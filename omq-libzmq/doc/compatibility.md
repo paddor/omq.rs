@@ -25,8 +25,8 @@ performance, or support for every draft/platform feature.
 - `ZMQ_DGRAM` is declared for header compatibility but `zmq_socket()` rejects it
   with `EINVAL`.
 - `zmq_connect_peer()` is a stub: it returns zero for the historical ABI
-  shape but sets `errno` to `ENOTSUP`; `zmq_disconnect_peer()` returns `-1`
-  with `ENOTSUP`.
+  shape but sets `errno` to `ENOTSUP`. `zmq_disconnect_peer()` works on SERVER
+  sockets only; on others it returns `-1` with `ENOTSUP`.
 - `zmq_socket_monitor_versioned()` supports monitor version 1 only. Monitor v2
   and `ZMQ_EVENT_PIPES_STATS` are not implemented.
 - `zmq_socket_monitor_pipes_stats()` and `zmq_socket_get_peer_state()` return
@@ -37,27 +37,49 @@ performance, or support for every draft/platform feature.
 - `zmq_poller_fd()` returns `EINVAL`; the poller is implemented over
   `zmq_poll()` and has no native fd.
 - SCTP, VMCI, NORM, PGM/EPGM, and DGRAM transports are not implemented.
+- `inproc://` has no security. A socket with PLAIN, CURVE or a `ZMQ_ZAP_DOMAIN`
+  gets `EINVAL` from `zmq_bind()` and `zmq_connect()` there; libzmq ignores these
+  options over inproc. Use another socket for it.
 
 ## Option Behavior
 
 Socket options fall into three groups:
 
 - Functional round-trip options, such as HWM, timeouts, linger, identity,
-  reconnect, heartbeats, TCP keepalive, buffers, IPv6, PLAIN/CURVE, and WSS TLS
-  options.
+  reconnect, heartbeats, TCP keepalive, buffers, IPv6, PLAIN/CURVE/ZAP, and WSS
+  TLS options.
 - State options, such as `ZMQ_TYPE`, `ZMQ_EVENTS`, `ZMQ_FD`, `ZMQ_RCVMORE`,
   `ZMQ_LAST_ENDPOINT`, and `ZMQ_MECHANISM`.
 - Compatibility defaults/no-ops for legacy or transport-specific options that
-  do not map to omq-tokio behavior, such as ZAP, SOCKS, GSSAPI, VMCI, NORM,
+  do not map to omq-tokio behavior, such as SOCKS, GSSAPI, VMCI, NORM,
   multicast tuning, batch sizes, busy-poll, and most XPUB manual knobs.
 
 Set the options before the first bind, connect, send or receive.
 Subscriptions, joins and `zmq_socket_monitor()` may come first. After that, only
-`ZMQ_SNDTIMEO`, `ZMQ_RCVTIMEO` and `ZMQ_LINGER` still apply, and the compression
-options and `ZMQ_IPV6` for later endpoints. Security options and OMQ limits then fail with
-`EBUSY`; the others return 0 and read back, without effect. libzmq applies some
-to later endpoints, such as the HWMs, and others at once, such as
-`ZMQ_ROUTER_MANDATORY` and `ZMQ_XPUB_VERBOSE`.
+`ZMQ_SNDTIMEO`, `ZMQ_RCVTIMEO`, `ZMQ_LINGER` and the two `ZMQ_REQ` options still
+apply, and the compression options and `ZMQ_IPV6` for later endpoints. Security
+options and OMQ limits then fail with `EBUSY`; the others return 0 and read back,
+without effect. libzmq applies some to later endpoints, such as the HWMs, and
+others at once, such as `ZMQ_ROUTER_MANDATORY` and `ZMQ_XPUB_VERBOSE`.
+
+These options are accepted without an error and have no effect:
+
+- Routing and subscriptions: `ZMQ_CONNECT_ROUTING_ID`, `ZMQ_ROUTER_RAW`,
+  `ZMQ_ROUTER_NOTIFY`, `ZMQ_INVERT_MATCHING`, `ZMQ_XPUB_MANUAL`,
+  `ZMQ_XPUB_MANUAL_LAST_VALUE`, `ZMQ_XPUB_WELCOME_MSG`,
+  `ZMQ_ONLY_FIRST_SUBSCRIBE`, `ZMQ_XSUB_VERBOSE_UNSUBSCRIBE`,
+  `ZMQ_STREAM_NOTIFY` (always on).
+- Messages on connection events: `ZMQ_HELLO_MSG`, `ZMQ_DISCONNECT_MSG`,
+  `ZMQ_HICCUP_MSG`, `ZMQ_METADATA`.
+- Access control: `ZMQ_TCP_ACCEPT_FILTER`, `ZMQ_IPC_FILTER_PID`,
+  `ZMQ_IPC_FILTER_UID`, `ZMQ_IPC_FILTER_GID`. They refuse nobody.
+- Network and scheduling: `ZMQ_AFFINITY`, `ZMQ_TOS`, `ZMQ_PRIORITY`,
+  `ZMQ_BINDTODEVICE`, `ZMQ_USE_FD`, `ZMQ_BUSY_POLL`, `ZMQ_IN_BATCH_SIZE`,
+  `ZMQ_OUT_BATCH_SIZE`, `ZMQ_LOOPBACK_FASTPATH`, `ZMQ_RATE`,
+  `ZMQ_RECOVERY_IVL`, and all `ZMQ_MULTICAST_*`, `ZMQ_SOCKS_*`,
+  `ZMQ_GSSAPI_*`, `ZMQ_VMCI_*` and `ZMQ_NORM_*` options.
+
+A program that depends on one of the first three groups does not work with OMQ.
 
 `ZMQ_SNDHWM` and `ZMQ_RCVHWM` count messages. libzmq reads 0 as no limit; OMQ
 bounds every queue, so 0 sets the largest bound, 1,048,576 messages. Queues grow

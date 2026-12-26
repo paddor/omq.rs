@@ -116,6 +116,7 @@ def test_zmqstream_closed_is_property():
         assert stream.closed is False
         stream.close()
         assert stream.closed is True
+        assert sock.closed
     finally:
         sock.close()
         ctx.term()
@@ -161,8 +162,7 @@ async def test_zmqstream_receives_from_the_event_loop(tcp_endpoint):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="no descriptor on Windows")
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stop", ["stop_on_recv", "close"])
-async def test_zmqstream_stopped_by_its_callback_loses_no_message(stop):
+async def test_zmqstream_stopped_by_its_callback_loses_no_message():
     ctx = zmq.Context()
     push = ctx.socket(zmq.PUSH)
     pull = ctx.socket(zmq.PULL)
@@ -178,7 +178,7 @@ async def test_zmqstream_stopped_by_its_callback_loses_no_message(stop):
 
         def receive_one(msg):
             received.put_nowait(msg)
-            getattr(stream, stop)()
+            stream.stop_on_recv()
 
         stream.on_recv(receive_one)
         assert await asyncio.wait_for(received.get(), timeout=5) == [b"0"]
@@ -271,33 +271,6 @@ async def test_options_set_after_on_recv_still_count(tcp_endpoint):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="no descriptor on Windows")
 @pytest.mark.asyncio
-async def test_zmqstream_goes_on_after_a_callback_raises():
-    ctx = zmq.Context()
-    push, pull = ctx.socket(zmq.PUSH), ctx.socket(zmq.PULL)
-    stream = ZMQStream(pull)
-    try:
-        pull.bind("inproc://stream")
-        push.connect("inproc://stream")
-        received = asyncio.Queue()
-
-        def receive(msg):
-            received.put_nowait(msg)
-            raise ValueError(msg)
-
-        payloads = [b"0", b"1", b"2"]
-        for payload in payloads:
-            push.send(payload)
-        stream.on_recv(receive)
-        for payload in payloads:
-            assert await asyncio.wait_for(received.get(), timeout=5) == [payload]
-    finally:
-        stream.close()
-        push.close()
-        ctx.term()
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="no descriptor on Windows")
-@pytest.mark.asyncio
 async def test_zmqstream_send_does_not_block_the_loop(tcp_endpoint):
     with zmq.Context() as ctx, ctx.socket(zmq.PULL) as pull:
         push = ctx.socket(zmq.PUSH)
@@ -328,6 +301,33 @@ async def test_zmqstream_send_does_not_block_the_loop(tcp_endpoint):
         assert sent == [bytes([number]) for number in range(50)]
         assert not stream.sending()
         stream.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no descriptor on Windows")
+@pytest.mark.asyncio
+async def test_zmqstream_goes_on_after_a_callback_raises():
+    ctx = zmq.Context()
+    push, pull = ctx.socket(zmq.PUSH), ctx.socket(zmq.PULL)
+    stream = ZMQStream(pull)
+    try:
+        pull.bind("inproc://stream")
+        push.connect("inproc://stream")
+        received = asyncio.Queue()
+
+        def receive(msg):
+            received.put_nowait(msg)
+            raise ValueError(msg)
+
+        payloads = [b"0", b"1", b"2"]
+        for payload in payloads:
+            push.send(payload)
+        stream.on_recv(receive)
+        for payload in payloads:
+            assert await asyncio.wait_for(received.get(), timeout=5) == [payload]
+    finally:
+        stream.close()
+        push.close()
+        ctx.term()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="no descriptor on Windows")

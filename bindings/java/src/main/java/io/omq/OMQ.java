@@ -8,11 +8,10 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 /** Static entry points for OMQ.java. */
 public final class OMQ {
-    private static final Object RECEIVE_ANY_SETUP_LOCK = new Object();
-
     private OMQ() {
     }
 
@@ -44,54 +43,52 @@ public final class OMQ {
 
     /** Receives the next message from any distinct supplied socket on the native runtime. */
     public static CompletableFuture<ReceiveEvent> receiveAny(Socket... sockets) {
-        Socket[] copy = checkedSockets(sockets);
-        NativeFuture<ReceiveEvent> future = new NativeFuture<>();
-        try {
-            long task = withReceiveAnySetupLocked(copy, () -> {
-                for (Socket socket : copy) {
-                    Optional<ReceiveEvent> cached = socket.tryReceiveCachedEvent();
-                    if (cached.isPresent()) {
-                        future.complete(cached.orElseThrow());
-                        return 0;
-                    }
-                }
-                long[] handles = nativeHandles(copy);
-                return Native.receiveAnyAsync(copy, handles, future);
-            });
-            if (task != 0) {
-                future.setNativeTask(task);
-            }
-        } catch (OMQException error) {
-            future.completeExceptionally(error);
-        }
+        NativeFuture<ReceiveEvent> future = NativeFuture.create(null);
+        startReceiveAny(checkedSockets(sockets), future, future::complete,
+                (copy, handles) -> Native.receiveAnyAsync(copy, handles, future));
         return future;
     }
 
     /** Receives from any supplied socket before the timeout, or completes with empty. */
     public static CompletableFuture<Optional<ReceiveEvent>> receiveAny(Duration timeout, Socket... sockets) {
         Objects.requireNonNull(timeout, "timeout");
-        Socket[] copy = checkedSockets(sockets);
+        Socket[] checked = checkedSockets(sockets);
         long timeoutMillis = Socket.millis(timeout);
-        NativeFuture<Optional<ReceiveEvent>> future = new NativeFuture<>();
+        NativeFuture<Optional<ReceiveEvent>> future = NativeFuture.create(null);
+        startReceiveAny(checked, future, cached -> future.complete(Optional.of(cached)),
+                (copy, handles) -> Native.receiveAnyAsyncOptional(copy, handles, timeoutMillis, future));
+        return future;
+    }
+
+    /**
+     * Completes {@code future} with a cached message, or starts the native receive. It never holds
+     * a lock of one socket while it waits for another one, which may be busy for long.
+     */
+    private static void startReceiveAny(
+            Socket[] sockets, NativeFuture<?> future, Consumer<ReceiveEvent> complete, ReceiveAny receive) {
         try {
-            long task = withReceiveAnySetupLocked(copy, () -> {
-                for (Socket socket : copy) {
-                    Optional<ReceiveEvent> cached = socket.tryReceiveCachedEvent();
-                    if (cached.isPresent()) {
-                        future.complete(cached);
-                        return 0;
-                    }
+            for (Socket socket : sockets) {
+                Optional<ReceiveEvent> cached = socket.takeCachedOrLeaveMessagesTo(future);
+                if (cached.isPresent()) {
+                    complete.accept(cached.orElseThrow());
+                    return;
                 }
-                long[] handles = nativeHandles(copy);
-                return Native.receiveAnyAsyncOptional(copy, handles, timeoutMillis, future);
-            });
-            if (task != 0) {
-                future.setNativeTask(task);
+            }
+            long[] handles = new long[sockets.length];
+            int inUse = 0;
+            try {
+                for (; inUse < sockets.length; inUse++) {
+                    handles[inUse] = sockets[inUse].use();
+                }
+                future.setNativeTask(receive.start(sockets, handles));
+            } finally {
+                while (inUse > 0) {
+                    sockets[--inUse].endUse();
+                }
             }
         } catch (OMQException error) {
             future.completeExceptionally(error);
         }
-        return future;
     }
 
     private static Socket[] checkedSockets(Socket[] sockets) {
@@ -110,31 +107,8 @@ public final class OMQ {
         return copy;
     }
 
-    private static long[] nativeHandles(Socket[] sockets) {
-        long[] handles = new long[sockets.length];
-        for (int i = 0; i < sockets.length; i++) {
-            handles[i] = sockets[i].nativeHandle();
-        }
-        return handles;
-    }
-
-    private static long withReceiveAnySetupLocked(Socket[] sockets, NativeLongSupplier action) {
-        synchronized (RECEIVE_ANY_SETUP_LOCK) {
-            return withSocketLocks(sockets, 0, action);
-        }
-    }
-
-    private static long withSocketLocks(Socket[] sockets, int index, NativeLongSupplier action) {
-        if (index == sockets.length) {
-            return action.getAsLong();
-        }
-        synchronized (sockets[index].nativeMonitor()) {
-            return withSocketLocks(sockets, index + 1, action);
-        }
-    }
-
     @FunctionalInterface
-    private interface NativeLongSupplier {
-        long getAsLong();
+    private interface ReceiveAny {
+        long start(Socket[] sockets, long[] handles);
     }
 }

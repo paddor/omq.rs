@@ -49,13 +49,11 @@ type MonitorEvent struct {
 
 // Monitor opens a monitor stream for this socket.
 func (s *Socket) Monitor() (*Monitor, error) {
-	value, err := s.call(context.Background(), false, func(handle *nativeSocket) (any, error) {
-		return monitorNewNative(handle)
-	})
+	handle, err := callSocket(s, monitorNewNative)
 	if err != nil {
 		return nil, err
 	}
-	state := &monitorState{handle: value.(*nativeMonitor)}
+	state := &monitorState{handle: handle}
 	monitor := &Monitor{state: state}
 	monitor.cleanup = runtime.AddCleanup(monitor, cleanupMonitorState, state)
 	keepAlive(s)

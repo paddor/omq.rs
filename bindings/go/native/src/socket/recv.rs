@@ -1,78 +1,30 @@
 //! Receive operations and buffer conversion.
 
 use crate::cancel::OmqGoCancel;
-use crate::convert::{bytes_from_c_mut, duration_from_timeout_millis};
-use crate::error::{AGAIN, CANCELED, CLOSED, CONFIG, TIMEOUT, status_from_result};
-use crate::ffi::{OmqGoMessage, OmqGoStatus};
-use crate::message::message_to_c;
+use crate::convert::bytes_from_c_mut;
+use crate::error::{AGAIN, CANCELED, CLOSED, CONFIG, status_from_result};
+use crate::ffi::{OmqGoMessage, OmqGoPart, OmqGoStatus};
+use crate::message::{message_from_c, message_to_c};
 use crate::socket::OmqGoSocket;
+use crate::socket::read_ahead::Next;
+use futures::future::{Either, select, select_all};
 use omq_tokio::blocking::{BlockingRecvCancel, Socket as BlockingSocket};
 use omq_tokio::{Error, Message};
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 use std::{ptr, slice};
 
-pub(crate) const RECV_BATCH: usize = 64;
-
-pub(crate) fn recv_many_into(
-    native: &BlockingSocket,
-    max: usize,
-    timeout_millis: i64,
-    out: &mut Vec<Message>,
-) -> Result<usize, Error> {
-    match timeout_millis {
-        i64::MIN..=-1 => native.recv_many_into(max, out),
-        0 => native.try_recv_many_into(max, out),
-        _ => native.recv_many_timeout_into(max, Duration::from_millis(timeout_millis as u64), out),
-    }
-}
-
-fn refill_recv_cache(socket: &OmqGoSocket, timeout_millis: i64) -> Result<(), Error> {
-    let native = socket.materialize()?;
-    let mut scratch = socket
-        .recv_scratch
-        .lock()
-        .map_err(|_| Error::Config("receive scratch lock poisoned".to_string()))?;
-    scratch.clear();
-
-    let received = recv_many_into(&native, RECV_BATCH, timeout_millis, &mut scratch)?;
-
-    if received == 0 {
-        return Err(Error::WouldBlock);
-    }
-
-    let mut cache = socket
-        .recv_cache
-        .lock()
-        .map_err(|_| Error::Config("receive cache lock poisoned".to_string()))?;
-    cache.extend(scratch.drain(..));
-    Ok(())
-}
-
-fn recv_one(socket: &OmqGoSocket, timeout_millis: i64) -> Result<Message, Error> {
+fn recv_ready(socket: &OmqGoSocket) -> Result<Message, Error> {
     if socket.closed.load(Ordering::Acquire) {
         return Err(Error::Closed);
     }
 
-    if let Some(message) = socket
-        .recv_cache
-        .lock()
-        .map_err(|_| Error::Config("receive cache lock poisoned".to_string()))?
-        .pop_front()
-    {
-        return Ok(message);
-    }
-
-    refill_recv_cache(socket, timeout_millis)?;
     socket
-        .recv_cache
-        .lock()
-        .map_err(|_| Error::Config("receive cache lock poisoned".to_string()))?
-        .pop_front()
+        .read_ahead
+        .next(&socket.materialize()?)?
         .ok_or(Error::WouldBlock)
 }
 
-fn recv_one_cancelable(
+fn recv_cancelable(
     socket: &OmqGoSocket,
     cancel: &BlockingRecvCancel,
 ) -> Result<Option<Message>, Error> {
@@ -80,33 +32,15 @@ fn recv_one_cancelable(
         return Err(Error::Closed);
     }
 
-    if let Some(message) = socket
-        .recv_cache
-        .lock()
-        .map_err(|_| Error::Config("receive cache lock poisoned".to_string()))?
-        .pop_front()
-    {
-        return Ok(Some(message));
-    }
-
     let native = socket.materialize()?;
-    cancel.register_current_thread_once();
-    let mut scratch = socket
-        .recv_scratch
-        .lock()
-        .map_err(|_| Error::Config("receive scratch lock poisoned".to_string()))?;
-    scratch.clear();
-    let Some(_) = native.recv_many_registered_cancelable_into(RECV_BATCH, cancel, &mut scratch)?
-    else {
-        return Ok(None);
+    let _waiting = match socket.read_ahead.next_or_wait(&native)? {
+        Next::Message(message) => return Ok(Some(message)),
+        Next::Wait(waiting) => waiting,
     };
-
-    let mut cache = socket
-        .recv_cache
-        .lock()
-        .map_err(|_| Error::Config("receive cache lock poisoned".to_string()))?;
-    cache.extend(scratch.drain(..));
-    Ok(cache.pop_front())
+    cancel.register_current_thread_once();
+    let mut received = Vec::with_capacity(1);
+    native.recv_many_registered_cancelable_into(1, cancel, &mut received)?;
+    Ok(received.pop())
 }
 
 struct ReceiveAnyEntry<'a> {
@@ -115,54 +49,44 @@ struct ReceiveAnyEntry<'a> {
     native: BlockingSocket,
 }
 
-fn try_receive_any_entry(
-    entries: &[ReceiveAnyEntry<'_>],
-) -> Result<Option<(usize, Message)>, Error> {
-    for entry in entries {
-        if entry.socket.closed.load(Ordering::Acquire) {
-            return Err(Error::Closed);
-        }
-        if let Some(message) = entry
-            .socket
-            .recv_cache
-            .lock()
-            .map_err(|_| Error::Config("receive cache lock poisoned".to_string()))?
-            .pop_front()
-        {
-            return Ok(Some((entry.index, message)));
-        }
-        match entry.native.try_recv() {
-            Ok(message) => return Ok(Some((entry.index, message))),
-            Err(Error::WouldBlock | Error::Timeout) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(None)
-}
-
-async fn receive_any_loop(
+/// Without `cancel`, returns at once. Otherwise returns `None` only after it.
+async fn receive_any(
     entries: Vec<ReceiveAnyEntry<'_>>,
-    timeout: Option<Duration>,
+    cancel: Option<&OmqGoCancel>,
 ) -> Result<Option<(usize, Message)>, Error> {
-    if let Some(event) = try_receive_any_entry(&entries)? {
-        return Ok(Some(event));
-    }
-    if timeout.is_some_and(|timeout| timeout.is_zero()) {
-        return Ok(None);
-    }
-    // Async receives are cancel-safe: the losers consume nothing.
-    let receives = entries.iter().map(|entry| {
-        let index = entry.index;
-        let socket = entry.native.clone_shared().into_async();
-        Box::pin(async move { socket.recv().await.map(|message| (index, message)) })
-    });
-    let any = futures::future::select_all(receives);
-    match timeout {
-        None => any.await.0.map(Some),
-        Some(timeout) => match tokio::time::timeout(timeout, any).await {
-            Ok((result, _, _)) => result.map(Some),
-            Err(_) => Ok(None),
-        },
+    loop {
+        // From before the look at the sockets, so that it misses nothing.
+        let put_back = select_all(
+            entries
+                .iter()
+                .map(|entry| Box::pin(entry.socket.read_ahead.next_put_back())),
+        );
+        let mut waiting = Vec::with_capacity(entries.len());
+        for entry in &entries {
+            if entry.socket.closed.load(Ordering::Acquire) {
+                return Err(Error::Closed);
+            }
+            match entry.socket.read_ahead.next_or_wait(&entry.native)? {
+                Next::Message(message) => return Ok(Some((entry.index, message))),
+                Next::Wait(wait) => waiting.push(wait),
+            }
+        }
+        let Some(cancel) = cancel else {
+            return Ok(None);
+        };
+
+        // Async receives are cancel-safe: the losers consume nothing.
+        let received = select_all(entries.iter().map(|entry| {
+            let index = entry.index;
+            let socket = entry.native.clone_shared().into_async();
+            Box::pin(async move { socket.recv().await.map(|message| (index, message)) })
+        }));
+        let canceled = std::pin::pin!(cancel.canceled());
+        match select(received, select(canceled, put_back)).await {
+            Either::Left(((result, _, _), _)) => return result.map(Some),
+            Either::Right((Either::Left(_), _)) => return Ok(None),
+            Either::Right((Either::Right(_), _)) => {}
+        }
     }
 }
 
@@ -185,11 +109,13 @@ fn copy_message_into(message: &Message, destination: &mut [u8]) -> Result<usize,
     Ok(part.len())
 }
 
+/// Receives from the first ready socket. Waits for one until `cancel` fires, or
+/// not at all if that is null.
 #[unsafe(no_mangle)]
 pub extern "C" fn omq_go_receive_any(
     sockets: *const *mut OmqGoSocket,
     socket_count: usize,
-    timeout_millis: i64,
+    cancel: *const OmqGoCancel,
     index: *mut usize,
     out: *mut OmqGoMessage,
 ) -> OmqGoStatus {
@@ -228,29 +154,40 @@ pub extern "C" fn omq_go_receive_any(
         }
     }
 
-    let timeout = duration_from_timeout_millis(timeout_millis);
+    let cancel = unsafe { cancel.as_ref() };
     let ctx = entries[0].socket.ctx.clone();
-    match ctx.block_on(receive_any_loop(entries, timeout)) {
+    match ctx.block_on(receive_any(entries, cancel)) {
         Ok(Some((event_index, message))) => unsafe {
             *index = event_index;
             *out = message_to_c(message);
             OmqGoStatus::ok()
         },
-        Ok(None) => {
-            if timeout_millis == 0 {
-                OmqGoStatus::err(AGAIN, "operation would block")
-            } else {
-                OmqGoStatus::err(TIMEOUT, "operation timed out")
-            }
-        }
+        Ok(None) if cancel.is_none() => OmqGoStatus::err(AGAIN, "operation would block"),
+        Ok(None) => OmqGoStatus::err(CANCELED, "operation canceled"),
         Err(error) => OmqGoStatus::from_error(error),
     }
+}
+
+/// Returns a received message, so that the next receive gets it.
+#[unsafe(no_mangle)]
+pub extern "C" fn omq_go_socket_put_back(
+    socket: *mut OmqGoSocket,
+    parts: *const OmqGoPart,
+    part_count: usize,
+    routing_id: u32,
+) -> OmqGoStatus {
+    if socket.is_null() {
+        return OmqGoStatus::err(CLOSED, "socket closed");
+    }
+    let socket = unsafe { &*socket };
+    let result = message_from_c(parts, part_count, routing_id)
+        .map(|message| socket.read_ahead.put_back(std::iter::once(message)));
+    status_from_result(result)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn omq_go_socket_recv(
     socket: *mut OmqGoSocket,
-    timeout_millis: i64,
     out: *mut OmqGoMessage,
 ) -> OmqGoStatus {
     if socket.is_null() {
@@ -260,7 +197,7 @@ pub extern "C" fn omq_go_socket_recv(
         return OmqGoStatus::err(CONFIG, "null receive output pointer");
     }
     let socket = unsafe { &*socket };
-    match recv_one(socket, timeout_millis) {
+    match recv_ready(socket) {
         Ok(message) => {
             unsafe {
                 *out = message_to_c(message);
@@ -288,7 +225,7 @@ pub extern "C" fn omq_go_socket_recv_cancelable(
     }
     let socket = unsafe { &*socket };
     let cancel = unsafe { &*cancel };
-    match recv_one_cancelable(socket, cancel.token()) {
+    match recv_cancelable(socket, cancel.token()) {
         Ok(Some(message)) => {
             unsafe {
                 *out = message_to_c(message);
@@ -303,7 +240,6 @@ pub extern "C" fn omq_go_socket_recv_cancelable(
 #[unsafe(no_mangle)]
 pub extern "C" fn omq_go_socket_recv_one_into(
     socket: *mut OmqGoSocket,
-    timeout_millis: i64,
     data: *mut u8,
     capacity: usize,
     written: *mut usize,
@@ -320,7 +256,7 @@ pub extern "C" fn omq_go_socket_recv_one_into(
     let socket = unsafe { &*socket };
     let result = (|| {
         let destination = bytes_from_c_mut(data, capacity)?;
-        let message = recv_one(socket, timeout_millis)?;
+        let message = recv_ready(socket)?;
         let copied = copy_message_into(&message, destination)?;
         unsafe {
             *written = copied;
@@ -354,7 +290,7 @@ pub extern "C" fn omq_go_socket_recv_one_into_cancelable(
     let cancel = unsafe { &*cancel };
     let result = (|| -> Result<Option<usize>, Error> {
         let destination = bytes_from_c_mut(data, capacity)?;
-        let Some(message) = recv_one_cancelable(socket, cancel.token())? else {
+        let Some(message) = recv_cancelable(socket, cancel.token())? else {
             return Ok(None);
         };
         let copied = copy_message_into(&message, destination)?;

@@ -20,7 +20,7 @@ Java caller thread
 - `Socket` owns one native socket handle; a reentrant lock serializes API calls, while socket semantics live in Rust.
 - Native handles are atomic; close is idempotent. `Cleaner` is only a leak fallback.
 - `Context.shareKey()` exposes a process-local opaque `UUID` for the native `u128` context key.
-- `Context.fromShareKey(UUID)` imports a non-owning Java handle to the same native context core.
+- `Context.fromShareKey(UUID)` imports another Java handle to the same native context core. Closing a handle closes the sockets it created. The core ends with its last handle and socket, in whichever order `Cleaner` threads release dropped ones.
 - Rust materializes the real blocking socket lazily on first `bind`, `connect`, `send`, `receive`, async receive, or wait.
 - Socket options are pre-materialization setup; protocol or transport setters fail after materialization.
 
@@ -68,23 +68,25 @@ ring path and use native owned storage or JNI fallback.
 - When Java's cache is empty, Rust fills descriptors and payload storage with `recv_many_into()` and reuses one internal `Vec<Message>`.
 - Java drains cached descriptors through `MemorySegment` views.
 - Blocking scalar receives use this hidden batch path. Timed and try receives drain cached descriptors before reading directly through JNI.
-- On virtual threads, blocking receives drain cached ring data first; if empty, they wait through native async receive so the JVM can park the virtual thread.
+- On virtual threads, blocking receives drain cached ring data first; if empty, they wait through native async receive so the JVM can park the virtual thread. Blocking sends likewise use the ring or a native try first, then native async send.
 
 ## Send Path
 
 - Small single-part `PUSH` and `SCATTER` sends copy bytes into an off-heap SPSC send ring.
 - A native worker drains descriptors and submits OMQ messages on the same Rust path as JNI sends.
 - Multipart, large, timeout, async, and non-`PUSH`/`SCATTER` sends use JNI.
-- JNI sends drain queued FFM sends first, so mixed APIs preserve call order.
+- JNI sends first wait until the socket has taken queued FFM sends, so blocking, timed and try sends preserve call order.
+- Closing hands over the queued FFM sends before it closes the native socket. One linger covers both.
+- The native task of `sendAsync` waits for those queued FFM sends too. It has its place in that order only once its future has completed. Until then, a later send can overtake it.
 
 ## Async Path
 
-- `sendAsync`, `receiveAsync`, and `OMQ.receiveAny` return `CompletableFuture` without Java worker threads.
+- `sendAsync`, `receiveAsync`, and `OMQ.receiveAny` return `CompletableFuture`. No Java thread waits for the native work.
 - JNI creates a global ref, clones the native async socket, and spawns a Rust future on the OMQ runtime.
-- Completion attaches the runtime thread to the JVM as a daemon.
-- Canceling or externally completing the Java future drops a native abort token.
-- Async receive first drains any message already cached in the FFM receive ring.
-- Blocking virtual-thread receives wait for native futures while holding the API lock, without holding a Java monitor.
+- Completion attaches the runtime thread to the JVM as a daemon and calls the future, which fetches the result through JNI. Only in a call from Java does native code see the class loader of OMQ.java, and only its return frees local references. The thread that waits for the future does that, or one of a cached pool: a callback that blocks on the I/O thread would stop the context. Authenticators get their `PeerInfo` the same way.
+- Canceling or externally completing the Java future gives up the native task. The task is polled under a lock, so either it finishes and the future gets its result, or it takes or sends no message.
+- Async receive first drains any message already cached in the FFM receive ring. While one waits, sync receives put no further messages in the ring, because it would not see them.
+- Blocking sends and receives on virtual threads wait for native futures while holding the API lock, without holding a Java monitor.
 
 ## Java Runtime Compatibility
 

@@ -13,7 +13,6 @@ import (
 	"context"
 	"errors"
 	"runtime"
-	"sort"
 	"time"
 	"unsafe"
 )
@@ -265,10 +264,6 @@ func socketMessageSendNative(socket *nativeSocket, msg Message) error {
 	return socketMessageSendNativeTimeout(socket, msg, 0)
 }
 
-func socketMessageSendWaitNative(socket *nativeSocket, msg Message) error {
-	return socketMessageSendNativeTimeout(socket, msg, -1)
-}
-
 func socketMessageSendNativeTimeout(socket *nativeSocket, msg Message, timeoutMillis int64) error {
 	if parts := msg.partsView(); len(parts) == 1 {
 		part := parts[0]
@@ -302,31 +297,8 @@ func socketMessageSendCancelableNative(socket *nativeSocket, cancel *nativeCance
 	))
 }
 
-// sendCancelableNative parks on a muted socket until the message is accepted
-// or ctx ends.
-func sendCancelableNative(ctx context.Context, socket *nativeSocket, msg Message) error {
-	cancel := cancelNewNative()
-	if cancel == nil {
-		return &Error{Err: "send cancellation allocation failed"}
-	}
-	defer cancelFreeNative(cancel)
-	cancelDone := make(chan struct{})
-	stopCancel := context.AfterFunc(ctx, func() {
-		cancelNative(cancel)
-		close(cancelDone)
-	})
-	err := socketMessageSendCancelableNative(socket, cancel, msg)
-	if !stopCancel() {
-		<-cancelDone
-	}
-	if errors.Is(err, ErrCanceled) {
-		if ctxErr := errFromContext(ctx); ctxErr != nil {
-			return ctxErr
-		}
-	}
-	return err
-}
-
+// socketMessagesTrySendNative sends messages until one does not go. It returns
+// the number of those before it, and its error if that is not ErrAgain.
 func socketMessagesTrySendNative(socket *nativeSocket, messages []Message) (int, error) {
 	if len(messages) == 0 {
 		return 0, nil
@@ -353,90 +325,42 @@ func socketMessagesTrySendNative(socket *nativeSocket, messages []Message) (int,
 	return int(sent), err
 }
 
-func receiveAnyNative(sockets []*Socket, timeoutMillis int64) (ReceiveEvent, error) {
-	if len(sockets) == 0 {
-		return ReceiveEvent{}, &ConfigError{Err: "receive-any requires at least one socket"}
-	}
-	nativeHandles, unlock, err := lockNativeSockets(sockets)
-	if err != nil {
-		return ReceiveEvent{}, err
-	}
-	defer unlock()
-
+// receiveAnyNative receives from the first ready socket. It waits for one until
+// cancel fires, or not at all if that is nil.
+func receiveAnyNative(sockets []*nativeSocket, cancel *nativeCancel) (int, Message, error) {
 	size := C.size_t(len(sockets)) * C.size_t(unsafe.Sizeof(uintptr(0)))
 	ptr := C.malloc(size)
 	if ptr == nil {
-		return ReceiveEvent{}, &Error{Err: "receive-any allocation failed"}
+		return 0, Message{}, &Error{Err: "receive-any allocation failed"}
 	}
 	defer C.free(ptr)
-
-	handles := unsafe.Slice((**C.OmqGoSocket)(ptr), len(sockets))
-	for i, handle := range nativeHandles {
-		handles[i] = (*C.OmqGoSocket)(handle)
-	}
+	copy(unsafe.Slice((**nativeSocket)(ptr), len(sockets)), sockets)
 
 	var index C.size_t
 	var out C.OmqGoMessage
-	err = statusErr(C.omq_go_receive_any(
+	err := statusErr(C.omq_go_receive_any(
 		(**C.OmqGoSocket)(ptr),
 		C.size_t(len(sockets)),
-		C.int64_t(timeoutMillis),
+		(*C.OmqGoCancel)(cancel),
 		&index,
 		&out,
 	))
 	if err != nil {
-		return ReceiveEvent{}, err
+		return 0, Message{}, err
 	}
 	defer C.omq_go_message_free(out)
-	goIndex := int(index)
-	if goIndex < 0 || goIndex >= len(sockets) {
-		return ReceiveEvent{}, &Error{Err: "native receive-any returned invalid socket index"}
-	}
-	keepAlive(sockets)
-	return ReceiveEvent{Socket: sockets[goIndex], Message: messageFromC(out)}, nil
+	return int(index), messageFromC(out), nil
 }
 
-func lockNativeSockets(sockets []*Socket) ([]*nativeSocket, func(), error) {
-	order := append([]*Socket(nil), sockets...)
-	sort.Slice(order, func(i, j int) bool {
-		return uintptr(unsafe.Pointer(order[i])) < uintptr(unsafe.Pointer(order[j]))
-	})
-
-	locked := make([]*socketState, 0, len(order))
-	unlock := func() {
-		for i := len(locked) - 1; i >= 0; i-- {
-			locked[i].handleMu.RUnlock()
-		}
-	}
-	for _, socket := range order {
-		if socket == nil {
-			unlock()
-			return nil, nil, &ConfigError{Err: "receive-any socket is nil"}
-		}
-		state := socket.stateOrNil()
-		if state == nil {
-			unlock()
-			return nil, nil, ErrClosed
-		}
-		state.handleMu.RLock()
-		if state.closed.Load() || state.handle == nil {
-			state.handleMu.RUnlock()
-			unlock()
-			return nil, nil, ErrClosed
-		}
-		locked = append(locked, state)
-	}
-
-	handles := make([]*nativeSocket, len(sockets))
-	for i, socket := range sockets {
-		handles[i] = socket.state.handle
-	}
-	return handles, unlock, nil
+func socketMessagePutBackNative(socket *nativeSocket, msg Message) error {
+	parts, count, free := messageToC(msg)
+	defer free()
+	return statusErr(C.omq_go_socket_put_back((*C.OmqGoSocket)(socket), parts, count, C.uint32_t(msg.routingID)))
 }
 
 func socketMessageRecvNative(socket *nativeSocket) (Message, error) {
 	var out C.OmqGoMessage
-	err := statusErr(C.omq_go_socket_recv((*C.OmqGoSocket)(socket), 0, &out))
+	err := statusErr(C.omq_go_socket_recv((*C.OmqGoSocket)(socket), &out))
 	if err != nil {
 		return Message{}, err
 	}
@@ -456,10 +380,6 @@ func socketMessageRecvCancelableNative(socket *nativeSocket, cancel *nativeCance
 	}
 	defer C.omq_go_message_free(out)
 	return messageFromC(out), nil
-}
-
-func socketMessageRecvIntoNative(socket *nativeSocket, dst []byte) (int, error) {
-	return socketMessageRecvIntoNativeTimeout(socket, dst, 0)
 }
 
 func socketMessageRecvIntoCancelableNative(socket *nativeSocket, cancel *nativeCancel, dst []byte) (int, error) {
@@ -482,7 +402,7 @@ func socketMessageRecvIntoCancelableNative(socket *nativeSocket, cancel *nativeC
 	return int(written), nil
 }
 
-func socketMessageRecvIntoNativeTimeout(socket *nativeSocket, dst []byte, timeoutMillis int64) (int, error) {
+func socketMessageRecvIntoNative(socket *nativeSocket, dst []byte) (int, error) {
 	var written C.size_t
 	var data *C.uint8_t
 	if len(dst) > 0 {
@@ -490,7 +410,6 @@ func socketMessageRecvIntoNativeTimeout(socket *nativeSocket, dst []byte, timeou
 	}
 	err := statusErr(C.omq_go_socket_recv_one_into(
 		(*C.OmqGoSocket)(socket),
-		C.int64_t(timeoutMillis),
 		data,
 		C.size_t(len(dst)),
 		&written,
@@ -557,6 +476,18 @@ func sendRingWaitNative(ring *nativeSendRing, seenHead, seenEpoch uint64, timeou
 	)
 }
 
+// sendRingWaitSubmittedNative parks until the socket has taken every message
+// before cursor, the wake epoch moves, the ring closes, or the timeout elapses.
+// Callers recheck their condition.
+func sendRingWaitSubmittedNative(ring *nativeSendRing, cursor, seenEpoch uint64, timeoutMillis int64) {
+	C.omq_go_send_ring_wait_submitted(
+		(*C.OmqGoSendRing)(ring),
+		C.uint64_t(cursor),
+		C.uint64_t(seenEpoch),
+		C.int64_t(timeoutMillis),
+	)
+}
+
 func recvRingCreateNative(socket *nativeSocket, descCapacity, payloadCapacity int) (*nativeRecvRing, recvRingMemory, error) {
 	var out *C.OmqGoRecvRing
 	err := statusErr(C.omq_go_recv_ring_create(
@@ -583,10 +514,9 @@ func recvRingCreateNative(socket *nativeSocket, descCapacity, payloadCapacity in
 	}, nil
 }
 
-func recvRingFillNative(ring *nativeRecvRing, timeoutMillis int64, maxMessages int) error {
+func recvRingFillNative(ring *nativeRecvRing, maxMessages int) error {
 	return statusErr(C.omq_go_recv_ring_fill(
 		(*C.OmqGoRecvRing)(ring),
-		C.int64_t(timeoutMillis),
 		C.size_t(maxMessages),
 	))
 }
@@ -599,6 +529,8 @@ func recvRingFillCancelableNative(ring *nativeRecvRing, cancel *nativeCancel, ma
 	))
 }
 
+// recvRingCloseNative frees the ring. Messages that are still in it stay with
+// the socket.
 func recvRingCloseNative(ring *nativeRecvRing) {
 	C.omq_go_recv_ring_close((*C.OmqGoRecvRing)(ring))
 }
@@ -680,12 +612,9 @@ func socketWaitSubscribedNative(socket *nativeSocket, minSubscriptions uint64, t
 	return uint64(out), err
 }
 
-func socketCloseNative(socket *nativeSocket, linger time.Duration, useConfigured bool) error {
-	millis := int64(-2)
-	if !useConfigured {
-		millis = durationMillis(linger)
-	}
-	return statusErr(C.omq_go_socket_close((*C.OmqGoSocket)(socket), C.int64_t(millis)))
+// socketCloseNative closes the socket. A negative linger waits forever.
+func socketCloseNative(socket *nativeSocket, linger time.Duration) error {
+	return statusErr(C.omq_go_socket_close((*C.OmqGoSocket)(socket), C.int64_t(durationMillis(linger))))
 }
 
 func socketFreeNative(socket *nativeSocket) {

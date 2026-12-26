@@ -3,6 +3,7 @@ compile_error!("OMQ.java native fast path requires a 64-bit target");
 
 mod async_ops;
 mod auth;
+mod closing;
 mod context;
 mod convert;
 mod error;
@@ -13,9 +14,10 @@ mod ring;
 mod socket;
 
 pub use async_ops::{
-    Java_io_omq_Native_asyncTaskCancel, Java_io_omq_Native_receiveAnyAsync,
-    Java_io_omq_Native_receiveAnyAsyncOptional, Java_io_omq_Native_socketRecvAsync,
-    Java_io_omq_Native_socketRecvFromAsync, Java_io_omq_Native_socketSendAsync,
+    Java_io_omq_Native_asyncTaskCancel, Java_io_omq_Native_asyncTaskResult,
+    Java_io_omq_Native_receiveAnyAsync, Java_io_omq_Native_receiveAnyAsyncOptional,
+    Java_io_omq_Native_socketRecvAsync, Java_io_omq_Native_socketRecvFromAsync,
+    Java_io_omq_Native_socketSendAsync,
 };
 pub use auth::{
     Java_io_omq_Native_curveKeypair, Java_io_omq_Native_curvePublic,
@@ -34,7 +36,7 @@ pub use identity::{
 };
 pub use monitor::{
     Java_io_omq_Native_monitorClose, Java_io_omq_Native_monitorRecv,
-    Java_io_omq_Native_socketMonitor,
+    Java_io_omq_Native_monitorShutdown, Java_io_omq_Native_socketMonitor,
 };
 pub use ring::recv::{
     Java_io_omq_Native_recvRingIdentity, omq_java_recv_ring_close, omq_java_recv_ring_control_addr,
@@ -91,5 +93,5 @@ pub use socket::{
     Java_io_omq_Native_socketLeave, Java_io_omq_Native_socketShutdown,
     Java_io_omq_Native_socketSubscribe, Java_io_omq_Native_socketUnbind,
     Java_io_omq_Native_socketUnsubscribe, Java_io_omq_Native_socketWaitConnected,
-    Java_io_omq_Native_socketWaitSubscribed,
+    Java_io_omq_Native_socketWaitSubscribed, Java_io_omq_Native_socketsShutdown,
 };

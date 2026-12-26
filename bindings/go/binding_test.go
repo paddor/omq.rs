@@ -446,9 +446,9 @@ func openTestContext(t *testing.T) *Context {
 	return ctx
 }
 
-func newTestSocket(t *testing.T, ctx *Context, socketType SocketType) *Socket {
+func newTestSocket(t *testing.T, ctx *Context, socketType SocketType, options ...SocketOption) *Socket {
 	t.Helper()
-	socket, err := ctx.Socket(socketType)
+	socket, err := ctx.Socket(socketType, options...)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"runtime"
 	"sync/atomic"
-	"time"
 	"unsafe"
 )
 
@@ -17,8 +16,11 @@ const (
 	sendRingControlClosed       = 256
 	sendRingControlWorkerParked = 384
 	sendRingControlWakeEpoch    = 512
+	sendRingControlSubmitted    = 768
 
 	sendRingSpinLimit = 512
+	// This many checks take about as long as parking once.
+	sendRingSubmitSpins = 8192
 )
 
 type sendRingDesc struct {
@@ -40,6 +42,8 @@ type sendRing struct {
 	reclaimedHead uint64
 	payloadTail   uint64
 	payloadHead   uint64
+	// closing ends when the socket closes.
+	closing context.Context
 }
 
 func newSendRing(socket *nativeSocket, ringSize int) (*sendRing, error) {
@@ -72,28 +76,25 @@ func newSendRing(socket *nativeSocket, ringSize int) (*sendRing, error) {
 	}, nil
 }
 
-func (r *sendRing) trySend(body []byte) (bool, error) {
-	if r == nil || r.handle == nil {
-		return false, nil
-	}
-	if len(body) >= len(r.payload) {
-		if ok, err := r.drain(-1); err != nil || !ok {
-			return true, err
-		}
-		return false, nil
-	}
+// fitsSendRing reports whether a message with these parts goes through the send
+// ring. Other messages go to the socket directly.
+func fitsSendRing(parts [][]byte) bool {
+	return len(parts) == 1 && len(parts[0]) < defaultSendRingPayloadCapacity
+}
+
+func (r *sendRing) trySend(body []byte) error {
 	if r.closedAcquire() {
-		return true, r.error()
+		return r.error()
 	}
 	if r.descIsFull() {
-		return true, ErrAgain
+		return ErrAgain
 	}
 	reservation, ok := r.reservePayload(len(body))
 	if !ok {
 		r.reclaimConsumed()
 		reservation, ok = r.reservePayload(len(body))
 		if !ok {
-			return true, ErrAgain
+			return ErrAgain
 		}
 	}
 
@@ -112,27 +113,63 @@ func (r *sendRing) trySend(body []byte) (bool, error) {
 		sendRingWakeNative(r.handle)
 	}
 	runtime.KeepAlive(body)
-	return true, nil
+	return nil
 }
 
-// waitSpace parks until the ring head moves past seenHead, the ring closes,
-// or ctx ends.
+// trySubmitted returns nil once the socket has taken every message sent through
+// the ring, so that a message sent directly can't overtake them, and ErrAgain
+// before that. An awake worker is done within the few microseconds this spins.
+func (r *sendRing) trySubmitted() error {
+	for range sendRingSpinLimit {
+		if r.submittedAcquire() == r.tail {
+			return nil
+		}
+	}
+	if r.closedAcquire() {
+		return r.error()
+	}
+	return ErrAgain
+}
+
+// waitSpace parks until the ring head moves past seenHead, the ring or the
+// socket closes, or ctx ends.
 func (r *sendRing) waitSpace(ctx context.Context, seenHead uint64) error {
 	epoch := atomic.LoadUint64(r.wakeEpochPtr())
 	if r.headAcquire() != seenHead || r.closedAcquire() {
 		return nil
 	}
-	woken := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() {
-		sendRingWakeNative(r.handle)
-		close(woken)
-	})
-	if errFromContext(ctx) == nil {
-		sendRingWaitNative(r.handle, seenHead, epoch, -1)
+	return r.park(ctx, func() { sendRingWaitNative(r.handle, seenHead, epoch, -1) })
+}
+
+// waitSubmitted waits until the socket has taken every message sent through the
+// ring, the ring or the socket closes, or ctx ends. It spins before it parks. It doesn't
+// yield: the goroutine is locked to its thread, so that is slower than
+// parking.
+func (r *sendRing) waitSubmitted(ctx context.Context) error {
+	for range sendRingSubmitSpins {
+		if r.submittedAcquire() == r.tail {
+			return nil
+		}
 	}
-	if !stop() {
-		<-woken
+	epoch := atomic.LoadUint64(r.wakeEpochPtr())
+	if r.submittedAcquire() == r.tail || r.closedAcquire() {
+		return nil
 	}
+	return r.park(ctx, func() { sendRingWaitSubmittedNative(r.handle, r.tail, epoch, -1) })
+}
+
+// park calls wait and makes it return when ctx ends or the socket closes.
+func (r *sendRing) park(ctx context.Context, wait func()) error {
+	wake := func() { sendRingWakeNative(r.handle) }
+	defer whenDone(ctx, wake)()
+	defer whenDone(r.closing, wake)()
+	if err := errFromContext(ctx); err != nil {
+		return err
+	}
+	if r.closing.Err() != nil {
+		return ErrClosed
+	}
+	wait()
 	return errFromContext(ctx)
 }
 
@@ -150,25 +187,19 @@ func (r *sendRing) finished() bool {
 // waitFinished waits until the worker of a finishing ring has exited or ctx
 // ends.
 func (r *sendRing) waitFinished(ctx context.Context) error {
-	woken := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() {
-		sendRingWakeNative(r.handle)
-		close(woken)
-	})
-	for errFromContext(ctx) == nil {
+	defer whenDone(ctx, func() { sendRingWakeNative(r.handle) })()
+	for {
+		// Read the epoch before the checks: a wake that comes after a check
+		// ends the wait below.
 		epoch := atomic.LoadUint64(r.wakeEpochPtr())
 		if r.finished() {
-			break
+			return nil
+		}
+		if err := errFromContext(ctx); err != nil {
+			return err
 		}
 		sendRingWaitNative(r.handle, r.headAcquire(), epoch, -1)
 	}
-	if !stop() {
-		<-woken
-	}
-	if r.finished() {
-		return nil
-	}
-	return errFromContext(ctx)
 }
 
 // free stops the worker, dropping the messages it still holds, and frees the
@@ -186,42 +217,32 @@ func (r *sendRing) free() error {
 	return err
 }
 
-func (r *sendRing) drain(timeoutMillis int64) (bool, error) {
-	if r == nil || r.handle == nil {
-		return true, nil
-	}
-	start := time.Now()
-	timeout := saturatedNanos(timeoutMillis)
-	spins := 0
-	for {
-		epoch := atomic.LoadUint64(r.wakeEpochPtr())
-		head := r.headAcquire()
-		if r.tail == head {
-			break
-		}
-		if r.closedAcquire() {
-			return false, r.error()
-		}
-		if timeoutMillis == 0 {
-			return false, nil
-		}
-		remaining := int64(-1)
-		if timeoutMillis > 0 {
-			elapsed := time.Since(start)
-			if elapsed >= timeout {
-				return false, nil
-			}
-			remaining = max(1, (timeout - elapsed).Milliseconds())
-		}
-		if spins < sendRingSpinLimit {
-			runtime.Gosched()
-			spins++
-			continue
-		}
-		sendRingWaitNative(r.handle, head, epoch, remaining)
-	}
-	r.reclaimConsumed()
-	return true, nil
+// runSendRing is the send ring of a Run.
+type runSendRing struct {
+	*sendRing
+	// stopped ends when the socket gives up the messages left in the ring.
+	stopped context.Context
+	stop    context.CancelFunc
+	// done is closed when the socket has every message of the Run, and the ring
+	// is freed. err is then what stopped the worker early, if anything.
+	done chan struct{}
+	err  error
+}
+
+func newRunSendRing(ring *sendRing) *runSendRing {
+	stopped, stop := context.WithCancel(context.Background())
+	return &runSendRing{sendRing: ring, stopped: stopped, stop: stop, done: make(chan struct{})}
+}
+
+// finish ends the ring in the background. The Run doesn't use it any more.
+func (r *runSendRing) finish() {
+	r.sendRing.finish()
+	go func() {
+		defer close(r.done)
+		defer r.stop()
+		_ = r.waitFinished(r.stopped)
+		r.err = r.free()
+	}()
 }
 
 func (r *sendRing) descIsFull() bool {
@@ -260,10 +281,20 @@ func (r *sendRing) reclaimConsumed() {
 		r.reclaimedHead++
 	}
 	r.cachedHead = head
+	if head == r.tail {
+		// The ring is empty. Start over at offset 0, so that a body fits that
+		// is larger than the space before and after the current offset.
+		r.payloadTail = 0
+		r.payloadHead = 0
+	}
 }
 
 func (r *sendRing) headAcquire() uint64 {
 	return atomic.LoadUint64(r.headPtr())
+}
+
+func (r *sendRing) submittedAcquire() uint64 {
+	return atomic.LoadUint64(r.submittedPtr())
 }
 
 func (r *sendRing) closedAcquire() bool {
@@ -293,6 +324,10 @@ func (r *sendRing) wakeEpochPtr() *uint64 {
 	return (*uint64)(unsafe.Add(r.control, sendRingControlWakeEpoch))
 }
 
+func (r *sendRing) submittedPtr() *uint64 {
+	return (*uint64)(unsafe.Add(r.control, sendRingControlSubmitted))
+}
+
 func (r *sendRing) closedPtr() *uint64 {
 	return (*uint64)(unsafe.Add(r.control, sendRingControlClosed))
 }
@@ -300,17 +335,6 @@ func (r *sendRing) closedPtr() *uint64 {
 type sendRingReservation struct {
 	offset uint64
 	end    uint64
-}
-
-func saturatedNanos(timeoutMillis int64) time.Duration {
-	if timeoutMillis <= 0 {
-		return time.Duration(timeoutMillis)
-	}
-	maxMillis := int64(1<<63-1) / int64(time.Millisecond)
-	if timeoutMillis >= maxMillis {
-		return time.Duration(1<<63 - 1)
-	}
-	return time.Duration(timeoutMillis) * time.Millisecond
 }
 
 func isPowerOfTwo(value uint64) bool {

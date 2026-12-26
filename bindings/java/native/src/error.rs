@@ -1,7 +1,7 @@
 //! Native error mapping and reporting.
 
 use jni::JNIEnv;
-use jni::objects::{JObject, JThrowable, JValue};
+use jni::objects::{JThrowable, JValue};
 use omq_tokio::Error;
 use std::cell::{Cell, RefCell};
 use std::ffi::CString;
@@ -188,45 +188,6 @@ pub(crate) fn throw_omq(env: &mut JNIEnv<'_>, error: Error) {
         _ => "io/omq/OMQException",
     };
     throw_java(env, class, error.to_string());
-}
-
-fn exception_class(error: &Error) -> &'static str {
-    match error {
-        Error::Timeout | Error::WouldBlock => "io/omq/TimeoutException",
-        Error::Closed => "io/omq/ClosedException",
-        Error::InvalidEndpoint(_) | Error::UnsupportedScheme(_) => {
-            "io/omq/InvalidEndpointException"
-        }
-        Error::Protocol(_)
-        | Error::HandshakeFailed(_)
-        | Error::AuthenticationFailed { .. }
-        | Error::UnsupportedZmtpVersion { .. } => "io/omq/ProtocolException",
-        _ => "io/omq/OMQException",
-    }
-}
-
-pub(crate) fn exception_object<'local>(
-    env: &mut JNIEnv<'local>,
-    error: Error,
-) -> jni::errors::Result<JObject<'local>> {
-    let message = env.new_string(error.to_string())?;
-    env.new_object(
-        exception_class(&error),
-        "(Ljava/lang/String;)V",
-        &[JValue::Object(&message)],
-    )
-}
-
-pub(crate) fn runtime_exception_object<'local>(
-    env: &mut JNIEnv<'local>,
-    message: &str,
-) -> jni::errors::Result<JObject<'local>> {
-    let message = env.new_string(message)?;
-    env.new_object(
-        "io/omq/OMQException",
-        "(Ljava/lang/String;)V",
-        &[JValue::Object(&message)],
-    )
 }
 
 pub(crate) fn jni_error(error: jni::errors::Error) -> Error {

@@ -9,11 +9,12 @@ final class SendRing implements AutoCloseable {
     private static final int DEFAULT_DESC_CAPACITY = 4096;
     private static final long DEFAULT_PAYLOAD_CAPACITY = 16L * 1024L * 1024L;
 
-    private static final long CONTROL_BYTES = 640;
+    private static final long CONTROL_BYTES = 768;
     private static final long CONTROL_HEAD = 0;
     private static final long CONTROL_TAIL = 128;
     private static final long CONTROL_CLOSED = 256;
     private static final long CONTROL_WORKER_PARKED = 384;
+    private static final long CONTROL_SUBMITTED = 640;
     private static final int SPIN_LIMIT = 512;
 
     private static final long DESC_BYTES = 64;
@@ -40,6 +41,25 @@ final class SendRing implements AutoCloseable {
     private long payloadTail;
     private long payloadHead;
 
+    /** Sends without waiting. Returns false if there is no room now, or never for this body. */
+    boolean trySend(long socketHandle, byte[] body) {
+        ensure(socketHandle);
+        if (body.length > payloadCapacity || descIsFull()) {
+            return false;
+        }
+        Reservation reservation = reservePayload(body.length);
+        if (reservation == null) {
+            reclaimConsumed();
+            reservation = reservePayload(body.length);
+        }
+        if (reservation == null) {
+            return false;
+        }
+        publish(reservation, body);
+        return true;
+    }
+
+    /** Sends, or returns false once the socket has taken all earlier messages if the body can't fit. */
     boolean send(long socketHandle, byte[] body) {
         ensure(socketHandle);
         if (body.length > payloadCapacity) {
@@ -63,7 +83,11 @@ final class SendRing implements AutoCloseable {
                 spins = waitForSpace(spins, seen, -1);
             }
         }
+        publish(reservation, body);
+        return true;
+    }
 
+    private void publish(Reservation reservation, byte[] body) {
         if (body.length > 0) {
             MemorySegment.copy(MemorySegment.ofArray(body), 0, payload, reservation.offset(), body.length);
         }
@@ -75,11 +99,14 @@ final class SendRing implements AutoCloseable {
         ATOMIC_LONG.setRelease(control, CONTROL_TAIL / Long.BYTES, tail);
         // Pairs with the worker's parked-flag store and tail recheck.
         VarHandle.fullFence();
+        if (shutdownRequested) {
+            // The worker may have ended without this message.
+            throw new ClosedException("native send ring closed");
+        }
         if ((long) ATOMIC_LONG.getVolatile(control, CONTROL_WORKER_PARKED / Long.BYTES) != 0
                 && ATOMIC_LONG.compareAndSet(control, CONTROL_WORKER_PARKED / Long.BYTES, 1L, 0L)) {
             NativeFfm.sendRingWake(handle);
         }
-        return true;
     }
 
     private boolean descIsFull() {
@@ -121,8 +148,18 @@ final class SendRing implements AutoCloseable {
             reclaimedHead++;
         }
         cachedHead = head;
+        if (head == tail) {
+            // The ring is empty. Start over at offset 0, so that a body fits that
+            // is larger than the space before and after the current offset.
+            payloadTail = 0;
+            payloadHead = 0;
+        }
     }
 
+    /**
+     * Waits until the socket has taken every message sent through the ring, so that a message sent
+     * directly can't overtake them. Returns false on timeout.
+     */
     boolean drainIfOpen(long timeoutMillis) {
         if (handle == 0) {
             return true;
@@ -130,8 +167,7 @@ final class SendRing implements AutoCloseable {
         long start = System.nanoTime();
         long timeoutNanos = saturatedNanos(timeoutMillis);
         int spins = 0;
-        long head;
-        while (tail != (head = headAcquire())) {
+        while (tail != submittedAcquire()) {
             checkOpen();
             if (timeoutMillis == 0) {
                 return false;
@@ -144,35 +180,38 @@ final class SendRing implements AutoCloseable {
                 }
                 remainingMillis = Math.max(1, (timeoutNanos - elapsed) / 1_000_000L);
             }
-            spins = waitForSpace(spins, head, remainingMillis);
+            if (spins < SPIN_LIMIT) {
+                spins = spin(spins);
+            } else {
+                NativeFfm.sendRingWaitSubmitted(handle, tail, remainingMillis);
+            }
         }
-        reclaimConsumed();
         return true;
     }
 
+    /** Whether the socket has taken every message sent through the ring. */
     boolean isDrained() {
-        if (handle == 0) {
+        if (handle == 0 || tail == submittedAcquire()) {
             return true;
         }
-        if (tail != headAcquire()) {
-            return false;
-        }
-        reclaimConsumed();
-        return true;
+        checkOpen();
+        return false;
     }
 
+    /**
+     * Rejects further sends. The native close hands over the messages in the ring and wakes a send
+     * that waits.
+     */
     void shutdown() {
         shutdownRequested = true;
-        long current = handle;
-        if (current == 0) {
-            return;
-        }
-        ATOMIC_LONG.setRelease(control, CONTROL_CLOSED / Long.BYTES, 1L);
-        NativeFfm.sendRingWake(current);
     }
 
     private long headAcquire() {
         return (long) ATOMIC_LONG.getAcquire(control, CONTROL_HEAD / Long.BYTES);
+    }
+
+    private long submittedAcquire() {
+        return (long) ATOMIC_LONG.getAcquire(control, CONTROL_SUBMITTED / Long.BYTES);
     }
 
     private boolean closedAcquire() {
@@ -227,9 +266,6 @@ final class SendRing implements AutoCloseable {
         payloadTail = 0;
         payloadHead = 0;
         handle = created;
-        if (shutdownRequested) {
-            ATOMIC_LONG.setRelease(control, CONTROL_CLOSED / Long.BYTES, 1L);
-        }
     }
 
     @Override
@@ -249,16 +285,20 @@ final class SendRing implements AutoCloseable {
 
     /** Spins briefly, then parks natively until the head moves past {@code seenHead}. */
     private int waitForSpace(int spins, long seenHead, long timeoutMillis) {
-        if (spins < 256) {
-            Thread.onSpinWait();
-            return spins + 1;
-        }
         if (spins < SPIN_LIMIT) {
-            Thread.yield();
-            return spins + 1;
+            return spin(spins);
         }
         NativeFfm.sendRingWait(handle, seenHead, timeoutMillis);
         return spins;
+    }
+
+    private static int spin(int spins) {
+        if (spins < 256) {
+            Thread.onSpinWait();
+        } else {
+            Thread.yield();
+        }
+        return spins + 1;
     }
 
     private static long saturatedNanos(long timeoutMillis) {

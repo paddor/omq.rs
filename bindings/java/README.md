@@ -96,7 +96,8 @@ under `io/omq/native/...`.
 
 - `Context` owns native IO threads and creates sockets.
 - `Context.shareKey()` / `Context.fromShareKey(...)` explicitly share one
-  native context core and `inproc://` namespace across Java handles.
+  native context core and `inproc://` namespace across Java handles. The
+  context ends when its last handle closes.
 - `SocketOptions` builds reusable pre-I/O option sets for socket creation.
 - `Socket` is `AutoCloseable`; use try-with-resources.
 - `Message` is immutable and supports single-part and multipart payloads.
@@ -105,11 +106,18 @@ under `io/omq/native/...`.
 - Sync receive methods transparently drain an FFM off-heap ring filled
   from native `recv_many_into()`, so scalar `receive*` calls amortize native
   transition cost without exposing batch APIs.
-- Blocking receives on virtual threads drain cached ring data first and then
-  park through a native async receive when empty.
+- Blocking sends and receives on virtual threads use the rings while that
+  needs no waiting and then park until a native async task is done. The other
+  calls that wait, such as `waitConnected`, `Monitor.receive` or a close with
+  linger, hold the carrier thread.
+- Interrupting a thread does not end a blocking call. Closing its socket does.
 - `sendAsync` and `receiveAsync` return `CompletableFuture` values backed by
   native OMQ runtime tasks, not Java worker threads. Cancel the returned
-  future to abort the native task.
+  future, or give it an `orTimeout`, to abort the native task: it then takes or
+  sends no message. A stage that depends on the future does not abort it, and
+  neither does a `get` that times out. Callbacks may block and may use sockets:
+  they run on the thread that waits for the future or on one of a pool, never
+  on an I/O thread.
 - Socket calls are serialized with a reentrant lock. Treat a socket as a single-thread
   object; create more sockets for more concurrent flows.
 

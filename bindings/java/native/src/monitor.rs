@@ -1,5 +1,7 @@
 //! Monitor handles, events, and receive operations.
 
+use crate::closing::Closing;
+use crate::context::SharedContext;
 use crate::convert::{nullable_bytes, nullable_string, optional_duration_from_millis};
 use crate::error::{guard, jni_error, throw_omq};
 use crate::identity::peer_info_object;
@@ -9,16 +11,16 @@ use jni::JNIEnv;
 use jni::objects::{JClass, JObject, JValue};
 use jni::sys::{jint, jlong, jobject};
 use omq_tokio::{
-    Context, DisconnectReason, Error, MonitorEvent as NativeMonitorEvent, MonitorRecvError,
-    MonitorStream, MonitorTryRecvError, PeerCommandKind, PeerInfo as NativePeerInfo,
+    DisconnectReason, Error, MonitorEvent as NativeMonitorEvent, MonitorRecvError, MonitorStream,
+    MonitorTryRecvError, PeerCommandKind, PeerInfo as NativePeerInfo,
 };
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 struct JavaMonitor {
-    ctx: Context,
+    /// Does not keep the context open.
+    ctx: Weak<SharedContext>,
     stream: Mutex<Option<MonitorStream>>,
-    closed: AtomicBool,
+    closing: Closing,
 }
 
 struct EventParts<'a> {
@@ -343,10 +345,6 @@ fn monitor_recv_with_timeout(
     monitor: &JavaMonitor,
     timeout_millis: jlong,
 ) -> Result<Option<NativeMonitorEvent>, Error> {
-    if monitor.closed.load(Ordering::Acquire) {
-        return Err(Error::Closed);
-    }
-
     let mut stream = {
         let mut guard = monitor
             .stream
@@ -359,21 +357,25 @@ fn monitor_recv_with_timeout(
 
     let result = if timeout_millis == 0 {
         monitor_try_recv_result(stream.try_recv())
-    } else {
+    } else if let Some(ctx) = monitor.ctx.upgrade() {
         let timeout = optional_duration_from_millis(timeout_millis)?;
-        let (returned, result) = monitor.ctx.block_on(async move {
+        let closing = monitor.closing.clone();
+        let (returned, result) = ctx.block_on(async move {
+            let receive = async { stream.recv().await.map(Some).map_err(monitor_recv_error) };
+            let receive = closing.end(receive);
             let result = match timeout {
-                Some(timeout) => match tokio::time::timeout(timeout, stream.recv()).await {
-                    Ok(Ok(event)) => Ok(Some(event)),
-                    Ok(Err(error)) => Err(monitor_recv_error(error)),
-                    Err(_) => Ok(None),
-                },
-                None => stream.recv().await.map(Some).map_err(monitor_recv_error),
+                Some(timeout) => tokio::time::timeout(timeout, receive)
+                    .await
+                    .unwrap_or(Ok(None)),
+                None => receive.await,
             };
             (stream, result)
         });
         stream = returned;
         result
+    } else {
+        monitor_try_recv_result(stream.try_recv())
+            .and_then(|event| event.map(Some).ok_or(Error::Closed))
     };
 
     let mut guard = monitor
@@ -395,9 +397,9 @@ pub extern "system" fn Java_io_omq_Native_socketMonitor(
             let socket = socket_from_handle(handle)?;
             let materialized = socket.materialize()?;
             Ok(Box::into_raw(Box::new(JavaMonitor {
-                ctx: socket.context().clone(),
+                ctx: Arc::downgrade(socket.context()),
                 stream: Mutex::new(Some(materialized.monitor())),
-                closed: AtomicBool::new(false),
+                closing: Closing::new(),
             })) as jlong)
         })();
 
@@ -440,6 +442,22 @@ pub extern "system" fn Java_io_omq_Native_monitorRecv(
     })
 }
 
+/// Ends a receive in progress. The monitor stays valid until `monitorClose`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_omq_Native_monitorShutdown(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) {
+    guard(&mut env, (), |_env| {
+        if handle != 0 {
+            // SAFETY: Java frees the handle in `monitorClose`, after this.
+            let monitor = unsafe { &*(handle as *const JavaMonitor) };
+            monitor.closing.begin();
+        }
+    });
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_omq_Native_monitorClose(
     mut env: JNIEnv<'_>,
@@ -450,10 +468,6 @@ pub extern "system" fn Java_io_omq_Native_monitorClose(
         if handle == 0 {
             return;
         }
-        let monitor = unsafe { Box::from_raw(handle as *mut JavaMonitor) };
-        monitor.closed.store(true, Ordering::Release);
-        if let Ok(mut stream) = monitor.stream.lock() {
-            stream.take();
-        }
+        drop(unsafe { Box::from_raw(handle as *mut JavaMonitor) });
     });
 }

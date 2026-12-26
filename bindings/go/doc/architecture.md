@@ -9,10 +9,9 @@ The Go binding is an idiomatic package over a small C ABI implemented by
 threads. Go caller goroutines never own transport, reconnect, compression,
 or ZMTP state.
 
-The public API is goroutine-safe. Socket close marks native state closed and
-wakes later operations through typed errors. Native handles are kept alive
-until Go finalizers release the small handle object, so close does not race
-with an in-flight cgo call by freeing memory underneath it.
+The public API is goroutine-safe. `Close` ends the calls that wait and makes
+later ones return `ErrClosed`. It frees the native handle once every call that
+uses it has returned.
 
 ## Calls
 
@@ -34,20 +33,18 @@ Timeout helpers are convenience wrappers around context-aware loops:
 - `timeout > 0`: deadline
 
 Go cancellation is handled before entering cgo and by a native cancel handle
-while a receive is blocked. User goroutines do not need to close a socket from
-another goroutine to interrupt a blocked receive.
+while a call is blocked. User goroutines do not need to close a socket from
+another goroutine to interrupt it.
 
-Most socket types serialize native calls through the pinned owner goroutine.
-Their inproc and round-robin fast paths contain thread-owned SPSC producers.
-`REQ` and `REP` use thread-neutral, mutex-backed send routes. Their scalar data
-calls therefore skip the owner-channel handoff and serialize directly with a
-per-socket native-call mutex. All scalar blocking receives wait in native code
-with cancellation. `TryRecv` and `TryRecvInto` remain nonblocking.
+Calls run on the caller's thread, also at the same time on one socket: the
+native socket does not care which thread calls. Of several receives that have
+to wait, one waits in native code and the others in Go, without a thread each.
+Sends do the same, except on types where each message can wait for a peer of
+its own (`ROUTER`, `SERVER`, `PEER`).
 
-`Socket.Run(ctx, fn)` executes `fn` on the socket owner goroutine, pinned to
-one OS thread. It is the low-latency path for tight loops. `BoundSocket`
-keeps scalar methods, but skips the per-call owner-channel handoff while
-preserving the one-native-thread-per-socket rule.
+`Socket.Run(ctx, fn)` calls `fn` on the caller's goroutine, pinned to one OS
+thread. It is the low-latency path for tight loops: `BoundSocket` keeps scalar
+methods, but goes through native rings. Other calls can run beside it.
 
 ## Data Path
 
@@ -60,14 +57,22 @@ payload into a native SPSC send ring. A native worker drains descriptors in
 batches and submits them with OMQ's private `try_send_many` path. Native
 keeps each ring slot alive until the OMQ `Message` drops, so Go buffers are
 never retained by Rust.
+Multipart messages and bodies of 16 MiB or more go to the socket directly,
+once it has taken every message sent through the ring before them.
 When `Run` returns, the worker hands the messages left in the ring to the
 socket in the background. Later sends wait for it, so they keep their
 order, and close waits for it up to the linger.
 
 Hot `BoundSocket` receives use a native SPSC receive ring. Rust refills the
-ring with `try_recv_many_into`, `recv_many_into`, or `recv_many_timeout_into`
-and Go drains scalar `RecvInto` calls from ring descriptors. No public batch
-API is exposed.
+ring with `try_recv_many_into` or `recv_many_registered_cancelable_into` and
+Go drains scalar `RecvInto` calls from ring descriptors. No public batch API
+is exposed. When `Run` returns, messages left in the ring go back to the
+socket.
+
+All receives of a socket share its `ReadAhead`: messages taken from the engine
+in a batch and not returned yet. While one receive waits in the engine, the
+others take single messages, because the waiting one does not see the
+`ReadAhead`.
 
 OPTIMIZE: the current hot path still copies payload bytes at the Go/native
 boundary. Single-part sends copy into the native send ring. Single-part
@@ -78,10 +83,8 @@ measure owned native send buffers that Go fills before transfer to OMQ, plus
 a direct native `RecvInto` path that decodes single-part messages into the
 caller buffer when batching would not be harmed.
 
-The general scalar API remains context-aware and goroutine-safe. SPSC-backed
-socket types pay the owner-channel and cgo transition costs on each operation.
-`REQ` and `REP` scalar data calls pay only the cgo transition. Use `Socket.Run`
-for other tight socket loops that need to amortize these costs.
+The general scalar API pays the cgo transition on each operation. Use
+`Socket.Run` for tight socket loops that need to amortize this cost.
 
 ## Channels
 

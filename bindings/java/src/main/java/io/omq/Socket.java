@@ -16,6 +16,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.LongConsumer;
 import java.util.function.LongFunction;
 import java.util.function.Predicate;
@@ -42,9 +43,7 @@ public final class Socket implements AutoCloseable {
         this.context = context;
         this.type = type;
         this.state = new State(
-                Native.socketCreate(contextHandle, type.code()),
-                owner,
-                type == SocketType.PUSH || type == SocketType.SCATTER);
+                Native.socketCreate(contextHandle, type.code()), owner);
         owner.add(state);
         this.cleanable = CLEANER.register(this, state);
     }
@@ -99,6 +98,10 @@ public final class Socket implements AutoCloseable {
     /** Sends a single-part binary message by copying {@code body}. */
     public Socket send(byte[] body) {
         Objects.requireNonNull(body, "body");
+        if (Thread.currentThread().isVirtual()) {
+            sendVirtual(body);
+            return this;
+        }
         synchronized (state) {
             long handle = state.handle();
             if (usesSendRing() && state.sendRing.send(handle, body)) {
@@ -146,6 +149,10 @@ public final class Socket implements AutoCloseable {
         operationLock.lock();
         try {
             Objects.requireNonNull(message, "message");
+            if (Thread.currentThread().isVirtual()) {
+                sendVirtual(message, FOREVER);
+                return this;
+            }
             byte[][] parts = message.toNative();
             synchronized (state) {
                 long handle = state.handle();
@@ -207,15 +214,21 @@ public final class Socket implements AutoCloseable {
         try {
             Objects.requireNonNull(message, "message");
             Objects.requireNonNull(timeout, "timeout");
-            byte[][] parts = message.toNative();
             long timeoutMillis = millis(timeout);
+            if (Thread.currentThread().isVirtual()) {
+                return sendVirtual(message, timeoutMillis);
+            }
+            byte[][] parts = message.toNative();
             synchronized (state) {
                 long handle = state.handle();
+                long start = System.nanoTime();
                 if (!drainSendRing(timeoutMillis)) {
                     return false;
                 }
+                long waited = (System.nanoTime() - start) / 1_000_000L;
                 return Native.socketSendMultipartTimeout(
-                        handle, parts, message.routingId().orElse(0), timeoutMillis) != 0;
+                        handle, parts, message.routingId().orElse(0),
+                        Math.max(0, timeoutMillis - waited)) != 0;
             }
         } finally {
             operationLock.unlock();
@@ -331,20 +344,60 @@ public final class Socket implements AutoCloseable {
         operationLock.lock();
         try {
             Objects.requireNonNull(message, "message");
-            NativeFuture<Void> future = new NativeFuture<>();
-            byte[][] parts = message.toNative();
-            try {
-                long task;
-                synchronized (state) {
-                    long handle = state.handle();
-                    drainSendRingOrThrow(FOREVER);
-                    task = Native.socketSendAsync(handle, parts, message.routingId().orElse(0), future);
-                }
-                future.setNativeTask(task);
-            } catch (OMQException error) {
-                future.completeExceptionally(error);
+            return startSend(message, FOREVER, NativeFuture.create(this));
+        } finally {
+            operationLock.unlock();
+        }
+    }
+
+    private NativeFuture<Void> startSend(
+            Message message, long timeoutMillis, NativeFuture<Void> future) {
+        byte[][] parts = message.toNative();
+        int routingId = message.routingId().orElse(0);
+        try {
+            synchronized (state) {
+                future.setNativeTask(Native.socketSendAsync(
+                        state.handle(), parts, routingId, timeoutMillis, future));
             }
-            return future;
+        } catch (OMQException error) {
+            future.completeExceptionally(error);
+        }
+        return future;
+    }
+
+    /**
+     * Sends from a virtual thread. A native call that waits would keep the carrier thread from the
+     * other virtual threads, so this waits for a native task instead.
+     */
+    private boolean sendVirtual(Message message, long timeoutMillis) {
+        synchronized (state) {
+            long handle = state.handle();
+            if (drainSendRing(0) && Native.socketTrySendMultipart(
+                    handle, message.toNative(), message.routingId().orElse(0)) != 0) {
+                return true;
+            }
+        }
+        if (timeoutMillis == 0) {
+            return false;
+        }
+        try {
+            await(startSend(message, timeoutMillis, NativeFuture.internal()));
+            return true;
+        } catch (TimeoutException timeoutError) {
+            return false;
+        }
+    }
+
+    private void sendVirtual(byte[] body) {
+        operationLock.lock();
+        try {
+            synchronized (state) {
+                long handle = state.handle();
+                if (usesSendRing() && state.sendRing.trySend(handle, body)) {
+                    return;
+                }
+            }
+            sendVirtual(Message.fromNative(body, 0), FOREVER);
         } finally {
             operationLock.unlock();
         }
@@ -369,7 +422,7 @@ public final class Socket implements AutoCloseable {
         try {
             requireIdentitySocket();
             if (Thread.currentThread().isVirtual()) {
-                return await(recvFromAsync());
+                return await(recvFromAsync(FOREVER, NativeFuture.internal()));
             }
             return withRecvRing((ring, handle) -> ring.receiveFrom(handle, FOREVER));
         } finally {
@@ -386,7 +439,7 @@ public final class Socket implements AutoCloseable {
             long timeoutMillis = millis(timeout);
             try {
                 if (Thread.currentThread().isVirtual()) {
-                    return Optional.of(await(recvFromAsync(timeout)));
+                    return Optional.of(await(recvFromAsync(timeoutMillis, NativeFuture.internal())));
                 }
                 synchronized (state) {
                     long handle = state.handle();
@@ -409,20 +462,20 @@ public final class Socket implements AutoCloseable {
 
     /** Receives a body and sender asynchronously; cancellation aborts the native receive. */
     public CompletableFuture<ReceivedMessage> recvFromAsync() {
-        return recvFromAsyncMillis(FOREVER);
+        return recvFromAsync(FOREVER, NativeFuture.create(this));
     }
 
     /** Receives a body and sender asynchronously before the timeout. */
     public CompletableFuture<ReceivedMessage> recvFromAsync(Duration timeout) {
         Objects.requireNonNull(timeout, "timeout");
-        return recvFromAsyncMillis(millis(timeout));
+        return recvFromAsync(millis(timeout), NativeFuture.create(this));
     }
 
-    private CompletableFuture<ReceivedMessage> recvFromAsyncMillis(long timeoutMillis) {
+    private CompletableFuture<ReceivedMessage> recvFromAsync(
+            long timeoutMillis, NativeFuture<ReceivedMessage> future) {
         operationLock.lock();
         try {
             requireIdentitySocket();
-            NativeFuture<ReceivedMessage> future = new NativeFuture<>();
             try {
                 synchronized (state) {
                     long handle = state.handle();
@@ -431,6 +484,7 @@ public final class Socket implements AutoCloseable {
                         future.complete(cached.orElseThrow());
                     } else {
                         future.setNativeTask(Native.socketRecvFromAsync(handle, timeoutMillis, future));
+                        leaveMessagesTo(future);
                     }
                 }
             } catch (OMQException error) {
@@ -622,7 +676,7 @@ public final class Socket implements AutoCloseable {
     public CompletableFuture<Message> receiveAsync() {
         operationLock.lock();
         try {
-            NativeFuture<Message> future = new NativeFuture<>();
+            NativeFuture<Message> future = NativeFuture.create(this);
             try {
                 Optional<Message> cached = tryReceiveCachedMessage();
                 if (cached.isPresent()) {
@@ -631,6 +685,7 @@ public final class Socket implements AutoCloseable {
                 }
                 long task = withHandle(handle -> Native.socketRecvAsync(handle, FOREVER, future));
                 future.setNativeTask(task);
+                leaveMessagesTo(future);
             } catch (OMQException error) {
                 future.completeExceptionally(error);
             }
@@ -645,7 +700,7 @@ public final class Socket implements AutoCloseable {
         operationLock.lock();
         try {
             Objects.requireNonNull(timeout, "timeout");
-            NativeFuture<Message> future = new NativeFuture<>();
+            NativeFuture<Message> future = NativeFuture.create(this);
             long timeoutMillis = millis(timeout);
             try {
                 Optional<Message> cached = tryReceiveCachedMessage();
@@ -655,6 +710,7 @@ public final class Socket implements AutoCloseable {
                 }
                 long task = withHandle(handle -> Native.socketRecvAsync(handle, timeoutMillis, future));
                 future.setNativeTask(task);
+                leaveMessagesTo(future);
             } catch (OMQException error) {
                 future.completeExceptionally(error);
             }
@@ -1152,7 +1208,8 @@ public final class Socket implements AutoCloseable {
         operationLock.lock();
         try {
             Objects.requireNonNull(authenticator, "authenticator");
-            withHandleVoid(handle -> Native.socketSetPlainServerCallback(handle, authenticator));
+            withHandleVoid(handle -> Native.socketSetPlainServerCallback(
+                    handle, new NativeAuthenticator(authenticator)));
             return this;
         } finally {
             operationLock.unlock();
@@ -1197,7 +1254,8 @@ public final class Socket implements AutoCloseable {
             Objects.requireNonNull(authenticator, "authenticator");
             requireMatchingCurveKeypair(keypair);
             withHandleVoid(handle -> Native.socketSetCurveServerCallback(
-                    handle, keypair.publicKey(), keypair.secretKey(), authenticator));
+                    handle, keypair.publicKey(), keypair.secretKey(),
+                    new NativeAuthenticator(authenticator)));
             return this;
         } finally {
             operationLock.unlock();
@@ -1702,14 +1760,16 @@ public final class Socket implements AutoCloseable {
         }
     }
 
-    long nativeHandle() {
-        synchronized (state) {
-            return state.handle();
-        }
+    /**
+     * Returns the native socket, which stays until {@link #endUse}. Unlike the monitor, this does
+     * not wait for other calls. Hold it only for a moment.
+     */
+    long use() {
+        return state.use();
     }
 
-    Object nativeMonitor() {
-        return state;
+    void endUse() {
+        state.freeing.readLock().unlock();
     }
 
     private void withHandleVoid(LongConsumer action) {
@@ -1735,17 +1795,25 @@ public final class Socket implements AutoCloseable {
         }
     }
 
-    Optional<ReceiveEvent> tryReceiveCachedEvent() {
+    void leaveMessagesTo(NativeFuture<?> receive) {
+        state.recvRing.leaveMessagesTo(receive);
+    }
+
+    Optional<ReceiveEvent> takeCachedOrLeaveMessagesTo(NativeFuture<?> receive) {
         synchronized (state) {
             state.handle();
-            return state.recvRing.tryReceiveCachedMessage()
-                    .map(message -> new ReceiveEvent(this, message));
+            Optional<Message> cached = state.recvRing.tryReceiveCachedMessage();
+            if (cached.isEmpty()) {
+                leaveMessagesTo(receive);
+            }
+            return cached.map(message -> new ReceiveEvent(this, message));
         }
     }
 
     /** Closes the socket and releases native resources. */
     @Override
     public void close() {
+        state.close();
         cleanable.clean();
         context.remove(state);
     }
@@ -1850,7 +1918,7 @@ public final class Socket implements AutoCloseable {
             if (cached.isPresent()) {
                 return cached.orElseThrow();
             }
-            future = new NativeFuture<>();
+            future = NativeFuture.internal();
             long task = Native.socketRecvAsync(handle, timeoutMillis, future);
             future.setNativeTask(task);
         }
@@ -1891,19 +1959,22 @@ public final class Socket implements AutoCloseable {
     static final class State implements Runnable {
         private final AtomicLong handle;
         private final Set<State> owner;
-        private final boolean usesSendRing;
         private final SendRing sendRing = new SendRing();
         private final RecvRing recvRing = new RecvRing();
+        /** Write-locked to free the native socket. */
+        private final ReentrantReadWriteLock freeing = new ReentrantReadWriteLock();
 
-        private State(long handle, Set<State> owner, boolean usesSendRing) {
+        private State(long handle, Set<State> owner) {
             this.handle = new AtomicLong(handle);
             this.owner = owner;
-            this.usesSendRing = usesSendRing;
         }
 
+        /** Closes a dropped socket. Its linger must not hold up the cleaning of others. */
         @Override
         public void run() {
-            close();
+            if (handle.get() != 0) {
+                NativeFuture.runInPool(this::close);
+            }
         }
 
         long handle() {
@@ -1914,21 +1985,63 @@ public final class Socket implements AutoCloseable {
             return handle;
         }
 
+        private long use() {
+            if (!freeing.readLock().tryLock()) {
+                throw new ClosedException("socket closed");
+            }
+            try {
+                return handle();
+            } catch (ClosedException closed) {
+                freeing.readLock().unlock();
+                throw closed;
+            }
+        }
+
         void close() {
             close(CONFIGURED_LINGER);
         }
 
         void close(long lingerMillis) {
+            long handle = takeHandle();
+            if (handle != 0) {
+                Native.socketShutdown(handle, lingerMillis);
+            }
+            release(handle);
+        }
+
+        /** Closes all sockets at once: the linger of one must not hold up calls on the others. */
+        static void closeAll(State[] states) {
+            long[] handles = new long[states.length];
+            for (int i = 0; i < states.length; i++) {
+                handles[i] = states[i].takeHandle();
+            }
+            Native.socketsShutdown(handles);
+            for (int i = 0; i < states.length; i++) {
+                states[i].release(handles[i]);
+            }
+        }
+
+        /** Rejects further calls. Returns 0 if the socket was closed before. */
+        private long takeHandle() {
             long handle = this.handle.getAndSet(0);
             if (handle != 0) {
-                if (usesSendRing) {
-                    sendRing.shutdown();
-                }
-                Native.socketShutdown(handle, lingerMillis);
+                sendRing.shutdown();
+            }
+            return handle;
+        }
+
+        /** Frees the socket after its shutdown, once the calls that waited have ended. */
+        private void release(long handle) {
+            if (handle != 0) {
                 synchronized (this) {
                     sendRing.close();
                     recvRing.close();
-                    Native.socketClose(handle);
+                    freeing.writeLock().lock();
+                    try {
+                        Native.socketClose(handle);
+                    } finally {
+                        freeing.writeLock().unlock();
+                    }
                 }
             }
             owner.remove(this);

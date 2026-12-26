@@ -7,15 +7,14 @@ use crate::convert::{
 };
 use crate::error::{CLOSED, CONFIG, status_from_result};
 use crate::ffi::OmqGoStatus;
-use crate::socket::recv::RECV_BATCH;
+use crate::socket::read_ahead::ReadAhead;
 use crate::stats::{SOCKETS_CREATED, SOCKETS_FREED, bump};
 use bytes::Bytes;
 use omq_tokio::blocking::Socket as BlockingSocket;
-use omq_tokio::{Context, Error, Message, Options, SocketType};
-use std::collections::VecDeque;
+use omq_tokio::{Context, Error, Options, SocketType};
 use std::ffi::c_char;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 pub struct OmqGoSocket {
@@ -24,22 +23,29 @@ pub struct OmqGoSocket {
     options: Mutex<Options>,
     socket: OnceLock<BlockingSocket>,
     materialize_lock: Mutex<()>,
-    recv_cache: Mutex<VecDeque<Message>>,
-    recv_scratch: Mutex<Vec<Message>>,
+    pub(crate) read_ahead: Arc<ReadAhead>,
     closed: AtomicBool,
 }
+
+/// Go calls from any thread, and from several at the same time.
+const _: () = {
+    const fn assert_shared<T: Send + Sync>() {}
+    assert_shared::<OmqGoSocket>();
+};
 
 impl OmqGoSocket {
     pub(crate) const fn context(&self) -> &Context {
         &self.ctx
     }
 
+    /// The handles share their send queues. A handle of its own for each send
+    /// would leave one queue behind per message.
     pub(crate) fn materialize(&self) -> Result<BlockingSocket, Error> {
         if self.closed.load(Ordering::Acquire) {
             return Err(Error::Closed);
         }
         if let Some(socket) = self.socket.get() {
-            return Ok(socket.clone());
+            return Ok(socket.clone_shared());
         }
 
         let _guard = self
@@ -47,7 +53,7 @@ impl OmqGoSocket {
             .lock()
             .map_err(|_| Error::Config("materialize lock poisoned".to_string()))?;
         if let Some(socket) = self.socket.get() {
-            return Ok(socket.clone());
+            return Ok(socket.clone_shared());
         }
 
         let options = self
@@ -58,7 +64,7 @@ impl OmqGoSocket {
         options.validate()?;
         let socket = self.ctx.blocking_socket(self.socket_type, options);
         self.socket
-            .set(socket.clone())
+            .set(socket.clone_shared())
             .map_err(|_| Error::Config("socket materialized concurrently".to_string()))?;
         Ok(socket)
     }
@@ -70,6 +76,10 @@ impl OmqGoSocket {
         if self.closed.load(Ordering::Acquire) {
             return Err(Error::Closed);
         }
+        let _guard = self
+            .materialize_lock
+            .lock()
+            .map_err(|_| Error::Config("materialize lock poisoned".to_string()))?;
         if self.socket.get().is_some() {
             return Err(Error::Config(
                 "socket options must be set before bind, connect, send, or recv".to_string(),
@@ -116,8 +126,7 @@ pub extern "C" fn omq_go_socket_new(
             options: Mutex::new(Options::default()),
             socket: OnceLock::new(),
             materialize_lock: Mutex::new(()),
-            recv_cache: Mutex::new(VecDeque::new()),
-            recv_scratch: Mutex::new(Vec::with_capacity(RECV_BATCH)),
+            read_ahead: Arc::default(),
             closed: AtomicBool::new(false),
         }));
     }
@@ -374,5 +383,6 @@ pub extern "C" fn omq_go_socket_free(socket: *mut OmqGoSocket) {
 }
 
 pub(crate) mod options;
+pub(crate) mod read_ahead;
 pub(crate) mod recv;
 pub(crate) mod send;

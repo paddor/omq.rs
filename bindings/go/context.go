@@ -63,7 +63,8 @@ func Open(config Config) (*Context, error) {
 	return ctx, nil
 }
 
-// OpenShared imports a process-local shared native context.
+// OpenShared imports a process-local shared native context. It ends when the
+// last of its handles is closed, whichever that is.
 func OpenShared(key ShareKey) (*Context, error) {
 	handle, err := contextFromShareKeyNative(key)
 	if err != nil {
@@ -124,7 +125,8 @@ func (c *Context) Socket(socketType SocketType, opts ...SocketOption) (*Socket, 
 	return socket, nil
 }
 
-// Close closes all owned sockets and terminates the context.
+// Close closes all sockets of this context. It ends the native context, unless
+// another handle from OpenShared is still open.
 func (c *Context) Close() error {
 	return c.CloseContext(context.Background())
 }
@@ -187,8 +189,12 @@ func (state *contextState) removeSocket(socket *socketState) {
 func (state *contextState) closeAll() {
 	defer close(state.closeDone)
 	sockets := state.detachSockets()
+	// All at once: the linger of one must not hold up calls on the others.
 	for _, socket := range sockets {
-		_ = socket.close(context.Background(), socketOp{kind: socketOpClose, useConfigured: true})
+		socket.startClose(socket.configuredLinger())
+	}
+	for _, socket := range sockets {
+		_ = socket.waitClose(context.Background())
 	}
 	state.freeOnce.Do(func() {
 		state.mu.Lock()

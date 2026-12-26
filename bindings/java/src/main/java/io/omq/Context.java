@@ -30,8 +30,8 @@ public final class Context implements AutoCloseable {
         this.cleanable = CLEANER.register(this, state);
     }
 
-    private Context(long handle, boolean owner) {
-        this.state = new State(handle, owner);
+    private Context(long handle) {
+        this.state = new State(handle);
         this.cleanable = CLEANER.register(this, state);
     }
 
@@ -53,7 +53,7 @@ public final class Context implements AutoCloseable {
         if (handle == 0) {
             return Optional.empty();
         }
-        return Optional.of(new Context(handle, false));
+        return Optional.of(new Context(handle));
     }
 
     /** Returns an opaque process-local key for importing this context. */
@@ -92,35 +92,30 @@ public final class Context implements AutoCloseable {
         sockets.remove(state);
     }
 
-    /** Closes all owned sockets and terminates the native context. */
+    /**
+     * Closes all sockets created with this handle. The native context ends with its last open
+     * handle.
+     */
     @Override
     public void close() {
         synchronized (state) {
-            for (Socket.State socket : sockets.toArray(Socket.State[]::new)) {
-                socket.close();
-            }
+            Socket.State.closeAll(sockets.toArray(Socket.State[]::new));
             cleanable.clean();
         }
     }
 
     private static final class State implements Runnable {
         private final AtomicLong handle;
-        private final boolean owner;
 
         private State(long handle) {
-            this(handle, true);
-        }
-
-        private State(long handle, boolean owner) {
             this.handle = new AtomicLong(handle);
-            this.owner = owner;
         }
 
         @Override
         public synchronized void run() {
             long handle = this.handle.getAndSet(0);
             if (handle != 0) {
-                Native.contextClose(handle, owner);
+                Native.contextClose(handle);
             }
         }
 

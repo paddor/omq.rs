@@ -34,10 +34,20 @@ struct SendRingControl {
     /// Bumped by every wake so producer waits never miss one.
     wake_epoch: AtomicUsize,
     _pad4: [u8; 120],
-    /// Set by the producer while it waits for ring space.
+    /// What the producer waits for: `WAITS_FOR_SPACE`, `WAITS_FOR_SUBMISSION`,
+    /// or 0.
     producer_waiting: AtomicUsize,
     _pad5: [u8; 120],
+    /// The socket has taken every message before this cursor. The worker moves
+    /// it when it finds the ring empty. `head` says less: it passes a small
+    /// message before the socket has it, and a large one only after its
+    /// delivery.
+    submitted: AtomicUsize,
+    _pad6: [u8; 120],
 }
+
+const WAITS_FOR_SPACE: usize = 1;
+const WAITS_FOR_SUBMISSION: usize = 2;
 
 impl SendRingControl {
     fn new() -> Self {
@@ -54,6 +64,8 @@ impl SendRingControl {
             _pad4: [0; 120],
             producer_waiting: AtomicUsize::new(0),
             _pad5: [0; 120],
+            submitted: AtomicUsize::new(0),
+            _pad6: [0; 120],
         }
     }
 }
@@ -228,16 +240,41 @@ impl OmqGoSendRingShared {
         self.control.worker_parked.store(0, Ordering::Relaxed);
     }
 
-    /// Park the producer until the head moves past `seen_head`, a wake bumps
-    /// the epoch past `seen_epoch`, the ring closes, or `timeout` elapses.
+    /// Park the producer until the head moves past `seen_head`. See
+    /// `wait_until` for the other ways out.
     fn wait_space(&self, seen_head: usize, seen_epoch: usize, timeout: Option<Duration>) {
+        self.wait_until(WAITS_FOR_SPACE, seen_epoch, timeout, || {
+            self.control.head.load(Ordering::SeqCst) != seen_head
+        });
+    }
+
+    /// Park the producer until the socket has taken every message before
+    /// `cursor`. See `wait_until` for the other ways out.
+    fn wait_submitted(&self, cursor: usize, seen_epoch: usize, timeout: Option<Duration>) {
+        self.wait_until(WAITS_FOR_SUBMISSION, seen_epoch, timeout, || {
+            self.control.submitted.load(Ordering::SeqCst) == cursor
+        });
+    }
+
+    /// Park the producer until `ready`, a wake bumps the epoch past
+    /// `seen_epoch`, the ring closes, or `timeout` elapses. The change that
+    /// makes `ready` true is followed by `notify_producer(waits_for)`.
+    fn wait_until(
+        &self,
+        waits_for: usize,
+        seen_epoch: usize,
+        timeout: Option<Duration>,
+        ready: impl Fn() -> bool,
+    ) {
         let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
         let Ok(mut space) = self.space.lock() else {
             return;
         };
-        self.control.producer_waiting.store(1, Ordering::SeqCst);
+        self.control
+            .producer_waiting
+            .store(waits_for, Ordering::SeqCst);
         loop {
-            if self.control.head.load(Ordering::SeqCst) != seen_head
+            if ready()
                 || self.control.wake_epoch.load(Ordering::SeqCst) != seen_epoch
                 || self.closed()
             {
@@ -264,6 +301,21 @@ impl OmqGoSendRingShared {
         self.control.producer_waiting.store(0, Ordering::Relaxed);
     }
 
+    /// Wake a producer that waits for what has just changed.
+    fn notify_producer(&self, waits_for: usize) {
+        if self.control.producer_waiting.load(Ordering::SeqCst) == waits_for {
+            let _space = self.space.lock();
+            self.space_changed.notify_all();
+        }
+    }
+
+    /// Tell the producer that the socket has taken every message before
+    /// `cursor`.
+    fn publish_submitted(&self, cursor: usize) {
+        self.control.submitted.store(cursor, Ordering::SeqCst);
+        self.notify_producer(WAITS_FOR_SUBMISSION);
+    }
+
     fn message_at(self: &Arc<Self>, cursor: usize) -> Message {
         let desc = self.desc[cursor & self.desc_mask];
         Message::single(Bytes::from_owner(SendSlotOwner {
@@ -288,10 +340,7 @@ impl OmqGoSendRingShared {
             self.control.head.store(reclaim.cursor, Ordering::SeqCst);
         }
         drop(reclaim);
-        if self.control.producer_waiting.load(Ordering::SeqCst) != 0 {
-            let _space = self.space.lock();
-            self.space_changed.notify_all();
-        }
+        self.notify_producer(WAITS_FOR_SPACE);
     }
 }
 
@@ -314,6 +363,9 @@ fn send_ring_worker(shared: Arc<OmqGoSendRingShared>) {
         }
 
         if batch.is_empty() {
+            if spins == 0 {
+                shared.publish_submitted(head);
+            }
             if shared.closed() {
                 break;
             }
@@ -473,6 +525,30 @@ pub extern "C" fn omq_go_send_ring_wait(
         (&*ring)
             .shared
             .wait_space(seen_head as usize, seen_epoch as usize, timeout);
+    }
+}
+
+/// Park until the socket has taken every message before `cursor`, a wake
+/// bumps the epoch past `seen_epoch`, the ring closes, or `timeout_millis`
+/// elapses (negative waits forever). Callers recheck their condition after it
+/// returns.
+#[unsafe(no_mangle)]
+pub extern "C" fn omq_go_send_ring_wait_submitted(
+    ring: *mut OmqGoSendRing,
+    cursor: u64,
+    seen_epoch: u64,
+    timeout_millis: i64,
+) {
+    if ring.is_null() {
+        return;
+    }
+    let timeout = u64::try_from(timeout_millis)
+        .ok()
+        .map(Duration::from_millis);
+    unsafe {
+        (&*ring)
+            .shared
+            .wait_submitted(cursor as usize, seen_epoch as usize, timeout);
     }
 }
 

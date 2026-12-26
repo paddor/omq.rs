@@ -3,6 +3,7 @@
 //! NOTE: `bindings/java/native/src/ring/codec.rs` duplicates this
 //! ring logic. Apply every change or fix to both.
 
+use bytes::Bytes;
 use omq_tokio::Message;
 
 pub(crate) fn encoded_message_len(message: &Message) -> usize {
@@ -35,4 +36,18 @@ pub(crate) fn write_message_encoded(message: &Message, out: &mut [u8]) {
         out[offset..offset + part.len()].copy_from_slice(part);
         offset += part.len();
     }
+}
+
+pub(crate) fn decode_message(encoded: &[u8], part_count: usize) -> Message {
+    if part_count == 1 {
+        return Message::from_slice(encoded);
+    }
+
+    let (lengths, mut bodies) = encoded.split_at(4 + 4 * part_count);
+    let (lengths, _) = lengths[4..].as_chunks::<4>();
+    Message::multipart(lengths.iter().map(|len| {
+        let (body, rest) = bodies.split_at(u32::from_ne_bytes(*len) as usize);
+        bodies = rest;
+        Bytes::copy_from_slice(body)
+    }))
 }

@@ -3,7 +3,10 @@ package omq
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"runtime"
+	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -100,49 +103,57 @@ func TestReqScalarReceiveCancellationAndClose(t *testing.T) {
 	}
 }
 
-func TestCanceledRecvWaitObservesAcceptedResult(t *testing.T) {
-	state := &socketState{
-		ops:       make(chan socketOp),
-		ownerDone: make(chan struct{}),
+func TestTimeoutsLoseAndSendNothing(t *testing.T) {
+	ctx := openTestContext(t)
+	defer closeContext(t, ctx)
+	push := newTestSocket(t, ctx, Push, SendHWM(4))
+	defer closeSocket(t, push)
+	pull := newTestSocket(t, ctx, Pull, RecvHWM(4))
+	defer closeSocket(t, pull)
+	endpoint, err := pull.Bind("inproc://go-timeouts")
+	if err != nil {
+		t.Fatal(err)
 	}
-	accepted := make(chan socketOp)
-	release := make(chan struct{})
+	if err := push.Connect(endpoint); err != nil {
+		t.Fatal(err)
+	}
+
+	accepted := make(chan []string, 1)
 	go func() {
-		op := <-state.ops
-		op.call.started.Store(true)
-		accepted <- op
-		<-release
-		op.call.resp <- socketResult{message: String("welcome")}
+		var sent []string
+		for i := range 10_000 {
+			body := strconv.Itoa(i)
+			err := push.SendTimeout(String(body), time.Duration(1+rand.IntN(40))*time.Microsecond)
+			if err == nil {
+				sent = append(sent, body)
+			} else if !errors.Is(err, ErrTimeout) {
+				t.Errorf("Send err = %v, want ErrTimeout", err)
+			}
+		}
+		accepted <- sent
 	}()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan socketResult, 1)
-	go func() {
-		result, err := state.do(ctx, false, socketOp{kind: socketOpRecvWait})
-		result.err = err
-		done <- result
-	}()
-
-	<-accepted
-	cancel()
-	select {
-	case result := <-done:
-		close(release)
-		t.Fatalf("receive returned before accepted result: %v", result.err)
-	case <-time.After(20 * time.Millisecond):
+	var sent, received []string
+	start := time.Now()
+	for (sent == nil || len(received) < len(sent)) && time.Since(start) < 30*time.Second {
+		msg, err := pull.RecvTimeout(time.Duration(1+rand.IntN(40)) * time.Microsecond)
+		if err == nil {
+			received = append(received, msg.String())
+			continue
+		}
+		if !errors.Is(err, ErrTimeout) {
+			t.Fatalf("Recv err = %v, want ErrTimeout", err)
+		}
+		select {
+		case sent = <-accepted:
+		default:
+		}
 	}
-	close(release)
-
-	select {
-	case result := <-done:
-		if result.err != nil {
-			t.Fatal(result.err)
-		}
-		if got := result.message.String(); got != "welcome" {
-			t.Fatalf("message = %q, want welcome", got)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("receive did not return accepted result")
+	if msg, err := pull.RecvTimeout(50 * time.Millisecond); err == nil {
+		received = append(received, msg.String())
+	}
+	if !slices.Equal(received, sent) {
+		t.Fatalf("received %d messages, want the %d accepted ones", len(received), len(sent))
 	}
 }
 

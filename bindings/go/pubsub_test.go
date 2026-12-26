@@ -2,6 +2,7 @@ package omq
 
 import (
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -223,5 +224,40 @@ func assertRecvString(t *testing.T, socket *Socket, want string) {
 	}
 	if got := msg.String(); got != want {
 		t.Fatalf("message = %q, want %q", got, want)
+	}
+}
+
+// The burst fits into the send HWM, so the publisher must not drop any of it.
+func TestPubBurstOverWebSocketArrivesInOrder(t *testing.T) {
+	const count = 900
+	ctx := openTestContext(t)
+	defer closeContext(t, ctx)
+
+	pub := newTestSocket(t, ctx, Pub)
+	defer closeSocket(t, pub)
+	sub := newTestSocket(t, ctx, Sub)
+	defer closeSocket(t, sub)
+
+	endpoint, err := pub.Bind("ws://127.0.0.1:*/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sub.SubscribeString(""); err != nil {
+		t.Fatal(err)
+	}
+	if err := sub.Connect(endpoint); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pub.WaitSubscribedTimeout(1, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := range count {
+		if err := pub.SendTimeout(String(strconv.Itoa(i)), 5*time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range count {
+		assertRecvString(t, sub, strconv.Itoa(i))
 	}
 }

@@ -1,32 +1,44 @@
 //! Socket handles, materialization, and endpoint operations.
 
-use crate::context::context_from_handle;
+use crate::closing::Closing;
+use crate::context::{SharedContext, context_from_handle};
 use crate::convert::{
     byte_array, duration_from_millis, java_string, optional_duration_from_millis,
     socket_type_from_code,
 };
 use crate::error::{guard, jni_error, throw_java, throw_omq, throw_omq_for_endpoint};
+use crate::ring::send::JavaSendRingShared;
 use bytes::Bytes;
 use jni::JNIEnv;
-use jni::objects::{JByteArray, JClass, JString};
+use jni::objects::{JByteArray, JClass, JLongArray, JString};
 use jni::sys::{jint, jlong, jstring};
 use omq_tokio::blocking::Socket as BlockingSocket;
-use omq_tokio::{Context, Endpoint, Error, Options, SocketType};
+use omq_tokio::{Endpoint, Error, Options, Socket, SocketType};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+
+enum CloseLinger {
+    Configured,
+    /// `None` waits forever.
+    Override(Option<Duration>),
+}
 
 pub(crate) struct JavaSocket {
-    ctx: Context,
+    ctx: Arc<SharedContext>,
     socket_type: SocketType,
     options: Mutex<Options>,
     socket: OnceLock<BlockingSocket>,
     materialize_lock: Mutex<()>,
     closed: AtomicBool,
+    closing: Closing,
+    /// The ring of `Socket.send(byte[])`, once it is in use.
+    send_ring: OnceLock<Arc<JavaSendRingShared>>,
 }
 
 impl JavaSocket {
-    pub(crate) const fn context(&self) -> &Context {
+    pub(crate) const fn context(&self) -> &Arc<SharedContext> {
         &self.ctx
     }
 
@@ -64,26 +76,69 @@ impl JavaSocket {
         Ok(created)
     }
 
-    fn shutdown(&self) {
-        self.shutdown_with(BlockingSocket::close);
+    /// Runs a wait on the async socket, which ends when this socket closes.
+    fn wait<T, W>(&self, wait: impl FnOnce(Socket) -> W) -> Result<T, Error>
+    where
+        T: Send + 'static,
+        W: Future<Output = Result<T, Error>> + Send + 'static,
+    {
+        let wait = wait(self.materialize()?.into_async());
+        self.ctx.block_on(self.closing.clone().end(wait))
     }
 
-    /// Closes with `linger` instead of the configured linger; `None` waits
-    /// forever.
-    fn shutdown_with_linger(&self, linger: Option<std::time::Duration>) {
-        self.shutdown_with(|socket| socket.close_with_linger(linger));
+    pub(crate) fn set_send_ring(&self, ring: Arc<JavaSendRingShared>) {
+        // Java creates one ring per socket.
+        let _ = self.send_ring.set(ring);
     }
 
-    fn shutdown_with(&self, close: impl FnOnce(BlockingSocket) -> Result<(), Error>) {
+    /// Waits until the socket has taken every message that is in the send
+    /// ring now.
+    pub(crate) fn earlier_sends(&self) -> impl Future<Output = Result<(), Error>> + Send + use<> {
+        let submission = self.send_ring.get().map(JavaSendRingShared::submission);
+        async move {
+            match submission {
+                Some(submission) => submission.await,
+                None => Ok(()),
+            }
+        }
+    }
+
+    /// Ends all calls that wait on this socket and returns what is left of the
+    /// close. The linger covers the messages in the send ring too.
+    fn start_close(&self, linger: CloseLinger) -> Option<impl Future<Output = ()> + Send + use<>> {
         let _guard = self
             .materialize_lock
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(PoisonError::into_inner);
         if self.closed.swap(true, Ordering::AcqRel) {
-            return;
+            return None;
         }
-        if let Some(socket) = self.socket.get() {
-            let _ = close(socket.clone());
+        self.closing.begin();
+        let socket = self.socket.get()?.clone().into_async();
+        let ring = self.send_ring.get().cloned();
+        if let Some(ring) = &ring {
+            ring.finish();
+        }
+        let linger = match linger {
+            CloseLinger::Configured => {
+                let options = self.options.lock();
+                options.unwrap_or_else(PoisonError::into_inner).linger
+            }
+            CloseLinger::Override(linger) => linger,
+        };
+        Some(async move {
+            let start = Instant::now();
+            if let Some(ring) = ring {
+                ring.finished(linger).await;
+            }
+            let linger = linger.map(|linger| linger.saturating_sub(start.elapsed()));
+            let _ = socket.close_with_linger(linger).await;
+        })
+    }
+
+    fn shutdown(&self, linger: CloseLinger) {
+        if let Some(close) = self.start_close(linger) {
+            self.ctx.block_on(close);
         }
     }
 
@@ -139,11 +194,6 @@ pub extern "system" fn Java_io_omq_Native_socketCreate(
                 return 0;
             }
         };
-        if ctx.is_closed() {
-            throw_omq(env, Error::Closed);
-            return 0;
-        }
-
         let socket_type = match socket_type_from_code(socket_type) {
             Ok(socket_type) => socket_type,
             Err(error) => {
@@ -153,12 +203,14 @@ pub extern "system" fn Java_io_omq_Native_socketCreate(
         };
 
         Box::into_raw(Box::new(JavaSocket {
-            ctx: ctx.context().clone(),
+            ctx: Arc::clone(ctx),
             socket_type,
             options: Mutex::new(Options::default()),
             socket: OnceLock::new(),
             materialize_lock: Mutex::new(()),
             closed: AtomicBool::new(false),
+            closing: Closing::new(),
+            send_ring: OnceLock::new(),
         })) as jlong
     })
 }
@@ -177,14 +229,48 @@ pub extern "system" fn Java_io_omq_Native_socketShutdown(
 ) {
     guard(&mut env, (), |env| {
         let result = socket_from_handle(handle).and_then(|socket| {
-            if linger_millis == CONFIGURED_LINGER {
-                socket.shutdown();
+            socket.shutdown(if linger_millis == CONFIGURED_LINGER {
+                CloseLinger::Configured
             } else {
-                socket.shutdown_with_linger(optional_duration_from_millis(linger_millis)?);
-            }
-
+                CloseLinger::Override(optional_duration_from_millis(linger_millis)?)
+            });
             Ok(())
         });
+
+        if let Err(error) = result {
+            throw_omq(env, error);
+        }
+    });
+}
+
+/// Closes sockets of one context at once, with their configured lingers.
+/// Skips handles that are 0.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_omq_Native_socketsShutdown(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handles: JLongArray<'_>,
+) {
+    guard(&mut env, (), |env| {
+        let result = (|| {
+            let len = env.get_array_length(&handles).map_err(jni_error)?;
+            let mut raw_handles = vec![0; len as usize];
+            env.get_long_array_region(&handles, 0, &mut raw_handles)
+                .map_err(jni_error)?;
+            let sockets = raw_handles
+                .into_iter()
+                .filter(|&handle| handle != 0)
+                .map(socket_from_handle)
+                .collect::<Result<Vec<_>, _>>()?;
+            let closes: Vec<_> = sockets
+                .iter()
+                .filter_map(|socket| socket.start_close(CloseLinger::Configured))
+                .collect();
+            if !closes.is_empty() {
+                sockets[0].ctx.block_on(futures::future::join_all(closes));
+            }
+            Ok(())
+        })();
 
         if let Err(error) = result {
             throw_omq(env, error);
@@ -204,7 +290,7 @@ pub extern "system" fn Java_io_omq_Native_socketClose(
         }
 
         let socket = unsafe { Box::from_raw(handle as *mut JavaSocket) };
-        socket.shutdown();
+        socket.shutdown(CloseLinger::Configured);
     });
 }
 
@@ -404,9 +490,9 @@ pub extern "system" fn Java_io_omq_Native_socketWaitConnected(
         let result = (|| {
             let socket = socket_from_handle(handle)?;
             let timeout = duration_from_millis(timeout_millis)?;
-            let count = socket
-                .materialize()?
-                .wait_connected(min_peers as usize, timeout)?;
+            let count = socket.wait(|socket| async move {
+                socket.wait_connected(min_peers as usize, timeout).await
+            })?;
             Ok(count as jint)
         })();
 
@@ -441,9 +527,11 @@ pub extern "system" fn Java_io_omq_Native_socketWaitSubscribed(
         let result = (|| {
             let socket = socket_from_handle(handle)?;
             let timeout = duration_from_millis(timeout_millis)?;
-            let count = socket
-                .materialize()?
-                .wait_subscribed(min_subscriptions as u64, timeout)?;
+            let count = socket.wait(|socket| async move {
+                socket
+                    .wait_subscribed(min_subscriptions as u64, timeout)
+                    .await
+            })?;
             Ok(count as jlong)
         })();
 

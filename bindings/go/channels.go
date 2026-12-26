@@ -29,7 +29,9 @@ type SocketChannels struct {
 	done   chan struct{}
 }
 
-// Channels adapts a socket to Go channels.
+// Channels adapts a socket to Go channels until ctx ends or the socket closes.
+// Then Rx and Errors are closed, and nothing takes messages from Tx any more. A
+// message from Tx that can't be sent is dropped and its error goes to Errors.
 func (s *Socket) Channels(ctx context.Context, opts ChannelOptions) (*SocketChannels, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -51,7 +53,6 @@ func (s *Socket) Channels(ctx context.Context, opts ChannelOptions) (*SocketChan
 	var rx chan Message
 	var tx chan Message
 
-	// Complete setup before a receive can block the socket owner goroutine.
 	monitor, monitorErr := s.Monitor()
 
 	if s.socketType.canRecv() {
@@ -62,15 +63,16 @@ func (s *Socket) Channels(ctx context.Context, opts ChannelOptions) (*SocketChan
 				msg, err := s.Recv(ctx)
 				if err != nil {
 					if !errors.Is(err, ErrCanceled) && !errors.Is(err, ErrClosed) {
-						reportError(ctx, errorsCh, err)
+						reportError(errorsCh, err)
 					}
 					return
 				}
 				ok, err := sendRx(ctx, rx, msg, policy)
 				if err != nil {
-					reportError(ctx, errorsCh, err)
+					reportError(errorsCh, err)
 				}
 				if !ok {
+					s.putBack(msg)
 					return
 				}
 			}
@@ -84,11 +86,10 @@ func (s *Socket) Channels(ctx context.Context, opts ChannelOptions) (*SocketChan
 				select {
 				case <-ctx.Done():
 					return
+				case <-s.state.closing.Done():
+					return
 				case msg, ok := <-tx:
-					if !ok {
-						return
-					}
-					if !sendChannelBatch(ctx, s, tx, msg, errorsCh) {
+					if !ok || !sendChannelBatch(ctx, s, tx, msg, errorsCh) {
 						return
 					}
 				}
@@ -104,13 +105,15 @@ func (s *Socket) Channels(ctx context.Context, opts ChannelOptions) (*SocketChan
 				event, err := monitor.Recv(ctx)
 				if err != nil {
 					if !errors.Is(err, ErrCanceled) && !errors.Is(err, ErrClosed) {
-						reportError(ctx, errorsCh, err)
+						reportError(errorsCh, err)
 					}
 					return
 				}
 				select {
 				case eventsCh <- event:
 				case <-ctx.Done():
+					return
+				case <-s.state.closing.Done():
 					return
 				}
 			}
@@ -135,7 +138,9 @@ func (s *Socket) Channels(ctx context.Context, opts ChannelOptions) (*SocketChan
 	}, nil
 }
 
-// Close stops channel workers.
+// Close stops channel workers. Messages in Rx stay readable. A received
+// message that found Rx full goes back to the socket. Messages in Tx that the
+// socket has not taken yet are dropped.
 func (c *SocketChannels) Close() {
 	if c == nil {
 		return
@@ -144,14 +149,15 @@ func (c *SocketChannels) Close() {
 	<-c.done
 }
 
-func reportError(ctx context.Context, errorsCh chan<- error, err error) {
+func reportError(errorsCh chan<- error, err error) {
 	select {
 	case errorsCh <- err:
-	case <-ctx.Done():
 	default:
 	}
 }
 
+// sendRx hands msg to rx. It returns false once the worker has to end, and rx
+// has not got msg then.
 func sendRx(ctx context.Context, rx chan Message, msg Message, policy OverrunPolicy) (bool, error) {
 	switch policy {
 	case OverrunDropNewest:
@@ -170,11 +176,8 @@ func sendRx(ctx context.Context, rx chan Message, msg Message, policy OverrunPol
 		case <-rx:
 		default:
 		}
-		select {
-		case rx <- msg:
-		case <-ctx.Done():
-			return false, nil
-		}
+		// There is room now: only this worker sends to rx.
+		rx <- msg
 		return true, nil
 	case OverrunReturnError:
 		select {
@@ -184,6 +187,12 @@ func sendRx(ctx context.Context, rx chan Message, msg Message, policy OverrunPol
 			return false, &Error{Err: "receive channel overrun"}
 		}
 	default:
+		// With room in rx, the end of ctx must not drop the message.
+		select {
+		case rx <- msg:
+			return true, nil
+		default:
+		}
 		select {
 		case rx <- msg:
 			return true, nil
@@ -193,6 +202,8 @@ func sendRx(ctx context.Context, rx chan Message, msg Message, policy OverrunPol
 	}
 }
 
+// sendChannelBatch sends first and messages that wait in tx. It returns false
+// once ctx has ended or the socket is closed.
 func sendChannelBatch(ctx context.Context, socket *Socket, tx <-chan Message, first Message, errorsCh chan<- error) bool {
 	if errFromContext(ctx) != nil {
 		return false
@@ -216,31 +227,25 @@ drain:
 	}
 
 	for len(batch) > 0 {
+		sent, err := socket.trySendBatch(batch)
+		batch = batch[sent:]
+		if errors.Is(err, ErrAgain) {
+			err = socket.Send(ctx, batch[0])
+			if err == nil {
+				batch = batch[1:]
+			}
+		}
+		if err == nil {
+			continue
+		}
+		if errors.Is(err, ErrCanceled) || errors.Is(err, ErrClosed) {
+			return false
+		}
+		reportError(errorsCh, err)
 		if errFromContext(ctx) != nil {
 			return false
 		}
-		sent, err := socket.trySendBatch(batch)
-		if sent > 0 {
-			batch = batch[sent:]
-			continue
-		}
-		if err == nil {
-			return true
-		}
-		if errors.Is(err, ErrAgain) {
-			if err := socket.Send(ctx, batch[0]); err != nil {
-				if !errors.Is(err, ErrCanceled) && !errors.Is(err, ErrClosed) {
-					reportError(ctx, errorsCh, err)
-				}
-				return false
-			}
-			batch = batch[1:]
-			continue
-		}
-		if !errors.Is(err, ErrCanceled) && !errors.Is(err, ErrClosed) {
-			reportError(ctx, errorsCh, err)
-		}
-		return false
+		batch = batch[1:]
 	}
 	return true
 }

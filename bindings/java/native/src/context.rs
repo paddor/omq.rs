@@ -3,34 +3,58 @@
 use crate::error::{guard, jni_error, throw_java, throw_omq};
 use jni::JNIEnv;
 use jni::objects::JClass;
-use jni::sys::{jboolean, jint, jlong, jlongArray};
+use jni::sys::{jint, jlong, jlongArray};
 use omq_tokio::{Context, ContextConfig, Error};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashMap;
+use std::ops::Deref;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 
-pub(crate) struct JavaContext {
-    ctx: Context,
-    closed: AtomicBool,
+/// The open contexts by share key.
+static CONTEXTS: LazyLock<Mutex<HashMap<u128, Weak<SharedContext>>>> =
+    LazyLock::new(Mutex::default);
+
+fn contexts() -> MutexGuard<'static, HashMap<u128, Weak<SharedContext>>> {
+    CONTEXTS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-impl JavaContext {
-    pub(crate) const fn context(&self) -> &Context {
-        &self.ctx
-    }
+/// A context that its Java handles and their sockets share. The last of them
+/// terminates it, because a call on a terminated context panics.
+pub(crate) struct SharedContext(Context);
 
-    pub(crate) fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::Acquire)
+impl SharedContext {
+    fn new(ctx: Context) -> Arc<Self> {
+        let key = ctx.share_key();
+        let shared = Arc::new(Self(ctx));
+        contexts().insert(key, Arc::downgrade(&shared));
+        shared
     }
 }
 
-pub(crate) fn context_from_handle(handle: jlong) -> Result<&'static JavaContext, Error> {
+impl Deref for SharedContext {
+    type Target = Context;
+
+    fn deref(&self) -> &Context {
+        &self.0
+    }
+}
+
+impl Drop for SharedContext {
+    fn drop(&mut self) {
+        contexts().remove(&self.0.share_key());
+        self.0.term();
+    }
+}
+
+fn into_handle(ctx: Arc<SharedContext>) -> jlong {
+    Box::into_raw(Box::new(ctx)) as jlong
+}
+
+pub(crate) fn context_from_handle(handle: jlong) -> Result<&'static Arc<SharedContext>, Error> {
     if handle == 0 {
         return Err(Error::Closed);
     }
-    let ctx = unsafe { &*(handle as *mut JavaContext) };
-    if ctx.closed.load(Ordering::Acquire) {
-        return Err(Error::Closed);
-    }
-    Ok(ctx)
+    // SAFETY: Java uses a handle only until it passes it to `contextClose`.
+    Ok(unsafe { &*(handle as *const Arc<SharedContext>) })
 }
 
 #[unsafe(no_mangle)]
@@ -49,13 +73,9 @@ pub extern "system" fn Java_io_omq_Native_contextCreate(
             return 0;
         }
 
-        let ctx = Context::with_config(ContextConfig {
+        into_handle(SharedContext::new(Context::with_config(ContextConfig {
             io_threads: io_threads as usize,
-        });
-        Box::into_raw(Box::new(JavaContext {
-            ctx,
-            closed: AtomicBool::new(false),
-        })) as jlong
+        })))
     })
 }
 
@@ -64,17 +84,11 @@ pub extern "system" fn Java_io_omq_Native_contextClose(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
     handle: jlong,
-    owner: jboolean,
 ) {
     guard(&mut env, (), |_env| {
-        if handle == 0 {
-            return;
-        }
-
-        let ctx = unsafe { Box::from_raw(handle as *mut JavaContext) };
-        let was_open = !ctx.closed.swap(true, Ordering::AcqRel);
-        if owner != 0 && was_open {
-            ctx.ctx.term();
+        if handle != 0 {
+            // SAFETY: Java passes each handle here once.
+            drop(unsafe { Box::from_raw(handle as *mut Arc<SharedContext>) });
         }
     });
 }
@@ -88,7 +102,7 @@ pub extern "system" fn Java_io_omq_Native_contextShareKey(
     guard(&mut env, std::ptr::null_mut(), |env| {
         let result = (|| {
             let ctx = context_from_handle(handle)?;
-            let key = ctx.ctx.share_key();
+            let key = ctx.share_key();
             let high = (key >> 64) as u64 as jlong;
             let low = key as u64 as jlong;
             let out = env.new_long_array(2).map_err(jni_error)?;
@@ -115,12 +129,7 @@ pub extern "system" fn Java_io_omq_Native_contextFromShareKey(
 ) -> jlong {
     guard(&mut env, 0, |_env| {
         let key = ((high as u64 as u128) << 64) | (low as u64 as u128);
-        let Some(ctx) = Context::from_share_key(key) else {
-            return 0;
-        };
-        Box::into_raw(Box::new(JavaContext {
-            ctx,
-            closed: AtomicBool::new(false),
-        })) as jlong
+        let ctx = contexts().get(&key).and_then(Weak::upgrade);
+        ctx.map_or(0, into_handle)
     })
 }

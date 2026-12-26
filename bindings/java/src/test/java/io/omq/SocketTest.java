@@ -13,6 +13,7 @@ import java.nio.ReadOnlyBufferException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.UUID;
@@ -150,6 +151,26 @@ final class SocketTest {
     }
 
     @Test
+    void sendBytesReusesRingForLargeBodiesOfAnySize() {
+        int mib = 1024 * 1024;
+        try (Context context = OMQ.context();
+             Socket pull = context.socket(SocketType.PULL);
+             Socket push = context.socket(SocketType.PUSH)) {
+            String endpoint = pull.bind("inproc://send-large-sizes-" + UUID.randomUUID());
+            push.connect(endpoint);
+            push.waitConnected(1, Duration.ofSeconds(5));
+
+            for (int size : new int[] {9 * mib, 12 * mib, 1_000, 16 * mib, 10 * mib}) {
+                byte[] body = new byte[size];
+                body[0] = 7;
+                body[size - 1] = 9;
+                assertTimeoutPreemptively(Duration.ofSeconds(5), () -> push.send(body));
+                assertArrayEquals(body, pull.receiveBytes(Duration.ofSeconds(5)).orElseThrow());
+            }
+        }
+    }
+
+    @Test
     void sendBytesFastPathOrdersBeforeMultipartSend() {
         try (Context context = OMQ.context();
              Socket pull = context.socket(SocketType.PULL);
@@ -168,6 +189,65 @@ final class SocketTest {
             assertArrayEquals(utf8("route"), multipart.part(0));
             assertArrayEquals(utf8("body"), multipart.part(1));
             assertEquals("last", pull.receive(Duration.ofSeconds(5)).orElseThrow().text());
+        }
+    }
+
+    @Test
+    void sendsPastTheRingNeedNoReceiverForEarlierBytes() {
+        Message multipart = Message.multipart(utf8("route"), utf8("body"));
+        // Too large for a copy, so it keeps its ring slot until it is received.
+        byte[] kept = new byte[1_000];
+        byte[] large = new byte[16 * 1024 * 1024 + 1];
+        try (Context context = OMQ.context();
+             Socket pull = context.socket(SocketType.PULL);
+             Socket push = context.socket(SocketType.PUSH)) {
+            push.connect(pull.bind("inproc://send-past-ring-" + UUID.randomUUID()));
+            push.waitConnected(1, Duration.ofSeconds(5));
+
+            List<Runnable> sends = List.of(
+                    () -> push.send(multipart),
+                    () -> assertTrue(push.send(multipart, Duration.ofSeconds(5))),
+                    () -> trySendUntilAccepted(push, multipart),
+                    () -> push.sendAsync(multipart).join(),
+                    () -> push.send(large));
+            for (Runnable send : sends) {
+                push.send(kept);
+                assertTimeoutPreemptively(Duration.ofSeconds(5), send::run);
+            }
+
+            for (int i = 0; i < sends.size(); i++) {
+                assertArrayEquals(kept, pull.receiveBytes(Duration.ofSeconds(5)).orElseThrow());
+                Message received = pull.receive(Duration.ofSeconds(5)).orElseThrow();
+                assertEquals(i < sends.size() - 1 ? 2 : 1, received.partCount());
+            }
+        }
+    }
+
+    @Test
+    void trySendStaysBehindBytesOfMutedSocket() {
+        for (int round = 0; round < 20; round++) {
+            String endpoint = "inproc://send-muted-order-" + UUID.randomUUID();
+            try (Context context = OMQ.context();
+                 Socket pull = context.socket(SocketType.PULL);
+                 Socket push = context.socket(SocketType.PUSH)) {
+                push.bind(endpoint);
+                push.send("first");
+                CompletableFuture<Void> second = CompletableFuture.runAsync(
+                        () -> trySendUntilAccepted(push, Message.multipart(utf8("route"), utf8("body"))));
+                pull.connect(endpoint);
+
+                assertEquals("first", pull.receive(Duration.ofSeconds(5)).orElseThrow().text());
+                assertEquals(2, pull.receive(Duration.ofSeconds(5)).orElseThrow().partCount());
+                second.join();
+            }
+        }
+    }
+
+    private static void trySendUntilAccepted(Socket socket, Message message) {
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (!socket.trySend(message)) {
+            assertTrue(System.nanoTime() < deadline, "trySend was never accepted");
+            Thread.onSpinWait();
         }
     }
 

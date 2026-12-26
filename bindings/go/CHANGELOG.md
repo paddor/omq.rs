@@ -2,6 +2,64 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `Socket.Send` and `SendTimeout` could return `ErrTimeout` or `ErrCanceled`
+  for a message that was sent, if the context ended at that moment.
+- `SocketChannels.Close` could drop a received message although `Rx` had room.
+- A received message that found `Rx` full when `SocketChannels` ended, by `Close`
+  or with `OverrunReturnError`, was dropped. It now goes back to the socket.
+- After a `Socket.Run` that left messages no peer had taken yet, a later
+  send or `Close` could wait on after its context or linger had ended.
+- In `Socket.Run`, a PUSH or SCATTER send of 8 to 16 MiB could wait forever
+  after a send of another size, although all earlier messages were gone.
+- In `Socket.Run`, `TrySend` of 16 MiB or more no longer waits for earlier
+  messages, and `Send` of such a body ends with its context meanwhile.
+- In `Socket.Run` on PUSH and SCATTER, multipart messages and bodies of
+  16 MiB or more no longer overtake single-part messages sent before them.
+  `TrySend` returns `ErrAgain` until the socket has taken those. A body of
+  that size no longer waits until peers have received them.
+- A PUB, XPUB or RADIO over `ws://`, or over `tcp://` with CURVE, sends in order
+  and keeps up to its send HWM of messages for a subscriber. A burst could
+  arrive out of order, and drop messages although the queue had space.
+- `ReceiveAny` and `Poller` could wait on although messages were there, if a
+  `Recv` of another goroutine on the same socket ran at that moment.
+- In `Socket.Run`, `RecvInto` dropped a message of more than 4 MiB with a
+  `ConfigError`, however large the buffer was.
+- `Socket.Run` dropped up to 512 messages that it had read ahead and `fn` had
+  not received by the time it returned. Later receives now get them, in order.
+- In `Socket.Run`, `BoundSocket.RecvInto` did not see messages that an earlier
+  `Recv` had read ahead. It could wait on although they were there, or return
+  later ones first.
+- Calls on a socket no longer wait for a `Send` or `Recv` of another goroutine
+  that waits. `Connect`, `Subscribe`, a `Send` beside a `Recv` or a `Recv` with
+  a timeout were stuck behind it, and `Socket.Channels` on `PAIR`, `DEALER`,
+  `ROUTER` and other two-way sockets did not send while nothing arrived.
+- `Socket.Run` returned while its function was still running, if the context
+  ended. It now returns what the function returns.
+- `Socket.Close` and `Context.Close` were stuck while a function in
+  `Socket.Run` waited in a receive or send. These calls now return
+  `ErrClosed`.
+- One message that a socket refused, such as one to an unknown peer with
+  `RouterMandatory`, ended the sending of `SocketChannels` for good: later
+  sends to `Tx` blocked. Now only that message is dropped, with its error in
+  `Errors`.
+- After `Socket.Close`, the goroutines of `SocketChannels` kept running and
+  `Errors` stayed open until `SocketChannels.Close`.
+- Closing the context that a `ShareKey` came from aborted the process if a
+  context from `OpenShared` still had a socket. The native context now ends
+  with the last of its handles.
+- `Context.Close` dropped messages that a `Socket.Run` had sent and the socket
+  not taken yet, whatever its linger. Only `Socket.Close` kept them.
+- `Context.Close` closes all sockets at once. Calls that waited on one were
+  held up by the linger of others.
+- `Socket.Close` could take twice the linger after a `Socket.Run`.
+- `Proxy` forwards both ways at the same time. When one side did not take
+  messages, it stopped forwarding the other way too, which could block both
+  peers for good, and it ignored `Control`.
+- When `Proxy` ends, a message it could not forward yet goes back to its socket
+  instead of being dropped.
+
 ## [0.2.8] - 2026-12-06
 
 ### Fixed

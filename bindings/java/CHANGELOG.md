@@ -2,6 +2,75 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `receiveAsync`, `recvFromAsync` and `OMQ.receiveAny` lost a message that
+  arrived at the moment the future was canceled or timed out by `orTimeout` or
+  `completeOnTimeout`. The message now stays in the socket. After
+  `completeAsync`, they always took one more message, which was lost. A
+  `sendAsync` given up at that moment could still send, although `cancel`
+  returned true.
+- `OMQ.receiveAny` hung on all sockets of the process while one call of it
+  waited for a blocking `receive` of another thread on the same socket. Closing
+  the other sockets of such a call hung too.
+- A waiting `receiveAsync`, `recvFromAsync` or `OMQ.receiveAny` could wait on
+  although messages were there, if a sync receive took them into its cache.
+- `Socket.send(byte[])` on PUSH and SCATTER could wait forever with a body of
+  8 to 16 MiB after a body of another size, although all earlier messages
+  were gone.
+- On PUSH and SCATTER, a multipart, timed, async, or oversized send after
+  `Socket.send(byte[])` waited until the peer had received the earlier
+  message if that was over 256 bytes, and `trySend` returned false. They now
+  wait only until the socket has taken it.
+- `receiveAsync`, `recvFromAsync`, `sendAsync` and `OMQ.receiveAny` never
+  completed when another class loader than the system one had loaded OMQ.java,
+  as in application servers and executable jars. Blocking receives on virtual
+  threads waited forever too, and the authenticators of `plainServer` and
+  `curveServer` rejected every client.
+- Every message that `receiveAsync` and `OMQ.receiveAny` returned stayed in
+  memory until the context closed.
+- Callbacks on the futures of `sendAsync`, `receiveAsync`, `recvFromAsync` and
+  `OMQ.receiveAny` ran on the I/O thread of the context. One that waited for
+  another message or for room to send stopped the whole context, forever if it
+  had no timeout. One that bound, connected or closed a socket failed with
+  "native OMQ panic". Callbacks now run on the thread that waits for the
+  future or on one of a pool.
+- `Socket.close()` waited for a running `waitSubscribed`, and
+  `Monitor.close()` for a running `Monitor.receive`, forever if that had no
+  timeout. Both calls now end with a `ClosedException`.
+- Closing the `Context` that `shareKey()` came from ended the native context
+  for handles from `fromShareKey` too. Their calls failed with "native OMQ
+  panic" and their waiting futures never completed. The native context now
+  ends with its last handle.
+- `Context.close()` left futures of `receiveAsync`, `recvFromAsync` and
+  `OMQ.receiveAny` open forever, and blocking receives on virtual threads
+  waiting, when many of them waited. They now all end with a
+  `ClosedException`.
+- A `Context` and its sockets that were dropped without `close` could print a
+  native panic when they were collected.
+- A socket that was dropped without `close` and lingered kept all sockets that
+  were dropped later open.
+- Closing dropped messages of `Socket.send(byte[])` and `send(String)` on
+  PUSH and SCATTER that the socket had not taken yet, whatever the linger, for
+  example all beyond the high water mark while no peer was there. The linger
+  now covers them, also in `Context.close()`.
+- `Context.close()` closed its sockets one after the other. The linger of one
+  kept calls on the others waiting, forever if it had no limit, and all the
+  lingers added up. It now closes them at once.
+- `sendAsync` after `Socket.send(byte[])` on PUSH and SCATTER blocked its
+  caller until the socket had taken all earlier messages: forever without a
+  peer, because `connect` had to wait too. It now returns at once, and its
+  future waits for the earlier messages.
+- A blocking send on a virtual thread held its carrier thread while it waited.
+  As many waiting sends as carriers, by default one per CPU, stopped all
+  virtual threads of the process, also those that would have received the
+  messages. Such a send now parks like a blocking receive.
+- A timed send after `Socket.send(byte[])` on PUSH and SCATTER took up to
+  twice its timeout.
+- `receiveAsync`, `recvFromAsync` and `sendAsync` failed with a
+  `ClosedException` while they waited if the garbage collector found that
+  nothing else referred to their `Socket`. A waiting call now keeps it open.
+
 ## [0.6.6] - 2026-12-06
 
 ### Added

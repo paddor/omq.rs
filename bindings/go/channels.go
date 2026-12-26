@@ -72,6 +72,7 @@ func (s *Socket) Channels(ctx context.Context, opts ChannelOptions) (*SocketChan
 					reportError(errorsCh, err)
 				}
 				if !ok {
+					s.putBack(msg)
 					return
 				}
 			}
@@ -138,8 +139,8 @@ func (s *Socket) Channels(ctx context.Context, opts ChannelOptions) (*SocketChan
 }
 
 // Close stops channel workers. Messages in Rx stay readable. A received
-// message that finds Rx full is dropped, and so are messages in Tx that the
-// socket has not taken yet.
+// message that found Rx full goes back to the socket. Messages in Tx that the
+// socket has not taken yet are dropped.
 func (c *SocketChannels) Close() {
 	if c == nil {
 		return
@@ -155,6 +156,8 @@ func reportError(errorsCh chan<- error, err error) {
 	}
 }
 
+// sendRx hands msg to rx. It returns false once the worker has to end, and rx
+// has not got msg then.
 func sendRx(ctx context.Context, rx chan Message, msg Message, policy OverrunPolicy) (bool, error) {
 	switch policy {
 	case OverrunDropNewest:
@@ -173,11 +176,8 @@ func sendRx(ctx context.Context, rx chan Message, msg Message, policy OverrunPol
 		case <-rx:
 		default:
 		}
-		select {
-		case rx <- msg:
-		case <-ctx.Done():
-			return false, nil
-		}
+		// There is room now: only this worker sends to rx.
+		rx <- msg
 		return true, nil
 	case OverrunReturnError:
 		select {

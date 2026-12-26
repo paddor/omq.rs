@@ -297,8 +297,8 @@ waits, until a wake finds no task. On Windows, a task that leaves wakes the next
 one itself.
 
 `poll()` waits in a thread of a separate pool instead, because it can watch
-several sockets. A `PollCancel` ends that wait when the task is canceled or a
-socket closes.
+several sockets. A `PollCancel` ends that wait when the task is canceled, a
+socket closes, or Python ends.
 
 ## Closing
 

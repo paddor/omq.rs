@@ -893,10 +893,19 @@ def _new_poll_threads() -> None:
     _poll_threads = ThreadPoolExecutor(1000, "pyomq-poll")
 
 
+def _end_polls() -> None:
+    for cancel in list(_running_polls):
+        cancel.cancel()
+
+
 _poll_threads: ThreadPoolExecutor
+_running_polls: set[_native.PollCancel] = set()
 _new_poll_threads()
 if sys.platform != "win32":
     os.register_at_fork(after_in_child=_new_poll_threads)
+# Python joins the threads of all pools when it ends, before `atexit` runs. It
+# calls this first.
+cast(Any, threading)._register_atexit(_end_polls)
 
 
 class Poller:
@@ -932,9 +941,9 @@ class Poller:
         if not ready and t != 0:
             loop = asyncio.get_running_loop()
             cancel = _native.PollCancel()
-            polls = [s._polls for s, _ in self._sockets.values()]
-            for of_socket in polls:
-                of_socket.add(cancel)
+            polls = [_running_polls, *(s._polls for s, _ in self._sockets.values())]
+            for running in polls:
+                running.add(cancel)
             try:
                 ready = await loop.run_in_executor(
                     _poll_threads, _native.wait_ready, pollin, pollout, t, cancel
@@ -942,8 +951,8 @@ class Poller:
             finally:
                 # The thread waits on after a cancellation of this task.
                 cancel.cancel()
-                for of_socket in polls:
-                    of_socket.discard(cancel)
+                for running in polls:
+                    running.discard(cancel)
             if not ready:
                 # Raises if close() ended the wait.
                 ready = _native.wait_ready(pollin, pollout, 0)

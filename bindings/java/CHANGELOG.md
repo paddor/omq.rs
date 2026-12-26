@@ -48,6 +48,8 @@
   `ClosedException`.
 - A `Context` and its sockets that were dropped without `close` could print a
   native panic when they were collected.
+- A socket that was dropped without `close` and lingered kept all sockets that
+  were dropped later open.
 - Closing dropped messages of `Socket.send(byte[])` and `send(String)` on
   PUSH and SCATTER that the socket had not taken yet, whatever the linger, for
   example all beyond the high water mark while no peer was there. The linger

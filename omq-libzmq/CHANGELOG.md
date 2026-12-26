@@ -265,6 +265,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ZMQ_EVENT_CONNECT_DELAYED`, `ZMQ_EVENT_CLOSED` and `ZMQ_EVENT_CONNECT_RETRIED`,
   a lost connection only the last. A connection that the socket itself ends is
   not reported as disconnected.
+- A PUB, XPUB, XSUB, ROUTER, STREAM, SERVER, RADIO or PEER socket is writable
+  before its first `zmq_bind` or `zmq_connect`, as in libzmq. It reported no
+  `ZMQ_POLLOUT` although it took messages, so an event loop that waits for that
+  before it sends hung.
 - `ZMQ_SNDBUF` and `ZMQ_RCVBUF` read back as -1 while they are not set, as in
   libzmq, not 0.
 - A peer that leaves in the middle of a message no longer fails the last frame of

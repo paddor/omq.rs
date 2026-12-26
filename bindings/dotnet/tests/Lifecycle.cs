@@ -302,6 +302,27 @@ static async Task OldMonitorLeavesTheNewOne()
     Check(first.Type == MonitorEventType.Listening, $"the new monitor got {first.Type}");
 }
 
+static async Task MonitorNamesRefusedPeers()
+{
+    using var context = new Context();
+    using var zap = context.CreateSocket(SocketType.Rep, new SocketOptions { Linger = 0 });
+    zap.Bind("inproc://zeromq.zap.01");
+    using var server = context.CreateSocket(SocketType.Pull, new SocketOptions { Linger = 0 });
+    server.SetOption(44, 1); // ZMQ_PLAIN_SERVER
+    server.SetOption(55, "dotnet"); // ZMQ_ZAP_DOMAIN
+    using var monitor = server.Monitor();
+    string endpoint = server.Bind("tcp://127.0.0.1:0");
+    using var client = context.CreateSocket(SocketType.Push, new SocketOptions { Linger = 0 });
+    client.ConfigurePlainClient("user", "wrong");
+    client.Connect(endpoint);
+    Message request = await zap.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    await zap.SendAsync(new Message(["1.0"u8.ToArray(), request.Parts[1], "400"u8.ToArray(), "no"u8.ToArray(), Array.Empty<byte>(), Array.Empty<byte>()]));
+    MonitorEvent next;
+    do next = await monitor.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    while (next.Type is MonitorEventType.Listening or MonitorEventType.Accepted);
+    Check(next.Type.ToString() == "HandshakeFailedAuth", $"the monitor calls a refused peer {next.Type}");
+}
+
 static void MonitorOutlivesItsContext()
 {
     foreach (bool dispose in new[] { false, true })
@@ -473,6 +494,7 @@ await ShutdownAndCancellationBoundPoll();
 await ShutdownCompletesPendingSend();
 await MonitorStopWakesReceive();
 await OldMonitorLeavesTheNewOne();
+await MonitorNamesRefusedPeers();
 MonitorOutlivesItsContext();
 await DisposeWakesPendingReceive();
 await IdleReceivesDoNoWork();

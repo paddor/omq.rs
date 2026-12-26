@@ -355,3 +355,33 @@ async def test_on_recv_while_the_stream_waits_to_send():
         with pytest.raises(TypeError):
             stream.send(cast(bytes, 3))
         stream.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no descriptor on Windows")
+@pytest.mark.asyncio
+async def test_the_loop_runs_while_messages_keep_coming():
+    with zmq.Context() as ctx, ctx.socket(zmq.PUSH) as push:
+        pull = ctx.socket(zmq.PULL)
+        pull.bind("inproc://stream")
+        push.connect("inproc://stream")
+        stream = ZMQStream(pull)
+        received = 0
+        stopped = asyncio.Event()
+
+        def receive(msg):
+            nonlocal received
+            received += 1
+            # There is always one more, unless the loop never gets its turn.
+            if not stopped.is_set() and received < 200_000:
+                push.send(msg[0])
+
+        stream.on_recv(receive)
+        push.send(b"0")
+        push.send(b"1")
+        while not received:
+            await asyncio.sleep(0)
+        stopped.set()
+        while pull.poll(0):
+            await asyncio.sleep(0)
+        assert received < 200_000
+        stream.close()

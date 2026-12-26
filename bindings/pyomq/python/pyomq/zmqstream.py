@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from collections import deque
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, Literal, overload
@@ -23,6 +24,9 @@ if TYPE_CHECKING:
 
 type SendCallback = Callable[[Sequence[Sendable], pyomq.MessageTracker | None], object]
 type _Send = Callable[[list[Sendable]], pyomq.MessageTracker | None]
+
+# Seconds of receiving until the event loop gets its turn.
+_RECV_TIME = 0.01
 
 
 def _get_IOLoop() -> type[IOLoop]:
@@ -38,6 +42,7 @@ class ZMQStream:
     io_loop: IOLoop
     _recv_callback: Callable[[Any], object] | None
     _recv_copy: bool
+    _recv_scheduled: bool
     _send_callback: SendCallback | None
     _closed: bool
     _fd: int
@@ -51,6 +56,7 @@ class ZMQStream:
         self.io_loop = io_loop or IOLoop.current()
         self._recv_callback = None
         self._recv_copy = True
+        self._recv_scheduled = False
         self._send_callback = None
         self._closed = False
         self._fd = socket.getsockopt(pyomq.FD)
@@ -86,7 +92,7 @@ class ZMQStream:
             self._stop_watching()
         elif self._watching:
             # The wake for a message that is there may be over.
-            self.io_loop.add_callback(self._handle_recv)
+            self._recv_later()
         else:
             self._start_watching()
 
@@ -195,7 +201,7 @@ class ZMQStream:
             os.read(self._fd, 8)
         except OSError:
             pass
-        self._handle_recv()
+        self._recv_for_a_while()
         # A receive that finds nothing consumes the wake for a send too.
         self._handle_send()
 
@@ -217,7 +223,17 @@ class ZMQStream:
             raise
         self._stop_watching()
 
-    def _handle_recv(self) -> None:
+    def _recv_later(self) -> None:
+        if not self._recv_scheduled:
+            self._recv_scheduled = True
+            self.io_loop.add_callback(self._recv_for_a_while, True)
+
+    def _recv_for_a_while(self, scheduled: bool = False) -> None:
+        if scheduled:
+            self._recv_scheduled = False
+        self._handle_recv(time.monotonic() + _RECV_TIME)
+
+    def _handle_recv(self, deadline: float | None = None) -> None:
         """Drain and invoke callback for all available messages."""
         # The callback can stop receiving or close the stream.
         while self._recv_callback is not None and not self._closed:
@@ -234,10 +250,13 @@ class ZMQStream:
                 result = self._recv_callback(parts)
             except Exception:
                 # Nothing signals again for the messages behind this one.
-                self.io_loop.add_callback(self._handle_recv)
+                self._recv_later()
                 raise
             if asyncio.iscoroutine(result):
                 asyncio.ensure_future(result)
+            if deadline is not None and time.monotonic() >= deadline:
+                self._recv_later()
+                break
 
     def _start_watching(self) -> None:
         """Register the socket FD with the IOLoop."""
@@ -256,7 +275,7 @@ class ZMQStream:
             except Exception:
                 return
             # Nothing signals again for what happened before.
-            self._handle_recv()
+            self._recv_for_a_while()
             self._handle_send()
 
         try:

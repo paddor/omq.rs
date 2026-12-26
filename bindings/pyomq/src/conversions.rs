@@ -5,7 +5,7 @@ use std::mem::ManuallyDrop;
 use bytes::Bytes;
 use omq_proto::message::{Message, Payload};
 use pyo3::buffer::PyUntypedBuffer;
-use pyo3::exceptions::{PyBufferError, PyValueError};
+use pyo3::exceptions::{PyBufferError, PyIndexError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes, PyList};
 
@@ -274,7 +274,8 @@ pub fn message_from_pyiterable(
         }
     }
     let message = match collected.len() {
-        0 => Message::new(),
+        // It would not even arrive over a transport other than inproc.
+        0 => return Err(PyIndexError::new_err("a message needs at least one part")),
         1 => Message::single(collected.into_iter().next().unwrap()),
         _ => Message::multipart(collected),
     };

@@ -18,6 +18,9 @@
   errno 4, for example a `Receive` in the main thread when a child process ended.
 - `Monitor.Dispose` after `Context.Shutdown` closes the monitor. It threw and left
   its socket open.
+- A `Context` and its sockets that are not disposed no longer keep the process from
+  exiting. The finalizer thread could wait for ever for the sockets that it had
+  yet to close, and nothing else was finalized after that.
 
 ## [0.3.6] - 2026-11-28
 

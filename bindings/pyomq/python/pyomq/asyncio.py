@@ -61,8 +61,11 @@ _WAKEUP_MODE_ASYNC = 1
 _WAKEUP_MODE_SYNC = 2
 
 
-def _resolved_future(result: Any) -> asyncio.Future[Any]:
-    loop = asyncio.get_running_loop()
+def _resolved_future(result: Any) -> FutureResult[Any]:
+    loop = asyncio._get_running_loop()
+    if loop is None:
+        # As in ``loop.run_until_complete(sock.recv())``.
+        return _DoneFuture(result)
     fut: asyncio.Future[Any] = loop.create_future()
     fut.set_result(None if result is _SEND_DONE else result)
     return fut
@@ -73,7 +76,7 @@ _MISSING: Final[object] = object()
 
 
 class _DoneFuture:
-    """Immediate send completion; the untracked None instance is shared.
+    """What is done at once, mostly a send. The one without a tracker is shared.
 
     asyncio takes it as a future. It would wrap it in a task otherwise, and a
     task that is canceled before it runs tells that nothing was sent.
@@ -81,7 +84,7 @@ class _DoneFuture:
 
     __slots__ = ("_value",)
 
-    def __init__(self, value: MessageTracker | None = None) -> None:
+    def __init__(self, value: Any = None) -> None:
         self._value = value
 
     @property
@@ -89,11 +92,11 @@ class _DoneFuture:
         # Futures belong to a loop. Before one runs, a task has to wrap this.
         return None if asyncio._get_running_loop() is None else False
 
-    def __await__(self) -> Generator[Any, None, MessageTracker | None]:
+    def __await__(self) -> Generator[Any, None, Any]:
         return self._value
         yield  # makes this a generator
 
-    def result(self) -> MessageTracker | None:
+    def result(self) -> Any:
         return self._value
 
     def done(self) -> bool:

@@ -463,3 +463,24 @@ def test_blocking_calls_take_high_descriptors(inproc_endpoint, blocking):
         for fd in opened:
             os.close(fd)
         resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="recv() needs the running loop")
+def test_a_receive_before_the_loop_runs_loses_nothing(inproc_endpoint):
+    loop = asyncio.new_event_loop()
+    try:
+        with zmq_async.Context() as ctx:
+            push, pull = ctx.socket(pyomq.PUSH), ctx.socket(pyomq.PULL)
+            pull.bind(inproc_endpoint)
+            push.connect(inproc_endpoint)
+            push.send(b"1")
+            push.send(b"2")
+            assert loop.run_until_complete(pull.poll(5000))
+            assert loop.run_until_complete(pull.recv()) == b"1"
+            receive = pull.recv_multipart()
+            assert loop.run_until_complete(asyncio.wait_for(receive, 5)) == [b"2"]
+            receive = pull.recv()
+            push.send(b"3")
+            assert loop.run_until_complete(asyncio.wait_for(receive, 5)) == b"3"
+    finally:
+        loop.close()

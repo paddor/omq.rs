@@ -742,11 +742,6 @@ impl SocketDriver {
     }
 }
 
-/// Whether this socket type sends SUBSCRIBE, CANCEL, JOIN or LEAVE.
-fn sends_subscriptions(socket_type: SocketType) -> bool {
-    supports_subscribe(socket_type) || supports_groups(socket_type)
-}
-
 /// One limiter per socket, shared by all peers and keyed by remote IP.
 fn recv_ip_rate_limiter(options: &Options) -> Option<Arc<SharedIpRateLimiter>> {
     options

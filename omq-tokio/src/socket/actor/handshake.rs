@@ -244,13 +244,11 @@ impl SocketDriver {
         }
 
         if self.handshake_waits(&identity) {
-            if let Some(settle) = self
-                .peers
-                .get(&peer_id)
-                .and_then(|p| p.inproc_settle.as_ref())
-            {
+            let peer = self.peers.get(&peer_id);
+            if let Some(settle) = peer.and_then(|peer| peer.inproc_settle.as_ref()) {
                 settle.release_waiters();
             }
+
             self.mail.held_handshakes.push(HeldHandshake {
                 peer_id,
                 peer_minor,

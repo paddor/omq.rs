@@ -237,8 +237,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Two inproc sockets are connected when `zmq_connect` and `zmq_bind` have both
   returned, in either order, as in libzmq. The connection came up a little later,
   or after the reconnect delay when the bind came second. A `zmq_send` with
-  `ZMQ_DONTWAIT` right after failed with `EAGAIN`, a PUB sent its first messages
-  to nobody, and with `ZMQ_RECONNECT_IVL` -1 no connection came at all.
+  `ZMQ_DONTWAIT` right after failed with `EAGAIN`, a PUB or ROUTER sent its first
+  messages to nobody, and with `ZMQ_RECONNECT_IVL` -1 no connection came at all.
 - `zmq_ctx_term` no longer waits for ever when a closed socket with unlimited linger
   still has messages for an inproc name that nobody has bound, or whose socket
   has closed. They are dropped, as in libzmq.

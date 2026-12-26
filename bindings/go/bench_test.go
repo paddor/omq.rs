@@ -413,7 +413,7 @@ func runBenchPushPeer() int {
 		return 1
 	}
 	defer ctx.Close()
-	push, err := ctx.Socket(Push)
+	push, err := ctx.Socket(Push, LingerForever())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1

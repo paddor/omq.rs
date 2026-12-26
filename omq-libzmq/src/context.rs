@@ -5,13 +5,13 @@ use std::ffi::{c_int, c_void};
 use std::sync::Once;
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use omq_tokio::engine::StateSignal;
 use tokio::runtime::Handle;
 
 use crate::error::c_try;
-use crate::notify::NotifyHandle;
+use crate::notify::{NotifyHandle, PlatformNotifyHandle};
 use crate::opts::OptOut;
 
 /// Per-context: lazily-created `omq_tokio::Context` and ZMQ state.
@@ -21,7 +21,8 @@ pub(crate) struct OmqContext {
     shutdown_signal: StateSignal,
     pub socket_count: AtomicI32,
     work_count: AtomicI32,
-    socket_notify: (Mutex<()>, Condvar),
+    /// Wakes a waiting `zmq_ctx_term` when a socket or background work ends.
+    term_waiter: Mutex<Option<Arc<PlatformNotifyHandle>>>,
     sockets: Mutex<Vec<Weak<crate::socket::OmqSocket>>>,
     pub(crate) options: ContextOptions,
     pub(crate) zap: Arc<crate::zap::ZapService>,
@@ -94,7 +95,7 @@ impl OmqContext {
             shutdown_signal: StateSignal::new(),
             socket_count: AtomicI32::new(0),
             work_count: AtomicI32::new(0),
-            socket_notify: (Mutex::new(()), Condvar::new()),
+            term_waiter: Mutex::new(None),
             sockets: Mutex::new(Vec::new()),
             options: ContextOptions {
                 configured_io_threads: AtomicI32::new(io_threads),
@@ -222,10 +223,41 @@ impl OmqContext {
     }
 
     fn notify_socket_change(&self) {
-        let (lock, cvar) = &self.socket_notify;
-        // Serialize with the predicate-to-wait transition in zmq_ctx_term.
-        let _guard = lock.lock().expect("context socket wait poisoned");
-        cvar.notify_all();
+        // Either this sees the waiter, or the waiter sees the new count.
+        let waiter = self.term_waiter.lock().expect("term waiter poisoned");
+        if let Some(waiter) = &*waiter {
+            waiter.recv_notifier().signal();
+        }
+    }
+
+    /// Wait until all sockets are closed and no background work is left.
+    /// `Err(EINTR)` when a signal handler ended the wait.
+    fn wait_until_unused(&self) -> Result<(), c_int> {
+        let in_use = || {
+            self.socket_count.load(Ordering::Acquire) > 0
+                || self.work_count.load(Ordering::Acquire) > 0
+        };
+        if !in_use() {
+            return Ok(());
+        }
+
+        let waiter = crate::notify::create_notify();
+        let register = |waiter| *self.term_waiter.lock().expect("term waiter poisoned") = waiter;
+        register(waiter.clone());
+        let mut result = Ok(());
+        while in_use() && result.is_ok() {
+            result = if let Some(waiter) = &waiter {
+                let notify = waiter.recv_notifier();
+                notify
+                    .wait_for_readable_or_signal(-1)
+                    .map(|_| notify.drain())
+            } else {
+                // No descriptor left to wait on.
+                crate::notify::sleep_or_signal(10)
+            };
+        }
+        register(None);
+        result
     }
 
     pub(crate) fn shutdown(&self) {
@@ -332,6 +364,8 @@ pub extern "C" fn zmq_ctx_shutdown(ctx_ptr: *mut libc::c_void) -> c_int {
 }
 
 /// Shut down the context, wait for sockets and background work, and release its handle.
+/// Fail with `EINTR` when a signal handler interrupts the wait; the handle is still valid then,
+/// and another call goes on.
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_ctx_term(ctx_ptr: *mut libc::c_void) -> c_int {
     if ctx_ptr.is_null() {
@@ -351,23 +385,7 @@ pub extern "C" fn zmq_ctx_term(ctx_ptr: *mut libc::c_void) -> c_int {
     // Signal termination to all io threads and wake blocking socket calls.
     arc.shutdown();
 
-    // Wait until all sockets are closed.
-    {
-        let (lock, cvar) = &arc.socket_notify;
-        let Ok(guard) = lock.lock() else {
-            return crate::error::fail(crate::error::ETERM);
-        };
-
-        if cvar
-            .wait_while(guard, |()| {
-                arc.socket_count.load(Ordering::Acquire) > 0
-                    || arc.work_count.load(Ordering::Acquire) > 0
-            })
-            .is_err()
-        {
-            return crate::error::fail(crate::error::ETERM);
-        }
-    }
+    c_try!(arc.wait_until_unused());
 
     if arc.owns_io_context
         && let Some(ctx) = arc.ctx.get()

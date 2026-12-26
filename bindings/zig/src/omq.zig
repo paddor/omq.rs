@@ -405,7 +405,7 @@ pub const Context = struct {
     pub fn deinit(self: *Context) void {
         if (self.raw) |ctx| {
             self.raw = null;
-            _ = c.zmq_ctx_term(ctx);
+            _ = terminateContext(ctx);
         }
     }
 
@@ -416,7 +416,7 @@ pub const Context = struct {
     pub fn term(self: *Context) Error!void {
         const ctx = self.raw orelse return;
         self.raw = null;
-        try check(c.zmq_ctx_term(ctx));
+        try check(terminateContext(ctx));
     }
 
     pub fn shutdown(self: *Context) Error!void {
@@ -1376,6 +1376,14 @@ pub fn strerror(errnum: i32) []const u8 {
 
 fn setCtxInt(ctx: *anyopaque, option: i32, value: i32) Error!void {
     try check(c.zmq_ctx_set(ctx, option, value));
+}
+
+/// End a context. A signal only interrupts the wait for its messages.
+fn terminateContext(ctx: *anyopaque) c_int {
+    while (true) {
+        const rc = c.zmq_ctx_term(ctx);
+        if (rc == 0 or c.zmq_errno() != c.EINTR) return rc;
+    }
 }
 
 fn check(rc: c_int) Error!void {

@@ -44,8 +44,8 @@ fn final_close_and_work_wake_a_waiter_between_check_and_wait() {
             &context.socket_count
         };
 
-        let (lock, cvar) = &context.socket_notify;
-        let guard = lock.lock().unwrap();
+        let waiter = crate::notify::create_notify().unwrap();
+        let mut registered = context.term_waiter.lock().unwrap();
         assert_eq!(counter.load(Ordering::Acquire), 1);
 
         let closing = context.clone();
@@ -56,8 +56,7 @@ fn final_close_and_work_wake_a_waiter_between_check_and_wait() {
                 closing.socket_closed();
             }
         });
-        // Force the last completion after the predicate check, while
-        // this thread still owns the condition variable's mutex.
+        // Force the last completion while this thread still registers.
         let deadline = Instant::now() + Duration::from_secs(5);
 
         while counter.load(Ordering::Acquire) != 0 {
@@ -65,9 +64,10 @@ fn final_close_and_work_wake_a_waiter_between_check_and_wait() {
             std::thread::yield_now();
         }
 
-        let (guard, waited) = cvar.wait_timeout(guard, Duration::from_secs(5)).unwrap();
-        assert!(!waited.timed_out(), "last completion wake was lost");
-        drop(guard);
+        *registered = Some(waiter.clone());
+        drop(registered);
+        let woken = waiter.recv_notifier().wait_for_readable_or_signal(5000);
+        assert_eq!(woken, Ok(true), "last completion wake was lost");
         thread.join().unwrap();
     }
 }

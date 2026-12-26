@@ -882,21 +882,11 @@ fn pollout_follows_req_rep_alternation() {
 /// ended it within five seconds: its thread is then left behind.
 #[cfg(unix)]
 fn interrupted_poll(items: Vec<PollItem>, timeout_ms: i64) -> Option<(i32, i32)> {
-    extern "C" fn on_signal(_signal: libc::c_int) {}
-    // SAFETY: the handler does nothing, which is async-signal-safe.
-    unsafe {
-        let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
-        libc::sigemptyset(&raw mut action.sa_mask);
-        assert_eq!(
-            libc::sigaction(libc::SIGUSR1, &raw const action, std::ptr::null_mut()),
-            0
-        );
-    }
     struct Items(Vec<PollItem>);
     // SAFETY: only the polling thread uses the socket while it polls.
     unsafe impl Send for Items {}
 
+    helpers::install_returning_signal_handler();
     let items = Items(items);
     let (started, thread_id) = std::sync::mpsc::channel();
     let (done, result) = std::sync::mpsc::channel();

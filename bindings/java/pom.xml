@@ -311,7 +311,7 @@
         <configuration>
           <jdkToolchain><version>${java.test.toolchain}</version></jdkToolchain>
           <classesDirectory>${java.runtime.classes}</classesDirectory>
-          <argLine>${java.preview.args} --enable-native-access=io.omq -Domq.java.peer=${omq.java.peer.path}</argLine>
+          <argLine>${java.preview.args} --enable-native-access=io.omq,ALL-UNNAMED -Domq.java.peer=${omq.java.peer.path}</argLine>
         </configuration>
       </plugin>
     </plugins>

@@ -20,6 +20,10 @@ final class Native {
 
     static native boolean asyncTaskCancel(long handle);
 
+    static native Object asyncTaskResult(long result);
+
+    static native PeerInfo authenticatorPeer(long peer);
+
     static native long contextCreate(int ioThreads);
 
     static native void contextClose(long handle, boolean owner);
@@ -32,10 +36,10 @@ final class Native {
 
     static native String curvePublic(String secretKey);
 
-    static native long receiveAnyAsync(Socket[] sockets, long[] handles, Object future);
+    static native long receiveAnyAsync(Socket[] sockets, long[] handles, NativeFuture<?> future);
 
     static native long receiveAnyAsyncOptional(
-            Socket[] sockets, long[] handles, long timeoutMillis, Object future);
+            Socket[] sockets, long[] handles, long timeoutMillis, NativeFuture<?> future);
 
     static native long socketMonitor(long handle);
 
@@ -66,10 +70,10 @@ final class Native {
 
     static native int socketTrySendMultipart(long handle, byte[][] parts, int routingId);
 
-    static native long socketSendAsync(long handle, byte[][] parts, int routingId, Object future);
+    static native long socketSendAsync(long handle, byte[][] parts, int routingId, NativeFuture<?> future);
 
     static native ReceivedMessage socketRecvFrom(long handle, long timeoutMillis);
-    static native long socketRecvFromAsync(long handle, long timeoutMillis, Object future);
+    static native long socketRecvFromAsync(long handle, long timeoutMillis, NativeFuture<?> future);
     static native Identity recvRingIdentity(long handle, long cursor);
     static native PeerInfo identityPeerInfo(long handle);
     static native boolean identityEquals(long first, long second);
@@ -80,7 +84,7 @@ final class Native {
 
     static native int socketRecvInto(long handle, ByteBuffer destination, long timeoutMillis);
 
-    static native long socketRecvAsync(long handle, long timeoutMillis, Object future);
+    static native long socketRecvAsync(long handle, long timeoutMillis, NativeFuture<?> future);
 
     static native void socketSubscribe(long handle, byte[] prefix);
 
@@ -128,14 +132,14 @@ final class Native {
 
     static native void socketSetPlainServer(long handle, String[] usernames, String[] passwords);
 
-    static native void socketSetPlainServerCallback(long handle, Object authenticator);
+    static native void socketSetPlainServerCallback(long handle, NativeAuthenticator authenticator);
 
     static native void socketSetPlainClient(long handle, String username, String password);
 
     static native void socketSetCurveServer(long handle, String publicKey, String secretKey);
 
     static native void socketSetCurveServerCallback(
-            long handle, String publicKey, String secretKey, Object authenticator);
+            long handle, String publicKey, String secretKey, NativeAuthenticator authenticator);
 
     static native void socketSetCurveClient(
             long handle, String publicKey, String secretKey, String serverPublicKey);

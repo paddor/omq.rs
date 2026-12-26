@@ -1155,7 +1155,8 @@ public final class Socket implements AutoCloseable {
         operationLock.lock();
         try {
             Objects.requireNonNull(authenticator, "authenticator");
-            withHandleVoid(handle -> Native.socketSetPlainServerCallback(handle, authenticator));
+            withHandleVoid(handle -> Native.socketSetPlainServerCallback(
+                    handle, new NativeAuthenticator(authenticator)));
             return this;
         } finally {
             operationLock.unlock();
@@ -1200,7 +1201,8 @@ public final class Socket implements AutoCloseable {
             Objects.requireNonNull(authenticator, "authenticator");
             requireMatchingCurveKeypair(keypair);
             withHandleVoid(handle -> Native.socketSetCurveServerCallback(
-                    handle, keypair.publicKey(), keypair.secretKey(), authenticator));
+                    handle, keypair.publicKey(), keypair.secretKey(),
+                    new NativeAuthenticator(authenticator)));
             return this;
         } finally {
             operationLock.unlock();

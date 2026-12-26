@@ -26,15 +26,14 @@ final class NativeFuture<T> extends CompletableFuture<T> {
         }
     }
 
-    /** Called by the native task. */
-    void finish(T value) {
-        super.complete(value);
-        giveUp();
-    }
-
-    /** Called by the native task. */
-    void fail(Throwable error) {
-        super.completeExceptionally(error);
+    /** Called by the native task when it has finished. */
+    @SuppressWarnings("unchecked")
+    private void taskFinished(long result) {
+        try {
+            super.complete((T) Native.asyncTaskResult(result));
+        } catch (Throwable error) {
+            super.completeExceptionally(error);
+        }
         giveUp();
     }
 

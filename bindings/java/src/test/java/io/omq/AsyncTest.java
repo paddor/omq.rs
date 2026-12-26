@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.ref.WeakReference;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -388,6 +389,29 @@ final class AsyncTest {
 
                 assertEquals("kept " + i,
                         pull.receive(Duration.ofSeconds(5)).map(Message::text).orElse("nothing"));
+            }
+        }
+    }
+
+    @Test
+    void receivedMessagesAreCollected() throws Exception {
+        try (Context context = OMQ.context();
+             Socket pull = context.socket(SocketType.PULL);
+             Socket push = context.socket(SocketType.PUSH)) {
+            push.connect(pull.bind(TestSupport.inprocEndpoint("java-collected")));
+            List<WeakReference<Message>> received = new ArrayList<>();
+            for (int i = 0; i < 10; i++) {
+                push.send("message");
+                received.add(new WeakReference<>(pull.receiveAsync().get(5, TimeUnit.SECONDS)));
+                push.send("message");
+                received.add(new WeakReference<>(
+                        OMQ.receiveAny(pull).get(5, TimeUnit.SECONDS).message()));
+            }
+
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (received.stream().anyMatch(message -> message.get() != null)) {
+                assertTrue(System.nanoTime() < deadline, "received messages stay reachable");
+                System.gc();
             }
         }
     }

@@ -13,9 +13,10 @@ mod ring;
 mod socket;
 
 pub use async_ops::{
-    Java_io_omq_Native_asyncTaskCancel, Java_io_omq_Native_receiveAnyAsync,
-    Java_io_omq_Native_receiveAnyAsyncOptional, Java_io_omq_Native_socketRecvAsync,
-    Java_io_omq_Native_socketRecvFromAsync, Java_io_omq_Native_socketSendAsync,
+    Java_io_omq_Native_asyncTaskCancel, Java_io_omq_Native_asyncTaskResult,
+    Java_io_omq_Native_receiveAnyAsync, Java_io_omq_Native_receiveAnyAsyncOptional,
+    Java_io_omq_Native_socketRecvAsync, Java_io_omq_Native_socketRecvFromAsync,
+    Java_io_omq_Native_socketSendAsync,
 };
 pub use auth::{
     Java_io_omq_Native_curveKeypair, Java_io_omq_Native_curvePublic,

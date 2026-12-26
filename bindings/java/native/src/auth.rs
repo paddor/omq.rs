@@ -13,6 +13,8 @@ use jni::JNIEnv;
 #[cfg(any(feature = "plain", feature = "curve"))]
 use jni::objects::JValue;
 use jni::objects::{JClass, JObject, JObjectArray, JString};
+#[cfg(any(feature = "plain", feature = "curve"))]
+use jni::sys::jobject;
 use jni::sys::{jlong, jobjectArray, jstring};
 use omq_tokio::Error;
 #[cfg(any(feature = "plain", feature = "curve"))]
@@ -79,15 +81,8 @@ fn java_authenticator(
         let Ok(mut env) = jvm.attach_current_thread_as_daemon() else {
             return false;
         };
-        let Ok(info) = mechanism_peer_info_object(&mut env, peer) else {
-            return false;
-        };
-        match env.call_method(
-            &authenticator,
-            "test",
-            "(Ljava/lang/Object;)Z",
-            &[JValue::Object(&info)],
-        ) {
+        let peer = std::ptr::from_ref(peer) as jlong;
+        match env.call_method(&authenticator, "test", "(J)Z", &[peer.into()]) {
             Ok(value) => value.z().unwrap_or(false),
             Err(_) => {
                 let _ = env.exception_clear();
@@ -95,6 +90,31 @@ fn java_authenticator(
             }
         }
     }))
+}
+
+/// Builds the `PeerInfo` for a running authenticator. As a call from Java it
+/// uses the class loader of OMQ.java and frees its local references.
+#[unsafe(no_mangle)]
+#[cfg(any(feature = "plain", feature = "curve"))]
+pub extern "system" fn Java_io_omq_Native_authenticatorPeer(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    peer: jlong,
+) -> jobject {
+    guard(&mut env, std::ptr::null_mut(), |env| {
+        // SAFETY: Java passes the pointer it gets from `java_authenticator`,
+        // which keeps the peer borrowed until the authenticator returns.
+        let peer = unsafe { &*(peer as *const MechanismPeerInfo) };
+        match mechanism_peer_info_object(env, peer) {
+            Ok(info) => info.into_raw(),
+            Err(error) => {
+                if !env.exception_check().unwrap_or(false) {
+                    throw_omq(env, error);
+                }
+                std::ptr::null_mut()
+            }
+        }
+    })
 }
 
 #[cfg(feature = "curve")]

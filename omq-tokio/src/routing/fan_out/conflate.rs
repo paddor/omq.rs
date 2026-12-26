@@ -26,14 +26,14 @@ use crate::engine::{ActorPeerDriverHandle, SendPipeProducer};
 /// Send strategy and submitter in one: clones share the peer table.
 #[derive(Clone, Debug)]
 pub(crate) struct ConflatingFanOut {
-    mode: FanOutMode,
     /// Held for a whole publication. Every peer then sees the publications
     /// of all clones in one order, and ends on the last one it matched.
     peers: Arc<Mutex<Peers>>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Peers {
+    mode: FanOutMode,
     table: FxHashMap<u64, Peer>,
     closed: bool,
     /// Publications so far, to pace the sending task.
@@ -59,11 +59,12 @@ impl Peer {
 impl Peers {
     /// Replace the message of every matching peer. Returns whether the
     /// sending task should let others run.
-    fn publish(&mut self, mode: FanOutMode, msg: &Message) -> Result<bool> {
+    fn publish(&mut self, msg: &Message) -> Result<bool> {
         if self.closed {
             return Err(Error::Closed);
         }
 
+        let mode = self.mode;
         let group = filter::prepare(mode, msg)?;
         let topic = filter::first_frame_slice(msg);
 
@@ -90,16 +91,24 @@ impl Peers {
 impl ConflatingFanOut {
     pub(crate) fn new(mode: FanOutMode) -> Self {
         Self {
-            mode,
-            peers: Arc::default(),
+            peers: Arc::new(Mutex::new(Peers {
+                mode,
+                table: FxHashMap::default(),
+                closed: false,
+                published: 0,
+            })),
         }
+    }
+
+    /// Publish what follows to the peers without a matching subscription.
+    pub(crate) fn set_inverted(&self, inverted: bool) {
+        self.peers.lock().mode = FanOutMode::by_subscription(inverted);
     }
 
     fn publish(&self, msg: &Message) -> Result<bool> {
         // The owner of a replaced payload may send again when it is dropped.
         let _later = DropLater::begin();
-        let mut peers = self.peers.lock();
-        peers.publish(self.mode, msg)
+        self.peers.lock().publish(msg)
     }
 
     pub(crate) async fn send(&self, msg: Message) -> Result<()> {

@@ -58,6 +58,11 @@ pub(super) fn set_publisher_option(
             let welcome = message(optval)?;
             change(sock, |options| options.welcome_message = welcome)
         }
+        // A SUB takes it too, but leaves the matching to the publisher.
+        ZMQ_INVERT_MATCHING => {
+            let invert = optval.i32()? != 0;
+            change(sock, |options| options.invert_matching = invert)
+        }
         _ => Ok(false),
     }
 }

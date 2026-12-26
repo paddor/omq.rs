@@ -158,13 +158,12 @@ impl Submitter {
         }
 
         let all_subscribe_all =
-            filter::all_peers_subscribe_all(self.config.mode, g.subscribe_all_count, g.peers.len());
+            filter::all_peers_subscribe_all(g.mode, g.subscribe_all_count, g.peers.len());
 
         let mut targets = SmallVec::new();
         for peer in g.peers.values() {
             if peer.is_active_fallback()
-                && (all_subscribe_all
-                    || filter::peer_matches(self.config.mode, &peer.filter, topic, group))
+                && (all_subscribe_all || filter::peer_matches(g.mode, &peer.filter, topic, group))
             {
                 targets.push(peer.target.bind(&self.data_lanes));
             }

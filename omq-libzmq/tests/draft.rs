@@ -382,6 +382,39 @@ fn radio_dish_filtered() {
     zmq_ctx_term(ctx);
 }
 
+/// Every socket takes `ZMQ_INVERT_MATCHING`, but it is about topics.
+#[test]
+fn a_radio_matches_groups_whatever_the_matching_of_topics() {
+    const ZMQ_INVERT_MATCHING: i32 = 74;
+
+    for endpoint in ["inproc://inverted-radio", "tcp://127.0.0.1:0"] {
+        let ctx = zmq_ctx_new();
+        let radio = zmq_socket(ctx, ZMQ_RADIO);
+        let endpoint = CString::new(endpoint).unwrap();
+        assert_eq!(zmq_bind(radio, endpoint.as_ptr()), 0);
+        let dish = zmq_socket(ctx, ZMQ_DISH);
+        helpers::set_timeouts(dish, 100);
+        assert_eq!(zmq_join(dish, c"sports".as_ptr()), 0);
+        let endpoint = helpers::last_endpoint(radio);
+        assert_eq!(zmq_connect(dish, endpoint.as_ptr()), 0);
+        assert_eq!(recv_in_group(radio, dish, c"sports"), b"body");
+
+        for inverted in [1, 0] {
+            helpers::set_int_opt(radio, ZMQ_INVERT_MATCHING, inverted);
+            radio_send(radio, c"news", b"news headline");
+            radio_send(radio, c"sports", b"sports goal");
+            let mut buf = [0u8; 64];
+            let rc = zmq_recv(dish, buf.as_mut_ptr().cast(), buf.len(), 0);
+            assert_eq!(rc, 11, "{endpoint:?} {inverted}");
+            assert_eq!(&buf[..11], b"sports goal");
+        }
+
+        zmq_close(dish);
+        zmq_close(radio);
+        zmq_ctx_term(ctx);
+    }
+}
+
 /// Send `body` to `group` until the DISH receives a message of that group;
 /// return the body it got. A RADIO drops messages until the join arrived.
 fn recv_in_group(radio: *mut c_void, dish: *mut c_void, group: &std::ffi::CStr) -> Vec<u8> {

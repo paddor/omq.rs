@@ -185,6 +185,8 @@ pub(crate) struct FanOutSend {
 }
 
 struct FanOutInner {
+    /// [`FanOutConfig::mode`], unless the application inverted it.
+    mode: FanOutMode,
     peers: FxHashMap<u64, FanOutPeer>,
     subscribe_all_count: usize,
 }
@@ -265,6 +267,7 @@ impl FanOutSend {
             lane_peer_count: AtomicUsize::new(0),
             fallback_peer_count: AtomicUsize::new(0),
             inner: Mutex::new(FanOutInner {
+                mode,
                 peers: FxHashMap::default(),
                 subscribe_all_count: 0,
             }),
@@ -287,6 +290,17 @@ impl FanOutSend {
                 native_peer_limit: options.dart.max_ready_peers,
             },
         }
+    }
+
+    /// Publish what follows to the peers without a matching subscription.
+    pub(super) fn set_inverted(&self, inverted: bool) {
+        let mode = FanOutMode::by_subscription(inverted);
+        self.shared
+            .inner
+            .lock()
+            .expect("fanout inner poisoned")
+            .mode = mode;
+        self.lanes.set_mode(mode);
     }
 
     pub(super) fn set_compatibility(&mut self, compatibility: super::Compatibility) {

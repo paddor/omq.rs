@@ -5,7 +5,7 @@ mod sockets;
 
 use std::ffi::c_void;
 
-use helpers::{get_int_opt, set_bytes_opt};
+use helpers::{get_int_opt, set_bytes_opt, set_int_opt};
 use sockets::{Sockets, bind, connect, recv, send};
 
 const ZMQ_PUB: i32 = 1;
@@ -15,7 +15,9 @@ const ZMQ_XPUB: i32 = 9;
 const ZMQ_XSUB: i32 = 10;
 const ZMQ_SUBSCRIBE: i32 = 6;
 const ZMQ_UNSUBSCRIBE: i32 = 7;
+const ZMQ_CONFLATE: i32 = 54;
 const ZMQ_XPUB_WELCOME_MSG: i32 = 72;
+const ZMQ_INVERT_MATCHING: i32 = 74;
 const ZMQ_TOPICS_COUNT: i32 = 116;
 
 /// A bound publisher and subscribers that are connected to it over inproc. A
@@ -135,5 +137,53 @@ fn a_publisher_welcomes_new_subscribers() {
         wait_for_topics(publisher, 4);
         send(publisher, &["welcome to all of you"]);
         assert_eq!(recv(late).unwrap(), ["welcome to all of you"]);
+    }
+}
+
+#[test]
+fn an_inverted_publisher_sends_what_a_peer_did_not_subscribe_to() {
+    for (transport, conflate) in [
+        ("tcp://127.0.0.1:0", 0),
+        ("ws://127.0.0.1:0", 0),
+        ("inproc://inverted", 0),
+        ("tcp://127.0.0.1:0", 1),
+    ] {
+        let mut sockets = Sockets::new();
+        let publisher = sockets.open(ZMQ_PUB);
+        set_int_opt(publisher, ZMQ_CONFLATE, conflate);
+        let endpoint = bind(publisher, transport);
+        let subs = [sockets.open(ZMQ_SUB), sockets.open(ZMQ_SUB)];
+        for (sub, topic) in subs.into_iter().zip(["a", "b"]) {
+            set_bytes_opt(sub, ZMQ_SUBSCRIBE, topic.as_bytes()).unwrap();
+            connect(sub, &endpoint);
+        }
+        wait_for_topics(publisher, 2);
+
+        // Those sent before a change follow the option of that time.
+        assert_eq!(get_int_opt(publisher, ZMQ_INVERT_MATCHING), Ok(0));
+        send(publisher, &["a1"]);
+        send(publisher, &["b1"]);
+        if conflate == 1 {
+            assert_eq!(recv(subs[0]).unwrap(), ["a1"], "{transport}");
+            assert_eq!(recv(subs[1]).unwrap(), ["b1"], "{transport}");
+        }
+        for socket in [publisher, subs[0], subs[1]] {
+            set_int_opt(socket, ZMQ_INVERT_MATCHING, 1);
+            assert_eq!(get_int_opt(socket, ZMQ_INVERT_MATCHING), Ok(1));
+        }
+        send(publisher, &["a2"]);
+        send(publisher, &["b2"]);
+        if conflate == 0 {
+            assert_eq!(recv(subs[0]).unwrap(), ["a1"], "{transport}");
+            assert_eq!(recv(subs[1]).unwrap(), ["b1"], "{transport}");
+        }
+        assert_eq!(recv(subs[0]).unwrap(), ["b2"], "{transport}");
+        assert_eq!(recv(subs[1]).unwrap(), ["a2"], "{transport}");
+
+        set_int_opt(publisher, ZMQ_INVERT_MATCHING, 0);
+        send(publisher, &["b3"]);
+        send(publisher, &["a3"]);
+        assert_eq!(recv(subs[0]).unwrap(), ["a3"], "{transport}");
+        assert_eq!(recv(subs[1]).unwrap(), ["b3"], "{transport}");
     }
 }

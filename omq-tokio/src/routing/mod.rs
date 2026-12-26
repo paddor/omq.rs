@@ -393,7 +393,9 @@ impl SendStrategy {
             SendCategory::None => Self::None,
             SendCategory::FanOut(kind) => {
                 let mode = match kind {
-                    FanOutKind::SubscriptionPrefix => FanOutMode::SubscriptionPrefix,
+                    FanOutKind::SubscriptionPrefix => {
+                        FanOutMode::by_subscription(options.libzmq.invert_matching)
+                    }
                     FanOutKind::Group => FanOutMode::Group,
                 };
 
@@ -579,6 +581,16 @@ impl SendStrategy {
         }
 
         None
+    }
+
+    /// Publish what follows to the peers without a matching subscription. No-op
+    /// except for PUB and XPUB.
+    pub(crate) fn set_inverted(&self, inverted: bool) {
+        match self {
+            Self::FanOut(s) => s.set_inverted(inverted),
+            Self::Conflate(s) => s.set_inverted(inverted),
+            _ => {}
+        }
     }
 
     /// Send a message to one peer, whatever its subscriptions are. Lost if the

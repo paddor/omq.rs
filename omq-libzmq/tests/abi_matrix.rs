@@ -553,8 +553,8 @@ const SOCKET_OPTION_MATRIX: &[SocketOptionEntry] = &[
     ),
     opt(
         "ZMQ_INVERT_MATCHING",
-        SetStatus::AcceptedNoop,
-        GetStatus::CompatDefault,
+        SetStatus::RoundTrip,
+        GetStatus::RoundTrip,
     ),
     opt("ZMQ_IPV6", SetStatus::RoundTrip, GetStatus::RoundTrip),
     opt(
@@ -1115,8 +1115,8 @@ fn option_status_counts_are_stable() {
             .or_insert(0) += 1;
     }
 
-    assert_eq!(counts.get("RoundTrip/RoundTrip"), Some(&48));
-    assert_eq!(counts.get("AcceptedNoop/CompatDefault"), Some(&47));
+    assert_eq!(counts.get("RoundTrip/RoundTrip"), Some(&49));
+    assert_eq!(counts.get("AcceptedNoop/CompatDefault"), Some(&46));
     assert_eq!(counts.get("AcceptedNoop/State"), Some(&8));
     assert_eq!(counts.get("Command/WriteOnly"), Some(&6));
 }

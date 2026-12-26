@@ -98,7 +98,7 @@ impl HeldLanes {
     /// Subscribe to `prefix`, or join the group with that name.
     fn select(&self, lane: usize, peer_id: u64, prefix: &Bytes) {
         match self.mode {
-            FanOutMode::SubscriptionPrefix => {
+            FanOutMode::SubscriptionPrefix | FanOutMode::InvertedPrefix => {
                 drop(self.lanes.send_subscribe(lane, peer_id, prefix.clone()));
             }
             FanOutMode::Group => self.lanes.send_join(lane, peer_id, prefix.clone()),
@@ -107,7 +107,7 @@ impl HeldLanes {
 
     fn deselect(&self, lane: usize, peer_id: u64, prefix: &Bytes) {
         match self.mode {
-            FanOutMode::SubscriptionPrefix => {
+            FanOutMode::SubscriptionPrefix | FanOutMode::InvertedPrefix => {
                 self.lanes.send_cancel(lane, peer_id, prefix.clone());
             }
             FanOutMode::Group => self.lanes.send_leave(lane, peer_id, prefix.clone()),
@@ -431,5 +431,33 @@ fn a_subscriber_that_lost_its_connection_gets_no_publication_twice() {
         assert_eq!(numbers(&lost), Vec::from_iter(0..4), "{lane} {overlap}");
         assert_eq!(numbers(&next), Vec::from_iter(9..12), "{lane} {overlap}");
         assert_eq!(numbers(&stays), Vec::from_iter(0..12), "{lane} {overlap}");
+    }
+}
+
+/// The lane still has publications from before the change. Peers that get
+/// everything share a frame per batch, others do not.
+#[test]
+fn an_inverted_mode_starts_with_the_next_publication() {
+    for (mute_policy, prefix) in POLICIES
+        .into_iter()
+        .flat_map(|policy| [(policy, TOPIC), (policy, Bytes::new())])
+    {
+        let [subscribed, _, other] = slots();
+        let mode = FanOutMode::SubscriptionPrefix;
+        let mut lanes = HeldLanes::new(1, mode, mute_policy);
+        lanes.add(0, &subscribed);
+        lanes.select(0, LEFT, &prefix);
+        lanes.publish(3);
+        lanes.lanes.set_mode(FanOutMode::InvertedPrefix);
+        lanes.add(0, &other);
+        lanes.publish(4);
+        lanes.lanes.set_mode(FanOutMode::SubscriptionPrefix);
+        lanes.publish(2);
+        lanes.run();
+
+        let expected = Vec::from_iter((0..3).chain(7..9));
+        assert_eq!(numbers(&subscribed), expected, "{prefix:?} {mute_policy:?}");
+        let expected = Vec::from_iter(3..7);
+        assert_eq!(numbers(&other), expected, "{prefix:?} {mute_policy:?}");
     }
 }

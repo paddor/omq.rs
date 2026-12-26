@@ -278,6 +278,14 @@ impl FanOutLanes {
         Some(LaneStart { lane, after })
     }
 
+    /// Select the peers of what is published from now on.
+    pub(in crate::routing::fan_out) fn set_mode(&self, mode: FanOutMode) {
+        for lane in 0..self.lane_count() {
+            let after = self.published(lane);
+            self.send_to_lane(lane, LaneControl::SetMode { mode, after });
+        }
+    }
+
     /// How much was published to the lane so far.
     fn published(&self, lane: usize) -> u64 {
         let distributor = self.distributor.lock().expect("distributor poisoned");

@@ -54,8 +54,9 @@ fn is_for(socket_type: SocketType, option: c_int) -> bool {
         ZMQ_STREAM_NOTIFY => &[Stream],
         // The first is an option of the context. libzmq without GSSAPI refuses
         // the others, too: a program that asks for this security must not run
-        // without any.
+        // without any. OMQ sends no metadata of an application.
         ZMQ_BLOCKY
+        | ZMQ_METADATA
         | ZMQ_GSSAPI_SERVER
         | ZMQ_GSSAPI_PRINCIPAL
         | ZMQ_GSSAPI_SERVICE_PRINCIPAL
@@ -113,7 +114,6 @@ fn values(option: c_int) -> Option<RangeInclusive<c_int>> {
         | ZMQ_HANDSHAKE_IVL
         | ZMQ_HEARTBEAT_IVL
         | ZMQ_HEARTBEAT_TIMEOUT
-        | ZMQ_ROUTER_RAW
         | ZMQ_ROUTER_MANDATORY
         | ZMQ_ROUTER_HANDOVER
         | ZMQ_PROBE_ROUTER
@@ -126,6 +126,8 @@ fn values(option: c_int) -> Option<RangeInclusive<c_int>> {
         | ZMQ_XPUB_MANUAL_LAST_VALUE
         | ZMQ_ONLY_FIRST_SUBSCRIBE => 0..=MAX,
         ZMQ_ROUTER_NOTIFY => 0..=3,
+        // OMQ has raw connections only on STREAM.
+        ZMQ_ROUTER_RAW => 0..=0,
         _ => return None,
     })
 }

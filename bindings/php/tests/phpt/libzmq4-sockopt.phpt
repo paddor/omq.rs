@@ -301,7 +301,8 @@ if (defined ("ZMQ::SOCKOPT_IMMEDIATE")) {
 }
 /* socket option is marked mode="w" type=int php_type=int */
 if (defined ("ZMQ::SOCKOPT_ROUTER_RAW")) {
-    $test_value = 1;
+    // OMQ has no raw ROUTER and refuses 1.
+    $test_value = 0;
 
     $socket = ZMQContext::acquire()->getSocket(ZMQ::SOCKET_ROUTER);
 

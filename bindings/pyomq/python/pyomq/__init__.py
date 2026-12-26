@@ -1714,6 +1714,9 @@ class Context[SocketT: _BaseSocket[Any, Any]](metaclass=_ContextMeta):
     _is_shadow: bool
     _closed: bool
     _sockets: weakref.WeakSet[SocketT]
+    # The ``term()`` of the owner closes the sockets of its shadows too.
+    _owner: Context[Any] | None
+    _shadows: weakref.WeakSet[Context[Any]]
     _ctx_id: int
     # Options that new sockets get. ``ctx.linger = 0`` sets one, as in pyzmq.
     sockopts: dict[int, int | bytes]
@@ -1759,6 +1762,10 @@ class Context[SocketT: _BaseSocket[Any, Any]](metaclass=_ContextMeta):
     def _init_state(self, shadow: Context[Any] | None = None) -> None:
         self._closed = False
         self._sockets = weakref.WeakSet()
+        self._shadows = weakref.WeakSet()
+        self._owner = (shadow._owner or shadow) if shadow is not None else None
+        if self._owner is not None:
+            self._owner._shadows.add(self)
         self._ctx_id = shadow._ctx_id if shadow is not None else next(_next_ctx_id)
         self.sockopts = {}
 
@@ -1860,17 +1867,19 @@ class Context[SocketT: _BaseSocket[Any, Any]](metaclass=_ContextMeta):
         ``LINGER`` limits that. If a signal handler raises, this can be called
         again.
         """
-        self._close_sockets()
+        for ctx in (*self._shadows, self):
+            ctx._close_sockets()
         if not self._is_shadow:
             self._ctx.term()
 
     def destroy(self, linger: int | None = None) -> None:
         """``term()`` with another ``LINGER`` for the sockets that are open."""
-        for s in list(self._sockets):
-            if not s.closed:
-                if linger is not None:
-                    s.setsockopt(LINGER, linger)
-                s.close()
+        for ctx in (*self._shadows, self):
+            for s in list(ctx._sockets):
+                if not s.closed:
+                    if linger is not None:
+                        s.setsockopt(LINGER, linger)
+                    s.close()
         self.term()
 
     def _close_sockets(self) -> None:

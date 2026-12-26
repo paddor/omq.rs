@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `Context.term()` and `destroy()` close the sockets of `Context.shadow()` too and
+  wait for their messages. It dropped the ones that the peer had not taken yet.
 - `sock.mechanism` tells `PLAIN` and `CURVE`. It was always `NULL`.
 - `recv()` on a REQ without an open request raises `ZMQError` with `zmq.EFSM`, and
   on a type that only sends with `zmq.ENOTSUP`. It waited for ever.

@@ -15,6 +15,7 @@ use tokio::net::UdpSocket;
 
 use omq_proto::endpoint::{Endpoint, Host};
 use omq_proto::error::{Error, Result};
+use omq_proto::options::Options;
 
 /// Maximum UDP payload that's safe to send unfragmented on a 1500-byte
 /// MTU link minus a generous IPv6 + UDP header allowance. 65507 =
@@ -79,6 +80,11 @@ pub fn split_datagram(data: &[u8]) -> Option<(&[u8], &[u8])> {
 /// joins that group.
 #[expect(clippy::unused_async, reason = "the public signature is async")]
 pub async fn bind(endpoint: &Endpoint) -> Result<UdpSocket> {
+    bind_with(endpoint, &Options::default())
+}
+
+/// [`bind`] on the network interface of `options`.
+pub(crate) fn bind_with(endpoint: &Endpoint, options: &Options) -> Result<UdpSocket> {
     let (host, port) = parts(endpoint)?;
     let ip = match host {
         Host::Ip(ip) => *ip,
@@ -92,21 +98,25 @@ pub async fn bind(endpoint: &Endpoint) -> Result<UdpSocket> {
     };
 
     if ip.is_multicast() {
-        return bind_multicast(ip, port);
+        return bind_multicast(ip, port, options);
     }
-    let sock = bind_addr(SocketAddr::new(ip, port))?;
+    let sock = bind_addr(SocketAddr::new(ip, port), options)?;
     sock.set_nonblocking(true)?;
     Ok(UdpSocket::from_std(sock)?)
 }
 
 /// Bind a UDP socket. An IPv6 wildcard also takes IPv4, which Windows does on
 /// request only.
-pub(crate) fn bind_addr(addr: SocketAddr) -> std::io::Result<std::net::UdpSocket> {
+pub(crate) fn bind_addr(
+    addr: SocketAddr,
+    options: &Options,
+) -> std::io::Result<std::net::UdpSocket> {
     use socket2::{Domain, Protocol, Socket, Type};
     let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
     if addr.is_ipv6() {
         let _ = socket.set_only_v6(false);
     }
+    options.apply_bind_device(&socket)?;
     socket.bind(&addr.into())?;
     Ok(socket.into())
 }
@@ -114,7 +124,7 @@ pub(crate) fn bind_addr(addr: SocketAddr) -> std::io::Result<std::net::UdpSocket
 /// Bind the wildcard address and join `group` on the default interface.
 /// Address reuse lets several DISH sockets of one host share the port; each
 /// receives its own copy.
-fn bind_multicast(group: IpAddr, port: u16) -> Result<UdpSocket> {
+fn bind_multicast(group: IpAddr, port: u16, options: &Options) -> Result<UdpSocket> {
     use socket2::{Domain, Protocol, Socket, Type};
     let (domain, any) = match group {
         IpAddr::V4(_) => (Domain::IPV4, IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)),
@@ -126,6 +136,7 @@ fn bind_multicast(group: IpAddr, port: u16) -> Result<UdpSocket> {
     #[cfg(all(unix, not(any(target_os = "solaris", target_os = "illumos"))))]
     socket.set_reuse_port(true)?;
     socket.set_nonblocking(true)?;
+    options.apply_bind_device(&socket)?;
     socket.bind(&SocketAddr::new(any, port).into())?;
     match group {
         IpAddr::V4(group) => {
@@ -140,6 +151,11 @@ fn bind_multicast(group: IpAddr, port: u16) -> Result<UdpSocket> {
 /// we can use `send` rather than `send_to`. Hostnames resolve through the
 /// shared DNS workers; failure surfaces as `io::Error`.
 pub async fn connect(endpoint: &Endpoint) -> Result<UdpSocket> {
+    connect_with(endpoint, &Options::default()).await
+}
+
+/// [`connect`] on the network interface of `options`.
+pub(crate) async fn connect_with(endpoint: &Endpoint, options: &Options) -> Result<UdpSocket> {
     let (host, port) = parts(endpoint)?;
     let target = super::dns::connect_addrs(host, port).await?[0];
 
@@ -150,6 +166,7 @@ pub async fn connect(endpoint: &Endpoint) -> Result<UdpSocket> {
     };
 
     let sock = UdpSocket::bind(local).await?;
+    options.apply_bind_device(&sock)?;
     grow_send_buffer(&sock);
     sock.connect(target).await?;
 

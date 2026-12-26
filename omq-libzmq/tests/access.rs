@@ -1,5 +1,5 @@
 //! Access rules of a listener: whom `ZMQ_TCP_ACCEPT_FILTER` and
-//! `ZMQ_IPC_FILTER_*` let in.
+//! `ZMQ_IPC_FILTER_*` let in, and the interface of `ZMQ_BINDTODEVICE`.
 
 mod helpers;
 
@@ -233,4 +233,144 @@ mod ipc {
             assert!(tcp_admits(&helpers::bind_random_tcp(server)));
         });
     }
+}
+
+/// The kernel refuses an unknown interface, which shows that each socket asks
+/// for it. Every Linux system has `lo`.
+#[cfg(target_os = "linux")]
+mod device {
+    use super::*;
+    use std::ffi::CStr;
+
+    use omq_zmq::zmq_bind;
+
+    const ZMQ_PUSH: i32 = 8;
+    const ZMQ_RADIO: i32 = 14;
+    const ZMQ_DISH: i32 = 15;
+    const ZMQ_BINDTODEVICE: i32 = 92;
+    const ZMQ_EVENT_CONNECTED: u16 = 0x0001;
+    const ZMQ_EVENT_CONNECT_RETRIED: u16 = 0x0004;
+
+    const UNKNOWN: &[u8] = b"omq-no-device";
+
+    fn device(sock: *mut c_void) -> Vec<u8> {
+        let mut name = [0u8; 32];
+        let mut len = name.len();
+        let rc = zmq_getsockopt(
+            sock,
+            ZMQ_BINDTODEVICE,
+            name.as_mut_ptr().cast(),
+            &raw mut len,
+        );
+        assert_eq!(rc, 0);
+        name[..len].to_vec()
+    }
+
+    #[test]
+    fn the_name_of_a_device_reads_back() {
+        with_server(|server| {
+            assert_eq!(device(server), b"\0");
+            assert_eq!(set(server, ZMQ_BINDTODEVICE, b"0123456789abcdef"), Ok(()));
+            assert_eq!(
+                set(server, ZMQ_BINDTODEVICE, &[b'a'; 17]),
+                Err(libc::EINVAL)
+            );
+            assert_eq!(set(server, ZMQ_BINDTODEVICE, b""), Err(libc::EINVAL));
+            assert_eq!(device(server), b"0123456789abcdef\0");
+            clear(server, ZMQ_BINDTODEVICE);
+            assert_eq!(device(server), b"\0");
+        });
+    }
+
+    #[test]
+    fn a_listener_binds_to_its_device() {
+        with_server(|server| {
+            let bind = |endpoint: &CStr| match zmq_bind(server, endpoint.as_ptr()) {
+                0 => Ok(()),
+                _ => Err(zmq_errno()),
+            };
+            assert_eq!(set(server, ZMQ_BINDTODEVICE, b"lo"), Ok(()));
+            assert!(tcp_admits(&helpers::bind_random_tcp(server)));
+
+            // Also after the first bind.
+            assert_eq!(set(server, ZMQ_BINDTODEVICE, UNKNOWN), Ok(()));
+            for endpoint in [c"tcp://127.0.0.1:*", c"lz4+tcp://*:*", c"ws://127.0.0.1:*/"] {
+                assert_eq!(bind(endpoint), Err(libc::ENODEV), "{endpoint:?}");
+            }
+            assert_eq!(bind(c"ipc://*"), Ok(()));
+            clear(server, ZMQ_BINDTODEVICE);
+            assert_eq!(bind(c"tcp://127.0.0.1:*"), Ok(()));
+        });
+    }
+
+    #[test]
+    fn a_connection_uses_its_device() {
+        with_server(|server| {
+            let endpoint = helpers::bind_random_tcp(server);
+            let expected = [
+                (b"lo".as_slice(), ZMQ_EVENT_CONNECTED),
+                (UNKNOWN, ZMQ_EVENT_CONNECT_RETRIED),
+            ];
+            for (name, event) in expected {
+                assert_eq!(first_dial_event(name, &endpoint), event);
+            }
+        });
+    }
+
+    /// What a monitor reports of a connect through the interface `name`.
+    fn first_dial_event(name: &[u8], endpoint: &CStr) -> u16 {
+        let ctx = zmq_ctx_new();
+        let client = zmq_socket(ctx, ZMQ_PUSH);
+        let monitor = c"inproc://device-monitor".as_ptr();
+        let mask = i32::from(ZMQ_EVENT_CONNECTED | ZMQ_EVENT_CONNECT_RETRIED);
+        assert_eq!(zmq_socket_monitor(client, monitor, mask), 0);
+        let events = zmq_socket(ctx, ZMQ_PAIR);
+        helpers::set_timeouts(events, 5000);
+        assert_eq!(zmq_connect(events, monitor), 0);
+
+        assert_eq!(set(client, ZMQ_BINDTODEVICE, name), Ok(()));
+        assert_eq!(zmq_connect(client, endpoint.as_ptr()), 0);
+        let mut event = [0u8; 6];
+        assert_eq!(zmq_recv(events, event.as_mut_ptr().cast(), 6, 0), 6);
+
+        zmq_close(events);
+        zmq_close(client);
+        zmq_ctx_term(ctx);
+        u16::from_le_bytes([event[0], event[1]])
+    }
+
+    #[test]
+    fn udp_uses_the_device() {
+        let ctx = zmq_ctx_new();
+        let dish = zmq_socket(ctx, ZMQ_DISH);
+        let radio = zmq_socket(ctx, ZMQ_RADIO);
+        for sock in [dish, radio] {
+            assert_eq!(set(sock, ZMQ_BINDTODEVICE, UNKNOWN), Ok(()));
+        }
+        assert_eq!(zmq_bind(dish, c"udp://127.0.0.1:0".as_ptr()), -1);
+        assert_eq!(zmq_errno(), libc::ENODEV);
+        assert_eq!(zmq_bind(dish, c"udp://239.0.0.1:0".as_ptr()), -1);
+        assert_eq!(zmq_errno(), libc::ENODEV);
+        assert_eq!(zmq_connect(radio, c"udp://127.0.0.1:9".as_ptr()), -1);
+        assert_eq!(zmq_errno(), libc::ENODEV);
+
+        for sock in [dish, radio] {
+            assert_eq!(set(sock, ZMQ_BINDTODEVICE, b"lo"), Ok(()));
+        }
+        assert_eq!(zmq_bind(dish, c"udp://127.0.0.1:0".as_ptr()), 0);
+        assert_eq!(zmq_connect(radio, c"udp://127.0.0.1:9".as_ptr()), 0);
+        zmq_close(dish);
+        zmq_close(radio);
+        zmq_ctx_term(ctx);
+    }
+}
+
+/// An interface that cannot be chosen must not pass for chosen.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn other_systems_refuse_a_device() {
+    with_server(|server| {
+        assert_eq!(set(server, 92, b"lo"), Err(libc::EINVAL));
+        clear(server, 92);
+    });
 }

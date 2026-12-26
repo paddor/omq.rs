@@ -78,6 +78,24 @@ impl Options {
         Ok(())
     }
 
+    /// Bind a socket to the network interface `bind_device`, if there is one.
+    /// To be called before `bind` or `connect`.
+    #[doc(hidden)]
+    pub fn apply_bind_device<S: SocketRef>(&self, sock: &S) -> std::io::Result<()> {
+        let Some(device) = &self.bind_device else {
+            return Ok(());
+        };
+
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        return sock.as_socket_ref().bind_device(Some(device));
+
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let _ = (sock, device);
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+    }
+
     /// Apply [`Self::tcp_user_timeout`] to a connected TCP socket. No-op
     /// where the OS has no `TCP_USER_TIMEOUT`.
     pub fn apply_tcp_user_timeout<S: SocketRef>(&self, sock: &S) -> std::io::Result<()> {

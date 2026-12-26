@@ -1,4 +1,5 @@
-//! Whom listeners admit: `ZMQ_TCP_ACCEPT_FILTER` and `ZMQ_IPC_FILTER_*`.
+//! Whom listeners admit, `ZMQ_TCP_ACCEPT_FILTER` and `ZMQ_IPC_FILTER_*`, and the
+//! network interface of an endpoint, `ZMQ_BINDTODEVICE`.
 
 use std::ffi::c_int;
 #[cfg(unix)]
@@ -6,6 +7,7 @@ use std::ffi::{CStr, c_char};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
+use bytes::Bytes;
 use omq_tokio::options::{AcceptFilter, AcceptedPeer};
 
 #[allow(
@@ -17,13 +19,19 @@ use super::overlay;
 use super::raw::OptIn;
 use crate::socket::OmqSocket;
 
-/// The filters as set. Without one for its transport, every peer gets in.
+const LINUX: bool = cfg!(any(target_os = "linux", target_os = "android"));
+
+/// The longest name of a network interface, with the final zero.
+const DEVICE_NAME_MAX: usize = 16;
+
+/// The options as set. Without a filter for its transport, every peer gets in.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct AccessOverlay {
     networks: Vec<Network>,
     users: Vec<u32>,
     groups: Vec<u32>,
     processes: Vec<u32>,
+    pub(super) device: Option<Bytes>,
 }
 
 /// Addresses that start with the same bits. IPv4 is mapped into IPv6.
@@ -81,8 +89,13 @@ impl Network {
 }
 
 impl AccessOverlay {
-    /// What the listeners of later binds ask.
-    pub(super) fn filter(&self) -> Option<AcceptFilter> {
+    /// Set what later endpoints use.
+    pub(super) fn apply(&self, options: &mut omq_tokio::Options) {
+        options.accept_filter = self.filter();
+        options.bind_device.clone_from(&self.device);
+    }
+
+    fn filter(&self) -> Option<AcceptFilter> {
         let access = self.clone();
         let any = !(self.networks.is_empty() && self.admits_every_process());
         any.then(|| AcceptFilter::new(move |peer| access.admits(peer)))
@@ -118,9 +131,10 @@ impl AccessOverlay {
             ZMQ_IPC_FILTER_UID => change_ids(&mut self.users, optval, cfg!(unix)),
             ZMQ_IPC_FILTER_GID => change_ids(&mut self.groups, optval, cfg!(unix)),
             // As in libzmq. Other systems do not tell the process.
+            ZMQ_IPC_FILTER_PID => change_ids(&mut self.processes, optval, LINUX),
             _ => {
-                let known = cfg!(any(target_os = "linux", target_os = "android"));
-                change_ids(&mut self.processes, optval, known)
+                self.device = device(optval)?;
+                Ok(())
             }
         }
     }
@@ -157,7 +171,20 @@ fn change_ids(ids: &mut Vec<u32>, optval: OptIn, supported: bool) -> Result<(), 
     Ok(())
 }
 
-/// Change the filters for later binds. Bound endpoints keep theirs.
+/// The name of a network interface, or none for a null pointer. Whether the
+/// interface exists shows at the bind or connect, as in libzmq.
+fn device(optval: OptIn) -> Result<Option<Bytes>, c_int> {
+    if optval.ptr.is_null() && optval.len == 0 {
+        return Ok(None);
+    }
+
+    let name = optval
+        .slice()
+        .filter(|name| LINUX && (1..=DEVICE_NAME_MAX).contains(&name.len()));
+    Ok(Some(Bytes::copy_from_slice(name.ok_or(libc::EINVAL)?)))
+}
+
+/// Change the options for later endpoints. The others keep theirs.
 pub(super) fn set_access_option(
     sock: &Arc<OmqSocket>,
     option: c_int,
@@ -165,7 +192,11 @@ pub(super) fn set_access_option(
 ) -> Result<bool, c_int> {
     if !matches!(
         option,
-        ZMQ_TCP_ACCEPT_FILTER | ZMQ_IPC_FILTER_UID | ZMQ_IPC_FILTER_GID | ZMQ_IPC_FILTER_PID
+        ZMQ_TCP_ACCEPT_FILTER
+            | ZMQ_IPC_FILTER_UID
+            | ZMQ_IPC_FILTER_GID
+            | ZMQ_IPC_FILTER_PID
+            | ZMQ_BINDTODEVICE
     ) {
         return Ok(false);
     }

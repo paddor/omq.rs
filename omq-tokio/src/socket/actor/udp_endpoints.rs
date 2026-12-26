@@ -69,10 +69,10 @@ impl SocketDriver {
     /// [`MonitorEvent::Listening`]. UDP listeners do not register a
     /// peer entry - datagrams are pushed straight onto `recv_tx`. Datagrams
     /// from sources outside `allowlist` are dropped.
-    pub(super) async fn bind_udp(
+    pub(super) fn bind_udp(
         &mut self,
-        endpoint: Endpoint,
-        allowlist: Option<omq_proto::IpAllowlist>,
+        endpoint: &Endpoint,
+        options: &omq_proto::Options,
     ) -> Result<Endpoint> {
         if self.socket_type != SocketType::Dish {
             return Err(Error::Protocol(
@@ -82,10 +82,10 @@ impl SocketDriver {
 
         let network = self.resources.io_pool.network_primary();
         network.validate_datagrams(crate::transport::udp::MAX_DATAGRAM_SIZE)?;
-        let sock = crate::transport::udp::bind(&endpoint).await?;
+        let sock = crate::transport::udp::bind_with(endpoint, options)?;
         let local = sock.local_addr()?;
 
-        let resolved = match &endpoint {
+        let resolved = match endpoint {
             Endpoint::Udp { group, host, .. } => Endpoint::Udp {
                 group: group.clone(),
                 // A multicast bind holds the wildcard address. Its endpoint
@@ -110,7 +110,7 @@ impl SocketDriver {
             authenticated: self.resources.datagram_queue(),
             joined: self.routing.joined_groups.clone(),
             pool: self.resources.payload_pools.receive(),
-            allowlist,
+            allowlist: options.ip_allowlist.clone(),
         };
         let task = spawn_dish_listener(
             sock,
@@ -147,7 +147,7 @@ impl SocketDriver {
 
         let network = self.resources.io_pool.network_primary();
         network.validate_datagrams(crate::transport::udp::MAX_DATAGRAM_SIZE)?;
-        let sock = crate::transport::udp::connect(&endpoint).await?;
+        let sock = crate::transport::udp::connect_with(&endpoint, options).await?;
         let peer_id = self
             .alloc_id()
             .ok_or_else(|| Error::Config("peer ID exhausted".into()))?;

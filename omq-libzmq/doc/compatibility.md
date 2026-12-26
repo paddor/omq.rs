@@ -159,10 +159,9 @@ These options are accepted without an error and have no effect:
 - Messages on connection events: `ZMQ_HELLO_MSG`, `ZMQ_DISCONNECT_MSG`,
   `ZMQ_HICCUP_MSG`, `ZMQ_METADATA`.
 - Network and scheduling: `ZMQ_AFFINITY`, `ZMQ_TOS`, `ZMQ_PRIORITY`,
-  `ZMQ_BINDTODEVICE`, `ZMQ_USE_FD`, `ZMQ_BUSY_POLL`, `ZMQ_IN_BATCH_SIZE`,
-  `ZMQ_OUT_BATCH_SIZE`, `ZMQ_LOOPBACK_FASTPATH`, `ZMQ_RATE`,
-  `ZMQ_RECOVERY_IVL`, and all `ZMQ_MULTICAST_*`, `ZMQ_VMCI_*` and
-  `ZMQ_NORM_*` options.
+  `ZMQ_USE_FD`, `ZMQ_BUSY_POLL`, `ZMQ_IN_BATCH_SIZE`, `ZMQ_OUT_BATCH_SIZE`,
+  `ZMQ_LOOPBACK_FASTPATH`, `ZMQ_RATE`, `ZMQ_RECOVERY_IVL`, and all
+  `ZMQ_MULTICAST_*`, `ZMQ_VMCI_*` and `ZMQ_NORM_*` options.
 
 A program that depends on one of the first two groups does not work with OMQ.
 `ZMQ_METADATA` takes strings that libzmq refuses. `ZMQ_TOPICS_COUNT` always
@@ -188,6 +187,11 @@ the prefix length of an IPv4 network counts from the start of its form in IPv6,
 also as in libzmq: `10.0.0.0/8` admits every IPv4 peer there, write
 `10.0.0.0/104`. Addresses with a zone, such as `fe80::1%eth0`, fail with
 `EINVAL`.
+
+`ZMQ_BINDTODEVICE` works on Linux for `tcp://`, `ws://` and `udp://`. Elsewhere it
+fails with `EINVAL`, and `quic://` endpoints refuse to bind or connect with it.
+Over `udp://`, `zmq_bind()` and `zmq_connect()` fail with `ENODEV` for an unknown
+interface; in libzmq they return 0, and no message arrives.
 
 `ZMQ_BACKLOG` sets the listen backlog of TCP, WebSocket and IPC listeners. It
 defaults to 1024, not libzmq's 100.

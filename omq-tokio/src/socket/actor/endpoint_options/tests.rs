@@ -59,3 +59,18 @@ fn a_configured_timeout_applies_to_every_dial_but_inproc() {
     let inproc: Endpoint = "inproc://setup-timeout".parse().unwrap();
     assert_eq!(dial_setup_timeout(&inproc, &set), None);
 }
+
+/// QUIC sockets share UDP sockets, which cannot serve one interface each.
+#[cfg(feature = "quic")]
+#[tokio::test]
+async fn quic_refuses_a_network_interface() {
+    let options = Options {
+        bind_device: Some(bytes::Bytes::from_static(b"lo")),
+        ..Options::default()
+    };
+    let socket = crate::Socket::new(crate::SocketType::Pull, options);
+    let endpoint = "quic://127.0.0.1:1";
+    let refused = |result| matches!(result, Err(crate::Error::Config(_)));
+    assert!(refused(socket.bind(endpoint).await.map(drop)));
+    assert!(refused(socket.connect(endpoint).await));
+}

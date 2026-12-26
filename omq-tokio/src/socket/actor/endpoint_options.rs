@@ -50,6 +50,20 @@ pub(crate) fn apply_type_defaults(socket_type: SocketType, options: &mut Options
     }
 }
 
+/// Transports whose connections share UDP sockets, so one endpoint cannot
+/// choose the network interface.
+fn shares_socket(endpoint: &Endpoint) -> bool {
+    match endpoint {
+        #[cfg(feature = "quic")]
+        Endpoint::Quic { .. } => true,
+        #[cfg(feature = "iroh")]
+        Endpoint::Iroh(_) => true,
+        #[cfg(feature = "dart")]
+        Endpoint::Dart { .. } => true,
+        _ => false,
+    }
+}
+
 impl SocketDriver {
     /// Capture the options of one bind.
     pub(super) fn capture_bind_options(
@@ -210,6 +224,12 @@ impl SocketDriver {
         options: &Options,
     ) -> Result<()> {
         options.validate()?;
+        if options.bind_device.is_some() && shares_socket(endpoint) {
+            return Err(Error::Config(format!(
+                "{} cannot use one network interface",
+                endpoint.scheme()
+            )));
+        }
         if matches!(endpoint, Endpoint::Shm(_)) {
             #[cfg(not(target_os = "linux"))]
             return Err(Error::UnsupportedScheme("shm requires Linux".into()));

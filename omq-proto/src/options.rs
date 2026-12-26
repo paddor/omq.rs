@@ -317,6 +317,11 @@ pub struct Options {
     #[doc(hidden)]
     pub accept_filter: Option<AcceptFilter>,
 
+    /// Network interface for TCP, WS and UDP sockets: libzmq's
+    /// `ZMQ_BINDTODEVICE`, for omq-libzmq. Linux only.
+    #[doc(hidden)]
+    pub bind_device: Option<Bytes>,
+
     /// Reject incoming messages larger than this. Accounting includes payload
     /// bytes plus one internal payload slot per part. `None` = no limit,
     /// except native PEER sockets which default to 16 MiB.
@@ -633,6 +638,7 @@ impl Default for Options {
             max_pending_handshakes: DEFAULT_MAX_PENDING_HANDSHAKES,
             ip_allowlist: None,
             accept_filter: None,
+            bind_device: None,
             max_message_size: None,
             max_message_parts: Some(DEFAULT_MAX_MESSAGE_PARTS),
             shm_max_memory: Some(DEFAULT_SHM_MAX_MEMORY),

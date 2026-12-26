@@ -1296,11 +1296,23 @@ fn silent_noop_options_accepted() {
     let ctx = zmq_ctx_new();
     let s = zmq_socket(ctx, ZMQ_ROUTER);
 
-    for opt in [8, 9, 25, 57, 61, 74, 80, 92, 96, 97] {
+    for opt in [8, 9, 25, 57, 61, 74, 80, 96, 97] {
         assert_eq!(set_i32(s, opt, 1), 0, "option {opt} should be accepted");
     }
     assert_eq!(set_bytes(s, 4, &1_u64.to_ne_bytes()), 0);
 
+    zmq_close(s);
+    zmq_ctx_term(ctx);
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn a_device_to_bind_to_is_refused() {
+    const ZMQ_BINDTODEVICE: i32 = 92;
+    let ctx = zmq_ctx_new();
+    let s = zmq_socket(ctx, ZMQ_ROUTER);
+    assert_eq!(set_bytes(s, ZMQ_BINDTODEVICE, b"lo"), -1);
+    assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
     zmq_close(s);
     zmq_ctx_term(ctx);
 }

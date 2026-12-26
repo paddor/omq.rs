@@ -16,6 +16,8 @@ use omq_zmq::{
 const ZMQ_PAIR: i32 = 0;
 const ZMQ_PUB: i32 = 1;
 const ZMQ_SUB: i32 = 2;
+const ZMQ_REQ: i32 = 3;
+const ZMQ_REP: i32 = 4;
 const ZMQ_DONTWAIT: i32 = 1;
 const ZMQ_PUSH: i32 = 8;
 const ZMQ_PULL: i32 = 7;
@@ -640,6 +642,65 @@ fn proxy_pause_resume() {
     zmq_close(be);
     zmq_close(ctrl_a);
     zmq_ctx_term(ctx);
+}
+
+/// Read the eight numbers with which a proxy answers `STATISTICS`.
+fn recv_statistics(sock: *mut c_void) -> [u64; 8] {
+    std::array::from_fn(|i| {
+        let mut number = [0u8; 8];
+        assert_eq!(zmq_recv(sock, number.as_mut_ptr().cast(), 8, 0), 8);
+        assert_eq!(rcvmore(sock), i < 7);
+        u64::from_ne_bytes(number)
+    })
+}
+
+/// `STATISTICS` reports the parts and bytes that each side received and sent.
+#[test]
+fn proxy_reports_statistics() {
+    for (control_type, client_type) in [(ZMQ_PAIR, ZMQ_PAIR), (ZMQ_REP, ZMQ_REQ)] {
+        let ctx = zmq_ctx_new();
+        let pair = |types: [i32; 2], name: &str| {
+            let addr = CString::new(format!("inproc://proxy-stats-{name}")).unwrap();
+            let sockets = types.map(|kind| zmq_socket(ctx, kind));
+            for sock in sockets {
+                set_linger(sock, 0);
+                helpers::set_timeouts(sock, 5000);
+            }
+            assert_eq!(zmq_bind(sockets[0], addr.as_ptr()), 0);
+            assert_eq!(zmq_connect(sockets[1], addr.as_ptr()), 0);
+            sockets
+        };
+        let [fe, client] = pair([ZMQ_PAIR, ZMQ_PAIR], "fe");
+        let [be, server] = pair([ZMQ_PAIR, ZMQ_PAIR], "be");
+        let [control, steer] = pair([control_type, client_type], "control");
+        let send = |sock, frame: &[u8], flags| {
+            let sent = zmq_send(sock, frame.as_ptr().cast(), frame.len(), flags);
+            assert_eq!(sent as usize, frame.len());
+        };
+        let recv = |sock, frame: &[u8]| {
+            let mut buf = [0u8; 16];
+            let size = zmq_recv(sock, buf.as_mut_ptr().cast(), buf.len(), 0);
+            assert_eq!(&buf[..size as usize], frame);
+        };
+
+        let proxy = spawn_proxy(fe, be, std::ptr::null_mut(), control);
+        send(client, b"ab", ZMQ_SNDMORE);
+        send(client, b"cde", 0);
+        recv(server, b"ab");
+        recv(server, b"cde");
+        send(server, b"reply", 0);
+        recv(client, b"reply");
+
+        send(steer, b"STATISTICS", 0);
+        assert_eq!(recv_statistics(steer), [2, 5, 1, 5, 1, 5, 2, 5]);
+
+        send(steer, b"TERMINATE", 0);
+        assert_eq!(proxy.join().unwrap(), 0);
+        for sock in [fe, client, be, server, control, steer] {
+            zmq_close(sock);
+        }
+        zmq_ctx_term(ctx);
+    }
 }
 
 /// Proxy correctly forwards messages larger than 64 KB.

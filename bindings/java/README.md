@@ -106,8 +106,11 @@ under `io/omq/native/...`.
 - Sync receive methods transparently drain an FFM off-heap ring filled
   from native `recv_many_into()`, so scalar `receive*` calls amortize native
   transition cost without exposing batch APIs.
-- Blocking receives on virtual threads drain cached ring data first and then
-  park through a native async receive when empty.
+- Blocking sends and receives on virtual threads use the rings while that
+  needs no waiting and then park until a native async task is done. The other
+  calls that wait, such as `waitConnected`, `Monitor.receive` or a close with
+  linger, hold the carrier thread.
+- Interrupting a thread does not end a blocking call. Closing its socket does.
 - `sendAsync` and `receiveAsync` return `CompletableFuture` values backed by
   native OMQ runtime tasks, not Java worker threads. Cancel the returned
   future, or give it an `orTimeout`, to abort the native task: it then takes or

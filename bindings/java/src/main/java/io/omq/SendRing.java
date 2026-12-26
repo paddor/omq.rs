@@ -41,6 +41,25 @@ final class SendRing implements AutoCloseable {
     private long payloadTail;
     private long payloadHead;
 
+    /** Sends without waiting. Returns false if there is no room now, or never for this body. */
+    boolean trySend(long socketHandle, byte[] body) {
+        ensure(socketHandle);
+        if (body.length > payloadCapacity || descIsFull()) {
+            return false;
+        }
+        Reservation reservation = reservePayload(body.length);
+        if (reservation == null) {
+            reclaimConsumed();
+            reservation = reservePayload(body.length);
+        }
+        if (reservation == null) {
+            return false;
+        }
+        publish(reservation, body);
+        return true;
+    }
+
+    /** Sends, or returns false once the socket has taken all earlier messages if the body can't fit. */
     boolean send(long socketHandle, byte[] body) {
         ensure(socketHandle);
         if (body.length > payloadCapacity) {
@@ -64,7 +83,11 @@ final class SendRing implements AutoCloseable {
                 spins = waitForSpace(spins, seen, -1);
             }
         }
+        publish(reservation, body);
+        return true;
+    }
 
+    private void publish(Reservation reservation, byte[] body) {
         if (body.length > 0) {
             MemorySegment.copy(MemorySegment.ofArray(body), 0, payload, reservation.offset(), body.length);
         }
@@ -84,7 +107,6 @@ final class SendRing implements AutoCloseable {
                 && ATOMIC_LONG.compareAndSet(control, CONTROL_WORKER_PARKED / Long.BYTES, 1L, 0L)) {
             NativeFfm.sendRingWake(handle);
         }
-        return true;
     }
 
     private boolean descIsFull() {

@@ -74,7 +74,8 @@ final class Native {
 
     static native int socketTrySendMultipart(long handle, byte[][] parts, int routingId);
 
-    static native long socketSendAsync(long handle, byte[][] parts, int routingId, NativeFuture<?> future);
+    static native long socketSendAsync(
+            long handle, byte[][] parts, int routingId, long timeoutMillis, NativeFuture<?> future);
 
     static native ReceivedMessage socketRecvFrom(long handle, long timeoutMillis);
     static native long socketRecvFromAsync(long handle, long timeoutMillis, NativeFuture<?> future);

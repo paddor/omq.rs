@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `NOBLOCK`, `RCVTIMEO` and `SNDTIMEO` work on `pyomq.asyncio` sockets, as in
+  pyzmq: the call raises `Again`, and nothing is received or sent later. Receives
+  waited for ever, and only `recv_from()` took `NOBLOCK`.
 - Blocking calls on a shadow of a `pyomq.asyncio` socket, and `result()` of its
   futures, work in a process with more than 1,000 open files. They raised
   `ValueError: filedescriptor out of range in select()`.

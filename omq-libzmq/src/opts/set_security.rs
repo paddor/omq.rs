@@ -13,8 +13,8 @@ use std::ffi::c_int;
 use std::sync::Arc;
 
 /// The overlay, for a security option. The socket consumes these when it
-/// starts (first bind, connect, subscribe, join, or monitor). A later
-/// change fails with `EBUSY` instead of silently not applying.
+/// starts (first bind, connect, send or receive). A later change fails with
+/// `EBUSY` instead of silently not applying.
 fn security_overlay(
     sock: &OmqSocket,
 ) -> Result<std::sync::MutexGuard<'_, super::SocketOverlay>, c_int> {

@@ -267,11 +267,39 @@ pub(crate) fn materialize_for_io(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
     ensure_materialized(sock)
 }
 
-/// Materialize the omq-tokio socket on the io thread with current overlay
-/// options, then start the recv pump. Called on the first bind, connect,
-/// send or receive, so that options set after `zmq_socket` and before
-/// that call take effect.
+/// Create the omq-tokio socket unless it exists, with the topics that were
+/// subscribed or joined so far. Called on the first bind, connect, send or
+/// receive, so that options set after `zmq_socket` and before that call take
+/// effect.
 pub(crate) fn ensure_materialized(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
+    if sock.inner.get().is_none() {
+        materialize(sock)?;
+        apply_early_topics(sock)?;
+    }
+    Ok(())
+}
+
+fn apply_early_topics(sock: &OmqSocket) -> Result<(), c_int> {
+    let topics = {
+        let mut topics = sock.endpoints.early_topics.lock().map_err(|_| ETERM)?;
+        std::mem::take(&mut *topics)
+    };
+    let Some(inner) = sock.inner.get().filter(|_| !topics.is_empty()) else {
+        return Ok(());
+    };
+
+    super::run_on_socket(sock, inner, move |s| async move {
+        for change in topics {
+            // Without peers there is nothing to wait for.
+            s.change_topics(change, None).await?;
+        }
+        Ok(())
+    })
+}
+
+/// Materialize the omq-tokio socket on the io thread with current overlay
+/// options, then start the recv pump.
+fn materialize(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
     if sock.is_zap_handler() {
         return Err(libc::EINVAL);
     }

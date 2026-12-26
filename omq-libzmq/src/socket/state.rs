@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use bytes::Bytes;
 use omq_tokio::engine::StateSignal;
+use omq_tokio::proto::Command;
 
 use super::{AuthenticatedMessages, RecvConsumers};
 use crate::local_cell::LocalCell;
@@ -89,6 +90,9 @@ pub(crate) struct EndpointState {
     pub bound_or_connected: AtomicBool,
     /// Connected endpoints; queueing without a ready peer needs one.
     pub connect_count: AtomicUsize,
+    /// Subscriptions and joins made before there is a backend socket. That
+    /// one gets them when it is created, so that they fix no options.
+    pub early_topics: Mutex<Vec<Command>>,
 }
 
 impl EndpointState {
@@ -97,6 +101,7 @@ impl EndpointState {
             last: Mutex::new(None),
             bound_or_connected: AtomicBool::new(false),
             connect_count: AtomicUsize::new(0),
+            early_topics: Mutex::new(Vec::new()),
         }
     }
 }

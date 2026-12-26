@@ -51,6 +51,14 @@ Socket options fall into three groups:
   do not map to omq-tokio behavior, such as ZAP, SOCKS, GSSAPI, VMCI, NORM,
   multicast tuning, batch sizes, busy-poll, and most XPUB manual knobs.
 
+Set the options before the first bind, connect, send or receive.
+Subscriptions, joins and `zmq_socket_monitor()` may come first. After that, only
+`ZMQ_SNDTIMEO`, `ZMQ_RCVTIMEO` and `ZMQ_LINGER` still apply, and the compression
+options and `ZMQ_IPV6` for later endpoints. Security options and OMQ limits then fail with
+`EBUSY`; the others return 0 and read back, without effect. libzmq applies some
+to later endpoints, such as the HWMs, and others at once, such as
+`ZMQ_ROUTER_MANDATORY` and `ZMQ_XPUB_VERBOSE`.
+
 `ZMQ_SNDHWM` and `ZMQ_RCVHWM` count messages. libzmq reads 0 as no limit; OMQ
 bounds every queue, so 0 sets the largest bound, 1,048,576 messages. Queues grow
 with the backlog, not up front. The option reads back as 0.

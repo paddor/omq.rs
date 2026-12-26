@@ -460,7 +460,7 @@ fn curve_server_reports_its_derived_public_key() {
 /// Security options are consumed when the socket starts. A later change
 /// fails instead of leaving the socket on its old mechanism.
 #[test]
-fn security_options_after_subscribe_fail_with_ebusy() {
+fn security_options_apply_after_subscribe_and_fail_with_ebusy_after_connect() {
     const ZMQ_SUB: i32 = 2;
     const ZMQ_SUBSCRIBE: i32 = 6;
     let mut public = [0u8; 41];
@@ -473,6 +473,13 @@ fn security_options_after_subscribe_fail_with_ebusy() {
         zmq_setsockopt(sub, ZMQ_SUBSCRIBE, c"".as_ptr().cast(), 0),
         0
     );
+    // The usual order, as libzmq takes it: subscribe, options, connect.
+    assert_eq!(
+        zmq_setsockopt(sub, ZMQ_PLAIN_USERNAME, c"user".as_ptr().cast(), 4),
+        0
+    );
+    assert_eq!(zmq_connect(sub, c"tcp://127.0.0.1:1".as_ptr()), 0);
+
     let one = 1i32;
     for (option, value, len) in [
         (ZMQ_CURVE_SERVER, (&raw const one).cast::<c_void>(), 4),

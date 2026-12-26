@@ -2,7 +2,9 @@ package io.omq;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -12,6 +14,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -119,6 +122,52 @@ final class CloseTest {
             }
             assertEquals("returned", closed.get(10, TimeUnit.SECONDS));
             lingering.forEach(Socket::close);
+        }
+    }
+
+    @Test
+    void droppedSocketThatLingersDoesNotKeepOthersOpen() throws Exception {
+        String lingering = TestSupport.unboundTcpEndpoint();
+        String endpoint = TestSupport.inprocEndpoint("java-dropped");
+        try (Context context = OMQ.context()) {
+            drop(() -> {
+                Socket push = context.socket(SocketType.PUSH).linger(LONG).connect(lingering);
+                push.send("lingers");
+                return push;
+            });
+            drop(() -> {
+                Socket bound = context.socket(SocketType.PULL);
+                bound.bind(endpoint);
+                return bound;
+            });
+
+            Socket pull = context.socket(SocketType.PULL);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!binds(pull, endpoint)) {
+                assertTrue(System.nanoTime() < deadline, "a dropped socket stays bound");
+                Thread.sleep(5);
+            }
+            pull.bind(lingering);
+            assertEquals("lingers",
+                    pull.receive(Duration.ofSeconds(5)).map(Message::text).orElse("nothing"));
+        }
+    }
+
+    /** Returns once the socket has been collected. */
+    private static void drop(Supplier<Socket> create) throws InterruptedException {
+        WeakReference<Socket> socket = new WeakReference<>(create.get());
+        while (socket.get() != null) {
+            System.gc();
+            Thread.sleep(5);
+        }
+    }
+
+    private static boolean binds(Socket socket, String endpoint) {
+        try {
+            socket.bind(endpoint);
+            return true;
+        } catch (OMQException inUse) {
+            return false;
         }
     }
 

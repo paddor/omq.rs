@@ -96,11 +96,15 @@ final class NativeFuture<T> extends CompletableFuture<T> {
     }
 
     private void deliverFromPool() {
+        runInPool(this::deliver);
+    }
+
+    /** Runs work that may block on a thread of the pool, or on this one without memory for that. */
+    static void runInPool(Runnable work) {
         try {
-            POOL.execute(this::deliver);
+            POOL.execute(work);
         } catch (OutOfMemoryError noThread) {
-            // A callback on this thread is better than none.
-            deliver();
+            work.run();
         }
     }
 

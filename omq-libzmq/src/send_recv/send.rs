@@ -64,7 +64,7 @@ pub(crate) fn send_bytes(sock: &Arc<OmqSocket>, data: &[u8], flags: c_int) -> c_
         }
 
         if accum.is_empty()
-            && let Err(errno) = admit_first_frame(sock, call)
+            && let Err(errno) = admit_first_frame(sock, data, call)
         {
             return fail(errno);
         }
@@ -75,16 +75,14 @@ pub(crate) fn send_bytes(sock: &Arc<OmqSocket>, data: &[u8], flags: c_int) -> c_
 
     *retry = false;
 
-    // Drain accumulated parts + current frame into one message.
-    let msg = if accum.is_empty() {
-        omq_tokio::Message::from_slice(data)
-    } else {
-        let mut v: Vec<Bytes> = std::mem::take(accum);
-        v.push(Bytes::copy_from_slice(data));
-        omq_tokio::Message::multipart(v)
-    };
+    // A routing ID without a message, also with `ZMQ_ROUTER_MANDATORY`.
+    if accum.is_empty() && sock.socket_type == omq_tokio::SocketType::Router {
+        return ret_len;
+    }
 
+    let msg = join_frames(std::mem::take(accum), data);
     match submit_message_or_return(sock, msg, call) {
+        Ok(rc) if sock.socket_type == omq_tokio::SocketType::Router => routed_result(rc, call),
         Ok(rc) => rc,
         Err((unsent, errno)) => {
             // Messages are atomic: keep the staged frames so retrying this
@@ -97,6 +95,28 @@ pub(crate) fn send_bytes(sock: &Arc<OmqSocket>, data: &[u8], flags: c_int) -> c_
             fail(errno)
         }
     }
+}
+
+/// The result of the last frame that a ROUTER or STREAM sends. Its peer was
+/// there at the routing ID. As in libzmq, the message is lost without an error
+/// when the peer has left since, like one that was still queued.
+fn routed_result(result: c_int, call: SendCall) -> c_int {
+    if result < 0 && crate::error::zmq_errno() == libc::EHOSTUNREACH {
+        call.ret_len
+    } else {
+        result
+    }
+}
+
+/// One message of the staged frames and the last one.
+#[inline]
+fn join_frames(mut staged: Vec<Bytes>, last: &[u8]) -> omq_tokio::Message {
+    if staged.is_empty() {
+        return omq_tokio::Message::from_slice(last);
+    }
+
+    staged.push(Bytes::copy_from_slice(last));
+    omq_tokio::Message::multipart(staged)
 }
 
 /// XSUB data frames are subscription commands: a leading 0x01 subscribes,
@@ -167,7 +187,7 @@ fn send_stream_frame(sock: &Arc<OmqSocket>, data: &[u8], call: SendCall) -> c_in
             return fail(libc::EINVAL);
         }
 
-        c_try!(prepare_stream_route(sock, data, call));
+        c_try!(prepare_route(sock, data, call));
         accum.push(Bytes::copy_from_slice(data));
         return call.ret_len;
     }
@@ -175,7 +195,7 @@ fn send_stream_frame(sock: &Arc<OmqSocket>, data: &[u8], call: SendCall) -> c_in
     let message = omq_tokio::Message::multipart([accum[0].clone(), Bytes::copy_from_slice(data)]);
     // STREAM data always ends the pair. Keep the identity on EAGAIN and
     // EINTR so the caller can retry the same data frame.
-    let result = submit_message(sock, message, call);
+    let result = routed_result(submit_message(sock, message, call), call);
 
     if result >= 0 || !matches!(crate::error::zmq_errno(), libc::EAGAIN | libc::EINTR) {
         accum.clear();
@@ -186,22 +206,21 @@ fn send_stream_frame(sock: &Arc<OmqSocket>, data: &[u8], call: SendCall) -> c_in
 
 /// libzmq applies HWM at a message's first frame, so a would-block never
 /// splits a message. Round-robin and exclusive sockets check readiness here,
-/// before staging frames that could otherwise fail only at the last one.
-fn admit_first_frame(sock: &Arc<OmqSocket>, call: SendCall) -> Result<(), c_int> {
+/// before staging frames that could otherwise fail only at the last one. A
+/// mandatory ROUTER checks its peer.
+fn admit_first_frame(sock: &Arc<OmqSocket>, data: &[u8], call: SendCall) -> Result<(), c_int> {
     use omq_tokio::SocketType;
-    if !matches!(
-        sock.socket_type,
-        SocketType::Push | SocketType::Dealer | SocketType::Req | SocketType::Pair
-    ) {
+    let Some(inner) = sock.inner.get() else {
         return Ok(());
+    };
+    match sock.socket_type {
+        SocketType::Router => return prepare_route(sock, data, call),
+        SocketType::Push | SocketType::Dealer | SocketType::Req | SocketType::Pair => {}
+        _ => return Ok(()),
     }
 
     let dontwait = call.dontwait();
     let timeout = call.timeout();
-
-    let Some(inner) = sock.inner.get() else {
-        return Ok(());
-    };
 
     // A blocking send without a timeout waits at its final frame instead.
     if (!dontwait && timeout.is_none()) || inner.send_ready() {
@@ -245,11 +264,8 @@ fn wait_send_ready_for(
     }
 }
 
-fn prepare_stream_route(
-    sock: &Arc<OmqSocket>,
-    identity: &[u8],
-    call: SendCall,
-) -> Result<(), c_int> {
+/// Wait until the peer of a STREAM or mandatory ROUTER has space.
+fn prepare_route(sock: &Arc<OmqSocket>, identity: &[u8], call: SendCall) -> Result<(), c_int> {
     let inner = materialized(sock)?;
     match inner.check_stream_route(identity) {
         Ok(()) => Ok(()),

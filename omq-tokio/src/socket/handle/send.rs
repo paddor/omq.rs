@@ -14,21 +14,22 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use tokio::sync::mpsc;
 
 impl Socket {
-    /// Check a STREAM identity before accepting its C API routing frame.
+    /// Check a STREAM or ROUTER identity before accepting its C API routing
+    /// frame. A ROUTER without `router_mandatory` takes any.
     #[doc(hidden)]
     pub fn check_stream_route(&self, identity: &[u8]) -> Result<()> {
-        if self.socket_type() != SocketType::Stream {
-            return Err(Error::Protocol("expected a STREAM socket".into()));
+        if !matches!(self.socket_type(), SocketType::Stream | SocketType::Router) {
+            return Err(Error::Protocol("expected a STREAM or ROUTER socket".into()));
         }
 
         let crate::routing::SendSubmitter::Identity(submitter) = &self.send_submitter else {
-            unreachable!("STREAM identity routing")
+            unreachable!("STREAM and ROUTER identity routing")
         };
 
         submitter.check_route(identity)
     }
 
-    /// Wait for space at a STREAM route without submitting its body.
+    /// Wait for space at a STREAM or ROUTER route without submitting its body.
     #[doc(hidden)]
     pub async fn wait_stream_route(&self, identity: Bytes) -> Result<()> {
         let message = Message::single(identity);

@@ -110,6 +110,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ZMQ_REQ_RELAXED` and `ZMQ_REQ_CORRELATE` work, as in libzmq. They were stored
   and read back, but a second `zmq_send` before the reply failed with `EFSM`,
   and a late reply to an earlier request counted as the reply to the next one.
+- A `ZMQ_ROUTER` that sends a routing ID without `ZMQ_SNDMORE` sends nothing, as
+  in libzmq. The peer got an empty message.
 - `zmq_msg_gets` returns the IP address of the peer as `Peer-Address` on sockets
   with ZAP, as in libzmq. It returned an empty string.
 - Generated routing IDs have five bytes, as in libzmq, on `ZMQ_STREAM` and
@@ -194,6 +196,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `zmq_bind` or `zmq_connect` then failed.
 - `ZMQ_SNDBUF` and `ZMQ_RCVBUF` read back as -1 while they are not set, as in
   libzmq, not 0.
+- A peer that leaves in the middle of a message no longer fails the last frame of
+  a `ZMQ_STREAM` or a mandatory `ZMQ_ROUTER` with `EHOSTUNREACH`. As in libzmq,
+  only the routing ID reports a missing peer; the rest is dropped.
 
 ## [0.19.0] - 2026-12-24
 

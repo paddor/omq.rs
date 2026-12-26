@@ -429,10 +429,16 @@ fn set_routing_option(
                 return Err(libc::EINVAL);
             }
             overlay(sock_arc)?.router_handover = v != 0;
+            if let Some(inner) = sock_arc.inner.get() {
+                inner.set_router_handover(v != 0);
+            }
         }
         ZMQ_PROBE_ROUTER => {
-            let v = optval.i32()?;
-            overlay(sock_arc)?.probe_router = v != 0;
+            let probe = optval.i32()? != 0;
+            overlay(sock_arc)?.probe_router = probe;
+            if let Some(inner) = sock_arc.inner.get() {
+                inner.set_probe_router(probe);
+            }
         }
         ZMQ_REQ_CORRELATE => {
             let v = optval.i32()?;
@@ -472,16 +478,11 @@ fn set_pubsub_option(
         // As in libzmq: VERBOSE reports every subscribe and clears
         // VERBOSER; VERBOSER reports every subscribe and cancel.
         ZMQ_XPUB_VERBOSE => {
-            let v = optval.i32()?;
-            let mut options = overlay(sock_arc)?;
-            options.xpub_verbose = v != 0;
-            options.xpub_verboser = false;
+            set_xpub_verbose(sock_arc, optval.i32()? != 0, false)?;
         }
         ZMQ_XPUB_VERBOSER => {
             let v = optval.i32()?;
-            let mut options = overlay(sock_arc)?;
-            options.xpub_verbose = v != 0;
-            options.xpub_verboser = v != 0;
+            set_xpub_verbose(sock_arc, v != 0, v != 0)?;
         }
         ZMQ_XPUB_NODROP => {
             let nodrop = optval.i32()? != 0;
@@ -494,6 +495,17 @@ fn set_pubsub_option(
     }
 
     Ok(true)
+}
+
+fn set_xpub_verbose(sock_arc: &OmqSocket, verbose: bool, verboser: bool) -> Result<(), c_int> {
+    let mut options = overlay(sock_arc)?;
+    options.xpub_verbose = verbose;
+    options.xpub_verboser = verboser;
+    if let Some(inner) = sock_arc.inner.get() {
+        inner.set_xpub_verbose(verbose, verboser);
+    }
+
+    Ok(())
 }
 
 fn do_subscribe(sock_arc: &Arc<OmqSocket>, optval: OptIn, subscribe: bool) -> Result<(), c_int> {

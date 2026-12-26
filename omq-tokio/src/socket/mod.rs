@@ -12,6 +12,7 @@ pub(crate) mod dispatch;
 pub(crate) mod fanin;
 pub mod handle;
 pub mod identity;
+pub(crate) mod late_options;
 pub mod monitor;
 pub(crate) mod peer_recv;
 pub(crate) mod pools;

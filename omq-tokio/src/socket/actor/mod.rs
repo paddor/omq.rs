@@ -467,6 +467,9 @@ impl SocketDriver {
                 .then(crate::engine::driver::RecvBufPool::new),
         };
 
+        let late = link.shared.late_options.clone();
+        let xpub_reports = xpub_reports::XpubReports::new(&options, late);
+
         Self {
             socket_type,
             link,
@@ -482,7 +485,7 @@ impl SocketDriver {
                 recv_strategy: RecvStrategy::for_socket_type(socket_type),
                 subscriptions: std::collections::BTreeMap::new(),
                 joined_groups: new_joined_groups(),
-                xpub_reports: xpub_reports::XpubReports::new(&options),
+                xpub_reports,
                 upstream: crate::engine::data_inbox::SenderLanes::default(),
             },
             resources,

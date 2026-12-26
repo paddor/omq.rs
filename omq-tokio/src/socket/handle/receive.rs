@@ -162,6 +162,29 @@ impl Socket {
         request.set_rules(relaxed, correlate);
     }
 
+    /// libzmq's `ZMQ_XPUB_VERBOSE` and `ZMQ_XPUB_VERBOSER`, for the
+    /// subscriptions that arrive from now on.
+    #[doc(hidden)]
+    pub fn set_xpub_verbose(&self, verbose: bool, verboser: bool) {
+        let late = &self.inner.shared.late_options;
+        late.xpub_verbose.set(verbose);
+        late.xpub_verboser.set(verboser);
+    }
+
+    /// libzmq's `ZMQ_ROUTER_HANDOVER`, for the peers that connect from now on.
+    #[doc(hidden)]
+    pub fn set_router_handover(&self, handover: bool) {
+        let late = &self.inner.shared.late_options;
+        late.set_router_handover(handover);
+    }
+
+    /// libzmq's `ZMQ_PROBE_ROUTER`, for the peers that connect to this socket
+    /// from now on.
+    #[doc(hidden)]
+    pub fn set_probe_router(&self, probe: bool) {
+        self.inner.shared.late_options.probe_router.set(probe);
+    }
+
     pub(crate) fn register_recv_waker(
         &self,
         waker: std::task::Waker,

@@ -6,6 +6,8 @@ use std::sync::Arc;
 use bytes::Bytes;
 use omq_proto::proto::command::PeerProperties;
 
+use crate::socket::late_options::LateOptions;
+
 /// What XPUB reported to the application: which prefixes each peer holds, and
 /// how many peers hold each. Like libzmq, only a prefix's first
 /// subscribe and last cancel among the peers are reported, unless
@@ -18,6 +20,7 @@ use omq_proto::proto::command::PeerProperties;
 pub(super) struct XpubReports {
     verbose: bool,
     verboser: bool,
+    late: Arc<LateOptions>,
     /// Peers holding each prefix.
     holders: HashMap<Bytes, usize>,
     peers: HashMap<u64, HeldPrefixes>,
@@ -41,12 +44,21 @@ struct HeldPrefixes {
 }
 
 impl XpubReports {
-    pub(super) fn new(options: &omq_proto::Options) -> Self {
+    pub(super) fn new(options: &omq_proto::Options, late: Arc<LateOptions>) -> Self {
         Self {
             verbose: options.xpub_verbose,
             verboser: options.xpub_verboser,
+            late,
             ..Self::default()
         }
+    }
+
+    fn verbose(&self) -> bool {
+        self.verboser() || self.late.xpub_verbose.get().unwrap_or(self.verbose)
+    }
+
+    fn verboser(&self) -> bool {
+        self.late.xpub_verboser.get().unwrap_or(self.verboser)
     }
 
     /// Whether to report a notification XPUB built for a SUBSCRIBE or
@@ -62,7 +74,7 @@ impl XpubReports {
     /// Notes a subscribe. True if it is to be reported: the first peer
     /// holds `prefix` now, or `xpub_verbose`.
     pub(super) fn subscribe(&mut self, peer_id: u64, prefix: &[u8]) -> bool {
-        let verbose = self.verbose || self.verboser;
+        let verbose = self.verbose();
         let held = self.peers.entry(peer_id).or_default();
         if held.prefixes.contains(prefix) {
             return verbose;
@@ -80,7 +92,7 @@ impl XpubReports {
     /// Notes a cancel. True if it is to be reported: no peer holds
     /// `prefix` any more, or `xpub_verboser`.
     pub(super) fn cancel(&mut self, peer_id: u64, prefix: &[u8]) -> bool {
-        self.release(peer_id, prefix) || self.verboser
+        self.release(peer_id, prefix) || self.verboser()
     }
 
     /// Releases one prefix `peer_id` held when it went away. Returns it,
@@ -99,7 +111,7 @@ impl XpubReports {
         };
 
         let last = self.forget_holder(&prefix);
-        Some((prefix, last || self.verboser))
+        Some((prefix, last || self.verboser()))
     }
 
     /// Keeps a removed peer until its prefixes are reported, if it still

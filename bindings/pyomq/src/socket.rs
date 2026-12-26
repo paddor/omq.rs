@@ -139,7 +139,7 @@ pub(crate) struct SocketInner {
 
 impl SocketInner {
     pub fn new(ctx: Arc<ContextInner>, socket_type: omq_tokio::SocketType) -> Arc<Self> {
-        let overlay = options::Overlay::from_options(&options::socket_defaults());
+        let overlay = options::Overlay::from_options(&options::socket_defaults(socket_type));
         Arc::new(Self {
             ctx,
             socket_type,

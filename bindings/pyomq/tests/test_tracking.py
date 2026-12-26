@@ -313,6 +313,7 @@ def test_close_releases_unreceived_multipart_tail():
 async def test_pending_send_releases_export_on_cancel_or_close(cancel):
     with azmq.Context() as ctx, ctx.socket(zmq.PUSH) as push:
         push.sndhwm = 1
+        push.linger = 0
         push.bind("inproc://pending-release")
         await _fill_send_ring(push)
         data = bytearray(100_000)

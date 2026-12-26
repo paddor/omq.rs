@@ -187,6 +187,6 @@ def test_curve_bad_serverkey_rejects(tcp_endpoint):
         with pytest.raises(zmq.Again):
             pull.recv()
     finally:
-        push.close()
+        push.close(0)
         pull.close()
         ctx.term()

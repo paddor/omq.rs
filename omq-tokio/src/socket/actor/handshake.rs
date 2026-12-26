@@ -390,6 +390,7 @@ impl SocketDriver {
                 ready.io_thread,
             );
         } else {
+            let route = self.endpoints.dialer_mut(ready.route_id);
             let replaced = self.routing.send_strategy.connection_added(AddedPeer {
                 peer_id,
                 route_id: ready.route_id,
@@ -397,6 +398,7 @@ impl SocketDriver {
                 identity,
                 is_inproc: matches!(ready.peer_ident, PeerIdent::Inproc(_)),
                 io_thread: ready.io_thread,
+                lane_start: route.map_or(&mut None, |dialer| &mut dialer.lane_start),
             });
             if let Some(tx) = replaced {
                 self.park_replaced_producer(ready.route_id, tx);

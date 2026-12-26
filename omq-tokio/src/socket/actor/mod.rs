@@ -165,6 +165,9 @@ struct DialerEntry {
     /// Set once another connection also claimed the identity of this route's
     /// peer.
     contested: Option<handover::ContestedIdentity>,
+    /// The fan-out lane that serves the route, or did last. The next
+    /// connection goes on there.
+    lane_start: Option<crate::routing::LaneStart>,
 }
 
 /// One outbound UDP RADIO sender. Its synthetic peer ID is also its send

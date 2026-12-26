@@ -283,6 +283,33 @@ impl IoThreadLease {
     pub(crate) fn index(&self) -> usize {
         self.index
     }
+
+    /// Spawn a future on the leased IO thread. The caller keeps the lease.
+    #[cfg(feature = "quic")]
+    pub(crate) fn spawn<F>(&self, fut: F) -> tokio::task::JoinHandle<F::Output>
+    where
+        F: Future<Output: Send> + Send + 'static,
+    {
+        spawn_on(self.pool.as_deref(), self.index, fut)
+    }
+}
+
+/// Spawn a future on data IO thread `index` of `pool`, or on the runtime of
+/// the caller without one.
+fn spawn_on<F>(
+    pool: Option<&IoThreadPool>,
+    index: usize,
+    fut: F,
+) -> tokio::task::JoinHandle<F::Output>
+where
+    F: Future<Output: Send> + Send + 'static,
+{
+    match pool {
+        None => tokio::spawn(fut),
+        Some(pool) => pool.threads[index + pool.data_thread_offset()]
+            .handle
+            .spawn(fut),
+    }
 }
 
 impl Drop for IoThreadLease {
@@ -334,12 +361,7 @@ impl IoPoolHandle {
     where
         F: Future<Output: Send> + Send + 'static,
     {
-        match &self.pool {
-            None => tokio::spawn(fut),
-            Some(pool) => pool.threads[index + pool.data_thread_offset()]
-                .handle
-                .spawn(fut),
-        }
+        spawn_on(self.pool.as_deref(), index, fut)
     }
 
     /// Spawn a future on the leased IO thread. The future owns the lease,
@@ -388,6 +410,15 @@ impl IoPoolHandle {
         self.lease(index)
     }
 
+    /// Reserve data IO thread `index`, whatever its load, or else the
+    /// least-loaded one.
+    pub(crate) fn reserve_thread_or(&self, index: Option<usize>) -> IoThreadLease {
+        index.map_or_else(
+            || self.reserve_thread(),
+            |index| self.reserve_thread_at(index),
+        )
+    }
+
     /// Prefer the transport's reactor when it is among the least-loaded lanes.
     #[cfg(feature = "quic")]
     pub(crate) fn reserve_thread_preferred(&self, preferred: usize) -> IoThreadLease {
@@ -400,7 +431,6 @@ impl IoPoolHandle {
     }
 
     /// Reserve data IO thread `index` regardless of its current load.
-    #[cfg(any(feature = "quic", target_os = "linux"))]
     pub(crate) fn reserve_thread_at(&self, index: usize) -> IoThreadLease {
         if let Some(pool) = &self.pool {
             pool.threads[index + pool.data_thread_offset()]

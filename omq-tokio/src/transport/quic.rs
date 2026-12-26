@@ -16,7 +16,7 @@ use std::time::Instant;
 use omq_proto::endpoint::{Endpoint, Host};
 use omq_proto::{Error, Options, Result};
 
-use crate::context::{IoPoolHandle, IoThreadLease};
+use crate::context::IoThreadLease;
 use crate::transport::setup::{AcceptBudget, AcceptSetup, Refusal, SetupQueue, SetupState};
 
 mod carrier;
@@ -108,7 +108,6 @@ fn check_raw_roles(data: &quinn::SendStream, control: &quinn::SendStream) -> Res
 /// registers with that runtime's reactor. Dropping the returned future
 /// aborts the task, so canceled setup releases everything it created.
 async fn on_io_thread<T: Send + 'static>(
-    pool: &IoPoolHandle,
     lease: &IoThreadLease,
     future: impl Future<Output = Result<T>> + Send + 'static,
 ) -> Result<T> {
@@ -119,7 +118,7 @@ async fn on_io_thread<T: Send + 'static>(
         }
     }
 
-    let mut task = AbortOnDrop(pool.spawn_on(lease.index(), future));
+    let mut task = AbortOnDrop(lease.spawn(future));
     (&mut task.0)
         .await
         .map_err(|e| Error::HandshakeFailed(format!("QUIC setup task: {e}")))?
@@ -202,13 +201,13 @@ pub(crate) fn validate_connect(endpoint: &Endpoint, options: &Options) -> Result
 
 /// Dial one peer. The caller bounds the full attempt with the setup deadline;
 /// stream setup validates both prefaces under that same deadline.
-/// The connection lives on a reserved data IO runtime; the returned stream
+/// The connection lives on the reserved data IO runtime; the returned stream
 /// carries that reservation to the peer driver.
 pub(crate) async fn connect(
     endpoint: &Endpoint,
     options: &Options,
     deadline: Option<Instant>,
-    pool: &IoPoolHandle,
+    lease: IoThreadLease,
 ) -> Result<QuicStream> {
     let (host, port) = match endpoint {
         Endpoint::Quic { host, port } => (host, *port),
@@ -220,7 +219,7 @@ pub(crate) async fn connect(
     };
 
     let addrs = resolve_connect(host, port).await?;
-    connect_addrs(addrs, host, options, deadline, pool).await
+    connect_addrs(addrs, host, options, deadline, lease).await
 }
 
 /// Dial the resolved addresses of `host` and return the first stream.
@@ -229,7 +228,7 @@ async fn connect_addrs(
     host: &Host,
     options: &Options,
     deadline: Option<Instant>,
-    pool: &IoPoolHandle,
+    lease: IoThreadLease,
 ) -> Result<QuicStream> {
     let server_name =
         crate::transport::tls::server_name(host, options.quic.server_name.as_deref())?;
@@ -239,13 +238,12 @@ async fn connect_addrs(
     let liveness = LivenessConfig::from_options(options);
     let buffers = (options.recv_buffer_size, options.send_buffer_size);
 
-    let lease = pool.reserve_thread();
     // QUIC gets no error for an address where nothing answers, so the
     // next address is dialed alongside one that stays silent.
     let attempt = |addr| {
         let server_name = server_name.clone();
         let client = client.clone();
-        on_io_thread(pool, &lease, async move {
+        on_io_thread(&lease, async move {
             let endpoint = client_endpoint(addr, buffers)?;
             let connection = handshake(&endpoint, client, addr, &server_name).await?;
             let roles = open_raw_roles(connection, deadline).await?;
@@ -486,7 +484,7 @@ impl QuicListener {
         };
 
         self.queue.push(async move {
-            let accepted = on_io_thread(&pool, &lease, async move {
+            let accepted = on_io_thread(&lease, async move {
                 accept_setup(incoming, endpoint, group, policy, deadline).await
             });
             let result = accepted
@@ -641,7 +639,7 @@ pub(crate) async fn bind(
 
         let config = listener_endpoint_config(index, count);
         let server = server.clone();
-        let udp = on_io_thread(&setup.io_pool, &lease, async move {
+        let udp = on_io_thread(&lease, async move {
             UdpEndpoint::new(socket, config, Some(server))
         })
         .await?;

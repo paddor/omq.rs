@@ -724,6 +724,7 @@ fn closing_pair_with_two_routes() -> (SocketDriver, u64, crate::engine::SendPipe
             identity: bytes::Bytes::new(),
             is_inproc: false,
             io_thread: 0,
+            lane_start: &mut None,
         });
     submitter.try_send(Message::single("live")).unwrap();
     driver.begin_close(None, None);

@@ -24,12 +24,15 @@ mod blocking;
 mod codec_arena;
 mod distributor;
 mod frame;
+mod joining;
 mod lossy;
 mod plain_batch;
 mod shm;
 
 pub(super) use distributor::FanOutLanes;
+pub(crate) use distributor::LaneStart;
 use frame::{GroupPeers, Parked, PendingPeer, PreparedFrame, frame_publication};
+use joining::JoiningPeer;
 
 const PLAIN_BATCH_MESSAGES: usize = 8;
 const PLAIN_BATCH_BYTES: usize = 16 * 1024;
@@ -43,9 +46,12 @@ pub(super) enum LaneAdmission {
 
 #[derive(Debug)]
 enum LaneControl {
+    /// Serve the peer once the lane dispatched its first `after`
+    /// publications.
     AddPeer {
         add: LanePeerAdd,
         codec_group: usize,
+        after: u64,
     },
     RemovePeer {
         peer_id: u64,
@@ -115,6 +121,9 @@ struct LaneWorker {
     #[cfg(target_os = "linux")]
     shm_pool: omq_shm::SendPool,
     data_rx: yring::Consumer<Message>,
+    /// Publications taken from `data_rx` so far.
+    received: u64,
+    joining: Vec<JoiningPeer>,
     ctrl: Arc<ControlQueue<LaneControl>>,
     ctrl_batch: VecDeque<LaneControl>,
     data_signal: Arc<DataSignal>,
@@ -187,6 +196,8 @@ impl LaneWorker {
             #[cfg(target_os = "linux")]
             shm_pool,
             data_rx,
+            received: 0,
+            joining: Vec::new(),
             ctrl: Arc::new(ControlQueue::new()),
             ctrl_batch: VecDeque::new(),
             data_signal: Arc::new(DataSignal::new()),
@@ -213,6 +224,7 @@ impl LaneWorker {
                 self.stop(&mut scratch.touched);
                 return;
             }
+            self.turn_over(self.received);
 
             // 2. Encode this lane's bounded batch. Other lanes are fed
             // directly by the caller and can encode independently.
@@ -269,6 +281,7 @@ impl LaneWorker {
         }
 
         self.data_rx.release();
+        self.received += batch.len() as u64;
 
         if drained {
             self.notify_data_space();
@@ -283,10 +296,11 @@ impl LaneWorker {
     async fn dispatch_batch(&mut self, scratch: &mut LaneScratch) -> bool {
         let mut next = 0;
         while next < scratch.batch.len() {
+            let end = self.turn_over_within(next, scratch.batch.len());
             #[cfg(any(feature = "lz4", feature = "zstd"))]
             {
                 let (count, shutdown) = self
-                    .dispatch_codec_arena(&scratch.batch[next..], &mut scratch.touched)
+                    .dispatch_codec_arena(&scratch.batch[next..end], &mut scratch.touched)
                     .await;
 
                 if shutdown {
@@ -301,7 +315,7 @@ impl LaneWorker {
 
             #[cfg(target_os = "linux")]
             if let Some((message, count, referenced)) =
-                self.prepare_shm_batch(&scratch.batch[next..])
+                self.prepare_shm_batch(&scratch.batch[next..end])
             {
                 if self
                     .dispatch_shm_batch(message, count, referenced, &mut scratch.touched)
@@ -315,7 +329,7 @@ impl LaneWorker {
             }
 
             let count = self.encode_plain_batch(
-                &scratch.batch[next..],
+                &scratch.batch[next..end],
                 &mut scratch.wire,
                 &mut scratch.ends,
             );
@@ -344,6 +358,7 @@ impl LaneWorker {
     /// observe the exit instead of waiting forever.
     fn stop(&mut self, touched: &mut SmallVec<[u64; 32]>) {
         self.flush_touched(touched);
+        self.joining.clear();
         self.peers.clear();
         self.codec_groups = std::array::from_fn(|_| None);
         self.subscribe_all_count = 0;
@@ -379,39 +394,31 @@ impl LaneWorker {
 
     fn handle_control(&mut self, cmd: LaneControl) -> bool {
         match cmd {
-            LaneControl::AddPeer { add, codec_group } => self.add_peer(add, codec_group),
+            LaneControl::AddPeer {
+                add,
+                codec_group,
+                after,
+            } => self.add_peer(add, codec_group, after),
             LaneControl::RemovePeer { peer_id } => self.remove_peer(peer_id),
             LaneControl::Subscribe {
                 peer_id,
                 prefix,
                 ack,
             } => {
-                if let Some(peer) = self.peers.get_mut(&peer_id)
-                    && peer.filter.subscribe(&prefix)
-                {
-                    self.subscribe_all_count += 1;
-                }
+                self.update_filter(peer_id, |filter| _ = filter.subscribe(&prefix));
 
                 if let Some(ack) = ack {
                     let _ = ack.send(());
                 }
             }
             LaneControl::Cancel { peer_id, prefix } => {
-                if let Some(peer) = self.peers.get_mut(&peer_id)
-                    && peer.filter.cancel(&prefix)
-                {
-                    self.subscribe_all_count = self.subscribe_all_count.saturating_sub(1);
-                }
+                self.update_filter(peer_id, |filter| _ = filter.cancel(&prefix));
             }
             LaneControl::Join { peer_id, group } => {
-                if let Some(peer) = self.peers.get_mut(&peer_id) {
-                    peer.filter.join(group);
-                }
+                self.update_filter(peer_id, |filter| filter.join(group));
             }
             LaneControl::Leave { peer_id, group } => {
-                if let Some(peer) = self.peers.get_mut(&peer_id) {
-                    peer.filter.leave(&group);
-                }
+                self.update_filter(peer_id, |filter| filter.leave(&group));
             }
             LaneControl::Shutdown => return true,
         }
@@ -421,7 +428,7 @@ impl LaneWorker {
 
     /// Peers of one codec profile share a codec group, created by its first
     /// peer and dropped with its last.
-    fn add_peer(&mut self, add: LanePeerAdd, codec_group: usize) {
+    fn add_peer(&mut self, add: LanePeerAdd, codec_group: usize, after: u64) {
         let group = self.codec_groups[codec_group].get_or_insert_with(|| {
             let mut group = CodecGroup::new(add.slot.codec_profile().cloned())
                 .expect("validated codec profile");
@@ -431,13 +438,16 @@ impl LaneWorker {
         });
         group.peers += 1;
 
-        self.peers.insert(
-            add.peer_id,
-            LanePeer::new(add.slot, add.any_groups, codec_group),
-        );
+        self.joining.push(JoiningPeer {
+            peer_id: add.peer_id,
+            peer: LanePeer::new(add.slot, add.any_groups, codec_group),
+            after,
+        });
+        self.admit_peers(|peer| peer.after == 0);
     }
 
     fn remove_peer(&mut self, peer_id: u64) {
+        self.admit_peers(|peer| peer.peer_id == peer_id);
         let Some(peer) = self.peers.remove(&peer_id) else {
             return;
         };
@@ -527,6 +537,9 @@ impl LaneWorker {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod turnover_tests;
 
 #[cfg(all(test, any(feature = "lz4", feature = "zstd")))]
 mod codec_tests;

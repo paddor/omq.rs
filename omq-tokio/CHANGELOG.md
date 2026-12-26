@@ -278,6 +278,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   just written itself with the latency profile, and those of a peer that had
   closed. A close did so with unread messages, and `OnMute::DropOldest` with the
   oldest one.
+- A subscriber of a PUB, XPUB or RADIO no longer gets publications twice when it
+  comes back by a new connection while the publisher still has some queued. That
+  could happen after a lost connection, after `disconnect()`, and when it moved
+  between `ws://` or `inproc://` and another transport. A new connection now
+  gets only what is published after it is ready, as with libzmq. If the
+  publisher dialed a connection that is lost, the next one goes on with the
+  queue.
 - A ROUTER without `router_mandatory` queues `send_hwm` messages for an inproc
   peer also when that peer has a small `recv_hwm`, or when `send_hwm` is above
   2048. Messages that the peer had already received still took up places, so the

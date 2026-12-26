@@ -1,41 +1,53 @@
 //! Peer admission, lane compatibility, and capacity reactivation.
 
 use super::lane::LanePeerAdd;
-use super::{FanOutPeer, FanOutSend, PeerOutbound};
+use super::{FanOutPeer, FanOutSend, LaneStart, PeerOutbound};
 use crate::engine::ActorPeerDriverHandle;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 impl FanOutSend {
+    /// `route` is where the connect route of the peer began in its lane, if it
+    /// has one. Notes there where the peer begins, or that no lane serves it.
+    #[expect(clippy::needless_pass_by_value)]
     pub(crate) fn connection_added(
         &mut self,
         peer_id: u64,
         handle: ActorPeerDriverHandle,
         io_thread: usize,
+        route: &mut Option<LaneStart>,
     ) {
-        self.add_peer(peer_id, handle, false, io_thread);
+        let target = PeerOutbound::from_handle(&handle);
+        *route = self
+            .lane_peer(peer_id, &target, false)
+            .and_then(|add| self.lanes.add_lane_peer(io_thread, add, *route));
+
+        self.add_peer(peer_id, target, false, *route);
     }
 
+    #[expect(clippy::needless_pass_by_value)]
     pub(crate) fn connection_added_any_groups(
         &mut self,
         peer_id: u64,
         handle: ActorPeerDriverHandle,
         io_thread: usize,
     ) {
-        self.add_peer(peer_id, handle, true, io_thread);
+        let target = PeerOutbound::from_handle(&handle);
+        let start = self
+            .lane_peer(peer_id, &target, true)
+            .and_then(|add| self.lanes.add_lane_peer(io_thread, add, None));
+
+        self.add_peer(peer_id, target, true, start);
     }
 
-    #[expect(clippy::needless_pass_by_value)]
     fn add_peer(
         &mut self,
         peer_id: u64,
-        handle: ActorPeerDriverHandle,
+        target: PeerOutbound,
         any_groups: bool,
-        io_thread: usize,
+        start: Option<LaneStart>,
     ) {
-        let target = PeerOutbound::from_handle(&handle);
-        let lane = self.register_lane_peer(peer_id, &target, any_groups, io_thread);
-
+        let lane = start.map(|start| start.lane);
         if lane.is_none() {
             self.shared
                 .fallback_peer_count
@@ -60,13 +72,14 @@ impl FanOutSend {
         self.bump_generation();
     }
 
-    fn register_lane_peer(
+    /// What a lane needs to serve a peer. `None` if the caller publishes to it
+    /// directly.
+    fn lane_peer(
         &self,
         peer_id: u64,
         target: &PeerOutbound,
         any_groups: bool,
-        io_thread: usize,
-    ) -> Option<usize> {
+    ) -> Option<LanePeerAdd> {
         let PeerOutbound::Wire { slot, .. } = target else {
             return None;
         };
@@ -82,14 +95,11 @@ impl FanOutSend {
             return None;
         }
 
-        self.lanes.add_lane_peer(
-            io_thread,
-            LanePeerAdd {
-                peer_id,
-                slot: slot.clone(),
-                any_groups,
-            },
-        )
+        Some(LanePeerAdd {
+            peer_id,
+            slot: slot.clone(),
+            any_groups,
+        })
     }
 
     fn observe_peer_reactivation(&self, target: &PeerOutbound) {

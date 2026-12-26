@@ -37,6 +37,7 @@ use omq_proto::proto::SocketType;
 use super::peer_outbound::PeerOutbound;
 pub(crate) use conflate::ConflatingFanOut;
 pub(crate) use filter::FanOutMode;
+pub(crate) use lane::LaneStart;
 use lane::{FanOutLanes, LaneAdmission};
 pub(crate) use submit::Submitter;
 

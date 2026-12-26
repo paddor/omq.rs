@@ -28,6 +28,16 @@ pub(super) struct LaneEndpoint {
     pub(super) peer_groups: FxHashMap<u64, usize>,
 }
 
+/// Where the subscriber of a connect route began in the lane that serves it.
+/// A connection that the route dials again goes on in that lane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LaneStart {
+    /// The lane of this data IO thread.
+    pub(crate) lane: usize,
+    /// The lane's first `after` publications are not for the subscriber.
+    pub(super) after: u64,
+}
+
 #[derive(Debug)]
 pub(super) struct GroupAdmission {
     key: Option<CodecSharingKey>,
@@ -44,8 +54,19 @@ pub(super) struct LaneDistributor {
 
 pub(super) struct LaneInput {
     pub(super) tx: yring::Producer<Message>,
+    /// Publications pushed into `tx` so far.
+    pub(super) published: u64,
     pub(super) signal: Arc<DataSignal>,
     pub(super) exited: Arc<AtomicBool>,
+}
+
+impl LaneInput {
+    fn publish(&mut self, msg: Message) {
+        let _ = self.tx.push(msg);
+        self.published += 1;
+        self.tx.flush();
+        self.signal.mark();
+    }
 }
 
 pub(super) struct FanOutLaneState {
@@ -123,6 +144,7 @@ impl LaneTemplate {
 
         let input = LaneInput {
             tx: data_tx,
+            published: 0,
             signal: worker.data_signal.clone(),
             exited: worker.exited.clone(),
         };
@@ -198,12 +220,25 @@ impl FanOutLanes {
         endpoint.ctrl.push(cmd);
     }
 
+    /// Returns `None` if the lane has no codec group left for the peer.
+    /// `route` is where the connect route of the peer began, if it had a
+    /// connection before. In the same lane, the peer goes on where that one
+    /// stopped.
+    ///
+    /// Any other peer starts with what is published next. It may be a
+    /// subscriber that got the queued publications by an earlier connection,
+    /// in this lane or outside of it, and the publisher cannot tell.
     pub(in crate::routing::fan_out) fn add_lane_peer(
         &self,
         lane: usize,
         add: LanePeerAdd,
-    ) -> Option<usize> {
+        route: Option<LaneStart>,
+    ) -> Option<LaneStart> {
         let lane = self.normalize_lane(lane);
+        let after = match route {
+            Some(start) if start.lane == lane => start.after,
+            _ => self.published(lane),
+        };
         let mut state = self.state.lock().expect("fanout lanes poisoned");
         let endpoint = state.endpoints.get_mut(lane)?;
         let key = add
@@ -230,10 +265,23 @@ impl FanOutLanes {
         group.peers += 1;
         endpoint.peer_groups.insert(add.peer_id, codec_group);
         endpoint.peer_count += 1;
-        Self::push_control(endpoint, LaneControl::AddPeer { add, codec_group });
+        Self::push_control(
+            endpoint,
+            LaneControl::AddPeer {
+                add,
+                codec_group,
+                after,
+            },
+        );
         self.active_flags[lane].store(true, Ordering::Release);
 
-        Some(lane)
+        Some(LaneStart { lane, after })
+    }
+
+    /// How much was published to the lane so far.
+    fn published(&self, lane: usize) -> u64 {
+        let distributor = self.distributor.lock().expect("distributor poisoned");
+        distributor.lanes[lane].published
     }
 
     fn send_to_lane(&self, lane: usize, cmd: LaneControl) {
@@ -372,15 +420,10 @@ impl FanOutLanes {
         if let Some(last) = selected.pop() {
             for index in selected {
                 let input = &mut dist.lanes[index];
-                let _ = input.tx.push(msg.clone());
-                input.tx.flush();
-                input.signal.mark();
+                input.publish(msg.clone());
             }
 
-            let input = &mut dist.lanes[last];
-            let _ = input.tx.push(msg);
-            input.tx.flush();
-            input.signal.mark();
+            dist.lanes[last].publish(msg);
         }
 
         Ok(())

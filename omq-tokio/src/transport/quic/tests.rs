@@ -537,7 +537,9 @@ fn setup_runs_quinn_tasks_on_data_io_runtimes_only() {
             (listener, accepted)
         });
         let target = Endpoint::Quic { host, port };
-        let mut client = connect(&target, &options, None, &pool).await.unwrap();
+        let mut client = connect(&target, &options, None, pool.reserve_thread())
+            .await
+            .unwrap();
 
         // The connector writes its preface; the listener then delivers.
         let (listener, accepted) = accept.await.unwrap();
@@ -613,9 +615,10 @@ async fn connect_and_accept(
     options: &Options,
     pool: &crate::context::IoPoolHandle,
 ) -> (QuicStream, QuicStream, crate::context::IoThreadLease) {
-    let (client, accepted) = tokio::join!(connect(target, options, None, pool), async {
-        listener.accept().await.map(|(stream, _, _)| stream)
-    });
+    let (client, accepted) = tokio::join!(
+        connect(target, options, None, pool.reserve_thread()),
+        async { listener.accept().await.map(|(stream, _, _)| stream) }
+    );
     let mut accepted = accepted.unwrap();
     let lease = accepted.take_io_lease().unwrap();
     assert_balanced_connection_load(pool);
@@ -1033,7 +1036,8 @@ async fn connect_does_not_wait_out_a_silent_address() {
     let pool = crate::context::IoPoolHandle::none();
     let host = Host::Ip(fixture.addr.ip());
 
-    let dial = connect_addrs(vec![silent, fixture.addr], &host, &options, None, &pool);
+    let addrs = vec![silent, fixture.addr];
+    let dial = connect_addrs(addrs, &host, &options, None, pool.reserve_thread());
     let client = tokio::time::timeout(Duration::from_secs(3), dial)
         .await
         .expect("the silent address used up the whole attempt")
@@ -1071,8 +1075,12 @@ async fn outbound_peers_on_one_thread_share_a_connector_endpoint() {
     };
 
     let pool = crate::context::IoPoolHandle::none();
-    let first = connect(&target, &options, None, &pool).await.unwrap();
-    let second = connect(&target, &options, None, &pool).await.unwrap();
+    let first = connect(&target, &options, None, pool.reserve_thread())
+        .await
+        .unwrap();
+    let second = connect(&target, &options, None, pool.reserve_thread())
+        .await
+        .unwrap();
     assert!(Arc::ptr_eq(first.endpoint(), second.endpoint()));
 
     let weak = Arc::downgrade(first.endpoint());
@@ -1125,13 +1133,19 @@ async fn buffer_sizes_apply_to_listener_and_grow_on_shared_connector() {
 
     let pool = crate::context::IoPoolHandle::none();
 
-    let first = connect(&target, &client(SMALL), None, &pool).await.unwrap();
+    let first = connect(&target, &client(SMALL), None, pool.reserve_thread())
+        .await
+        .unwrap();
     assert_eq!(
         first.endpoint().buffer_sizes(),
         udp_buffers_for(SMALL.0, SMALL.1)
     );
-    let second = connect(&target, &client(LARGE), None, &pool).await.unwrap();
-    let third = connect(&target, &client(SMALL), None, &pool).await.unwrap();
+    let second = connect(&target, &client(LARGE), None, pool.reserve_thread())
+        .await
+        .unwrap();
+    let third = connect(&target, &client(SMALL), None, pool.reserve_thread())
+        .await
+        .unwrap();
     let large = udp_buffers_for(LARGE.0, LARGE.1);
     assert!(Arc::ptr_eq(first.endpoint(), third.endpoint()));
     assert_eq!(third.endpoint().buffer_sizes(), large);

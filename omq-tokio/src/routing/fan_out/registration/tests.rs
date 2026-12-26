@@ -162,7 +162,7 @@ async fn deactivating_a_drained_fallback_peer_keeps_it_targetable() {
 /// Add peer `id` and subscribe it to everything, waiting for its lane.
 #[cfg(feature = "ws")]
 async fn register_subscribed(sender: &mut FanOutSend, id: u64, handle: &ActorPeerDriverHandle) {
-    sender.connection_added(id, handle.clone(), 0);
+    sender.connection_added(id, handle.clone(), 0, &mut None);
     if let Some(ack) = sender.peer_subscribe(id, Bytes::new()) {
         tokio::time::timeout(std::time::Duration::from_secs(1), ack)
             .await
@@ -274,7 +274,7 @@ async fn materialized_codec_settings_control_each_groups_wire_bytes() {
         let options = Options::default().compression_threshold(threshold);
         let (slot, handle, data) =
             peer_with_options(id as u64, WireFraming::Zmtp, Some(kind), &options);
-        sender.connection_added(id as u64, handle, 0);
+        sender.connection_added(id as u64, handle, 0, &mut None);
         sender
             .peer_subscribe(id as u64, bytes::Bytes::new())
             .unwrap()
@@ -336,7 +336,7 @@ async fn equivalent_configurations_do_not_exhaust_codec_group_capacity() {
 
         let (slot, handle, data) =
             peer_with_options(id as u64, WireFraming::Zmtp, Some(kind), &options);
-        sender.connection_added(id as u64, handle, 0);
+        sender.connection_added(id as u64, handle, 0, &mut None);
         sender
             .peer_subscribe(id as u64, bytes::Bytes::new())
             .expect("equivalent profiles must remain eligible after eight peers")
@@ -370,7 +370,7 @@ async fn equivalent_configurations_do_not_exhaust_codec_group_capacity() {
 async fn retired_codec_group_can_be_reused_by_a_plain_peer() {
     let mut sender = sender();
     let (_, handle, _old_data) = peer(0, WireFraming::Zmtp, Some(codec_kind()));
-    sender.connection_added(0, handle, 0);
+    sender.connection_added(0, handle, 0, &mut None);
     sender
         .peer_subscribe(0, bytes::Bytes::new())
         .unwrap()
@@ -379,7 +379,7 @@ async fn retired_codec_group_can_be_reused_by_a_plain_peer() {
 
     sender.connection_removed(0);
     let (slot, handle, mut data) = peer(1, WireFraming::Zmtp, None);
-    sender.connection_added(1, handle, 0);
+    sender.connection_added(1, handle, 0, &mut None);
     sender
         .peer_subscribe(1, bytes::Bytes::new())
         .unwrap()
@@ -408,7 +408,7 @@ async fn codec_group_limit_keeps_reliable_fallback_and_reuses_retired_slots() {
         let options = Options::default().compression_threshold(id + 1);
         let (slot, handle, data) =
             peer_with_options(id as u64, WireFraming::Zmtp, Some(codec_kind()), &options);
-        sender.connection_added(id as u64, handle, 0);
+        sender.connection_added(id as u64, handle, 0, &mut None);
         let ack = sender.peer_subscribe(id as u64, bytes::Bytes::new());
         assert_eq!(
             ack.is_some(),
@@ -435,7 +435,7 @@ async fn codec_group_limit_keeps_reliable_fallback_and_reuses_retired_slots() {
     sender.connection_removed(0);
     let options = Options::default().compression_threshold(9);
     let (_, handle, _data) = peer_with_options(9, WireFraming::Zmtp, Some(codec_kind()), &options);
-    sender.connection_added(9, handle, 0);
+    sender.connection_added(9, handle, 0, &mut None);
     sender
         .peer_subscribe(9, bytes::Bytes::new())
         .unwrap()

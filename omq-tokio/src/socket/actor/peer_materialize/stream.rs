@@ -69,6 +69,7 @@ impl SocketDriver {
             identity: identity.clone(),
             is_inproc: false,
             io_thread,
+            lane_start: &mut None,
         });
 
         self.routing

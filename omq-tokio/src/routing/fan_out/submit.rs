@@ -276,6 +276,11 @@ impl Submitter {
     /// Every fallback peer usually has space. Publish to them at once and
     /// only set up per-peer waits when one is full. Lane peers proceed
     /// concurrently with those waits.
+    ///
+    /// Known limit: fallback peers get `msg` before the lanes have space. When
+    /// a subscriber moves from one of them to a lane during that wait, it gets
+    /// `msg` twice, but nothing else. To reserve lane space first would make a
+    /// stuck lane hold up the fallback peers.
     async fn dispatch_raw_blocking(
         &self,
         lanes: &FanOutLanes,

@@ -88,6 +88,8 @@ pub(crate) struct ZapQuery<'a> {
     pub address: &'a str,
     pub identity: &'a [u8],
     pub peer: &'a omq_tokio::MechanismPeerInfo,
+    /// What a peer gets while no handler is bound.
+    pub without_handler: omq_tokio::AuthenticationStatus,
 }
 
 impl ZapService {
@@ -121,6 +123,15 @@ impl ZapService {
         });
 
         Ok(())
+    }
+
+    pub(crate) fn is_bound(&self) -> bool {
+        self.state.lock().is_ok_and(|state| {
+            state
+                .handler
+                .as_ref()
+                .is_some_and(|bound| bound.socket.strong_count() > 0)
+        })
     }
 
     pub(crate) fn unbind(&self, handler_id: u64) {
@@ -184,12 +195,12 @@ impl ZapService {
                 return internal_error();
             };
 
-            let Some(handler) = state.handler.as_mut() else {
-                return internal_error();
-            };
-
-            let Some(socket) = handler.socket.upgrade() else {
-                return internal_error();
+            let bound = state
+                .handler
+                .as_mut()
+                .and_then(|handler| handler.socket.upgrade().map(|socket| (handler, socket)));
+            let Some((handler, socket)) = bound else {
+                return status_only(query.without_handler);
             };
 
             handler.inbox.push_back(Arc::clone(&exchange));
@@ -448,7 +459,7 @@ fn build_request(
     identity: &[u8],
     peer: &omq_tokio::MechanismPeerInfo,
 ) -> Result<Vec<Bytes>, ()> {
-    validate_ascii_string(domain.as_bytes(), false)?;
+    validate_ascii_string(domain.as_bytes())?;
     // The address frame carries an IP address. A peer without one, such as
     // an IPC peer, gets an empty frame, as in libzmq.
     let address = address
@@ -513,8 +524,8 @@ fn parse_response(
         _ => return Err(()),
     };
 
-    validate_ascii_string(&response[3], true)?;
-    validate_ascii_string(&response[4], true)?;
+    validate_ascii_string(&response[3])?;
+    validate_ascii_string(&response[4])?;
 
     if status != omq_tokio::AuthenticationStatus::Success
         && (!response[4].is_empty() || !response[5].is_empty())
@@ -569,8 +580,8 @@ fn parse_metadata(mut metadata: &[u8]) -> Result<Vec<(String, Bytes)>, ()> {
     Ok(properties)
 }
 
-fn validate_ascii_string(value: &[u8], allow_empty: bool) -> Result<(), ()> {
-    if value.len() > 255 || (!allow_empty && value.is_empty()) || !value.is_ascii() {
+fn validate_ascii_string(value: &[u8]) -> Result<(), ()> {
+    if value.len() > 255 || !value.is_ascii() {
         return Err(());
     }
 
@@ -586,8 +597,12 @@ fn validate_vchar(value: &[u8]) -> Result<(), ()> {
 }
 
 fn internal_error() -> omq_tokio::AuthenticationResult {
+    status_only(omq_tokio::AuthenticationStatus::InternalError)
+}
+
+fn status_only(status: omq_tokio::AuthenticationStatus) -> omq_tokio::AuthenticationResult {
     omq_tokio::AuthenticationResult {
-        status: omq_tokio::AuthenticationStatus::InternalError,
+        status,
         user_id: None,
         metadata: Vec::new(),
     }

@@ -86,6 +86,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   thread-local storage before it runs them, and the first bind, connect, close or
   blocking call after that aborted the process. The destructors of pthread keys
   had the same problem.
+- A `ZMQ_CURVE_SERVER` without `ZMQ_ZAP_DOMAIN` asks the bound ZAP handler, as
+  in libzmq. It asked nobody, so an allowlist of client keys let every client
+  in. A `ZMQ_PLAIN_SERVER` without a domain asks it too; `zmq_bind` failed with
+  `EINVAL`.
 
 ## [0.19.0] - 2026-12-24
 

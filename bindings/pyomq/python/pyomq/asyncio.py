@@ -29,6 +29,7 @@ import time
 import types
 from collections.abc import Callable, Generator, Iterable
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import Context as ContextVars
 from functools import partial
 from typing import Any, Final, Literal, Self, cast, overload
 
@@ -72,12 +73,21 @@ _MISSING: Final[object] = object()
 
 
 class _DoneFuture:
-    """Immediate send completion; the untracked None instance is shared."""
+    """Immediate send completion; the untracked None instance is shared.
+
+    asyncio takes it as a future. It would wrap it in a task otherwise, and a
+    task that is canceled before it runs tells that nothing was sent.
+    """
 
     __slots__ = ("_value",)
 
     def __init__(self, value: MessageTracker | None = None) -> None:
         self._value = value
+
+    @property
+    def _asyncio_future_blocking(self) -> bool | None:
+        # Futures belong to a loop. Before one runs, a task has to wrap this.
+        return None if asyncio._get_running_loop() is None else False
 
     def __await__(self) -> Generator[Any, None, MessageTracker | None]:
         return self._value
@@ -88,6 +98,26 @@ class _DoneFuture:
 
     def done(self) -> bool:
         return True
+
+    def cancel(self, msg: Any = None) -> bool:
+        return False
+
+    def cancelled(self) -> bool:
+        return False
+
+    def exception(self) -> None:
+        return None
+
+    def get_loop(self) -> asyncio.AbstractEventLoop:
+        return asyncio.get_running_loop()
+
+    def add_done_callback(
+        self, fn: Callable[[Any], object], *, context: ContextVars | None = None
+    ) -> None:
+        self.get_loop().call_soon(fn, self, context=context)
+
+    def remove_done_callback(self, fn: Callable[[Any], object]) -> int:
+        return 0
 
 
 _SEND_DONE: Final[_DoneFuture] = _DoneFuture()

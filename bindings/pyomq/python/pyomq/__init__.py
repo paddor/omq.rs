@@ -1862,10 +1862,11 @@ def select(
     else:
         timeout_ms = None
     p = Poller()
-    for s in rlist:
-        p.register(s, POLLIN)
+    flags = dict.fromkeys(rlist, POLLIN)
     for s in wlist:
-        p.register(s, POLLOUT)
+        flags[s] = flags.get(s, 0) | POLLOUT
+    for s, wanted in flags.items():
+        p.register(s, wanted)
     evts = p.poll(timeout_ms)
     rready: list[Socket] = []
     wready: list[Socket] = []

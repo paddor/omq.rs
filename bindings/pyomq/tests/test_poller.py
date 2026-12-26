@@ -326,3 +326,12 @@ def test_poll_ends_when_another_thread_closes_the_socket(wait, end):
     end(ctx, sock)
     assert ended.get(timeout=10)
     ctx.term()
+
+
+def test_select_watches_a_socket_in_both_lists():
+    with zmq.Context() as ctx:
+        a, b = ctx.socket(zmq.PAIR), ctx.socket(zmq.PAIR)
+        a.bind("inproc://both-lists")
+        b.connect("inproc://both-lists")
+        b.send(b"x")
+        assert zmq.select([a], [a], [], 10) == ([a], [a], [])

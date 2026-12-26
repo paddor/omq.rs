@@ -186,19 +186,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ROUTER reports, and for `EMTHREAD`.
 - A blocking send of a STREAM identity frame returns `EINTR` when a signal
   handler interrupts it, like every other blocking send.
+- A `ZMQ_ROUTER` with `ZMQ_ROUTER_MANDATORY` refuses the routing ID itself with
+  `EHOSTUNREACH` or `EAGAIN`, as in libzmq. It took the ID and failed at the last
+  frame, so programs that check only the first one lost the error.
 - `zmq_ctx_term` returns `EINTR` when a signal handler interrupts it, as
   documented for libzmq. It went on waiting, so a program that catches Ctrl-C
   could not leave while a message had no peer to go to.
 - `zmq_ctx_set` takes `ZMQ_IO_THREADS` and `ZMQ_THREAD_NAME_PREFIX` also once
   there are sockets, without effect, as in libzmq. It failed with `EINVAL`.
-- A `ZMQ_ROUTER` with `ZMQ_ROUTER_MANDATORY` refuses the routing ID itself with
-  `EHOSTUNREACH` or `EAGAIN`, as in libzmq. It took the ID and failed at the last
-  frame, so programs that check only the first one lost the error.
 - `zmq_proxy_steerable` answers `STATISTICS` with the message and byte counts of
   both sides, as in libzmq. It sent nothing, so a program that asked waited for
   ever.
 - `zmq_socket` takes the same time however many sockets are open. It slowed down
   with each one, which was felt from about 10,000 sockets on.
+- A forked child can close the sockets and the context of its parent, as in
+  libzmq. `zmq_ctx_term` waited there for ever. So did calls on the parent's
+  sockets, such as `zmq_unbind` or a blocking `zmq_recv`, which now fail with
+  `ETERM`. `zmq_bind` or `zmq_connect` on one not used before aborted the child.
 - `ZMQ_HEARTBEAT_TTL` is cut to tenths of a second and refuses values above
   6553599 with `EINVAL`, as documented by libzmq. Such a value was accepted, and
   `zmq_bind` or `zmq_connect` then failed.

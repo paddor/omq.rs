@@ -262,6 +262,10 @@ pub extern "C" fn zmq_close(sock_ptr: *mut c_void) -> c_int {
     // SAFETY: C callers pass null or a pointer from this API; on success
     // close owns the socket and the handle is gone.
     let arc = c_try!(unsafe { crate::handle::take_socket(sock_ptr) });
+    if arc.ctx.is_inherited() {
+        std::mem::forget(arc);
+        return 0;
+    }
     arc.ctx.unregister_socket(arc.id);
 
     // Before any queue goes: a driver that finds its queue gone on an open

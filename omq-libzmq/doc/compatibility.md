@@ -42,6 +42,15 @@ performance, or support for every draft/platform feature.
   gets `EINVAL` from `zmq_bind()` and `zmq_connect()` there; libzmq ignores these
   options over inproc. Use another socket for it.
 
+## Forked Processes
+
+A forked child may close the sockets and the context of its parent and then use a
+context of its own. `zmq_close()` and `zmq_ctx_term()` return 0 at once there and
+leave the parent's sockets alone. In libzmq `zmq_ctx_term()` returns -1 with
+`EINTR`. Do nothing else with these sockets in the child. Calls such as
+`zmq_unbind()` and a blocking `zmq_recv()` fail there with `ETERM`, in libzmq
+with `EINTR`.
+
 ## Message Metadata
 
 `zmq_msg_gets()` knows the properties of a peer only on sockets that use ZAP. On

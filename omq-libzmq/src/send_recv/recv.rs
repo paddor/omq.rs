@@ -584,6 +584,9 @@ fn block_recv_result<T>(
     if wait.nonblocking {
         return Err(libc::EAGAIN);
     }
+    if sock.ctx.has_no_threads() {
+        return Err(ETERM);
+    }
 
     let deadline = if wait.rcvtimeo > 0 {
         Instant::now().checked_add(Duration::from_millis(wait.rcvtimeo as u64))

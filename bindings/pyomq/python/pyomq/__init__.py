@@ -137,7 +137,7 @@ if TYPE_CHECKING:
 POLLIN: Final = 1
 POLLOUT: Final = 2
 POLLERR: Final = 4
-POLLPRI: Final = 32
+POLLPRI: Final = 8
 HWM: Final = 1
 
 # Windows specific constants
@@ -215,6 +215,7 @@ from ._typing import (
     MonitorEvent,
     PlainAuth,
     Sendable,
+    SupportsFileno,
     _BytesOption,
     _IntOption,
 )
@@ -1110,13 +1111,12 @@ class Socket(_BaseSocket[_native.Socket, "Context[Socket]"], metaclass=_SocketMe
         return deserialize(frames)
 
     def poll(self, timeout: int | None = None, flags: int = POLLIN) -> int:
-        p = Poller()
-        p.register(self, flags)
-        evts = p.poll(timeout)
-        for sock, mask in evts:
-            if sock is self:
-                return mask
-        return 0
+        socks: list[Any] = [self._sock]
+        t = None if (timeout is None or timeout < 0) else int(timeout)
+        ready = _native.wait_ready(
+            socks if flags & POLLIN else [], socks if flags & POLLOUT else [], t
+        )
+        return ready[0][1] if ready else 0
 
 
 # ── Shadow socket (sync recv bridge over async handle) ──────────────
@@ -1808,44 +1808,104 @@ class Context[SocketT: _BaseSocket[Any, Any]](metaclass=_ContextMeta):
 # ── Poller ───────────────────────────────────────────────────────────
 
 
-class Poller:
-    """Synchronous poller for ZMQ sockets."""
+class _PollerBase[S: _BaseSocket[Any, Any]]:
+    """What a poller watches: sockets, and on Unix descriptors.
 
-    _sockets: dict[int, tuple[Socket, int]]
+    A descriptor is an ``int`` or an object with ``fileno()``. Its events come
+    with the ``int``, as in pyzmq. The types only tell of sockets, for the sake
+    of the programs that watch nothing else.
+    """
+
+    # By socket ID or ~descriptor, as ``_native.wait_ready()`` returns them.
+    _sockets: dict[int, tuple[S | int, int]]
+    # The objects of descriptors, which lose their number when they close.
+    _files: dict[int, SupportsFileno]
+    # What ``_interest()`` found, until something changes.
+    _wanted: tuple[list[Any], list[Any], list[tuple[int, int]]] | None
 
     def __init__(self) -> None:
-        self._sockets = {}  # native_socket_id -> (Socket, flags)
+        self._sockets = {}
+        self._files = {}
+        self._wanted = None
 
-    def register(self, socket: Socket, flags: int = POLLIN) -> None:
-        self._sockets[socket._sock.socket_id()] = (socket, flags)
+    def _key(self, socket: S | int | SupportsFileno) -> int:
+        if isinstance(socket, int):
+            return ~socket
+        native = getattr(socket, "_sock", None)
+        if native is not None:
+            return native.socket_id()
+        file = cast(SupportsFileno, socket)
+        known = (key for key, seen in self._files.items() if seen is file)
+        key = next(known, None)
+        return ~file.fileno() if key is None else key
 
-    def unregister(self, socket: Socket) -> None:
-        self._sockets.pop(socket._sock.socket_id(), None)
+    def __contains__(self, socket: S | int | SupportsFileno) -> bool:
+        return self._key(socket) in self._sockets
 
-    def modify(self, socket: Socket, flags: int) -> None:
-        k = socket._sock.socket_id()
-        if k in self._sockets:
-            self._sockets[k] = (socket, flags)
+    def register(self, socket: S | int | SupportsFileno, flags: int = POLLIN) -> None:
+        key = self._key(socket)
+        self._wanted = None
+        if key >= 0:
+            self._sockets[key] = (socket, flags)  # type: ignore[ty:invalid-assignment]
+            return
+        self._sockets[key] = (~key, flags)
+        if not isinstance(socket, int):
+            self._files[key] = cast(SupportsFileno, socket)
+
+    def unregister(self, socket: S | int | SupportsFileno) -> None:
+        key = self._key(socket)
+        self._wanted = None
+        self._sockets.pop(key, None)
+        self._files.pop(key, None)
+
+    def modify(self, socket: S | int | SupportsFileno, flags: int) -> None:
+        key = self._key(socket)
+        self._wanted = None
+        if key in self._sockets:
+            self._sockets[key] = (self._sockets[key][0], flags)
 
     @property
-    def sockets(self) -> list[tuple[Socket, int]]:
-        return [(s, f) for s, f in self._sockets.values()]
+    def sockets(self) -> list[tuple[S, int]]:
+        return [(cast(S, socket), flags) for socket, flags in self._sockets.values()]
 
-    def _results(self, ready: list[tuple[int, int]]) -> list[tuple[Socket, int]]:
+    def _interest(self) -> tuple[list[Any], list[Any], list[tuple[int, int]]]:
+        """The sockets to receive from, those to send to, and the descriptors."""
+        if self._wanted is not None:
+            return self._wanted
+        pollin: list[Any] = []
+        pollout: list[Any] = []
+        fds: list[tuple[int, int]] = []
+        for socket, flags in self._sockets.values():
+            if isinstance(socket, int):
+                fds.append((socket, flags))
+                continue
+            if flags & POLLIN:
+                pollin.append(socket._sock)
+            if flags & POLLOUT:
+                pollout.append(socket._sock)
+        self._wanted = pollin, pollout, fds
+        return self._wanted
+
+    def _results(self, ready: list[tuple[int, int]]) -> list[tuple[S, int]]:
+        if not ready:
+            return []
         events = dict(ready)
         return [
-            (s, events[k] & f)
-            for k, (s, f) in self._sockets.items()
-            if events.get(k, 0) & f
+            (cast(S, socket), seen)
+            for key, (socket, flags) in self._sockets.items()
+            if (seen := events.get(key, 0) & (flags | POLLERR))
         ]
+
+
+class Poller(_PollerBase[Socket]):
+    """Synchronous poller for ZMQ sockets."""
 
     def poll(self, timeout: int | None = None) -> list[tuple[Socket, int]]:
         if not self._sockets:
             return []
-        pollin = [s._sock for s, f in self._sockets.values() if f & POLLIN]
-        pollout = [s._sock for s, f in self._sockets.values() if f & POLLOUT]
+        pollin, pollout, fds = self._interest()
         t = None if (timeout is None or timeout < 0) else int(timeout)
-        return self._results(_native.wait_ready(pollin, pollout, t))
+        return self._results(_native.wait_ready(pollin, pollout, t, None, fds))
 
 
 # ── select ──────────────────────────────────────────────────────────

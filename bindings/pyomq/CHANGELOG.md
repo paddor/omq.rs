@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `Poller` and `select()` watch descriptors and objects with `fileno()` next to
+  sockets, as in pyzmq, except on Windows. They raised `AttributeError`.
+  `sock in poller` works.
+- `POLLPRI` is 8, as in libzmq.
 - `Poller.register()` and a `poll(0)` no longer fix the options of a socket that
   has no endpoint yet: options such as `IDENTITY` and `RCVHWM` that were set after
   them had no effect. `Poller.unregister()` takes a closed socket.

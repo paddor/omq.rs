@@ -172,6 +172,7 @@ def wait_ready(
     pollout: Sequence[Socket | AsyncSocket],
     timeout_ms: int | None = ...,
     cancel: PollCancel | None = ...,
+    fds: Sequence[tuple[int, int]] = ...,
 ) -> list[tuple[int, int]]: ...
 def rust_thread_send_via_share_key(
     share_key: int, endpoint: str, payload: bytes

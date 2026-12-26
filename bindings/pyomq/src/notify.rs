@@ -77,7 +77,7 @@ mod unix;
 mod windows;
 
 #[cfg(unix)]
-pub(crate) use unix::EventFdSignal as UnixSignal;
+pub(crate) use unix::{EventFdSignal as UnixSignal, poll};
 #[cfg(windows)]
 pub(crate) use windows::WindowsSignal;
 

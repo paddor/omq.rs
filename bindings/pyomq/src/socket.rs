@@ -551,8 +551,8 @@ impl SocketInner {
             return Ok(());
         }
         let set = PollSet {
-            pollin: vec![],
             pollout: vec![self.clone()],
+            ..PollSet::default()
         };
         interrupt::wait(py, Some(timeout), |timeout| {
             match poll::wait_ready(&set, timeout, None) {

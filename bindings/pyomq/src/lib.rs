@@ -142,21 +142,27 @@ fn wait_any(
     sockets: Vec<AnySocket>,
     timeout_ms: Option<u64>,
 ) -> PyResult<Vec<i64>> {
-    let ready = wait_ready(py, sockets, vec![], timeout_ms, None)?;
+    let ready = wait_ready(py, sockets, vec![], timeout_ms, None, vec![])?;
     Ok(ready.into_iter().map(|(id, _)| id).collect())
 }
 
-/// Wait until a socket in `pollin` can receive or one in `pollout` can send.
-/// Returns `(socket id, events)` pairs with `POLLIN`/`POLLOUT` bits. `cancel`
-/// lets another thread end the wait.
+/// Wait until a socket in `pollin` can receive or one in `pollout` can send,
+/// or until one of the `(descriptor, events)` pairs in `fds` has an event.
+/// Returns `(socket id, events)` pairs with `POLLIN`/`POLLOUT` bits, and
+/// `(!descriptor, events)`. `cancel` lets another thread end the wait.
 #[pyfunction]
-#[pyo3(signature = (pollin, pollout, timeout_ms=None, cancel=None))]
+#[pyo3(signature = (pollin, pollout, timeout_ms=None, cancel=None, fds=vec![]))]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "signature of the Python function"
+)]
 fn wait_ready(
     py: Python<'_>,
     pollin: Vec<AnySocket>,
     pollout: Vec<AnySocket>,
     timeout_ms: Option<u64>,
     cancel: Option<&Bound<'_, poll_cancel::PollCancel>>,
+    fds: Vec<(i32, i32)>,
 ) -> PyResult<Vec<(i64, i32)>> {
     if timeout_ms != Some(0) {
         pollin
@@ -168,6 +174,7 @@ fn wait_ready(
     let set = poll::PollSet {
         pollin: inner(pollin),
         pollout: inner(pollout),
+        fds: poll::Fds::new(&fds)?,
     };
     let cancel = cancel.map(Bound::get);
     let canceled = || cancel.is_some_and(poll_cancel::PollCancel::is_canceled);

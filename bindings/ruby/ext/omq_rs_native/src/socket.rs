@@ -12,6 +12,9 @@ use crate::notify::{PipeNotify, Signals};
 use crate::rb::{self, RbResult, RubyErr};
 use crate::runtime::{self, Materialized};
 
+/// Slots a send queue starts with. It grows to its HWM under backlog.
+const INITIAL_SLOTS: usize = 1024;
+
 static IO_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 
 pub fn set_io_threads(n: usize) {
@@ -441,10 +444,9 @@ fn spawn_materialized(
     socket_type: omq_tokio::SocketType,
     opts: omq_tokio::Options,
 ) -> Materialized {
-    let send_cap = opts.send_hwm.max(1) as usize;
-    let recv_cap = opts.recv_hwm.max(1) as usize;
-    let (send_prod, send_cons) = yring::async_spsc(send_cap);
-    let (recv_prod, recv_cons) = yring::spsc(recv_cap);
+    let (send_prod, send_cons) =
+        yring::async_spsc_growing(INITIAL_SLOTS, opts.send_queue_capacity());
+    let (recv_prod, recv_cons) = omq_tokio::engine::queue_ring(opts.recv_queue_capacity());
     let recv_space = Arc::new(tokio::sync::Notify::new());
     let (monitor_events, monitor_rx) = flume::bounded(64);
     let signals = Arc::new(Signals::new());

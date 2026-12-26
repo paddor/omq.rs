@@ -7,8 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.45.1] - 2026-12-26
+
 ### Changed
 
+- Require `omq-proto` 0.47.1 and `omq-shm` 0.15.1.
 - A REP drops a reply when `send_hwm` replies already wait for that client, as in
   libzmq. It waited instead, so a client that sent many requests and read no
   replies kept all others waiting. A client with at most `send_hwm` unanswered

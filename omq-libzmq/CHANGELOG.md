@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A process that forks while it has an open context no longer breaks the sockets
+  of its child, which could hang or crash in its own, new contexts.
+
 ## [0.19.1] - 2026-12-26
 
 ### Changed

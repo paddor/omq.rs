@@ -60,7 +60,7 @@ rand = "0.10.3"
 rustc-hash = "2.1.3"
 smallvec = { version = "1.13.2", features = ["const_generics", "union"] }
 thiserror = "2.0.21"
-tokio = { version = "1.53.3", features = ["rt", "net", "io-util", "sync", "macros", "time", "parking_lot"] }
+tokio = { version = "1.53.3", features = ["rt", "net", "io-util", "sync", "macros", "time"] }
 tokio-util = { version = "0.7.20", features = ["rt"] }
 socket2 = { version = "0.6", features = ["all"] }
 libc = "0.2.190"
@@ -335,6 +335,10 @@ path = "tests/inproc_settle.rs"
 [[test]]
 name = "omq_fork"
 path = "tests/fork.rs"
+
+[[test]]
+name = "omq_fork_idle_threads"
+path = "tests/fork_idle_threads.rs"
 
 [[test]]
 name = "omq_loom_signal"

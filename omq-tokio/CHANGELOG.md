@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Tokio's `parking_lot` feature is off again.
+
+### Fixed
+
+- A process that forks while it has an open context no longer breaks the sockets
+  of its child. Since 0.40.0 the child could hang or crash in its own, new
+  contexts once the parent had used logins, compression of large messages, or
+  other blocking work.
+
 ## [0.45.1] - 2026-12-26
 
 ### Changed

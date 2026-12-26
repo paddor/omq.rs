@@ -54,6 +54,17 @@ class MonitorTest < Minitest::Spec
       end
     end
 
+    it "wakes every thread that waits for an event" do
+      pull = socket(:pull)
+      first, second = waiting_threads(pull) { pull.monitor.recv(timeout: 2) }
+
+      endpoints = 2.times.map { tcp_endpoint(pull) }
+      # Lets both signals arrive. Too short a wait only hides a lost one.
+      sleep 0.1
+
+      assert_equal endpoints, [first.call, second.call].map { |event| event[:endpoint] }
+    end
+
     private
 
     # Publication and pipe signaling are separate operations in the native pump.
@@ -67,6 +78,7 @@ class MonitorTest < Minitest::Spec
       armed = false
       native = Object.new
       native.define_singleton_method(:closed?) { false }
+      native.define_singleton_method(:monitor_waiting) { |_waiting| false }
       native.define_singleton_method(:monitor_fd) do
         armed = true
         on_arm&.call(events, writer)

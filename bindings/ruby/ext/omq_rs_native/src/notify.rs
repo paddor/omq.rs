@@ -1,6 +1,54 @@
 use std::os::fd::RawFd;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+/// What wakes the threads and fibers that wait for a socket.
+pub struct Signals {
+    pub recv: PipeNotify,
+    pub send: PipeNotify,
+    pub monitor: PipeNotify,
+    pub peer_connected: PipeNotify,
+    pub all_peers_gone: PipeNotify,
+    pub subscriber_joined: PipeNotify,
+}
+
+impl Signals {
+    pub fn new() -> Self {
+        Self {
+            recv: PipeNotify::new(),
+            send: PipeNotify::new(),
+            monitor: PipeNotify::new(),
+            peer_connected: PipeNotify::new(),
+            all_peers_gone: PipeNotify::new(),
+            subscriber_joined: PipeNotify::new(),
+        }
+    }
+
+    fn all(&self) -> [&PipeNotify; 6] {
+        [
+            &self.recv,
+            &self.send,
+            &self.monitor,
+            &self.peer_connected,
+            &self.all_peers_gone,
+            &self.subscriber_joined,
+        ]
+    }
+
+    pub fn wake_all(&self) {
+        for notify in self.all() {
+            notify.force_wake();
+        }
+    }
+
+    /// Whether a thread or fiber still waits, so that the descriptors must
+    /// stay open: another file could get their numbers.
+    pub fn has_waiters(&self) -> bool {
+        self.all()
+            .iter()
+            .any(|notify| notify.waiters.load(Ordering::Acquire) > 0)
+    }
+}
+
 pub struct PipeNotify {
     read_fd: RawFd,
     write_fd: RawFd,
@@ -12,6 +60,8 @@ pub struct PipeNotify {
     /// Threads and fibers that wait or are about to. They share the flag and
     /// the pipe, and a byte wakes only one of them for sure.
     waiters: AtomicUsize,
+    /// Whether [`fire`](Self::fire) was called.
+    fired: AtomicBool,
 }
 
 unsafe impl Send for PipeNotify {}
@@ -31,6 +81,7 @@ impl PipeNotify {
             write_fd: fds[1],
             parking: AtomicBool::new(false),
             waiters: AtomicUsize::new(0),
+            fired: AtomicBool::new(false),
         }
     }
 
@@ -42,6 +93,16 @@ impl PipeNotify {
 
     pub fn force_wake(&self) {
         self.write_byte();
+    }
+
+    /// Report something that happens once. Who comes later sees it, too.
+    pub fn fire(&self) {
+        self.fired.store(true, Ordering::Release);
+        self.write_byte();
+    }
+
+    pub fn has_fired(&self) -> bool {
+        self.fired.load(Ordering::Acquire)
     }
 
     pub fn read_fd(&self) -> RawFd {

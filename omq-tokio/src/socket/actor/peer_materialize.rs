@@ -12,6 +12,7 @@ use crate::engine::driver::{ActorLink, ReceiveProfile};
 use crate::engine::framing::WireFraming;
 use crate::engine::send_pipe::SendPipeProducerHandle;
 use crate::engine::{SendPipeConsumer, SendPipeLease, SendPipeMode, SendPipeProducer};
+use crate::socket::late_options::LateOptions;
 use crate::socket::recv::latest::Lane;
 use omq_proto::Options;
 use omq_proto::options::ReconnectPolicy;
@@ -266,7 +267,7 @@ fn prepare_wire_driver(
         stream,
         codec,
         link,
-        peer_driver_config(socket.socket_type, &peer),
+        peer_driver_config(socket.socket_type, &socket.link.shared.late_options, &peer),
     )
     .with_actor_data_inbox(channels.data)
     .with_actor_control(
@@ -573,11 +574,15 @@ fn build_codec(
     }
 }
 
-fn peer_driver_config(socket_type: SocketType, peer: &PeerSetup) -> PeerDriverConfig {
+fn peer_driver_config(
+    socket_type: SocketType,
+    late: &LateOptions,
+    peer: &PeerSetup,
+) -> PeerDriverConfig {
     let options = &peer.options;
     let endpoint = &peer.endpoint;
     let config = PeerDriverConfig {
-        probe_router: probes_router(socket_type, options),
+        probe_router: probes_router(socket_type, late, peer),
         handshake_timeout: setup_timeout(endpoint, options),
         heartbeat_interval: options.heartbeat_interval,
         heartbeat_timeout: options.heartbeat_timeout,
@@ -719,8 +724,13 @@ fn spawn_wire_task(
 #[cfg(test)]
 mod tests;
 
-fn probes_router(socket_type: SocketType, options: &omq_proto::Options) -> bool {
-    options.probe_router
+fn probes_router(socket_type: SocketType, late: &LateOptions, peer: &PeerSetup) -> bool {
+    let late = match peer.side {
+        Side::Bind => late.probe_router.get(),
+        Side::Connect => None,
+    };
+
+    late.unwrap_or(peer.options.probe_router)
         && matches!(
             socket_type,
             SocketType::Req | SocketType::Dealer | SocketType::Router

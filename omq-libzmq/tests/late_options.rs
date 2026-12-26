@@ -19,11 +19,16 @@ const ZMQ_XPUB: i32 = 9;
 
 const ZMQ_ROUTING_ID: i32 = 5;
 const ZMQ_SUBSCRIBE: i32 = 6;
+const ZMQ_UNSUBSCRIBE: i32 = 7;
 const ZMQ_LINGER: i32 = 17;
 const ZMQ_SNDHWM: i32 = 23;
 const ZMQ_RCVHWM: i32 = 24;
 const ZMQ_ROUTER_MANDATORY: i32 = 33;
+const ZMQ_XPUB_VERBOSE: i32 = 40;
+const ZMQ_PROBE_ROUTER: i32 = 51;
+const ZMQ_ROUTER_HANDOVER: i32 = 56;
 const ZMQ_XPUB_NODROP: i32 = 69;
+const ZMQ_XPUB_VERBOSER: i32 = 78;
 
 const ZMQ_DONTWAIT: i32 = 1;
 const ZMQ_SNDMORE: i32 = 2;
@@ -78,9 +83,9 @@ fn connect(socket: *mut c_void, endpoint: &CStr) {
     assert_eq!(connected, 0, "errno {}", zmq_errno());
 }
 
-fn subscribe_all(socket: *mut c_void) {
-    let set = zmq_setsockopt(socket, ZMQ_SUBSCRIBE, std::ptr::null(), 0);
-    assert_eq!(set, 0);
+fn set_bytes(socket: *mut c_void, option: i32, value: &[u8]) {
+    let set = zmq_setsockopt(socket, option, value.as_ptr().cast(), value.len());
+    assert_eq!(set, 0, "errno {}", zmq_errno());
 }
 
 fn send(socket: *mut c_void, body: &[u8]) -> Result<(), i32> {
@@ -105,7 +110,7 @@ fn slow_subscriber(sockets: &mut Sockets, endpoint: &CStr) -> (*mut c_void, *mut
 
     let subscriber = sockets.socket(ZMQ_SUB);
     set_int_opt(subscriber, ZMQ_RCVHWM, 8);
-    subscribe_all(subscriber);
+    set_bytes(subscriber, ZMQ_SUBSCRIBE, b"");
     connect(subscriber, &endpoint);
     assert_eq!(receive(publisher).unwrap(), [1]);
 
@@ -184,8 +189,7 @@ fn without_nodrop_a_full_subscriber_holds_back_nobody() {
         fill(publisher);
 
         let reader = sockets.socket(ZMQ_SUB);
-        let set = zmq_setsockopt(reader, ZMQ_SUBSCRIBE, c"news".as_ptr().cast(), 4);
-        assert_eq!(set, 0);
+        set_bytes(reader, ZMQ_SUBSCRIBE, b"news");
         connect(reader, &helpers::last_endpoint(publisher));
         assert_eq!(receive(publisher).unwrap(), b"\x01news");
         fill(publisher);
@@ -219,8 +223,7 @@ fn router_mandatory_after_the_bind_reports_lost_messages() {
         set_int_opt(router, ZMQ_SNDHWM, 8);
         let endpoint = bind(router, endpoint);
         let full = sockets.socket(ZMQ_DEALER);
-        let set = zmq_setsockopt(full, ZMQ_ROUTING_ID, c"full".as_ptr().cast(), 4);
-        assert_eq!(set, 0);
+        set_bytes(full, ZMQ_ROUTING_ID, b"full");
         set_int_opt(full, ZMQ_RCVHWM, 8);
         connect(full, &endpoint);
         send(full, b"hello").unwrap();
@@ -240,5 +243,79 @@ fn router_mandatory_after_the_bind_reports_lost_messages() {
         set_int_opt(router, ZMQ_ROUTER_MANDATORY, 0);
         assert_eq!(route(router, b"none", b"lost"), Ok(()), "{endpoint:?}");
         assert_eq!(flood(), None, "{endpoint:?}");
+    }
+}
+
+/// Without the option, only the first subscriber of a topic is reported.
+#[test]
+fn xpub_verbose_after_the_bind_reports_each_subscriber() {
+    for endpoint in [c"tcp", c"inproc://late-verbose"] {
+        let mut sockets = Sockets::new();
+        let publisher = sockets.socket(ZMQ_XPUB);
+        let endpoint = bind(publisher, endpoint);
+        let mut subscribe = |topic: &[u8]| {
+            let subscriber = sockets.socket(ZMQ_SUB);
+            set_bytes(subscriber, ZMQ_SUBSCRIBE, topic);
+            connect(subscriber, &endpoint);
+            subscriber
+        };
+
+        subscribe(b"a");
+        assert_eq!(receive(publisher).unwrap(), b"\x01a", "{endpoint:?}");
+
+        set_int_opt(publisher, ZMQ_XPUB_VERBOSE, 1);
+        subscribe(b"a");
+        assert_eq!(receive(publisher).unwrap(), b"\x01a", "{endpoint:?}");
+
+        set_int_opt(publisher, ZMQ_XPUB_VERBOSER, 1);
+        let subscriber = subscribe(b"a");
+        assert_eq!(receive(publisher).unwrap(), b"\x01a", "{endpoint:?}");
+        set_bytes(subscriber, ZMQ_UNSUBSCRIBE, b"a");
+        assert_eq!(receive(publisher).unwrap(), b"\x00a", "{endpoint:?}");
+
+        set_int_opt(publisher, ZMQ_XPUB_VERBOSE, 0);
+        let subscriber = subscribe(b"a");
+        set_bytes(subscriber, ZMQ_SUBSCRIBE, b"b");
+        assert_eq!(receive(publisher).unwrap(), b"\x01b", "{endpoint:?}");
+    }
+}
+
+/// A peer learns of the connection by an empty message.
+#[test]
+fn probe_router_after_the_bind_greets_accepted_peers() {
+    for endpoint in [c"tcp", c"inproc://late-probe"] {
+        let mut sockets = Sockets::new();
+        let router = sockets.socket(ZMQ_ROUTER);
+        let endpoint = bind(router, endpoint);
+        set_int_opt(router, ZMQ_PROBE_ROUTER, 1);
+
+        let dealer = sockets.socket(ZMQ_DEALER);
+        connect(dealer, &endpoint);
+        assert_eq!(receive(dealer).unwrap(), b"", "{endpoint:?}");
+    }
+}
+
+#[test]
+fn router_handover_after_the_bind_decides_about_a_taken_identity() {
+    for endpoint in [c"tcp", c"inproc://late-handover"] {
+        let mut sockets = Sockets::new();
+        let router = sockets.socket(ZMQ_ROUTER);
+        let endpoint = bind(router, endpoint);
+        let mut client = |body: &[u8]| {
+            let dealer = sockets.socket(ZMQ_DEALER);
+            set_bytes(dealer, ZMQ_ROUTING_ID, b"same");
+            connect(dealer, &endpoint);
+            // The refused client may be without a route already.
+            let _ = send(dealer, body);
+        };
+
+        client(b"first");
+        assert_eq!(receive(router).unwrap(), b"same", "{endpoint:?}");
+        assert_eq!(receive(router).unwrap(), b"first", "{endpoint:?}");
+
+        set_int_opt(router, ZMQ_ROUTER_HANDOVER, 0);
+        set_rcvtimeo(router, 100);
+        client(b"refused");
+        assert_eq!(receive(router), Err(libc::EAGAIN), "{endpoint:?}");
     }
 }

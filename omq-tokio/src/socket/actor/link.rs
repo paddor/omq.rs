@@ -188,6 +188,7 @@ pub(crate) struct HandleShared {
     pub(crate) wire_routes: Arc<crate::socket::send_budget::WireRoutes>,
     /// Set by [`Socket::queue_only_for_connections`](crate::Socket).
     pub(crate) connections_only: Arc<AtomicBool>,
+    pub(crate) late_options: Arc<crate::socket::late_options::LateOptions>,
     /// What the last refused subscription change waits for.
     pub(crate) refused_topics: Arc<std::sync::Mutex<super::subscriptions::Backlog>>,
 }
@@ -200,6 +201,7 @@ impl HandleShared {
             ready_peers: Arc::default(),
             wire_routes: Arc::default(),
             connections_only: Arc::default(),
+            late_options: Arc::default(),
             refused_topics: Arc::default(),
         }
     }

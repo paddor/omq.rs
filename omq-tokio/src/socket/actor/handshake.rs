@@ -325,12 +325,14 @@ impl SocketDriver {
         }
 
         if self.socket_type == SocketType::Router {
-            let policy = self
-                .peers
-                .get(&peer_id)
-                .map_or(self.options.router_handover, |peer| {
-                    peer.origin.options.router_handover
-                });
+            let late = self.link.shared.late_options.router_handover();
+            let policy = late.unwrap_or_else(|| {
+                self.peers
+                    .get(&peer_id)
+                    .map_or(self.options.router_handover, |peer| {
+                        peer.origin.options.router_handover
+                    })
+            });
             match policy {
                 omq_proto::RouterHandover::Reject => {
                     return self

@@ -108,7 +108,8 @@ fn register_inproc_peer(
     conn: &mut InprocConn,
     mut peer: PeerSetup,
 ) -> InprocDriverEnds {
-    let probe_router = super::probes_router(socket.socket_type, &peer.options);
+    let probe_router =
+        super::probes_router(socket.socket_type, &socket.link.shared.late_options, &peer);
     let partner_port = conn.outbound.clone();
     // As much as the ring behind the partner's port holds.
     let ring_hwm = peer

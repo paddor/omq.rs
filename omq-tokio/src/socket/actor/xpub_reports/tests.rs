@@ -1,13 +1,13 @@
 use bytes::Bytes;
 
-use super::{DepartedPeer, XpubReports};
+use super::{Arc, DepartedPeer, XpubReports};
 
 fn reports(verbose: bool, verboser: bool) -> XpubReports {
     let options = omq_proto::Options::default()
         .xpub_verbose(verbose)
         .xpub_verboser(verboser);
 
-    XpubReports::new(&options)
+    XpubReports::new(&options, Arc::default())
 }
 
 fn prefix(bytes: &'static [u8]) -> Bytes {

@@ -43,6 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subscribers, without an error.
 - `ZMQ_ROUTER_MANDATORY` works at any time, as in libzmq. Set after `zmq_bind` or
   `zmq_connect`, it had no effect, and messages to unknown peers were lost.
+- `ZMQ_XPUB_VERBOSE`, `ZMQ_XPUB_VERBOSER`, `ZMQ_ROUTER_HANDOVER`, and
+  `ZMQ_PROBE_ROUTER` also work when set after `zmq_bind`, as in libzmq, for the
+  subscriptions and peers that come later. They had no effect.
 
 ## [0.19.1] - 2026-12-26
 

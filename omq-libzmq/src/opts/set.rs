@@ -55,7 +55,7 @@ pub extern "C" fn zmq_setsockopt(
 ) -> c_int {
     // SAFETY: C callers pass null or a pointer from this API.
     let sock_arc = c_try!(unsafe { crate::handle::socket(sock) });
-    c_try!(set_option(sock_arc, option, OptIn::new(optval, optvallen)));
+    c_try!(set_option(&sock_arc, option, OptIn::new(optval, optvallen)));
 
     0
 }

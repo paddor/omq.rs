@@ -53,7 +53,8 @@ native library image can share one context through `Context::share_key()` and
 `Context::from_share_key()`; sharing a context shares its runtime and
 `inproc://` namespace without changing each binding's ownership rules.
 
-The C API keeps libzmq's rules: a socket is used by one thread at a time.
+The C API keeps libzmq's rules: a socket is used by one thread at a time, except
+for the types with `ZMQ_THREAD_SAFE`.
 Native `omq-tokio` handles can be shared by async callers.
 
 ## Values

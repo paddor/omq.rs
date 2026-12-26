@@ -12,10 +12,8 @@ use bytes::Bytes;
 
 use crate::consts::{ZMQ_DONTWAIT, ZMQ_SNDMORE};
 use crate::error::{ETERM, fail};
-use crate::notify::NotifyHandle;
-use crate::socket::OmqSocket;
-#[cfg(not(unix))]
-use crate::socket::run_on_socket;
+use crate::notify::{NotifyHandle, PlatformNotifyHandle};
+use crate::socket::{OmqSocket, run_on_socket};
 
 pub(crate) mod fd_edge;
 mod recv;
@@ -78,6 +76,8 @@ pub(crate) enum SendMessageAttempt {
 pub(crate) fn try_recv_message(sock: &OmqSocket) -> Result<Option<omq_tokio::Message>, c_int> {
     use std::sync::atomic::Ordering;
 
+    let _turn = sock.recv_turn();
+
     if sock.is_zap_handler() {
         return sock
             .ctx
@@ -105,9 +105,9 @@ pub(crate) fn try_recv_message(sock: &OmqSocket) -> Result<Option<omq_tokio::Mes
         sock.recv.drain_nonempty.store(false, Ordering::Relaxed);
     }
 
-    // SAFETY: libzmq sockets are accessed by at most one application thread.
+    // SAFETY: this thread has the receive turn.
     let Some(cons) = (unsafe { sock.recv.consumers.get() }) else {
-        return Err(ETERM);
+        return Err(sock.ended().unwrap_or(ETERM));
     };
 
     Ok(try_pop_dual(cons, sock))
@@ -176,8 +176,8 @@ fn sends_without_peers(socket_type: omq_tokio::SocketType) -> bool {
     )
 }
 
-/// A one-shot wait that signals `sock`'s send eventfd once [`send_ready`]
-/// may have turned true. Dropping it cancels the wait.
+/// A one-shot wait that signals a send eventfd once [`send_ready`] may have
+/// turned true. Dropping it cancels the wait.
 #[derive(Debug)]
 pub(crate) struct SendWake(tokio::task::AbortHandle);
 
@@ -187,9 +187,13 @@ impl Drop for SendWake {
     }
 }
 
-/// Arm a [`SendWake`]. `None` when nothing could make `sock` writable.
-pub(crate) fn arm_send_wake(sock: &OmqSocket) -> Option<SendWake> {
-    let notify = sock.notify.clone();
+/// Arm a [`SendWake`] that signals `space`. `None` when nothing could make
+/// `sock` writable.
+pub(crate) fn arm_send_wake(
+    sock: &OmqSocket,
+    space: &Arc<PlatformNotifyHandle>,
+) -> Option<SendWake> {
+    let notify = space.clone();
     spawn_send_wake(sock, move || notify.signal_send())
 }
 
@@ -249,6 +253,7 @@ fn park_for_send(
     deadline: Option<Instant>,
     arm: impl FnOnce() -> Option<SendWake>,
 ) -> Result<(), c_int> {
+    debug_assert!(sock.shared.is_none(), "several threads can wait there");
     if omq_tokio::Context::on_io_thread() {
         return Err(libc::EDEADLK);
     }
@@ -292,8 +297,8 @@ pub(crate) struct SpawnedSend {
 }
 
 impl SpawnedSend {
-    /// The send's result once accepted or failed. Stored before the
-    /// socket's send eventfd is signaled.
+    /// The send's result once accepted or failed. Stored before the send
+    /// eventfd is signaled.
     pub(crate) fn take_result(&self) -> Option<omq_tokio::Result<()>> {
         self.result.lock().expect("spawned send result").take()
     }
@@ -310,15 +315,16 @@ impl Drop for SpawnedSend {
 }
 
 /// Send `msg` once accepted, on the socket's runtime. Mirrors the libzmq
-/// gating of [`try_send_message`], then signals `sock`'s send eventfd.
+/// gating of [`try_send_message`], then signals `space`.
 pub(crate) fn spawn_send_message(
     sock: &OmqSocket,
     msg: omq_tokio::Message,
+    space: &Arc<PlatformNotifyHandle>,
 ) -> Result<SpawnedSend, c_int> {
     let inner = sock.inner.get().ok_or(ETERM)?.clone();
     let handle = sock.ctx.handle().ok_or(ETERM)?;
     let gated = waits_for_ready_peer(sock);
-    let notify = sock.notify.clone();
+    let notify = space.clone();
     let result = Arc::new(std::sync::Mutex::new(None));
     let stored = result.clone();
 
@@ -358,14 +364,14 @@ fn send_zap_bytes(sock: &OmqSocket, data: &[u8], flags: c_int, ret_len: c_int) -
         return fail(crate::error::EFSM);
     }
 
-    // SAFETY: libzmq sockets are accessed by at most one application thread.
-    let accum = unsafe { sock.send.accum.get() };
+    // SAFETY: only one thread uses a socket of this type.
+    let staged = unsafe { sock.send.staged.get() };
     if flags & ZMQ_SNDMORE != 0 {
-        accum.push(Bytes::copy_from_slice(data));
+        staged.frames.push(Bytes::copy_from_slice(data));
         return ret_len;
     }
 
-    let mut response = std::mem::take(accum);
+    let mut response = std::mem::take(&mut staged.frames);
     response.push(Bytes::copy_from_slice(data));
 
     match sock.ctx.zap.respond(sock.id, &response) {
@@ -386,17 +392,21 @@ fn round_robin_send_mutes_without_ready_peer(sock: &OmqSocket) -> bool {
 }
 
 fn can_queue_without_ready_peer(sock: &OmqSocket) -> bool {
-    if sock
+    let connects = sock
         .endpoints
         .connect_count
-        .load(std::sync::atomic::Ordering::Acquire)
-        == 0
-    {
+        .load(std::sync::atomic::Ordering::Acquire);
+    // While one thread waits, another one can connect a thread-safe socket. A
+    // wait for a ready peer would miss that. One for space does not, and there
+    // is none before.
+    if connects == 0 && sock.shared.is_none() {
         return false;
     }
 
-    // SAFETY: libzmq sockets are accessed by at most one application thread.
-    *unsafe { sock.send.queue_without_ready_peer.get() }
+    // Relaxed: the load above or `inner` publishes it.
+    sock.send
+        .queue_without_ready_peer
+        .load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// One send call's settings: the caller's flags and the socket's
@@ -440,24 +450,21 @@ impl SendCall {
     }
 }
 
-/// Wait for a ready peer. A signal handler ends the wait with `EINTR`.
-#[cfg(unix)]
+/// Wait for a ready peer. A signal handler ends the wait with `EINTR`, except
+/// for a thread-safe socket, as in libzmq.
 fn wait_for_ready_peer(sock: &OmqSocket, timeout: Option<Duration>) -> Result<(), c_int> {
     let Some(inner) = sock.inner.get() else {
         return Err(ETERM);
     };
-    let deadline = send_deadline(timeout);
-    while inner.ready_peer_count() == 0 {
-        park_for_send(sock, deadline, || arm_send_wake(sock))?;
-    }
-    Ok(())
-}
 
-#[cfg(not(unix))]
-fn wait_for_ready_peer(sock: &OmqSocket, timeout: Option<Duration>) -> Result<(), c_int> {
-    let Some(inner) = sock.inner.get() else {
-        return Err(ETERM);
-    };
+    #[cfg(unix)]
+    if sock.shared.is_none() {
+        let deadline = send_deadline(timeout);
+        while inner.ready_peer_count() == 0 {
+            park_for_send(sock, deadline, || arm_send_wake(sock, &sock.notify))?;
+        }
+        return Ok(());
+    }
 
     if inner.ready_peer_count() != 0 {
         return Ok(());

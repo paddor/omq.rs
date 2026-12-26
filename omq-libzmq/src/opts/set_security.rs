@@ -379,7 +379,7 @@ pub extern "C" fn omq_socket_set_plain_server_credentials(
         copied.push((username, password));
     }
 
-    c_try!(overlay(socket)).mechanism = MechanismOverlay::PlainServerCredentials {
+    c_try!(overlay(&socket)).mechanism = MechanismOverlay::PlainServerCredentials {
         credentials: copied,
     };
 

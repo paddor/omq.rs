@@ -1,4 +1,5 @@
-//! Send and receive state owned by the application thread.
+//! Send and receive state owned by the application thread, or by the one that
+//! has the turn if several use the socket.
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize};
@@ -12,18 +13,30 @@ use omq_tokio::proto::Command;
 use super::{AuthenticatedMessages, RecvConsumers};
 use crate::local_cell::LocalCell;
 
+/// The frames of a message whose last one was not sent yet.
+#[derive(Debug, Default)]
+pub(crate) struct Staged {
+    pub frames: Vec<Bytes>,
+    /// The final frame would block and can be sent again.
+    pub retry: bool,
+}
+
+impl Staged {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct SendState {
     /// `ZMQ_SNDTIMEO` in milliseconds; -1 waits forever.
     pub timeout_ms: AtomicI64,
-    /// Accumulator for SNDMORE multipart assembly.
-    pub accum: LocalCell<Vec<Bytes>>,
-    /// `accum` holds frames kept after the final frame would block.
-    pub retry: LocalCell<bool>,
+    /// The threads of a thread-safe socket have their own, see
+    /// [`super::Shared::take_staged`].
+    pub staged: LocalCell<Staged>,
     /// Frozen inverse of `ZMQ_IMMEDIATE`, captured at first bind/connect. An
     /// inproc connect sets it.
-    /// Read only from the app-facing socket thread after materialization.
-    pub queue_without_ready_peer: LocalCell<bool>,
+    pub queue_without_ready_peer: AtomicBool,
     /// `ZMQ_FD` wake for a socket that turns writable.
     pub fd_edge: crate::send_recv::fd_edge::FdSendEdge,
 }
@@ -32,9 +45,8 @@ impl SendState {
     pub(super) fn new(queue_without_ready_peer: bool) -> Self {
         Self {
             timeout_ms: AtomicI64::new(-1),
-            accum: LocalCell::new(Vec::new()),
-            retry: LocalCell::new(false),
-            queue_without_ready_peer: LocalCell::new(queue_without_ready_peer),
+            staged: LocalCell::default(),
+            queue_without_ready_peer: AtomicBool::new(queue_without_ready_peer),
             fd_edge: crate::send_recv::fd_edge::FdSendEdge::default(),
         }
     }
@@ -52,7 +64,7 @@ pub(crate) struct RecvState {
     /// Dual yring consumers. `fast` is filled directly by one peer's
     /// `ConnectionDriver` (bypasses `async_channel` + recv pump).
     /// `pump` is filled by the recv pump task for second+ peers.
-    /// Accessed only from the `zmq_recv` caller thread.
+    /// Accessed only with the receive turn, like the two below.
     pub consumers: LocalCell<Option<RecvConsumers>>,
     /// Dedicated receive queue for ZAP-authenticated sockets. Each item keeps
     /// the authenticated peer properties attached to its message.
@@ -88,6 +100,9 @@ impl RecvState {
 pub(crate) struct EndpointState {
     /// `ZMQ_LAST_ENDPOINT`.
     pub last: Mutex<Option<String>>,
+    /// Held while the backend socket is created, and by what must not miss
+    /// that: early subscriptions, joins and monitors.
+    pub setup: Mutex<()>,
     /// Set by the first bind or connect, which freezes bind-time options.
     pub bound_or_connected: AtomicBool,
     /// Connected endpoints; queueing without a ready peer needs one.
@@ -107,6 +122,7 @@ impl EndpointState {
     pub(super) fn new() -> Self {
         Self {
             last: Mutex::new(None),
+            setup: Mutex::new(()),
             bound_or_connected: AtomicBool::new(false),
             connect_count: AtomicUsize::new(0),
             stream_endpoints: Mutex::new(HashSet::new()),

@@ -127,7 +127,7 @@ pub extern "C" fn omq_recv_into(
     if sock.ctx.is_effectively_terminated() {
         return fail(ETERM);
     }
-    c_try!(crate::socket::materialize_for_io(sock));
+    c_try!(crate::socket::materialize_for_io(&sock));
 
     let target = Target {
         buf: buf.cast(),
@@ -135,19 +135,23 @@ pub extern "C" fn omq_recv_into(
         overflow,
         info,
     };
+    let turn = &mut sock.recv_turn();
     let received = match sock.socket_type {
         omq_tokio::SocketType::Server | omq_tokio::SocketType::Dish => {
-            crate::send_recv::pop_recv_message_with_metadata(sock, flags)
-                .and_then(|part| target.part(part))
+            crate::send_recv::pop_recv_message_with_metadata(turn, flags)
         }
-        _ if crate::send_recv::direct_frame_recv(sock) => {
-            crate::send_recv::pop_first_frame(sock, flags, |message, start, more| {
-                target.borrowed(message, start, more)
-            })
+        _ if crate::send_recv::direct_frame_recv(&sock) => {
+            return c_try!(crate::send_recv::pop_first_frame(
+                turn,
+                flags,
+                |message, start, more| target.borrowed(message, start, more)
+            ));
         }
-        _ => crate::send_recv::pop_recv_frame_with_properties(sock, flags)
-            .and_then(|part| target.part(part)),
+        _ => crate::send_recv::pop_recv_frame_with_properties(turn, flags),
     };
 
-    c_try!(received)
+    let part = c_try!(received);
+    // The free function of `overflow` may use the socket.
+    turn.end();
+    c_try!(target.part(part))
 }

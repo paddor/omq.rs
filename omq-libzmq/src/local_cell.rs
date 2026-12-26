@@ -3,10 +3,12 @@ use std::cell::UnsafeCell;
 /// Interior mutability for state that only the thread using a socket touches.
 ///
 /// As in libzmq, that may be another thread later, if the application passes
-/// the socket on with a full fence. It must not be two threads at once.
+/// the socket on with a full fence. It must not be two threads at once. Those of
+/// a thread-safe socket take turns, see [`crate::socket::RecvTurn`].
+#[derive(Default)]
 pub(crate) struct LocalCell<T>(UnsafeCell<T>);
 
-// SAFETY: ZMQ sockets are not thread-safe. Callers must serialize all access.
+// SAFETY: callers must serialize all access.
 unsafe impl<T: Send> Sync for LocalCell<T> {}
 
 impl<T> LocalCell<T> {

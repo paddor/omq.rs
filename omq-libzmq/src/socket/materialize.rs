@@ -268,8 +268,11 @@ fn with_authenticator(
 /// sockets have no backend socket.
 #[inline]
 pub(crate) fn materialize_for_io(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
-    // Relaxed: only this socket's application thread materializes it.
-    if sock.endpoints.bound_or_connected.load(Ordering::Relaxed) || sock.is_zap_handler() {
+    // Relaxed: only this socket's application thread materializes it. Of a
+    // thread-safe socket, another thread may be in the middle of that.
+    let started = sock.endpoints.bound_or_connected.load(Ordering::Relaxed);
+    let ready = started && (sock.shared.is_none() || sock.inner.get().is_some());
+    if ready || sock.is_zap_handler() {
         return Ok(());
     }
     ensure_materialized(sock)
@@ -280,6 +283,11 @@ pub(crate) fn materialize_for_io(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
 /// receive, so that options set after `zmq_socket` and before that call take
 /// effect.
 pub(crate) fn ensure_materialized(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
+    if sock.inner.get().is_some() {
+        return Ok(());
+    }
+
+    let _setup = sock.endpoints.setup.lock().map_err(|_| ETERM)?;
     if sock.inner.get().is_none() {
         materialize(sock)?;
         apply_early_topics(sock)?;
@@ -306,7 +314,7 @@ fn apply_early_topics(sock: &OmqSocket) -> Result<(), c_int> {
 }
 
 /// Materialize the omq-tokio socket on the io thread with current overlay
-/// options, then start the recv pump.
+/// options, then start the recv pump. The caller holds the setup lock.
 fn materialize(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
     if sock.is_zap_handler() {
         return Err(libc::EINVAL);
@@ -315,10 +323,6 @@ fn materialize(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
     let Some(ctx) = sock.ctx.io_context().cloned() else {
         return Err(ETERM);
     };
-
-    if sock.inner.get().is_some() {
-        return Ok(());
-    }
 
     let MaterializeSettings {
         mut opts,
@@ -333,30 +337,26 @@ fn materialize(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
     let needs_zap = configure_zap_authentication(sock, &mut opts, zap)?;
     opts.validate().map_err(|_| libc::EINVAL)?;
 
-    // CAS guarantees exactly one thread wins the materialization race.
-    if sock
-        .endpoints
+    sock.endpoints
         .bound_or_connected
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        // Another thread already materialized. Spin until inner is set.
-        while sock.inner.get().is_none() {
-            std::hint::spin_loop();
-        }
-
-        return Ok(());
-    }
-
-    // SAFETY: materialization runs before hot-path send ownership and freezes
-    // bind/connect-scoped options for this socket.
-    *unsafe { sock.send.queue_without_ready_peer.get() } = queue_without_ready_peer;
+        .store(true, Ordering::Release);
+    // Relaxed: `inner` is set after this.
+    sock.send
+        .queue_without_ready_peer
+        .store(queue_without_ready_peer, Ordering::Relaxed);
 
     let socket_type = sock.socket_type;
 
     let (fast_prod, fast_cons) = omq_tokio::engine::queue_ring(recv_hwm);
     let (pump_prod, pump_cons) = omq_tokio::engine::queue_ring(recv_hwm);
-    // SAFETY: materialization happens before user recv access.
+    // Other threads may poll the socket already.
+    let _turn = sock.recv_turn();
+    // `zmq_close` in another thread ends what it finds when it has the turn. If
+    // it had it before, nobody would end what follows.
+    if let Some(errno) = sock.ended() {
+        return Err(errno);
+    }
+    // SAFETY: this thread has the receive turn.
     *unsafe { sock.recv.consumers.get() } = Some(RecvConsumers::new(fast_cons, pump_cons));
 
     let recv_space = Arc::new(StateSignal::new());
@@ -396,7 +396,7 @@ fn recv_signal(sock: &Arc<OmqSocket>) -> Arc<dyn Fn() + Send + Sync> {
 /// Receive from the messages that a conflating socket keeps itself. They come
 /// on no other way, so no pump runs.
 fn receive_latest(sock: &OmqSocket, latest: LatestReceiver) {
-    // SAFETY: like the consumers, this is set before any user recv access.
+    // SAFETY: the caller has the receive turn.
     let authenticated = unsafe { sock.recv.authenticated.get() };
     if authenticated.is_some() {
         *authenticated = Some(AuthenticatedMessages::Latest(latest));
@@ -421,7 +421,7 @@ fn build_recv_sink(
     let signal_cb = recv_signal(sock);
     let recv_sink = if needs_zap {
         let (sink, receiver) = omq_tokio::engine::RecvSink::authenticated(cap, signal_cb.clone());
-        // SAFETY: like recv_cons, this is set before any user recv access.
+        // SAFETY: the caller has the receive turn.
         *unsafe { sock.recv.authenticated.get() } = Some(AuthenticatedMessages::Queued(receiver));
 
         sink

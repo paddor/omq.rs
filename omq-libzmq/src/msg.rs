@@ -475,7 +475,7 @@ pub extern "C" fn zmq_msg_send(
     if msg.is_null() {
         return crate::error::fail(libc::EFAULT);
     }
-    c_try!(crate::socket::materialize_for_io(sock_arc));
+    c_try!(crate::socket::materialize_for_io(&sock_arc));
 
     // We must NOT mutate `msg` here: libzmq leaves the message intact when a
     // send fails, and the caller may then retry, copy, or close it. On
@@ -495,15 +495,15 @@ pub extern "C" fn zmq_msg_send(
             let ret_len = c_int_len(r.size());
             let group = msg_group_bytes(msg);
             let message = omq_tokio::Message::with_group(group, owned_payload(r));
-            crate::send_recv::send_message(sock_arc, message, ret_len, flags)
+            crate::send_recv::send_message(&sock_arc, message, ret_len, flags)
         }
         omq_tokio::SocketType::Server => {
             let ret_len = c_int_len(r.size());
             let message =
                 omq_tokio::Message::single(owned_payload(r)).with_routing_id(r.routing_id());
-            crate::send_recv::send_message(sock_arc, message, ret_len, flags)
+            crate::send_recv::send_message(&sock_arc, message, ret_len, flags)
         }
-        _ => crate::send_recv::send_bytes(sock_arc, r.payload(), flags),
+        _ => crate::send_recv::send_bytes(&sock_arc, r.payload(), flags),
     };
 
     if ret >= 0 {
@@ -511,7 +511,7 @@ pub extern "C" fn zmq_msg_send(
         release(unsafe { repr(msg) });
     }
 
-    crate::send_recv::fd_edge::after_send(sock_arc, ret)
+    crate::send_recv::fd_edge::after_send(&sock_arc, ret)
 }
 
 /// Deprecated `zmq_sendmsg`: args are (socket, msg, flags), swapped
@@ -560,15 +560,16 @@ pub extern "C" fn zmq_msg_recv(
     if msg.is_null() {
         return crate::error::fail(libc::EFAULT);
     }
-    c_try!(crate::socket::materialize_for_io(sock));
+    c_try!(crate::socket::materialize_for_io(&sock));
 
+    let turn = &mut sock.recv_turn();
     let received = match sock.socket_type {
         omq_tokio::SocketType::Server | omq_tokio::SocketType::Dish => {
-            crate::send_recv::pop_recv_message_with_metadata(sock, flags)
+            crate::send_recv::pop_recv_message_with_metadata(turn, flags)
         }
-        _ if crate::send_recv::direct_frame_recv(sock) => {
+        _ if crate::send_recv::direct_frame_recv(&sock) => {
             return c_try!(crate::send_recv::pop_first_frame(
-                sock,
+                turn,
                 flags,
                 |message, start, more| {
                     zmq_msg_close(msg);
@@ -577,10 +578,12 @@ pub extern "C" fn zmq_msg_recv(
                 }
             ));
         }
-        _ => crate::send_recv::pop_recv_frame_with_properties(sock, flags),
+        _ => crate::send_recv::pop_recv_frame_with_properties(turn, flags),
     };
 
     let part = c_try!(received);
+    // The free function of `msg` may use the socket.
+    turn.end();
 
     zmq_msg_close(msg);
     let sz = part.frame.len();

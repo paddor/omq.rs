@@ -3,7 +3,6 @@
 use std::ffi::c_int;
 use std::sync::Arc;
 use std::time::Duration;
-#[cfg(not(unix))]
 use std::time::Instant;
 
 use bytes::Bytes;
@@ -14,7 +13,7 @@ use super::{SendCall, ZmqIovec, c_int_len, ensure_libzmq_send_route, fd_edge, se
 use super::{arm_progress_wake, arm_send_wake, park_for_send, send_deadline};
 use crate::consts::ZMQ_SNDMORE;
 use crate::error::{ETERM, c_try, fail, map_omq_err};
-use crate::socket::{OmqSocket, materialized, run_on_socket};
+use crate::socket::{OmqSocket, Shared, Staged, materialized, run_on_socket};
 
 /// Core send dispatch. Takes a raw slice to avoid heap-allocating a `Bytes`
 /// on the hot path: single-part messages ≤55 bytes use `Message`'s inline
@@ -39,10 +38,35 @@ pub(crate) fn send_bytes(sock: &Arc<OmqSocket>, data: &[u8], flags: c_int) -> c_
         return send_stream_frame(sock, data, call);
     }
 
-    // SAFETY: libzmq sockets are accessed by at most one application thread.
-    let accum = unsafe { sock.send.accum.get() };
-    // SAFETY: libzmq sockets are accessed by at most one application thread.
-    let retry = unsafe { sock.send.retry.get() };
+    if let Some(shared) = &sock.shared {
+        return send_own_frame(sock, shared, data, call);
+    }
+
+    // SAFETY: only one thread uses a socket of this type.
+    send_frame(sock, data, call, unsafe { sock.send.staged.get() })
+}
+
+/// [`send_frame`] on a thread-safe socket, where each thread stages its own.
+#[inline(never)]
+fn send_own_frame(sock: &Arc<OmqSocket>, shared: &Shared, data: &[u8], call: SendCall) -> c_int {
+    let mut staged = shared.take_staged();
+    let result = send_frame(sock, data, call, &mut staged);
+    shared.keep_staged(staged);
+    result
+}
+
+/// Send a message that ends with this frame, or stage the frame if more follow.
+#[expect(
+    clippy::inline_always,
+    reason = "a call of its own adds 3 % to each send"
+)]
+#[inline(always)]
+fn send_frame(sock: &Arc<OmqSocket>, data: &[u8], call: SendCall, staged: &mut Staged) -> c_int {
+    let ret_len = call.ret_len;
+    let Staged {
+        frames: accum,
+        retry,
+    } = staged;
 
     if sock.socket_type == omq_tokio::SocketType::XSub
         && accum.is_empty()
@@ -86,7 +110,11 @@ pub(crate) fn send_bytes(sock: &Arc<OmqSocket>, data: &[u8], flags: c_int) -> c_
         return ret_len;
     }
 
-    let msg = join_frames(std::mem::take(accum), data);
+    let msg = if accum.is_empty() {
+        omq_tokio::Message::from_slice(data)
+    } else {
+        join_frames(std::mem::take(accum), data)
+    };
     match submit_message_or_return(sock, msg, call) {
         Ok(rc) if sock.socket_type == omq_tokio::SocketType::Router => routed_result(rc, call),
         Ok(rc) => rc,
@@ -115,12 +143,7 @@ fn routed_result(result: c_int, call: SendCall) -> c_int {
 }
 
 /// One message of the staged frames and the last one.
-#[inline]
 fn join_frames(mut staged: Vec<Bytes>, last: &[u8]) -> omq_tokio::Message {
-    if staged.is_empty() {
-        return omq_tokio::Message::from_slice(last);
-    }
-
     staged.push(Bytes::copy_from_slice(last));
     omq_tokio::Message::multipart(staged)
 }
@@ -187,7 +210,12 @@ fn defer_topics(sock: &OmqSocket, change: &Command) -> Result<bool, c_int> {
         (SocketType::Sub, Command::Subscribe(_) | Command::Cancel(_))
             | (SocketType::Dish, Command::Join(_) | Command::Leave(_))
     );
-    if !fits || sock.inner.get().is_some() || sock.ctx.is_effectively_terminated() {
+    if !fits || sock.ctx.is_effectively_terminated() {
+        return Ok(false);
+    }
+    // Another thread may be about to create it and to pass on the topics so far.
+    let _setup = sock.endpoints.setup.lock().map_err(|_| ETERM)?;
+    if sock.inner.get().is_some() {
         return Ok(false);
     }
 
@@ -199,8 +227,8 @@ fn defer_topics(sock: &OmqSocket, change: &Command) -> Result<bool, c_int> {
 /// STREAM frames come in [identity, data] pairs. The identity frame must
 /// carry SNDMORE and is staged until its data frame arrives.
 fn send_stream_frame(sock: &Arc<OmqSocket>, data: &[u8], call: SendCall) -> c_int {
-    // SAFETY: libzmq sockets are accessed by at most one application thread.
-    let accum = unsafe { sock.send.accum.get() };
+    // SAFETY: only one thread uses a socket of this type.
+    let accum = &mut unsafe { sock.send.staged.get() }.frames;
 
     if accum.is_empty() {
         if !call.more() {
@@ -269,7 +297,7 @@ fn wait_send_ready_for(
 ) -> Result<(), c_int> {
     let deadline = send_deadline(Some(timeout));
     while !inner.send_ready() {
-        park_for_send(sock, deadline, || arm_send_wake(sock))?;
+        park_for_send(sock, deadline, || arm_send_wake(sock, &sock.notify))?;
     }
     Ok(())
 }
@@ -448,7 +476,7 @@ fn submit_message_or_return(
 /// Wait for room and send `msg`. The message stays with the caller until
 /// the socket accepts it, so a timeout or a signal hands it back whole.
 #[cfg(unix)]
-fn send_blocked(
+fn send_parked(
     sock: &Arc<OmqSocket>,
     inner: &Arc<omq_tokio::Socket>,
     mut msg: omq_tokio::Message,
@@ -477,16 +505,21 @@ fn send_blocked(
     }
 }
 
-/// Wait for room and send `msg` on the socket's runtime.
-#[cfg(not(unix))]
+/// Wait for room and send `msg`. Several threads can do that at once.
 fn send_blocked(
     sock: &Arc<OmqSocket>,
     inner: &Arc<omq_tokio::Socket>,
     msg: omq_tokio::Message,
     call: SendCall,
 ) -> Result<c_int, Unsent> {
+    #[cfg(unix)]
+    if sock.shared.is_none() {
+        return send_parked(sock, inner, msg, call);
+    }
+
     let ret_len = call.ret_len;
     let s = inner.clone();
+    let failed = |error| fail(map_send_err(sock, &error));
     let timeout = call
         .timeout()
         .filter(|timeout| Instant::now().checked_add(*timeout).is_some());
@@ -494,7 +527,7 @@ fn send_blocked(
     let Some(timeout) = timeout else {
         return Ok(match crate::blocking::block_on(&sock.ctx, s.send(msg)) {
             Ok(Ok(())) => ret_len,
-            Ok(Err(_)) => fail(ETERM),
+            Ok(Err(error)) => failed(error),
             Err(errno) => fail(errno),
         });
     };
@@ -504,7 +537,7 @@ fn send_blocked(
         tokio::time::timeout(timeout, s.send(attempt)).await
     }) {
         Ok(Ok(Ok(()))) => Ok(ret_len),
-        Ok(Ok(Err(_))) => Ok(fail(ETERM)),
+        Ok(Ok(Err(error))) => Ok(failed(error)),
         Ok(Err(_elapsed)) => Err((msg, libc::EAGAIN)),
         Err(errno) => Ok(fail(errno)),
     }
@@ -527,7 +560,7 @@ pub extern "C" fn zmq_send(
     if buf.is_null() && len > 0 {
         return fail(libc::EFAULT);
     }
-    c_try!(crate::socket::materialize_for_io(sock));
+    c_try!(crate::socket::materialize_for_io(&sock));
 
     let data = if buf.is_null() || len == 0 {
         &[]
@@ -536,7 +569,7 @@ pub extern "C" fn zmq_send(
         unsafe { std::slice::from_raw_parts(buf.cast::<u8>(), len) }
     };
 
-    fd_edge::after_send(sock, send_bytes(sock, data, flags))
+    fd_edge::after_send(&sock, send_bytes(&sock, data, flags))
 }
 
 /// Send one frame by copying caller storage; equivalent to `zmq_send`.
@@ -574,9 +607,9 @@ pub extern "C" fn zmq_sendiov(
     if buffers.iter().any(ZmqIovec::is_invalid) {
         return fail(libc::EFAULT);
     }
-    c_try!(crate::socket::materialize_for_io(sock));
+    c_try!(crate::socket::materialize_for_io(&sock));
 
-    fd_edge::after_send(sock, send_buffers(sock, buffers, flags))
+    fd_edge::after_send(&sock, send_buffers(&sock, buffers, flags))
 }
 
 fn send_buffers(sock: &Arc<OmqSocket>, buffers: &[ZmqIovec], flags: c_int) -> c_int {
@@ -585,13 +618,13 @@ fn send_buffers(sock: &Arc<OmqSocket>, buffers: &[ZmqIovec], flags: c_int) -> c_
         return send_each(sock, buffers, last);
     }
 
-    // SAFETY: libzmq sockets are accessed by at most one application thread.
-    let (accum, retry) = unsafe { (sock.send.accum.get(), sock.send.retry.get()) };
-    if std::mem::take(retry) {
-        // The caller gave up the message that would have blocked.
-        accum.clear();
-    }
-    let staged = accum.len();
+    let staged = with_staged(sock, |staged| {
+        if std::mem::take(&mut staged.retry) {
+            // The caller gave up the message that would have blocked.
+            staged.frames.clear();
+        }
+        staged.frames.len()
+    });
 
     let (last_buffer, first_buffers) = buffers.split_last().expect("two buffers or more");
     let mut result = send_each(sock, first_buffers, more);
@@ -600,12 +633,25 @@ fn send_buffers(sock: &Arc<OmqSocket>, buffers: &[ZmqIovec], flags: c_int) -> c_
     }
 
     if result < 0 {
-        // SAFETY: as above.
-        let (accum, retry) = unsafe { (sock.send.accum.get(), sock.send.retry.get()) };
-        accum.truncate(staged);
-        *retry = false;
+        with_staged(sock, |rest| {
+            rest.frames.truncate(staged);
+            rest.retry = false;
+        });
     }
 
+    result
+}
+
+/// Change the frames that the calling thread has staged.
+fn with_staged<R>(sock: &OmqSocket, change: impl FnOnce(&mut Staged) -> R) -> R {
+    let Some(shared) = &sock.shared else {
+        // SAFETY: only one thread uses a socket of this type.
+        return change(unsafe { sock.send.staged.get() });
+    };
+
+    let mut staged = shared.take_staged();
+    let result = change(&mut staged);
+    shared.keep_staged(staged);
     result
 }
 

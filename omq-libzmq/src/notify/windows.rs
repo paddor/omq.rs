@@ -179,7 +179,10 @@ pub(crate) struct PollWaiter {
 impl PollWaiter {
     const BATCH_SIZE: usize = 64;
 
-    pub(crate) fn new(items: &[crate::poll::ZmqPollItem]) -> Self {
+    pub(crate) fn new(
+        items: &[crate::poll::ZmqPollItem],
+        polled: &crate::poll::PolledItems<'_>,
+    ) -> Self {
         let mut batches: Vec<Vec<HANDLE>> = vec![Vec::new()];
         let mut handle_map = Vec::new();
 
@@ -192,22 +195,26 @@ impl PollWaiter {
                 continue;
             };
 
-            if (item.events & crate::poll::ZMQ_POLLIN as libc::c_short) != 0 {
+            let mut watch = |event, kind| {
                 if batches.last().unwrap().len() >= Self::BATCH_SIZE {
                     batches.push(Vec::new());
                 }
 
-                batches.last_mut().unwrap().push(sock.notify.recv_event.0);
-                handle_map.push((idx, crate::poll::ZMQ_POLLIN as libc::c_short));
+                batches.last_mut().unwrap().push(event);
+                handle_map.push((idx, kind));
+            };
+
+            if (item.events & crate::poll::ZMQ_POLLIN) != 0 {
+                watch(sock.notify.recv_event.0, crate::poll::ZMQ_POLLIN);
             }
 
-            if (item.events & crate::poll::ZMQ_POLLOUT as libc::c_short) != 0 {
-                if batches.last().unwrap().len() >= Self::BATCH_SIZE {
-                    batches.push(Vec::new());
+            if (item.events & crate::poll::ZMQ_POLLOUT) != 0 {
+                let space = polled.space(&sock).send_event.0;
+                watch(space, crate::poll::ZMQ_POLLOUT);
+                if sock.shared.is_some() {
+                    // Signaled at the end of the socket.
+                    watch(sock.notify.send_event.0, crate::poll::ZMQ_POLLOUT);
                 }
-
-                batches.last_mut().unwrap().push(sock.notify.send_event.0);
-                handle_map.push((idx, crate::poll::ZMQ_POLLOUT as libc::c_short));
             }
         }
 

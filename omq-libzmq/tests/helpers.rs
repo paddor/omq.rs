@@ -61,6 +61,16 @@ pub(crate) fn set_int_opt(sock: *mut c_void, opt: i32, value: i32) {
     );
 }
 
+/// Reads an `i32` socket option, or the errno of the failure.
+pub(crate) fn get_int_opt(sock: *mut c_void, opt: i32) -> Result<i32, i32> {
+    let mut value = -1i32;
+    let mut len = size_of::<i32>();
+    match zmq_getsockopt(sock, opt, (&raw mut value).cast(), &raw mut len) {
+        0 => Ok(value),
+        _ => Err(omq_zmq::zmq_errno()),
+    }
+}
+
 /// Sets both `ZMQ_RCVTIMEO` and `ZMQ_SNDTIMEO` to `ms`.
 pub(crate) fn set_timeouts(sock: *mut c_void, ms: i32) {
     set_int_opt(sock, ZMQ_RCVTIMEO, ms);

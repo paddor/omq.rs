@@ -369,6 +369,10 @@ fn materialize(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
     // spawn below are scheduled on the context's runtime.
     crate::blocking::enter(ctx.handle(), || {
         let inner = Arc::new(ctx.socket_for_libzmq(socket_type, opts, Some(recv_sink_cfg)));
+        if !queue_without_ready_peer {
+            inner.queue_only_for_connections();
+        }
+
         if let Some(latest) = inner.latest_receiver(recv_signal(sock)) {
             receive_latest(sock, latest);
         } else {

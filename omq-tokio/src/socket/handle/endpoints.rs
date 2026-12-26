@@ -107,6 +107,16 @@ impl Socket {
             .await
     }
 
+    /// Queue sends only for endpoints that are connected, not for those that a
+    /// `connect` still dials. Not for inproc names, whose sends always wait for
+    /// the bind. The C API's `ZMQ_IMMEDIATE`, to be called before the first
+    /// connect.
+    #[doc(hidden)]
+    pub fn queue_only_for_connections(&self) {
+        let only = &self.inner.shared.connections_only;
+        only.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Queue a connect attempt to a URI string or typed endpoint.
     /// The background reconnect loop handles retries per `ReconnectPolicy`.
     pub async fn connect(

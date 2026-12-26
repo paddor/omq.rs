@@ -16,7 +16,10 @@ Terms:
 `ZMQ_IMMEDIATE` only affects connected no-peer sends:
 
 - `0`: queue to incomplete or reconnecting connect pipes.
-- `1`: require a completed connection; otherwise mute.
+- `1`: require a completed connection; otherwise mute. With several endpoints,
+  only the connected ones take messages.
+
+An inproc connect counts as completed before the bind.
 
 | Case | libzmq and `omq-libzmq` | `omq-tokio` API |
 |------|-------------------------|-----------------|
@@ -28,7 +31,7 @@ Terms:
 | `PUB`/`XPUB`/`RADIO` no matching ready subscriber | Lossy. Send succeeds and drops, unless `XPUB_NODROP` exposes mute. | Lossy default. `xpub_nodrop` exposes backpressure. |
 | `ROUTER` unknown identity | Drop by default. `ROUTER_MANDATORY` returns `EHOSTUNREACH`. | Drop by default. `router_mandatory` returns `Error::Unroutable`. |
 | `PAIR`/`CHANNEL` bound, no ready peer | Mute. Nonblocking send returns `EAGAIN`. | `send().await` waits. `try_send()` returns `Full`. |
-| `PAIR`/`CHANNEL` with one `connect()`, no ready peer | Queue to incomplete or reconnecting pipe, bounded by HWM. | Queue to connect-side pre-ready pipe, bounded by `send_hwm`. |
+| `PAIR`/`CHANNEL` with one `connect()`, no ready peer | As above: `ZMQ_IMMEDIATE=0` queues to the incomplete or reconnecting pipe, bounded by HWM. `ZMQ_IMMEDIATE=1` mutes. | Queue to connect-side pre-ready pipe, bounded by `send_hwm`. |
 | `PAIR`/`CHANNEL` with several `connect()` calls | libzmq keeps the first pipe and rejects the others. `omq-libzmq` behaves as `omq-tokio`. | The first route to connect gets the peer. Without a peer, `send().await` waits and `try_send()` returns `Full`. With `WorkloadProfile::Latency`, the routes queue such sends in turn, and each delivers its own once it gets the peer. |
 
 Bound no-peer `PUSH` is not lossy. It waits or returns `EAGAIN`; it does not

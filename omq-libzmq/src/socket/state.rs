@@ -19,7 +19,8 @@ pub(crate) struct SendState {
     pub accum: LocalCell<Vec<Bytes>>,
     /// `accum` holds frames kept after the final frame would block.
     pub retry: LocalCell<bool>,
-    /// Frozen inverse of `ZMQ_IMMEDIATE`, captured at first bind/connect.
+    /// Frozen inverse of `ZMQ_IMMEDIATE`, captured at first bind/connect. An
+    /// inproc connect sets it.
     /// Read only from the app-facing socket thread after materialization.
     pub queue_without_ready_peer: LocalCell<bool>,
     /// `ZMQ_FD` wake for a socket that turns writable.

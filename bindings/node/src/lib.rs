@@ -23,6 +23,12 @@ use omq_tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+mod closes;
+mod send_order;
+
+use closes::Closes;
+use send_order::WaitingSends;
+
 #[napi_derive::module_init]
 fn init_async_runtime() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -38,6 +44,8 @@ fn init_async_runtime() {
 struct ContextState {
     ctx: RwLock<Option<OmqContext>>,
     sockets: Mutex<Vec<Weak<SocketState>>>,
+    /// Closes of collected sockets.
+    closes: Arc<Closes>,
     closed: AtomicBool,
     owns_runtime: bool,
     share_key: u128,
@@ -45,10 +53,17 @@ struct ContextState {
 
 impl ContextState {
     fn register_socket(&self, socket: &Arc<SocketState>) -> Result<()> {
-        self.sockets
+        let mut sockets = self
+            .sockets
             .lock()
-            .map_err(|_| napi_error("context socket list poisoned"))?
-            .push(Arc::downgrade(socket));
+            .map_err(|_| napi_error("context socket list poisoned"))?;
+        if sockets.len() == sockets.capacity() {
+            // Room for as many again keeps this rare.
+            sockets.retain(|socket| socket.strong_count() > 0);
+            let live = sockets.len();
+            sockets.reserve(live.max(16));
+        }
+        sockets.push(Arc::downgrade(socket));
         Ok(())
     }
 
@@ -60,6 +75,7 @@ impl ContextState {
         for socket in sockets.into_iter().filter_map(|socket| socket.upgrade()) {
             let _ = socket.close_socket();
         }
+        self.closes.wait();
     }
 }
 
@@ -72,7 +88,7 @@ impl SocketState {
             .map_err(|_| napi_error("socket lock poisoned"))?;
         guard
             .as_ref()
-            .cloned()
+            .map(omq_tokio::blocking::Socket::clone_shared)
             .ok_or_else(|| napi_error("socket closed"))
     }
 
@@ -90,6 +106,32 @@ impl SocketState {
         {
             socket.close().map_err(map_omq_error)?;
         }
+        Ok(())
+    }
+
+    /// Close without waiting. The socket still sends what is left, for as
+    /// long as it lingers.
+    fn close_in_background(&self) -> Result<()> {
+        let Some(in_environment) = closes::begin_in_environment() else {
+            return self.close_socket();
+        };
+        self.cancel_all_recvs()?;
+        if self.closed.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let Some(socket) = self.take_socket()? else {
+            return Ok(());
+        };
+
+        let in_context = self.context_closes.begin();
+        let context = self.context.clone();
+        let runtime = context.handle().clone();
+        runtime.spawn(async move {
+            let _ = socket.into_async().close().await;
+            drop((in_context, in_environment));
+            // Its runtime runs this task, so it has to stay until here.
+            drop(context);
+        });
         Ok(())
     }
 
@@ -147,9 +189,13 @@ impl SocketState {
 
 #[derive(Debug)]
 struct SocketState {
+    socket_type: SocketType,
     socket: RwLock<Option<omq_tokio::blocking::Socket>>,
+    waiting_sends: Arc<WaitingSends>,
     recv_cancels: Mutex<HashMap<u32, CancellationToken>>,
     closed: AtomicBool,
+    context: OmqContext,
+    context_closes: Arc<Closes>,
 }
 
 #[derive(Debug)]
@@ -250,22 +296,24 @@ pub struct NativeRoutedMessage {
 #[napi]
 impl NativeContext {
     #[napi(constructor)]
-    pub fn new(options: Option<NativeContextOptions>) -> Self {
+    pub fn new(env: Env, options: Option<NativeContextOptions>) -> Result<Self> {
+        closes::watch_environment(&env)?;
         let io_threads = options
             .and_then(|options| options.io_threads)
             .unwrap_or(1)
             .max(1) as usize;
         let ctx = OmqContext::with_config(ContextConfig { io_threads });
         let share_key = ctx.share_key();
-        Self {
+        Ok(Self {
             inner: Arc::new(ContextState {
                 ctx: RwLock::new(Some(ctx)),
                 sockets: Mutex::new(Vec::new()),
+                closes: Arc::default(),
                 closed: AtomicBool::new(false),
                 owns_runtime: true,
                 share_key,
             }),
-        }
+        })
     }
 
     #[napi]
@@ -292,9 +340,13 @@ impl NativeContext {
         let options = build_options(options)?;
         let socket = ctx.blocking_socket(socket_type, options);
         let inner = Arc::new(SocketState {
+            socket_type,
             socket: RwLock::new(Some(socket)),
+            waiting_sends: Arc::default(),
             recv_cancels: Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
+            context: ctx.clone(),
+            context_closes: Arc::clone(&self.inner.closes),
         });
         self.inner.register_socket(&inner)?;
         Ok(NativeSocket { inner })
@@ -354,19 +406,12 @@ impl NativeSocket {
 
     #[napi]
     pub fn send(&self, parts: Vec<Uint8Array>) -> Result<()> {
-        self.with_socket_ref(|socket| {
-            socket
-                .send(message_from_parts(parts))
-                .map_err(map_omq_error)
-        })
+        self.send_message_sync(message_from_parts(parts))
     }
 
     #[napi(ts_return_type = "Promise<void>")]
     pub fn send_async(&self, env: Env, parts: Vec<Uint8Array>) -> Result<AsyncBlock<()>> {
-        let socket = self.socket_clone()?.into_async();
-        let message = message_from_parts(parts);
-        AsyncBlockBuilder::new(async move { socket.send(message).await.map_err(map_omq_error) })
-            .build(&env)
+        self.send_in_turn(&env, message_from_parts(parts))
     }
 
     #[napi(ts_return_type = "Promise<void>")]
@@ -376,10 +421,20 @@ impl NativeSocket {
         parts: Vec<Uint8Array>,
         routing_id: u32,
     ) -> Result<AsyncBlock<()>> {
+        self.send_in_turn(&env, message_from_parts(parts).with_routing_id(routing_id))
+    }
+
+    fn send_in_turn(&self, env: &Env, message: Message) -> Result<AsyncBlock<()>> {
         let socket = self.socket_clone()?.into_async();
-        let message = message_from_parts(parts).with_routing_id(routing_id);
-        AsyncBlockBuilder::new(async move { socket.send(message).await.map_err(map_omq_error) })
-            .build(&env)
+        let mut turn = self
+            .inner
+            .waiting_sends
+            .turn(self.inner.socket_type, &message);
+        AsyncBlockBuilder::new(async move {
+            turn.wait().await;
+            socket.send(message).await.map_err(map_omq_error)
+        })
+        .build(env)
     }
 
     #[napi]
@@ -403,6 +458,11 @@ impl NativeSocket {
     }
 
     fn try_send_message(&self, message: Message) -> Result<bool> {
+        let inner = &self.inner;
+        if inner.waiting_sends.precede(inner.socket_type, &message) {
+            return Ok(false);
+        }
+
         self.with_socket_ref(|socket| match socket.try_send(message) {
             Ok(()) => Ok(true),
             Err(TrySendError::Full(_)) => Ok(false),
@@ -413,38 +473,34 @@ impl NativeSocket {
 
     #[napi]
     pub fn send_sync(&self, parts: Vec<Uint8Array>) -> Result<()> {
-        self.with_socket_ref(|socket| {
-            socket
-                .send(message_from_parts(parts))
-                .map_err(map_omq_error)
-        })
+        self.send_message_sync(message_from_parts(parts))
     }
 
     #[napi]
     pub fn send_routed_sync(&self, parts: Vec<Uint8Array>, routing_id: u32) -> Result<()> {
-        self.with_socket_ref(|socket| {
-            socket
-                .send(message_from_parts(parts).with_routing_id(routing_id))
-                .map_err(map_omq_error)
-        })
+        self.send_message_sync(message_from_parts(parts).with_routing_id(routing_id))
     }
 
     #[napi]
     pub fn send_one_sync(&self, payload: Uint8Array) -> Result<()> {
-        self.with_socket_ref(|socket| {
-            socket
-                .send(Message::from_slice(payload.as_ref()))
-                .map_err(map_omq_error)
-        })
+        self.send_message_sync(Message::from_slice(payload.as_ref()))
     }
 
     #[napi]
     pub fn send_buffer_sync(&self, payload: BufferSlice) -> Result<()> {
-        self.with_socket_ref(|socket| {
-            socket
-                .send(Message::from_slice(payload.as_ref()))
-                .map_err(map_omq_error)
-        })
+        self.send_message_sync(Message::from_slice(payload.as_ref()))
+    }
+
+    fn send_message_sync(&self, message: Message) -> Result<()> {
+        let inner = &self.inner;
+        if inner.waiting_sends.precede(inner.socket_type, &message) {
+            inner
+                .waiting_sends
+                .turn(inner.socket_type, &message)
+                .wait_blocking();
+        }
+
+        self.with_socket_ref(|socket| socket.send(message).map_err(map_omq_error))
     }
 
     #[napi]
@@ -794,7 +850,8 @@ pub fn curve_public(secret_key: String) -> Result<String> {
 }
 
 #[napi(js_name = "nativeContextFromShareKey")]
-pub fn native_context_from_share_key(share_key: String) -> Result<NativeContext> {
+pub fn native_context_from_share_key(env: Env, share_key: String) -> Result<NativeContext> {
+    closes::watch_environment(&env)?;
     let share_key = u128::from_str_radix(&share_key, 16)
         .map_err(|_| napi_error("invalid native context share key"))?;
     let ctx = OmqContext::from_share_key(share_key)
@@ -804,6 +861,7 @@ pub fn native_context_from_share_key(share_key: String) -> Result<NativeContext>
             share_key: ctx.share_key(),
             ctx: RwLock::new(Some(ctx)),
             sockets: Mutex::new(Vec::new()),
+            closes: Arc::default(),
             closed: AtomicBool::new(false),
             owns_runtime: false,
         }),
@@ -812,7 +870,7 @@ pub fn native_context_from_share_key(share_key: String) -> Result<NativeContext>
 
 impl Drop for NativeSocket {
     fn drop(&mut self) {
-        let _ = self.inner.close_socket();
+        let _ = self.inner.close_in_background();
     }
 }
 

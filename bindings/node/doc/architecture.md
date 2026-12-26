@@ -58,9 +58,14 @@ Most public methods return `Promise`, but many are synchronous native calls
 wrapped with `Promise.resolve` / `Promise.reject`. This keeps API shape async
 without moving short send/connect calls to worker threads.
 
-`recv({ signal })` first drains cached native messages. If none are ready, it
-uses a NAPI `AsyncTask` around a cancelable blocking receive. AbortSignal
-cancellation maps to `BlockingRecvCancel`.
+`recv({ signal })` first takes a prefetched message, or prefetches the ready
+ones. If there are none, it waits in a native async receive, which the
+`AbortSignal` cancels. While one waits, other receives do not prefetch: it would
+not see those messages.
+
+`send` first tries to send at once. If the socket is full, the message waits in
+native code, and later ones for the same peer queue up behind it. Without a peer
+to choose, as on PUSH, that means all later messages.
 
 Sync APIs exist for hot loops:
 

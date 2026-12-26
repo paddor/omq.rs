@@ -16,11 +16,16 @@ public sealed class Socket : IDisposable
     public SocketType Type { get; }
     /// Gets whether the native socket has been closed.
     public bool Closed => handle is null;
+    internal SendOrder SendOrder { get; }
+    private volatile bool messageBegun;
+    /// Whether the socket holds first frames, sent with <c>more</c>, of a
+    /// message that the next send continues.
+    internal bool MessageBegun => messageBegun;
     internal long LockOrder { get; } = Interlocked.Increment(ref nextLockOrder);
     /// Gets the native pollable file descriptor.
     public int FileDescriptor => GetInt32(SocketOption.FileDescriptor);
 
-    internal Socket(Context owner, SocketType type, Context.SafeSocket handle) { this.owner = owner; Type = type; this.handle = handle; }
+    internal Socket(Context owner, SocketType type, Context.SafeSocket handle) { this.owner = owner; Type = type; SendOrder = new(type); this.handle = handle; }
     private IntPtr Require() => handle?.DangerousGetHandle() is { } ptr && ptr != IntPtr.Zero ? ptr : throw new OmqClosedException();
     internal NativeLease AcquireNativeHandle()
     {
@@ -186,32 +191,46 @@ public sealed class Socket : IDisposable
     [DllImport("omq_zmq", CallingConvention = CallingConvention.Cdecl, EntryPoint = "zmq_leave")] private static extern int NativeLeaveImpl(IntPtr s, IntPtr e);
 
     /// Sends one frame, optionally marking it as multipart and/or non-blocking.
-    public void Send(ReadOnlySpan<byte> data, bool more = false, bool dontWait = false)
+    public void Send(ReadOnlySpan<byte> data, bool more = false, bool dontWait = false) =>
+        Errors.Check("send", SendFrame(data, more, dontWait));
+    private int SendFrame(ReadOnlySpan<byte> data, bool more, bool dontWait)
     {
         lock (gate)
         {
             unsafe
             {
                 fixed (byte* p = data)
-                    Errors.Check("send", Native.zmq_send(Require(), (IntPtr)p, (nuint)data.Length, Flags(more, dontWait)));
+                {
+                    int result;
+                    do result = Native.zmq_send(Require(), (IntPtr)p, (nuint)data.Length, Flags(more, dontWait));
+                    while (Errors.Interrupted(result));
+                    if (result >= 0) messageBegun = more;
+                    return result;
+                }
             }
         }
     }
     /// Sends a UTF-8 frame.
     public void SendText(string text, bool more = false, bool dontWait = false) => Send(Encoding.UTF8.GetBytes(text), more, dontWait);
-    /// Sends all frames in a message.
-    public void Send(Message message, bool dontWait = false)
+    /// Sends all frames in a message, or none when it throws.
+    public void Send(Message message, bool dontWait = false) =>
+        Errors.Check("send", SendMessage(message, dontWait));
+    private int SendMessage(Message message, bool dontWait)
     {
         lock (gate)
         {
-            for (int i = 0; i < message.Parts.Count; i++) SendPart(message.Parts[i], i + 1 < message.Parts.Count, dontWait, i == 0 ? message.RoutingId : 0);
+            int result = message.PartCount == 1
+                ? SendPart(message.Parts[0], dontWait, message.RoutingId)
+                : SendParts(message.Parts, dontWait);
+            if (result >= 0) messageBegun = false;
+            return result;
         }
     }
     /// Sends copied multipart frames.
     public void SendMultipart(IEnumerable<ReadOnlyMemory<byte>> parts, bool dontWait = false) => Send(new Message(parts), dontWait);
     /// Sends copied multipart byte arrays.
     public void SendMultipart(params byte[][] parts) => Send(new Message(parts.Select(x => (ReadOnlyMemory<byte>)x)), false);
-    private void SendPart(byte[] data, bool more, bool dontWait, uint routingId = 0)
+    private int SendPart(byte[] data, bool dontWait, uint routingId)
     {
         Native.Message msg = new();
         Errors.Check("msg_init_size", Native.zmq_msg_init_size(ref msg, (nuint)data.Length));
@@ -220,12 +239,46 @@ public sealed class Socket : IDisposable
         {
             Marshal.Copy(data, 0, Native.zmq_msg_data(ref msg), data.Length);
             if (routingId != 0) Errors.Check("msg_set_routing_id", Native.zmq_msg_set_routing_id(ref msg, routingId));
-            Errors.Check("msg_send", Native.zmq_msg_send(ref msg, Require(), Flags(more, dontWait)));
-            sent = true;
+            int result;
+            do result = Native.zmq_msg_send(ref msg, Require(), Flags(more: false, dontWait));
+            while (Errors.Interrupted(result));
+            sent = result >= 0;
+            return result;
         }
         finally
         {
+            // Does not change the errno.
             if (!sent) Native.zmq_msg_close(ref msg);
+        }
+    }
+    /// One native call, so that a message that fails leaves no frames behind
+    /// for the next one.
+    private int SendParts(IReadOnlyList<byte[]> parts, bool dontWait)
+    {
+        var buffers = new Native.Buffer[parts.Count];
+        var pins = new GCHandle[parts.Count];
+        try
+        {
+            for (int i = 0; i < pins.Length; i++)
+            {
+                pins[i] = GCHandle.Alloc(parts[i], GCHandleType.Pinned);
+                buffers[i] = new Native.Buffer { Data = pins[i].AddrOfPinnedObject(), Length = (nuint)parts[i].Length };
+            }
+            unsafe
+            {
+                fixed (Native.Buffer* p = buffers)
+                {
+                    int result;
+                    do result = Native.zmq_sendiov(Require(), (IntPtr)p, (nuint)buffers.Length, Flags(more: true, dontWait));
+                    while (Errors.Interrupted(result));
+                    return result;
+                }
+            }
+        }
+        finally
+        {
+            foreach (GCHandle pin in pins)
+                if (pin.IsAllocated) pin.Free();
         }
     }
 
@@ -245,7 +298,10 @@ public sealed class Socket : IDisposable
                     Errors.Check("msg_init", Native.zmq_msg_init(ref msg));
                     try
                     {
-                        Errors.Check("msg_recv", Native.zmq_msg_recv(ref msg, Require(), dontWait && parts.Count == 0 ? 1 : 0));
+                        int result;
+                        do result = Native.zmq_msg_recv(ref msg, Require(), dontWait && parts.Count == 0 ? 1 : 0);
+                        while (Errors.Interrupted(result));
+                        Errors.Check("msg_recv", result);
                         int size = checked((int)Native.zmq_msg_size(ref msg));
                         byte[] data = new byte[size];
                         if (size != 0) Marshal.Copy(Native.zmq_msg_data(ref msg), data, 0, size);
@@ -290,17 +346,11 @@ public sealed class Socket : IDisposable
         return poller.Wait(timeout);
     }
     /// Attempts a non-blocking frame send.
-    public bool TrySend(ReadOnlySpan<byte> data)
-    {
-        try { Send(data, dontWait: true); return true; }
-        catch (OmqAgainException) { return false; }
-    }
+    public bool TrySend(ReadOnlySpan<byte> data) =>
+        !Errors.WouldBlock("send", SendFrame(data, more: false, dontWait: true));
     /// Attempts a non-blocking message send.
-    public bool TrySend(Message message)
-    {
-        try { Send(message, dontWait: true); return true; }
-        catch (OmqAgainException) { return false; }
-    }
+    public bool TrySend(Message message) =>
+        !Errors.WouldBlock("send", SendMessage(message, dontWait: true));
     /// Receives all frames as byte arrays.
     public IReadOnlyList<byte[]> ReceiveMultipart(bool dontWait = false) => Receive(dontWait).Parts;
     /// Attempts a non-blocking message receive.
@@ -312,7 +362,20 @@ public sealed class Socket : IDisposable
     /// Receives one frame into a caller-provided buffer and returns the number of bytes copied.
     public int ReceiveInto(Span<byte> buffer, bool dontWait = false)
     {
-        lock (gate) { unsafe { fixed (byte* p = buffer) { int n = Native.zmq_recv(Require(), (IntPtr)p, (nuint)buffer.Length, dontWait ? 1 : 0); Errors.Check("recv", n); return Math.Min(n, buffer.Length); } } }
+        lock (gate)
+        {
+            unsafe
+            {
+                fixed (byte* p = buffer)
+                {
+                    int size;
+                    do size = Native.zmq_recv(Require(), (IntPtr)p, (nuint)buffer.Length, dontWait ? 1 : 0);
+                    while (Errors.Interrupted(size));
+                    Errors.Check("recv", size);
+                    return Math.Min(size, buffer.Length);
+                }
+            }
+        }
     }
     private static int Flags(bool more, bool dontWait) => (more ? 2 : 0) | (dontWait ? 1 : 0);
 
@@ -353,13 +416,26 @@ public sealed class Socket : IDisposable
         return created;
     }
 
-    internal void EnableMonitor(string endpoint, int events)
+    /// A socket has one monitor: a new one takes the place of the last.
+    private Monitor? monitor;
+    internal void EnableMonitor(Monitor monitor, string endpoint, int events)
     {
-        lock (gate) { IntPtr text = Marshal.StringToCoTaskMemUTF8(endpoint); try { Errors.Check("socket_monitor", Native.zmq_socket_monitor(Require(), text, events)); } finally { Marshal.FreeCoTaskMem(text); } }
+        lock (gate)
+        {
+            IntPtr text = Marshal.StringToCoTaskMemUTF8(endpoint);
+            try { Errors.Check("socket_monitor", Native.zmq_socket_monitor(Require(), text, events)); }
+            finally { Marshal.FreeCoTaskMem(text); }
+            this.monitor = monitor;
+        }
     }
-    internal void DisableMonitor()
+    internal void DisableMonitor(Monitor monitor)
     {
-        lock (gate) { Errors.Check("socket_monitor_stop", Native.zmq_socket_monitor(Require(), IntPtr.Zero, 0)); }
+        lock (gate)
+        {
+            if (this.monitor != monitor) return;
+            this.monitor = null;
+            Errors.Check("socket_monitor_stop", Native.zmq_socket_monitor(Require(), IntPtr.Zero, 0));
+        }
     }
 
     private sealed class Utf8 : IDisposable { public IntPtr Pointer { get; } public Utf8(string value) => Pointer = Marshal.StringToCoTaskMemUTF8(value); public void Dispose() => Marshal.FreeCoTaskMem(Pointer); }

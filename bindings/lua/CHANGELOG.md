@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- When a part of a message exceeds the limit given to `recv_parts`, the whole
+  message is dropped. The parts after it came back as the next message.
+- A multipart send sends the whole message or nothing. When it raised for a part
+  that is not a string, the parts before it went out in front of the next
+  message.
+
 ## [0.3.6] - 2026-11-28
 
 ### Changed

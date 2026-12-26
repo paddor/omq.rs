@@ -154,6 +154,8 @@ class Socket {
     #receivesRoutingId;
     #recvQueue = [];
     #recvQueueOffset = 0;
+    // Async receives that wait in native code. They get no prefetched message.
+    #waitingRecvs = 0;
     #nextRecvCancelId = 1;
     #closed = false;
     /** Create a socket of the given type. Prefer concrete subclasses for normal use. */
@@ -186,7 +188,10 @@ class Socket {
         this.#checkOpen();
         return callAsPromise(() => this.native.disconnect(endpoint));
     }
-    /** Send one message and resolve when accepted by the socket. */
+    /**
+     * Send one message and resolve when accepted by the socket. Messages for the
+     * same peer keep the order of the calls, also without waiting in between.
+     */
     send(message) {
         this.#checkOpen();
         const pending = trySendNative(this.native, message);
@@ -219,6 +224,7 @@ class Socket {
         const abort = cancelId === undefined ? undefined : () => this.native.cancelRecv(cancelId);
         if (abort !== undefined)
             signal?.addEventListener("abort", abort, { once: true });
+        this.#waitingRecvs++;
         try {
             const pending = this.#receivesRoutingId
                 ? this.native.recvRouted(cancelId).then(messageFromRouted)
@@ -233,6 +239,7 @@ class Socket {
             throw error;
         }
         finally {
+            this.#waitingRecvs--;
             if (abort !== undefined)
                 signal?.removeEventListener("abort", abort);
         }
@@ -253,7 +260,7 @@ class Socket {
         this.#checkOpen();
         return this.native.waitConnectedSync(minPeers, timeoutMs);
     }
-    /** Receive up to max messages synchronously. */
+    /** Receive up to max messages synchronously. Waits for the first one only. */
     recvManySync(max, timeoutMs) {
         this.#checkOpen();
         if (this.#receivesRoutingId) {
@@ -268,7 +275,11 @@ class Socket {
         }
         if (messages.length < max) {
             const remaining = max - messages.length;
-            if (timeoutMs === undefined) {
+            if (messages.length > 0) {
+                // Only an empty result waits.
+                messages.push(...messagesFromPacked(this.native.tryRecvPackedManySync(remaining)));
+            }
+            else if (timeoutMs === undefined) {
                 messages.push(...messagesFromPacked(this.native.recvPackedManySync(remaining)));
             }
             else {
@@ -322,13 +333,16 @@ class Socket {
         this.#nextRecvCancelId = id === 0xffff_ffff ? 1 : id + 1;
         return id;
     }
+    #prefetches() {
+        return this.#recvPrefetch > 1 && this.#waitingRecvs === 0;
+    }
     #recvRawSync() {
         const queued = this.#takeQueuedRaw();
         if (queued !== null)
             return queued;
         if (this.#receivesRoutingId)
             return messageFromRouted(this.native.recvRoutedSync());
-        if (this.#recvPrefetch <= 1)
+        if (!this.#prefetches())
             return messageFromNative(this.native.recvRawSync());
         this.#recvQueue = messagesFromPacked(this.native.recvPackedManySync(this.#recvPrefetch));
         this.#recvQueueOffset = 0;
@@ -342,7 +356,7 @@ class Socket {
             const routed = this.native.tryRecvRouted();
             return routed === null ? null : messageFromRouted(routed);
         }
-        if (this.#recvPrefetch <= 1) {
+        if (!this.#prefetches()) {
             const raw = this.native.tryRecvRaw();
             return raw === null ? null : messageFromNative(raw);
         }

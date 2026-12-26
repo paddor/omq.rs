@@ -9,7 +9,8 @@ public enum MonitorEventType : ushort
     Listening = 0x0008, BindFailed = 0x0010, Accepted = 0x0020,
     AcceptFailed = 0x0040, Closed = 0x0080, CloseFailed = 0x0100,
     Disconnected = 0x0200, MonitorStopped = 0x0400,
-    HandshakeFailed = 0x0800, HandshakeSucceeded = 0x1000
+    HandshakeFailed = 0x0800, HandshakeSucceeded = 0x1000,
+    HandshakeFailedProtocol = 0x2000, HandshakeFailedAuth = 0x4000
 }
 
 /// One decoded socket-monitor event.
@@ -27,7 +28,7 @@ public sealed class Monitor : IDisposable
     {
         this.source = source;
         string endpoint = $"inproc://omq-dotnet-monitor-{Guid.NewGuid():N}";
-        source.EnableMonitor(endpoint, events);
+        source.EnableMonitor(this, endpoint, events);
         reader = context.CreateSocket(SocketType.Pair, new SocketOptions { Linger = 0 });
         reader.Connect(endpoint);
     }
@@ -69,7 +70,10 @@ public sealed class Monitor : IDisposable
         if (stopped) return;
         stopped = true;
         stopping.Cancel();
-        try { source.DisableMonitor(); } catch (OmqClosedException) { }
+        try { source.DisableMonitor(this); }
+        catch (OmqClosedException) { }
+        // The end of the context ended the monitor too.
+        catch (OmqException error) when (error.Errno == Errors.Terminated) { }
         reader.Dispose();
         stopping.Dispose();
         GC.SuppressFinalize(this);

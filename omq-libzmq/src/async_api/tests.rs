@@ -64,6 +64,82 @@ fn cancellation_before_first_poll_stops_ready_and_muted_sends() {
     }
 }
 
+fn encode(frames: &[&[u8]]) -> Vec<u8> {
+    let mut encoded = (frames.len() as u64).to_le_bytes().to_vec();
+    for frame in frames {
+        encoded.extend((frame.len() as u64).to_le_bytes());
+    }
+    for frame in frames {
+        encoded.extend(*frame);
+    }
+    encoded
+}
+
+fn send_async(socket: *mut c_void, frames: &[&[u8]]) -> (*mut OmqAsyncTask, mpsc::Receiver<i32>) {
+    let encoded = encode(frames);
+    let (sender, receiver) = mpsc::channel::<i32>();
+    let task = omq_socket_send_async(
+        socket,
+        encoded.as_ptr(),
+        encoded.len(),
+        Some(complete),
+        Box::into_raw(Box::new(sender)).cast(),
+    );
+    assert!(!task.is_null(), "errno {}", crate::zmq_errno());
+    (task, receiver)
+}
+
+#[test]
+fn a_send_before_the_first_connect_waits_for_a_peer() {
+    let context = crate::zmq_ctx_new();
+    let push = crate::zmq_socket(context, 8);
+    let pull = crate::zmq_socket(context, 7);
+
+    let (task, receiver) = send_async(push, &[b"x"]);
+    assert!(receiver.recv_timeout(Duration::from_millis(20)).is_err());
+
+    let endpoint = c"inproc://async-early".as_ptr();
+    assert_eq!(crate::zmq_bind(pull, endpoint), 0);
+    assert_eq!(crate::zmq_connect(push, endpoint), 0);
+    assert_eq!(receiver.recv_timeout(Duration::from_secs(5)), Ok(0));
+
+    let mut byte = 0_u8;
+    assert_eq!(crate::zmq_recv(pull, (&raw mut byte).cast(), 1, 0), 1);
+    assert_eq!(byte, b'x');
+
+    omq_async_task_free(task);
+    assert_eq!(crate::zmq_close(push), 0);
+    assert_eq!(crate::zmq_close(pull), 0);
+    assert_eq!(crate::zmq_ctx_term(context), 0);
+}
+
+#[test]
+fn a_failed_send_reports_the_errno_of_zmq_send() {
+    let context = crate::zmq_ctx_new();
+    // REP without a request, PULL, and a mandatory ROUTER without that peer.
+    for (socket_type, errno) in [
+        (4, crate::error::EFSM),
+        (7, crate::error::ENOTSUP),
+        (6, libc::EHOSTUNREACH),
+    ] {
+        let socket = crate::zmq_socket(context, socket_type);
+        if socket_type == 6 {
+            let mandatory: i32 = 1;
+            assert_eq!(
+                crate::zmq_setsockopt(socket, 33, (&raw const mandatory).cast(), 4),
+                0
+            );
+        }
+
+        let (task, receiver) = send_async(socket, &[b"nobody", b"x"]);
+        assert_eq!(receiver.recv_timeout(Duration::from_secs(5)), Ok(errno));
+
+        omq_async_task_free(task);
+        assert_eq!(crate::zmq_close(socket), 0);
+    }
+    assert_eq!(crate::zmq_ctx_term(context), 0);
+}
+
 #[test]
 fn shutdown_completes_a_muted_send() {
     let context = crate::zmq_ctx_new();

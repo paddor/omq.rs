@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `send` keeps the order of the calls when the futures are not awaited in
+  between. A call that found room overtook those that waited for a full or
+  unconnected socket.
+- A multipart message with a frame larger than `ContextOption.maxMessageSize`
+  fails without a trace. Its first frames came in front of the next message.
+- `Socket.close` sends the final frame of a committed message if there is room by
+  then. It was dropped.
+
 ## [0.1.6] - 2026-11-28
 
 ### Changed

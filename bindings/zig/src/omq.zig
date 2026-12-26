@@ -251,6 +251,17 @@ pub const FrameMessage = struct {
     }
 };
 
+const Part = struct {
+    data: []u8,
+    more: bool,
+};
+
+/// `struct iovec`, which `zmq.h` only declares.
+const IoVec = extern struct {
+    base: *const anyopaque,
+    len: usize,
+};
+
 pub const PollItem = c.zmq_pollitem_t;
 
 pub const PollEvent = struct {
@@ -559,11 +570,26 @@ pub const Socket = struct {
         return @intCast(received);
     }
 
+    /// Send all parts as one message, or none of them. With `SNDMORE` in
+    /// `flags`, the caller sends the rest of the message later.
     pub fn sendMultipart(self: *Socket, parts: []const []const u8, flags: i32) Error!void {
-        for (parts, 0..) |part, index| {
-            const more = if (index + 1 == parts.len) 0 else SNDMORE;
-            _ = try self.send(part, flags | more);
+        if (parts.len == 0) return Error.Invalid;
+        if (flags & SNDMORE != 0) {
+            for (parts) |part| _ = try self.send(part, flags);
+            return;
         }
+
+        var few: [16]IoVec = undefined;
+        const buffers = if (parts.len <= few.len)
+            few[0..parts.len]
+        else
+            std.heap.c_allocator.alloc(IoVec, parts.len) catch return Error.Unknown;
+        defer if (parts.len > few.len) std.heap.c_allocator.free(buffers);
+
+        for (buffers, parts) |*buffer, part| {
+            buffer.* = .{ .base = dataPtr(part), .len = part.len };
+        }
+        try check(c.zmq_sendiov(try self.ptr(), @ptrCast(buffers.ptr), buffers.len, flags | SNDMORE));
     }
 
     pub fn sendGroup(
@@ -605,6 +631,10 @@ pub const Socket = struct {
     }
 
     pub fn recvAlloc(self: *Socket, allocator: std.mem.Allocator, flags: i32) ![]u8 {
+        return (try self.recvPart(allocator, flags)).data;
+    }
+
+    fn recvPart(self: *Socket, allocator: std.mem.Allocator, flags: i32) !Part {
         var msg: c.zmq_msg_t = undefined;
         try check(c.zmq_msg_init(&msg));
         defer _ = c.zmq_msg_close(&msg);
@@ -612,7 +642,10 @@ pub const Socket = struct {
         if (c.zmq_msg_recv(&msg, try self.ptr(), flags) == -1) return mapErrno();
 
         const len = c.zmq_msg_size(&msg);
-        return allocator.dupe(u8, try msgDataSlice(&msg, len));
+        return .{
+            .data = try allocator.dupe(u8, try msgDataSlice(&msg, len)),
+            .more = c.zmq_msg_more(&msg) != 0,
+        };
     }
 
     pub fn recvFrameAlloc(self: *Socket, allocator: std.mem.Allocator, flags: i32) !Frame {
@@ -639,6 +672,14 @@ pub const Socket = struct {
         };
     }
 
+    /// Drop what is left of a message that failed in the middle. The next
+    /// receive would take it for a message of its own.
+    fn dropRest(self: *Socket) void {
+        while (self.hasReceiveMore() catch false) {
+            _ = self.recvInto(&.{}, 0) catch return;
+        }
+    }
+
     pub fn recvMultipartAlloc(
         self: *Socket,
         allocator: std.mem.Allocator,
@@ -648,13 +689,16 @@ pub const Socket = struct {
         errdefer {
             for (parts.items) |part| allocator.free(part);
             parts.deinit();
+            self.dropRest();
         }
 
         while (true) {
-            const part = try self.recvAlloc(allocator, flags);
-            errdefer allocator.free(part);
-            try parts.append(part);
-            if (try self.getInt(RCVMORE) == 0) break;
+            const part = try self.recvPart(allocator, flags);
+            {
+                errdefer allocator.free(part.data);
+                try parts.append(part.data);
+            }
+            if (!part.more) break;
         }
 
         return .{
@@ -672,6 +716,7 @@ pub const Socket = struct {
         errdefer {
             for (frames.items) |*frame| frame.deinit();
             frames.deinit();
+            self.dropRest();
         }
 
         while (true) {
@@ -1057,11 +1102,11 @@ pub const Socket = struct {
     }
 
     pub fn plainUsernameAlloc(self: *Socket, allocator: std.mem.Allocator) ![]u8 {
-        return self.getStringAlloc(allocator, PLAIN_USERNAME, 64);
+        return self.getStringAlloc(allocator, PLAIN_USERNAME, 256);
     }
 
     pub fn plainPasswordAlloc(self: *Socket, allocator: std.mem.Allocator) ![]u8 {
-        return self.getStringAlloc(allocator, PLAIN_PASSWORD, 64);
+        return self.getStringAlloc(allocator, PLAIN_PASSWORD, 256);
     }
 
     pub fn mechanism(self: *Socket) Error!i32 {

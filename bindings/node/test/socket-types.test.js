@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 
 const { Client, Dealer, Dish, Message, Pair, Pull, Push, Radio, Router, Server } = require("../dist");
+const { delay } = require("./support");
 
 test("PAIR sends both directions", async () => {
   const left = new Pair();
@@ -70,6 +71,27 @@ test("RADIO sendGroup sends to a joined DISH group", async () => {
   } finally {
     dish.close();
     radio.close();
+  }
+});
+
+test("recvManySync does not wait with messages in hand", async () => {
+  const pull = new Pull();
+  const push = new Push();
+  try {
+    const endpoint = await pull.bind("tcp://127.0.0.1:0");
+    await push.connect(endpoint);
+    for (let i = 0; i < 5; i++) await push.send(String(i));
+    await delay(50);
+    // This one brings the others along.
+    assert.equal((await pull.recv()).string(), "0");
+    const start = Date.now();
+    const rest = pull.recvManySync(10, 3000);
+    assert.ok(Date.now() - start < 2500, "waited for a sixth message");
+    while (rest.length < 4) rest.push(...pull.recvManySync(4 - rest.length, 3000));
+    assert.deepEqual(rest.map((message) => message.string()), ["1", "2", "3", "4"]);
+  } finally {
+    push.close();
+    pull.close();
   }
 });
 

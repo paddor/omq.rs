@@ -41,8 +41,9 @@ impl Zmq {
     const MODE_NOBLOCK: i64 = 1;
     const MODE_DONTWAIT: i64 = 1;
     const ERR_INTERNAL: i64 = -99;
-    const ERR_EAGAIN: i64 = 11;
-    const ERR_ENOTSUP: i64 = 95;
+    // The numbers of the system, which exceptions have as their code.
+    const ERR_EAGAIN: i64 = libc::EAGAIN as i64;
+    const ERR_ENOTSUP: i64 = libc::ENOTSUP as i64;
     const ERR_EFSM: i64 = 156_384_763;
     const ERR_ETERM: i64 = 156_384_765;
     const SOCKOPT_GSSAPI_PRINCIPAL_NAMETYPE: i64 = 90;

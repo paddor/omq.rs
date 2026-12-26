@@ -28,14 +28,34 @@ pub(crate) use recv::{
 };
 pub use recv::{recv_frame_with, zmq_recv, zmq_recviov};
 use recv::{try_pop_dual, try_recv_authenticated_message};
-pub(crate) use send::{change_topics, map_send_err, send_bytes, send_message};
+pub(crate) use send::{change_topics, map_send_err, send_bytes, send_errno, send_message};
 pub use send::{zmq_send, zmq_send_const, zmq_sendiov};
 
+/// One buffer of `zmq_sendiov` and `zmq_recviov`, the `iovec` of POSIX.
 #[repr(C)]
 #[derive(Debug)]
 pub struct ZmqIovec {
+    /// First byte. Null only if `iov_len` is 0.
     pub iov_base: *mut libc::c_void,
+    /// Number of bytes.
     pub iov_len: usize,
+}
+
+impl ZmqIovec {
+    /// Null, but not empty.
+    fn is_invalid(&self) -> bool {
+        self.iov_base.is_null() && self.iov_len > 0
+    }
+
+    fn bytes(&self) -> &[u8] {
+        if self.iov_base.is_null() {
+            return &[];
+        }
+
+        // SAFETY: a non-null buffer has iov_len readable bytes (caller
+        // contract of zmq_sendiov).
+        unsafe { std::slice::from_raw_parts(self.iov_base.cast::<u8>(), self.iov_len) }
+    }
 }
 
 /// The length that a send or receive returns. Like libzmq, this reports
@@ -303,15 +323,7 @@ pub(crate) fn spawn_send_message(
     let stored = result.clone();
 
     let task = handle.spawn(async move {
-        let sent = if gated {
-            match inner.wait_connected(1, Duration::MAX).await {
-                Ok(_) => inner.send(msg).await,
-                Err(error) => Err(error),
-            }
-        } else {
-            inner.send(msg).await
-        };
-
+        let sent = send_when_connected(&inner, gated, msg).await;
         *stored.lock().expect("spawned send result") = Some(sent);
         notify.signal_send();
     });
@@ -322,8 +334,22 @@ pub(crate) fn spawn_send_message(
     })
 }
 
+/// Send `msg`, for a `gated` socket (see [`waits_for_ready_peer`]) only once it
+/// has a peer.
+pub(crate) async fn send_when_connected(
+    socket: &omq_tokio::Socket,
+    gated: bool,
+    msg: omq_tokio::Message,
+) -> omq_tokio::Result<()> {
+    if gated {
+        socket.wait_connected(1, Duration::MAX).await?;
+    }
+
+    socket.send(msg).await
+}
+
 /// libzmq types that mute without a ready peer unless they may queue.
-fn waits_for_ready_peer(sock: &OmqSocket) -> bool {
+pub(crate) fn waits_for_ready_peer(sock: &OmqSocket) -> bool {
     round_robin_send_mutes_without_ready_peer(sock) && !can_queue_without_ready_peer(sock)
 }
 

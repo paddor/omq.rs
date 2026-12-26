@@ -2,6 +2,46 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `SendAsync(Message)` costs about as much as `SendAsync` of one frame when the
+  socket has room. It always went through a task of the native library.
+
+### Fixed
+
+- Canceling `SendAsync` throws only when the message was not sent. When it was
+  sent in the same moment, the call threw too, and a program that sent the
+  message again sent it twice.
+- `SendAsync(Message)` before the first `Bind` or `Connect` waits for a peer, and
+  a send that fails has the error of `Send`, such as the one for a ROUTER without
+  that peer. All of them failed as if the context had been closed (ETERM).
+- A multipart `Send` or `TrySend` that fails leaves nothing behind. Its first
+  frames came in front of the next message, for example after an XPUB with
+  `XPubNoDrop` was full, or when a later frame was larger than the
+  `MaxMessageSize` of the context. An empty `Message` throws; it was ignored.
+- Blocking calls go on after a signal that .NET handles itself. They threw with
+  errno 4, for example a `Receive` in the main thread when a child process ended.
+- `Monitor.Dispose` after `Context.Shutdown` closes the monitor. It threw and left
+  its socket open.
+- A `Context` and its sockets that are not disposed no longer keep the process from
+  exiting. The finalizer thread could wait for ever for the sockets that it had
+  yet to close, and nothing else was finalized after that.
+- `SendAsync` sends in the order of the calls. Calls that were not awaited in
+  between overtook each other when the socket was full or not connected yet, or
+  with `Message` at any time.
+- `SendAsync` after `Send` with `more: true` ends that message also when it has to
+  wait. It went out alone, and the first frames came in front of the next message.
+- `Dispose` of a `Monitor` that a newer one of the same socket has replaced leaves
+  the newer one alone. It ended that one too.
+- `MonitorEventType` has `HandshakeFailedProtocol` and `HandshakeFailedAuth`. The
+  monitor reported them as the numbers 8192 and 16384 without a name.
+- A `Context` that is not disposed no longer keeps the finalizer thread from the
+  other objects of the process while its sockets have messages for a peer that does
+  not come. Such a context ends in a background thread.
+- On macOS, `TrySend` and `TryReceive` return `false` when they would have to wait,
+  and `SendAsync` and `ReceiveAsync` wait. All of them threw an `OmqException` with
+  errno 35, because only the EAGAIN of Linux was known.
+
 ## [0.3.6] - 2026-11-28
 
 ### Changed

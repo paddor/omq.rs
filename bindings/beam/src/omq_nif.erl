@@ -37,7 +37,7 @@
     join/2,
     leave/2,
     send_group/3,
-    close/2,
+    close/3,
     wait_connected/4,
     wait_subscribed/4,
     wait_done/1,
@@ -88,7 +88,7 @@ unsubscribe(_Socket, _Prefix) -> nif_error().
 join(_Socket, _Group) -> nif_error().
 leave(_Socket, _Group) -> nif_error().
 send_group(_Socket, _Group, _Body) -> nif_error().
-close(_Socket, _LingerMs) -> nif_error().
+close(_Socket, _LingerMs, _Ref) -> nif_error().
 wait_connected(_Socket, _MinPeers, _TimeoutMs, _Ref) -> nif_error().
 wait_subscribed(_Socket, _MinSubscriptions, _TimeoutMs, _Ref) -> nif_error().
 wait_done(_Wait) -> nif_error().

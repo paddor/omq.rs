@@ -161,7 +161,10 @@ export declare class Socket {
     unbind(endpoint: string): Promise<void>;
     /** Disconnect from a connected endpoint. */
     disconnect(endpoint: string): Promise<void>;
-    /** Send one message and resolve when accepted by the socket. */
+    /**
+     * Send one message and resolve when accepted by the socket. Messages for the
+     * same peer keep the order of the calls, also without waiting in between.
+     */
     send(message: Message | MessagePart | MessagePart[]): Promise<void>;
     /** Synchronously send one message. */
     sendSync(message: Message | MessagePart | MessagePart[]): void;
@@ -173,7 +176,7 @@ export declare class Socket {
     tryRecv(): Message | null;
     /** Wait until at least minPeers are connected, returning connected peer count. */
     waitConnectedSync(minPeers?: number, timeoutMs?: number): number;
-    /** Receive up to max messages synchronously. */
+    /** Receive up to max messages synchronously. Waits for the first one only. */
     recvManySync(max: number, timeoutMs?: number): Message[];
     /** Close the socket. */
     close(): void;

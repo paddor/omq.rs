@@ -28,6 +28,9 @@ final class Socket {
   Uint8List? _tail;
   bool _flushing = false;
 
+  /// The last waiting [send] for each destination.
+  final Map<Object, Future<void>> _waitingSends = {};
+
   /// Has an inproc endpoint, so sends may run a Dart ready callback inline
   /// and must not be leaf calls.
   bool _inproc = false;
@@ -254,6 +257,7 @@ final class Socket {
     }
     final frames = message.frames;
     final last = frames.length - 1;
+    _refuseTooLarge(handle, frames);
     if (!_sendFrameNow(handle, frames[0], zmqSndmore)) {
       _sendFrameSync(handle, frames[0], zmqSndmore);
     }
@@ -268,15 +272,40 @@ final class Socket {
   }
 
   /// Sends [message] once the socket accepts it.
+  ///
+  /// Messages go out in the order of the calls, also when their futures are
+  /// not awaited in between. [trySend] and [sendSync] do not queue up behind
+  /// a send that waits.
   Future<void> send(Message message) async {
-    if (!_trySendNow(_require('send'), message)) return _sendLater(message);
+    final handle = _require('send');
+    final mustWait = _waitingSends.isNotEmpty && _waitingSends.containsKey(_destination(message));
+    if (mustWait || !_trySendNow(handle, message)) return _sendLater(message);
     if (_tail != null) await _finishTail();
   }
 
+  /// Messages with the same destination keep their order. One peer that is
+  /// full must not hold up the messages for the others.
+  Object _destination(Message message) => switch (type) {
+    SocketType.router || SocketType.stream => String.fromCharCodes(message.frames.first),
+    _ => message.routingId,
+  };
+
   Future<void> _sendLater(Message message) async {
-    var attempts = 0;
-    while (!_trySendNow(_require('send'), message)) {
-      await _waitFor(zmqPollout, attempts++);
+    final destination = _destination(message);
+    final before = _waitingSends[destination];
+    final turn = Completer<void>();
+    _waitingSends[destination] = turn.future;
+    try {
+      if (before != null) await before;
+      var attempts = 0;
+      while (!_trySendNow(_require('send'), message)) {
+        await _waitFor(zmqPollout, attempts++);
+      }
+    } finally {
+      if (identical(_waitingSends[destination], turn.future)) {
+        unawaited(_waitingSends.remove(destination));
+      }
+      turn.complete();
     }
     if (_tail != null) await _finishTail();
   }
@@ -286,6 +315,7 @@ final class Socket {
     if (!message.isMultipart) return _trySendSingle(handle, message);
     final frames = message.frames;
     final last = frames.length - 1;
+    _refuseTooLarge(handle, frames);
     if (!_sendFrameNow(handle, frames[0], zmqSndmore)) return false;
     _sendMiddle(handle, frames);
     if (!_sendFrameNow(handle, frames[last], 0)) _tail = frames[last];
@@ -328,6 +358,17 @@ final class Socket {
     unawaited(
       _finishTail().then((_) {}, onError: (Object _) {}).whenComplete(() => _flushing = false),
     );
+  }
+
+  /// Throws before the first frame if a later one is too large. Native code
+  /// would keep the frames before it and put them before the next message.
+  void _refuseTooLarge(Pointer<Void> handle, List<Uint8List> frames) {
+    final limit = context.getOption(ContextOption.maxMessageSize);
+    if (limit <= 0) return;
+    for (final frame in frames) {
+      // Fails, and stages nothing.
+      if (frame.length > limit) _sendFrameNow(handle, frame, zmqSndmore);
+    }
   }
 
   /// Frames after the first only join the staged message; they never block.
@@ -592,9 +633,16 @@ final class Socket {
 
   /// Closes the socket. Pending async waits fail with an
   /// [OmqClosedException]. Idempotent.
+  ///
+  /// The final frame of a committed message is lost if it still would block.
   void close() {
     if (isClosed) return;
     final handle = _handle;
+    try {
+      _flushTail(handle);
+    } on OmqException {
+      // The message has no way out any more.
+    }
     while (zmq_close(handle) < 0) {
       final errno = zmq_errno();
       if (errno != eintr) throw error('close', errno);

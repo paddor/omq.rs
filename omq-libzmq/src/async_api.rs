@@ -9,6 +9,7 @@ use omq_tokio::engine::StateSignal;
 
 use crate::context::WorkGuard;
 use crate::error::{ETERM, fail};
+use crate::send_recv::{send_errno, send_when_connected, waits_for_ready_peer};
 
 const ROUTED_MESSAGE_MAGIC: &[u8; 8] = b"OMQROUTE";
 
@@ -100,8 +101,9 @@ fn decode_message(encoded: *const u8, length: usize) -> Option<Message> {
     })
 }
 
-/// Copy an encoded multipart message and submit it asynchronously; the callback receives an
-/// errno status.
+/// Copy an encoded multipart message and submit it asynchronously. The callback
+/// receives 0 once the message is sent, or the errno of `zmq_send`. After
+/// `ECANCELED` the message is not sent.
 #[unsafe(no_mangle)]
 pub extern "C" fn omq_socket_send_async(
     socket_ptr: *mut c_void,
@@ -129,6 +131,11 @@ pub extern "C" fn omq_socket_send_async(
         }
     };
 
+    if let Err(errno) = crate::socket::materialize_for_io(&socket) {
+        fail(errno);
+        return std::ptr::null_mut();
+    }
+
     let Some(inner) = socket.inner.get().cloned() else {
         fail(ETERM);
         return std::ptr::null_mut();
@@ -143,6 +150,8 @@ pub extern "C" fn omq_socket_send_async(
     let cancel_seen = cancel.generation();
     let cancel_wait = cancel.clone();
     let context = socket.ctx.clone();
+    let socket_type = socket.socket_type;
+    let gated = waits_for_ready_peer(&socket);
     let mut completion = Completion {
         callback,
         userdata: userdata as usize,
@@ -154,7 +163,10 @@ pub extern "C" fn omq_socket_send_async(
             biased;
             () = context.wait_for_shutdown() => ETERM,
             () = cancel_wait.changed_after(cancel_seen) => libc::ECANCELED,
-            result = inner.send(message) => result.map_or(ETERM, |()| 0),
+            result = send_when_connected(&inner, gated, message) => match result {
+                Ok(()) => 0,
+                Err(error) => send_errno(socket_type, &error),
+            },
         };
 
         completion.finish(status);

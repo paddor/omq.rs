@@ -31,15 +31,18 @@ fn reply(build: impl for<'a> FnOnce(Env<'a>) -> Term<'a> + Send + 'static) -> Re
     Box::new(build)
 }
 
-/// Handle for a waiting task. Collecting it aborts the task.
+/// Handle for a waiting task. Collecting it aborts the task, if there is one
+/// to abort.
 struct NativeWait {
-    task: AbortHandle,
+    task: Option<AbortHandle>,
 }
 
 #[rustler::resource_impl]
 impl rustler::Resource for NativeWait {
     fn destructor(self, _env: Env<'_>) {
-        self.task.abort();
+        if let Some(task) = &self.task {
+            task.abort();
+        }
     }
 }
 
@@ -117,16 +120,27 @@ fn spawn<'a>(
     reference: Term<'a>,
     work: impl Future<Output = ReplyFn> + Send + 'static,
 ) -> Term<'a> {
+    let task = spawn_reply(env, ctx, reference, work);
+    wait_term(env, Some(task))
+}
+
+fn spawn_reply<'a>(
+    env: Env<'a>,
+    ctx: &Context,
+    reference: Term<'a>,
+    work: impl Future<Output = ReplyFn> + Send + 'static,
+) -> AbortHandle {
     let reply = Reply::new(env, reference);
     let task = ctx.handle().spawn(async move {
         let build = work.await;
         reply.send(build);
     });
 
-    let wait = ResourceArc::new(NativeWait {
-        task: task.abort_handle(),
-    });
-    (atoms::wait(), wait).encode(env)
+    task.abort_handle()
+}
+
+fn wait_term(env: Env<'_>, task: Option<AbortHandle>) -> Term<'_> {
+    (atoms::wait(), ResourceArc::new(NativeWait { task })).encode(env)
 }
 
 /// Run `work` until `deadline`. Returns false when the deadline passes first.
@@ -176,40 +190,46 @@ pub(crate) fn try_recv_buffered(socket: &NativeSocket) -> Result<Message, OmqErr
     }
 }
 
-/// Whether a receive would not block. A ready message moves into the
-/// socket's buffer for the next receive. With `failed_ready`, a socket that
-/// fails, such as on close, counts as ready so the retry reports the error.
-pub(crate) fn recv_ready_now(socket: &NativeSocket, failed_ready: bool) -> bool {
-    let Ok(materialized) = socket.materialize() else {
-        return failed_ready;
-    };
+type RecvState = Result<bool, OmqError>;
 
+/// Whether a receive would not block, or why the socket fails, such as on
+/// close. A ready message moves into the socket's buffer for the next receive.
+fn recv_state(socket: &NativeSocket) -> RecvState {
+    let materialized = socket.materialize()?;
     let mut buffer = socket.recv_buffer.lock().unwrap();
     if !buffer.is_empty() {
-        return true;
+        return Ok(true);
+    }
+
+    // A conflating socket replaces its message with each newer one. In the
+    // buffer it would be old by the time of the receive.
+    if let Some(waits) = materialized.as_ref().latest_waits() {
+        return Ok(waits);
     }
 
     match materialized.try_recv() {
         Ok(message) => {
             buffer.push_back(message);
-            true
+            Ok(true)
         }
-        Err(OmqError::WouldBlock) => false,
-        Err(_) => failed_ready,
+        Err(OmqError::WouldBlock) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
-/// Resolve once any socket is ready per [`recv_ready_now`].
-async fn recv_ready(sockets: Vec<ResourceArc<NativeSocket>>, failed_ready: bool) {
+/// A closed socket counts as ready, so that the retry reports the error.
+fn ready_or_closed(state: &RecvState) -> bool {
+    matches!(state, Ok(true) | Err(OmqError::Closed))
+}
+
+/// Resolve once the state of any socket is `ready`.
+async fn recv_ready(sockets: Vec<ResourceArc<NativeSocket>>, ready: fn(&RecvState) -> bool) {
     let wake = Arc::new(NotifyWake(Notify::new()));
     let waker = Waker::from(Arc::clone(&wake));
     let mut registrations = None;
 
     loop {
-        if sockets
-            .iter()
-            .any(|socket| recv_ready_now(socket, failed_ready))
-        {
+        if sockets.iter().any(|socket| ready(&recv_state(socket))) {
             return;
         }
 
@@ -247,7 +267,12 @@ fn recv<'a>(
             let deadline = timeout.and_then(deadline_after);
             let ctx = socket.ctx.clone();
             spawn(env, &ctx, reference, async move {
-                if until(deadline, recv_ready(vec![socket], true)).await {
+                if until(
+                    deadline,
+                    recv_ready(vec![socket], |state| !matches!(state, Ok(false))),
+                )
+                .await
+                {
                     ready_reply(deadline)
                 } else {
                     reply(timeout_reply)
@@ -307,10 +332,9 @@ fn wait_any<'a>(
     timeout_ms: i64,
     reference: Term<'a>,
 ) -> Term<'a> {
-    let ready: Vec<usize> = sockets
-        .iter()
-        .enumerate()
-        .filter_map(|(index, socket)| recv_ready_now(socket, false).then_some(index))
+    let states: Vec<_> = sockets.iter().map(|socket| recv_state(socket)).collect();
+    let ready: Vec<usize> = (0..sockets.len())
+        .filter(|&index| matches!(states[index], Ok(true)))
         .collect();
     let Some(first) = sockets.first() else {
         return ok(env, ready);
@@ -320,10 +344,19 @@ fn wait_any<'a>(
         return ok(env, ready);
     }
 
+    // A closed socket never becomes ready. Only a timeout ends that wait.
     let deadline = duration_from_millis(timeout_ms).and_then(deadline_after);
+    if deadline.is_none() && states.iter().any(ready_or_closed) {
+        return map_error(env, OmqError::Closed);
+    }
+
+    let wake_on = match deadline {
+        Some(_) => |state: &RecvState| matches!(state, Ok(true)),
+        None => ready_or_closed,
+    };
     let ctx = first.ctx.clone();
     spawn(env, &ctx, reference, async move {
-        if until(deadline, recv_ready(sockets, false)).await {
+        if until(deadline, recv_ready(sockets, wake_on)).await {
             ready_reply(deadline)
         } else {
             reply(|env| ok(env, Vec::<usize>::new()))
@@ -417,6 +450,29 @@ fn wait_subscribed<'a>(
         }),
         Err(error) => map_error(env, error),
     }
+}
+
+/// Linger is `None` for no limit. When the caller dies, the socket still sends
+/// what is left.
+#[rustler::nif(schedule = "DirtyIo")]
+fn close<'a>(
+    env: Env<'a>,
+    socket: ResourceArc<NativeSocket>,
+    linger_ms: i64,
+    reference: Term<'a>,
+) -> Term<'a> {
+    let Some(close) = socket.start_close(duration_from_millis(linger_ms)) else {
+        return ok_unit(env);
+    };
+    spawn_reply(env, &socket.ctx, reference, async move {
+        let closed = close.await;
+        reply(move |env| match closed {
+            Ok(()) => ok_unit(env),
+            Err(error) => map_error(env, error),
+        })
+    });
+
+    wait_term(env, None)
 }
 
 /// Called after the reply arrives. Keeps `Wait` alive until then.

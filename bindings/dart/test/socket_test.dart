@@ -123,6 +123,52 @@ void main() {
   });
 
   group('socket types', () {
+    test('close still sends a committed message when there is room again', () {
+      final context = testContext();
+      final (xpub, sub) = pair(
+        context,
+        SocketType.xpub,
+        SocketType.sub,
+        endpoint: inproc('close-tail'),
+        serverOptions: const SocketOptions(
+          linger: Duration(seconds: 5),
+          sendHwm: 1,
+          xpubNoDrop: true,
+          receiveTimeout: wait,
+        ),
+        clientOptions: const SocketOptions(
+          linger: Duration.zero,
+          receiveHwm: 1,
+          receiveTimeout: wait,
+        ),
+      );
+      sub.subscribe();
+      xpub.receiveSync();
+
+      // The subscriber is full, so the final frame of the last one waits.
+      var sent = 0;
+      while (xpub.trySend(Message.multipart([bytes('a'), bytes('$sent')]))) {
+        sent++;
+        if (sent > 100000) fail('xpub never blocked');
+      }
+      expect(sub.receiveSync().frames.last, bytes('0'));
+      xpub.close();
+      for (var i = 1; i < sent; i++) {
+        expect(sub.receiveSync().frames.last, bytes('$i'));
+      }
+    });
+
+    test('a message with a frame that is too large leaves nothing behind', () {
+      final context = testContext()..setOption(ContextOption.maxMessageSize, 4);
+      final (pull, push) = pair(context, SocketType.pull, SocketType.push);
+      final message = Message.multipart([bytes('a'), bytes('large'), bytes('b')]);
+      for (final send in [push.sendSync, push.trySend]) {
+        expect(() => send(message), throwsA(isA<OmqException>()));
+        push.sendSync(Message.text('next'));
+        expect(pull.receiveSync().frames, [bytes('next')]);
+      }
+    });
+
     test('pub/sub filters by prefix', () async {
       final (pub, sub) = pair(testContext(), SocketType.pub, SocketType.sub);
       sub.subscribe('a.');

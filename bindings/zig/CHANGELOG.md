@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `sendMultipart` sends the whole message or nothing. When the last part would
+  have blocked or was too large, the parts before it went out in front of the
+  next message. Without parts it returns `error.Invalid`, not success.
+- `recvMultipartAlloc` no longer frees a part twice, which crashed the program,
+  when the context is shut down between a part and the check for more parts. The
+  message is returned.
+- `plainUsernameAlloc` and `plainPasswordAlloc` return values of more than 63
+  bytes. They failed with `error.Invalid`.
+- `recvMultipartAlloc` and `recvMultipartFramesAlloc` drop the whole message when the
+  allocator has no memory for it. The parts they had not read yet came as the next
+  message.
+
 ## [0.2.6] - 2026-11-28
 
 ### Changed

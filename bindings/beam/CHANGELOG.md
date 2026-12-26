@@ -2,6 +2,33 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A PUB, XPUB or RADIO over `ws://`, or over `tcp://` with CURVE, sends in order
+  and keeps up to its send HWM of messages for a subscriber. A burst could
+  arrive out of order, and drop messages although the queue had space.
+- With `conflate`, `poll/2` and `select/4` leave the message in the socket, so
+  the next receive returns the newest one. It returned the message that the
+  poll had seen, however many came after it.
+- A socket that is garbage collected with unsent messages no longer blocks a
+  scheduler thread until a peer took them, which stopped the processes of that
+  scheduler, for ever without a peer. The messages still go out, for as long as
+  the `linger` option says, or without a limit if it was never set.
+- `close/2` with a linger waits in `receive`, not on a dirty scheduler, so
+  lingering closes no longer hold up file IO and other sockets. When the caller
+  dies, the messages still go out.
+- `close/1` follows the `linger` option, which was ignored. It can be set until
+  the close, and is still 0 by default.
+- `poll/2` and `select/4` without a timeout, `proxy/2,3` and
+  `proxy_steerable/4` end when one of their sockets is closed. They waited for
+  ever.
+- `proxy/2,3` and `proxy_steerable/4` return the error when a message cannot be
+  sent on, such as a timeout by `sndtimeo`, as `zmq_proxy` does. They dropped
+  the message and went on.
+- When the last frame of a message sent with `sndmore` fails with `would_block`
+  or `timeout`, sending that frame again sends the whole message. The earlier
+  frames were lost, so the last one arrived alone.
+
 ## [0.4.4] - 2026-12-06
 
 ### Changed

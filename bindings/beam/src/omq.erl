@@ -569,13 +569,21 @@ leave(Socket, Group) ->
 send_group(Socket, Group, Body) ->
     omq_nif:send_group(Socket, iolist_to_binary(Group), iolist_to_binary(Body)).
 
-%% @doc Close socket, optionally with linger in milliseconds.
+%% @doc Close socket. Unsent messages get the time of the `linger' option,
+%% 0 by default, or of the second argument.
 close(Socket) ->
-    close(Socket, 0).
+    {ok, Linger} = omq_nif:getsockopt(Socket, linger()),
+    close_native(Socket, Linger).
 
 close(Socket, Linger) ->
+    close_native(Socket, timeout_ms(Linger)).
+
+close_native(Socket, LingerMs) ->
     clear_socket_process_state(Socket),
-    omq_nif:close(Socket, timeout_ms(Linger)).
+    case await(fun(Ref) -> omq_nif:close(Socket, LingerMs, Ref) end) of
+        {error, closed, _} -> ok;
+        Result -> Result
+    end.
 
 %% @doc Wait until minimum peer count is connected.
 wait_connected(Socket, MinPeers, Timeout) ->
@@ -734,12 +742,25 @@ send_parts(Socket, Parts, RoutingId, Flags) ->
             append_send_more(Socket, Parts),
             ok;
         false ->
-            FinalParts = take_send_more(Socket) ++ Parts,
-            case (Flags band noblock()) =/= 0 of
-                true -> omq_nif:try_send(Socket, FinalParts, RoutingId);
-                false -> await(fun(Ref) -> omq_nif:send(Socket, FinalParts, RoutingId, Ref) end)
-            end
+            Staged = take_send_more(Socket),
+            Result = send_message(Socket, Staged ++ Parts, RoutingId, Flags),
+            keep_unsent(Socket, Staged, Result),
+            Result
     end.
+
+send_message(Socket, Parts, RoutingId, Flags) ->
+    case (Flags band noblock()) =/= 0 of
+        true -> omq_nif:try_send(Socket, Parts, RoutingId);
+        false -> await(fun(Ref) -> omq_nif:send(Socket, Parts, RoutingId, Ref) end)
+    end.
+
+%% When the last frame of a message would block, the caller can send it again,
+%% as with libzmq, or start again with the first frame.
+keep_unsent(Socket, [_ | _] = Staged, {error, Class, _})
+        when Class =:= would_block; Class =:= timeout ->
+    put(send_more_key(Socket), {retry, Staged});
+keep_unsent(_Socket, _Staged, _Result) ->
+    ok.
 
 %% Calls that can wait return {wait, Wait} from the NIF and reply later with
 %% {omq_wait, Ref, Reply}, so the caller waits here, not on a dirty scheduler.
@@ -774,15 +795,19 @@ try_send_parts(Socket, Parts, RoutingId, Flags) ->
     send_parts(Socket, Parts, RoutingId, Flags bor noblock()).
 
 append_send_more(Socket, Parts) ->
-    put(send_more_key(Socket), take_send_more(Socket) ++ Parts).
+    Key = send_more_key(Socket),
+    Staged = case get(Key) of
+        undefined -> [];
+        {retry, _GivenUp} -> [];
+        Earlier -> Earlier
+    end,
+    put(Key, Staged ++ Parts).
 
 take_send_more(Socket) ->
-    Key = send_more_key(Socket),
-    case get(Key) of
+    case erase(send_more_key(Socket)) of
         undefined -> [];
-        Parts ->
-            erase(Key),
-            Parts
+        {retry, Parts} -> Parts;
+        Parts -> Parts
     end.
 
 send_more_key(Socket) ->
@@ -864,36 +889,60 @@ merge_poll_ready(Entries) ->
 proxy_loop(Frontend, Backend, Capture) ->
     case poll([{Frontend, pollin()}, {Backend, pollin()}], infinity) of
         {ok, Ready} ->
-            case lists:member({Frontend, pollin()}, Ready) of
-                true -> proxy_forward(Frontend, Backend, Capture);
-                false -> ok
-            end,
-            case lists:member({Backend, pollin()}, Ready) of
-                true -> proxy_forward(Backend, Frontend, Capture);
-                false -> ok
-            end,
-            proxy_loop(Frontend, Backend, Capture);
+            case proxy_forward_ready(Frontend, Backend, Capture, Ready) of
+                ok -> proxy_loop(Frontend, Backend, Capture);
+                Ended -> proxy_ended(Ended)
+            end;
         {error, closed, _} ->
             ok;
         Error ->
             Error
     end.
 
+proxy_ended({error, closed, _}) -> ok;
+proxy_ended(Error) -> Error.
+
+proxy_forward_ready(Frontend, Backend, Capture, Ready) ->
+    case proxy_direction(Frontend, Backend, Capture, Ready) of
+        ok -> proxy_direction(Backend, Frontend, Capture, Ready);
+        Error -> Error
+    end.
+
+%% A message that was received and cannot be sent on is lost, so the proxy ends
+%% with the error, like zmq_proxy.
+proxy_direction(In, Out, Capture, Ready) ->
+    case lists:member({In, pollin()}, Ready) of
+        true -> proxy_forward(In, Out, Capture);
+        false -> ok
+    end.
+
 proxy_forward(In, Out, Capture) ->
     case recv_multipart(In, 0) of
         {ok, Parts} when is_list(Parts) ->
             proxy_capture(Capture, Parts, []),
-            send_multipart(Out, Parts);
+            proxy_send(Out, Parts, []);
         {ok, #{parts := Parts, routing_id := RoutingId}} ->
             Opts = [{routing_id, RoutingId}],
             proxy_capture(Capture, Parts, Opts),
-            send_multipart(Out, Parts, Opts);
+            proxy_send(Out, Parts, Opts);
         {error, would_block, _} ->
             ok;
         {error, closed, _} ->
             ok;
         Error ->
             Error
+    end.
+
+%% What an XPUB receives goes nowhere if the other side is a SUB.
+proxy_send(Out, Parts, Opts) ->
+    case send_multipart(Out, Parts, Opts) of
+        {error, protocol, _} = Error ->
+            case socket_type(Out) of
+                {ok, Type} when Type =:= sub; Type =:= pull; Type =:= dish; Type =:= gather -> ok;
+                _ -> Error
+            end;
+        Result ->
+            Result
     end.
 
 proxy_capture(undefined, _Parts, _Opts) ->
@@ -906,17 +955,14 @@ proxy_steerable_loop(Frontend, Backend, Capture, Control, State) ->
     Entries = [{Control, pollin()} | proxy_data_poll_entries(Frontend, Backend, State)],
     case poll(Entries, infinity) of
         {ok, Ready} ->
-            case lists:member({Control, pollin()}, Ready) of
-                true ->
-                    case proxy_control_state(Control, State) of
-                        terminate -> ok;
-                        NextState ->
-                            proxy_steerable_forward(Frontend, Backend, Capture, Ready, NextState),
-                            proxy_steerable_loop(Frontend, Backend, Capture, Control, NextState)
-                    end;
-                false ->
-                    proxy_steerable_forward(Frontend, Backend, Capture, Ready, State),
-                    proxy_steerable_loop(Frontend, Backend, Capture, Control, State)
+            NextState = case lists:member({Control, pollin()}, Ready) of
+                true -> proxy_control_state(Control, State);
+                false -> State
+            end,
+            case proxy_steerable_forward(Frontend, Backend, Capture, Ready, NextState) of
+                ok -> proxy_steerable_loop(Frontend, Backend, Capture, Control, NextState);
+                terminate -> ok;
+                Ended -> proxy_ended(Ended)
             end;
         {error, closed, _} ->
             ok;
@@ -940,17 +986,12 @@ proxy_control_state(Control, State) ->
         _Error -> State
     end.
 
+proxy_steerable_forward(Frontend, Backend, Capture, Ready, active) ->
+    proxy_forward_ready(Frontend, Backend, Capture, Ready);
 proxy_steerable_forward(_Frontend, _Backend, _Capture, _Ready, paused) ->
     ok;
-proxy_steerable_forward(Frontend, Backend, Capture, Ready, active) ->
-    case lists:member({Frontend, pollin()}, Ready) of
-        true -> proxy_forward(Frontend, Backend, Capture);
-        false -> ok
-    end,
-    case lists:member({Backend, pollin()}, Ready) of
-        true -> proxy_forward(Backend, Frontend, Capture);
-        false -> ok
-    end.
+proxy_steerable_forward(_Frontend, _Backend, _Capture, _Ready, terminate) ->
+    terminate.
 
 %% @doc Return POLLIN constant.
 pollin() -> 1.

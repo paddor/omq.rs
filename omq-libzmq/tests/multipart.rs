@@ -13,7 +13,7 @@ use omq_zmq::{
     zmq_getsockopt, zmq_msg_close, zmq_msg_copy, zmq_msg_data, zmq_msg_get, zmq_msg_gets,
     zmq_msg_group, zmq_msg_init, zmq_msg_init_buffer, zmq_msg_init_data, zmq_msg_init_size,
     zmq_msg_more, zmq_msg_move, zmq_msg_recv, zmq_msg_send, zmq_msg_set, zmq_msg_set_group,
-    zmq_msg_size, zmq_recv, zmq_send, zmq_socket,
+    zmq_msg_size, zmq_recv, zmq_send, zmq_sendiov, zmq_socket,
 };
 
 const ZMQ_PUSH: i32 = 8;
@@ -930,5 +930,112 @@ fn recv_frame_with_lends_frames_and_reports_eagain() {
 
     zmq_close(push);
     zmq_close(pull);
+    zmq_ctx_term(ctx);
+}
+
+#[repr(C)]
+struct Iovec {
+    base: *mut c_void,
+    len: usize,
+}
+
+/// Send `frames` with one `zmq_sendiov`; its result and errno.
+fn sendiov(sock: *mut c_void, frames: &[&[u8]], flags: i32) -> (i32, i32) {
+    let mut iov: Vec<_> = frames
+        .iter()
+        .map(|frame| Iovec {
+            base: frame.as_ptr().cast_mut().cast(),
+            len: frame.len(),
+        })
+        .collect();
+    let rc = zmq_sendiov(sock, iov.as_mut_ptr().cast(), iov.len(), flags);
+    (rc, if rc < 0 { zmq_errno() } else { 0 })
+}
+
+#[test]
+fn sendiov_sends_one_message_or_one_per_buffer() {
+    let ctx = zmq_ctx_new();
+    let pull = zmq_socket(ctx, ZMQ_PULL);
+    helpers::set_int_opt(pull, ZMQ_RCVTIMEO, 5000);
+    assert_eq!(zmq_bind(pull, c"inproc://sendiov".as_ptr()), 0);
+    let push = zmq_socket(ctx, ZMQ_PUSH);
+    assert_eq!(zmq_connect(push, c"inproc://sendiov".as_ptr()), 0);
+
+    assert_eq!(sendiov(push, &[b"a", b"", b"ccc"], ZMQ_SNDMORE), (3, 0));
+    assert_eq!(recv_frames(pull), [&b"a"[..], b"", b"ccc"]);
+    assert_eq!(sendiov(push, &[b"one", b"two"], 0), (3, 0));
+    assert_eq!(recv_frames(pull), [b"one"]);
+    assert_eq!(recv_frames(pull), [b"two"]);
+
+    // Frames of an unfinished message come first.
+    assert_eq!(zmq_send(push, b"id".as_ptr().cast(), 2, ZMQ_SNDMORE), 2);
+    assert_eq!(sendiov(push, &[b"a", b"b"], ZMQ_SNDMORE), (1, 0));
+    assert_eq!(recv_frames(pull), [&b"id"[..], b"a", b"b"]);
+
+    assert_eq!(sendiov(push, &[], ZMQ_SNDMORE), (-1, libc::EINVAL));
+    assert_eq!(zmq_sendiov(push, std::ptr::null_mut(), 1, 0), -1);
+    assert_eq!(zmq_errno(), libc::EINVAL);
+
+    zmq_close(push);
+    zmq_close(pull);
+    zmq_ctx_term(ctx);
+}
+
+/// The next message must not start with frames of a failed one.
+#[test]
+fn a_failed_sendiov_leaves_no_frames() {
+    const ZMQ_DONTWAIT: i32 = 1;
+    const ZMQ_LINGER: i32 = 17;
+    const ZMQ_MAX_MSGSZ: i32 = 5;
+    const ZMQ_XPUB: i32 = 9;
+    const ZMQ_SUB: i32 = 2;
+    const ZMQ_SUBSCRIBE: i32 = 6;
+    const ZMQ_SNDHWM: i32 = 23;
+    const ZMQ_RCVHWM: i32 = 24;
+    const ZMQ_XPUB_NODROP: i32 = 69;
+    let ctx = zmq_ctx_new();
+    let xpub = zmq_socket(ctx, ZMQ_XPUB);
+    helpers::set_int_opt(xpub, ZMQ_SNDHWM, 1);
+    helpers::set_int_opt(xpub, ZMQ_XPUB_NODROP, 1);
+    helpers::set_int_opt(xpub, ZMQ_LINGER, 0);
+    helpers::set_int_opt(xpub, ZMQ_RCVTIMEO, 5000);
+    assert_eq!(zmq_bind(xpub, c"inproc://failed-sendiov".as_ptr()), 0);
+    let sub = zmq_socket(ctx, ZMQ_SUB);
+    helpers::set_int_opt(sub, ZMQ_RCVHWM, 1);
+    helpers::set_int_opt(sub, ZMQ_RCVTIMEO, 5000);
+    assert_eq!(
+        omq_zmq::zmq_setsockopt(sub, ZMQ_SUBSCRIBE, std::ptr::null(), 0),
+        0
+    );
+    assert_eq!(zmq_connect(sub, c"inproc://failed-sendiov".as_ptr()), 0);
+    assert_eq!(recv_frames(xpub), [b"\x01"]);
+
+    // This socket reports a full subscriber at the last frame only.
+    let mut sent = 0;
+    let full = loop {
+        let result = sendiov(xpub, &[b"a", b"b"], ZMQ_SNDMORE | ZMQ_DONTWAIT);
+        if result.0 < 0 {
+            break result;
+        }
+        sent += 1;
+        assert!(sent < 10_000, "the subscriber never got full");
+    };
+    assert_eq!(full, (-1, libc::EAGAIN));
+    for _ in 0..sent {
+        assert_eq!(recv_frames(sub), [b"a", b"b"]);
+    }
+    assert_eq!(zmq_send(xpub, b"next".as_ptr().cast(), 4, 0), 4);
+    assert_eq!(recv_frames(sub), [b"next"]);
+
+    assert_eq!(omq_zmq::zmq_ctx_set(ctx, ZMQ_MAX_MSGSZ, 8), 0);
+    assert_eq!(
+        sendiov(xpub, &[b"a", b"too large"], ZMQ_SNDMORE),
+        (-1, libc::EMSGSIZE)
+    );
+    assert_eq!(zmq_send(xpub, b"last".as_ptr().cast(), 4, 0), 4);
+    assert_eq!(recv_frames(sub), [b"last"]);
+
+    zmq_close(xpub);
+    zmq_close(sub);
     zmq_ctx_term(ctx);
 }

@@ -7,18 +7,47 @@ using System.Runtime.InteropServices;
 public static class SocketAsyncExtensions
 {
     /// Sends one frame, waiting for queue space when the socket HWM is full.
+    /// Messages are sent in the order of the calls, also when the tasks are not
+    /// awaited in between.
     public static Task SendAsync(this Socket socket, ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         // A muted socket parks in the native async send, which completes once
         // this message is accepted.
-        return socket.TrySend(data.Span) ? Task.CompletedTask : socket.SendAsync(new Message([data]), cancellationToken);
+        return !socket.SendOrder.Waits(0, data.Span) && socket.TrySend(data.Span)
+            ? Task.CompletedTask
+            : socket.SendAsync(new Message([data]), cancellationToken);
     }
 
-    /// Sends all frames in a message and completes when the native async send finishes.
+    /// Sends all frames in a message and completes when the native async send
+    /// finishes. Throws <see cref="OperationCanceledException"/> only when the
+    /// message was not sent. Messages are sent in the order of the calls, also
+    /// when the tasks are not awaited in between.
     public static async Task SendAsync(this Socket socket, Message message, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        bool endsMessage = socket.MessageBegun;
+        if (!socket.SendOrder.Waits(message) && socket.TrySend(message)) return;
+        using SendOrder.Turn turn = socket.SendOrder.Enter(message);
+        if (!turn.Before.IsCompleted || endsMessage)
+        {
+            // The caller may use its message again meanwhile.
+            message = message.Clone();
+            await turn.Before.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        if (endsMessage)
+        {
+            // The socket holds the first frames, so it has to send the rest too.
+            while (!socket.TrySend(message))
+            {
+                // A ROUTER is writable also while this peer is full.
+                Task writable = socket.ArmReady(PollEvents.Writable) ?? Task.Delay(1, cancellationToken);
+                await writable.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            return;
+        }
+        // Not TrySend: the caller may have begun another message with Send
+        // since, and this one must not become a part of it.
         byte[] encoded = Encode(message);
         var state = new AsyncState();
         GCHandle root = default;
@@ -46,14 +75,13 @@ public static class SocketAsyncExtensions
         using var registration = cancellationToken.Register(static state => Native.omq_async_task_cancel((IntPtr)state!), task);
         try
         {
-            await state.Completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            // The native send alone knows whether it sent the message before
+            // it saw the cancellation.
+            await state.Completion.Task.ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
-            // Keep the native handle and GC root alive until the cancelled
-            // Tokio task has observed cancellation and invoked the callback.
-            try { await state.Completion.Task.ConfigureAwait(false); } catch { }
-            throw;
+            throw new OperationCanceledException(cancellationToken);
         }
         finally
         {

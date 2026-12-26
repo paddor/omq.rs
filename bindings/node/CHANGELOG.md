@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- With two receives on one socket at once, `recv()` could wait forever although
+  messages were there: the later receive had prefetched them for itself.
+- A PUB, XPUB or RADIO over `ws://`, or over `tcp://` with CURVE, sends in order
+  and keeps up to its send HWM of messages for a subscriber. A burst could
+  arrive out of order, and drop messages although the queue had space.
+- Messages of `send()` calls that were not awaited keep their order when the
+  socket is full or has no peer yet. A later message could overtake the waiting
+  ones. `sendSync()` follows them, too.
+- `recvManySync()` returns the messages that an earlier receive had prefetched. It
+  waited for one more, without a timeout for ever.
+- A socket that is garbage collected with unsent messages and `lingerMs` no longer
+  blocks the event loop, with `lingerMs: -1` for ever. It sends what is left in the
+  background. `context.close()` and the end of the process still wait for it.
+- A context forgets the sockets that are gone. It kept about 200 bytes for every
+  socket until `context.close()`.
+
 ## [0.3.6] - 2026-12-04
 
 ### Added

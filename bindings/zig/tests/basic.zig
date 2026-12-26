@@ -540,6 +540,149 @@ test "extended option round trips" {
     try testing.expectEqualStrings("my-dict-bytes", dict);
 }
 
+test "a failed multipart send leaves no parts" {
+    var ctx = try omq.Context.init();
+    defer ctx.deinit();
+
+    // This socket reports a full subscriber at the last part only.
+    var xpub = try ctx.socket(omq.XPUB);
+    defer xpub.deinit();
+    try xpub.setLinger(0);
+    try xpub.setSendHighWaterMark(1);
+    try xpub.setXpubNoDrop(true);
+    try xpub.setReceiveTimeout(5000);
+    const bound = try xpub.bind(allocator, "inproc://zig-failed-multipart");
+    defer allocator.free(bound);
+
+    var sub = try ctx.socket(omq.SUB);
+    defer sub.deinit();
+    try sub.setReceiveHighWaterMark(1);
+    try sub.setReceiveTimeout(5000);
+    try sub.subscribe("");
+    try sub.connect(allocator, bound);
+    try expectParts(&xpub, &.{"\x01"});
+
+    var sent: usize = 0;
+    while (xpub.sendMultipart(&.{ "a", "b" }, omq.DONTWAIT)) {
+        sent += 1;
+        try testing.expect(sent < 10_000);
+    } else |err| try testing.expectEqual(error.Again, err);
+    for (0..sent) |_| try expectParts(&sub, &.{ "a", "b" });
+
+    _ = try xpub.send("next", 0);
+    try expectParts(&sub, &.{"next"});
+
+    try testing.expectError(error.Invalid, xpub.sendMultipart(&.{}, 0));
+
+    // The caller can still add the last part itself.
+    try xpub.sendMultipart(&.{ "a", "b" }, omq.SNDMORE);
+    _ = try xpub.send("c", 0);
+    try expectParts(&sub, &.{ "a", "b", "c" });
+
+    const many = [_][]const u8{"x"} ** 40;
+    try xpub.sendMultipart(&many, 0);
+    try expectParts(&sub, &many);
+}
+
+fn expectParts(socket: *omq.Socket, expected: []const []const u8) !void {
+    var got = try socket.recvMultipartAlloc(allocator, 0);
+    defer got.deinit();
+    try testing.expectEqual(expected.len, got.parts.len);
+    for (expected, got.parts) |want, part| try testing.expectEqualStrings(want, part);
+}
+
+/// Shuts a context down as soon as it allocates.
+const ShutdownAllocator = struct {
+    ctx: *omq.Context,
+
+    fn allocator(self: *ShutdownAllocator) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{
+            .alloc = alloc,
+            .resize = resize,
+            .remap = remap,
+            .free = free,
+        } };
+    }
+
+    fn alloc(raw: *anyopaque, len: usize, alignment: std.mem.Alignment, ret: usize) ?[*]u8 {
+        const self: *ShutdownAllocator = @ptrCast(@alignCast(raw));
+        self.ctx.shutdown() catch {};
+        return testing.allocator.rawAlloc(len, alignment, ret);
+    }
+
+    fn resize(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, len: usize, ret: usize) bool {
+        return testing.allocator.rawResize(memory, alignment, len, ret);
+    }
+
+    fn remap(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, len: usize, ret: usize) ?[*]u8 {
+        return testing.allocator.rawRemap(memory, alignment, len, ret);
+    }
+
+    fn free(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret: usize) void {
+        testing.allocator.rawFree(memory, alignment, ret);
+    }
+};
+
+test "a shutdown during a multipart receive does not cost the message" {
+    var ctx = try omq.Context.init();
+    defer ctx.deinit();
+
+    var pull = try ctx.socket(omq.PULL);
+    defer pull.deinit();
+    var push = try ctx.socket(omq.PUSH);
+    defer push.deinit();
+    const bound = try pull.bind(allocator, "inproc://zig-shutdown-receive");
+    defer allocator.free(bound);
+    try push.connect(allocator, bound);
+    _ = try push.send("whole", 0);
+
+    var shutdown: ShutdownAllocator = .{ .ctx = &ctx };
+    var got = try pull.recvMultipartAlloc(shutdown.allocator(), 0);
+    defer got.deinit();
+    try testing.expectEqual(@as(usize, 1), got.parts.len);
+    try testing.expectEqualStrings("whole", got.parts[0]);
+}
+
+test "a multipart receive without memory leaves no parts" {
+    var ctx = try omq.Context.init();
+    defer ctx.deinit();
+
+    var pull = try ctx.socket(omq.PULL);
+    defer pull.deinit();
+    var push = try ctx.socket(omq.PUSH);
+    defer push.deinit();
+    const bound = try pull.bind(allocator, "inproc://zig-receive-memory");
+    defer allocator.free(bound);
+    try push.connect(allocator, bound);
+
+    const Frames = omq.Socket.recvMultipartFramesAlloc;
+    const Parts = omq.Socket.recvMultipartAlloc;
+    inline for (.{ Parts, Frames }) |receive| {
+        var failures: usize = 0;
+        while (true) : (failures += 1) {
+            try push.sendMultipart(&.{ "a", "b", "c" }, 0);
+            _ = try push.send("next", 0);
+
+            var memory = testing.FailingAllocator.init(allocator, .{ .fail_index = failures });
+            var got = receive(&pull, memory.allocator(), 0) catch |err| {
+                try testing.expectEqual(error.OutOfMemory, err);
+                try expectNext(&pull);
+                continue;
+            };
+            got.deinit();
+            try expectNext(&pull);
+            break;
+        }
+        try testing.expect(failures > 3);
+    }
+}
+
+fn expectNext(pull: *omq.Socket) !void {
+    const next = try pull.recvAlloc(allocator, 0);
+    defer allocator.free(next);
+    try testing.expectEqualStrings("next", next);
+}
+
 test "identity and plain option bytes round trip" {
     var ctx = try omq.Context.init();
     defer ctx.deinit();
@@ -563,6 +706,16 @@ test "identity and plain option bytes round trip" {
     try testing.expectEqualStrings("admin", username);
     try testing.expectEqualStrings("secret", password);
     try testing.expectEqual(@as(i32, omq.PLAIN), try push.mechanism());
+
+    // The longest that libzmq takes.
+    const longest = "x" ** 255;
+    try push.setPlainClient(allocator, longest, longest);
+    const long_username = try push.plainUsernameAlloc(allocator);
+    defer allocator.free(long_username);
+    const long_password = try push.plainPasswordAlloc(allocator);
+    defer allocator.free(long_password);
+    try testing.expectEqualStrings(longest, long_username);
+    try testing.expectEqualStrings(longest, long_password);
 }
 
 test "poll reports readable socket" {

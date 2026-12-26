@@ -19,9 +19,15 @@ pub use omq_proto::monitor::PeerIdent;
 
 /// Implements `AsyncRead` and `AsyncWrite` for an enum whose variants each
 /// wrap one stream by forwarding every call to the active variant. Variants
-/// may carry `cfg` attributes.
+/// may carry `cfg` attributes. `shutdown` replaces their `poll_shutdown`.
 macro_rules! delegate_async_io {
     ($name:ident { $($(#[$meta:meta])* $variant:ident),+ $(,)? }) => {
+        $crate::transport::delegate_async_io!(
+            $name { $($(#[$meta])* $variant),+ },
+            shutdown = tokio::io::AsyncWrite::poll_shutdown
+        );
+    };
+    ($name:ident { $($(#[$meta:meta])* $variant:ident),+ }, shutdown = $shutdown:path) => {
         impl tokio::io::AsyncRead for $name {
             fn poll_read(
                 self: std::pin::Pin<&mut Self>,
@@ -77,7 +83,7 @@ macro_rules! delegate_async_io {
                 cx: &mut std::task::Context<'_>,
             ) -> std::task::Poll<std::io::Result<()>> {
                 match self.get_mut() {
-                    $($(#[$meta])* Self::$variant(s) => std::pin::Pin::new(s).poll_shutdown(cx),)+
+                    $($(#[$meta])* Self::$variant(s) => $shutdown(std::pin::Pin::new(s), cx),)+
                 }
             }
         }

@@ -9,7 +9,8 @@
 //! and are torn down by the kernel when the last fd closes.
 //!
 //! **Windows named pipes** (`ipc://name`):
-//! Uses `tokio::net::windows::named_pipe` for byte-stream IPC.
+//! Uses `tokio::net::windows::named_pipe` for byte-stream IPC. An empty message
+//! ends the stream in one direction.
 
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
@@ -19,7 +20,7 @@ use tokio::net::{UnixListener as TokioUnixListener, UnixStream};
 
 #[cfg(target_os = "windows")]
 use tokio::net::windows::named_pipe::{
-    ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
+    ClientOptions, NamedPipeClient, NamedPipeServer, PipeMode, ServerOptions,
 };
 
 use omq_proto::endpoint::{Endpoint, IpcPath};
@@ -52,7 +53,18 @@ impl std::fmt::Display for IpcStream {
 }
 
 #[cfg(target_os = "windows")]
-super::delegate_async_io!(IpcStream { Server, Client });
+super::delegate_async_io!(IpcStream { Server, Client }, shutdown = end_pipe_output);
+
+/// End the output of a pipe, which cannot close in one direction. The peer
+/// reads all that was written, and then an empty message: no bytes, as at the
+/// end of any other stream. Only pipes of `PipeMode::Message` pass it on.
+#[cfg(target_os = "windows")]
+fn end_pipe_output<P: tokio::io::AsyncWrite>(
+    pipe: std::pin::Pin<&mut P>,
+    cx: &mut std::task::Context<'_>,
+) -> std::task::Poll<std::io::Result<()>> {
+    pipe.poll_write(cx, &[]).map_ok(|_| ())
+}
 
 /// Interprocess transport using Unix sockets or Windows named pipes.
 #[derive(Debug)]
@@ -236,7 +248,7 @@ impl Listener for IpcListener {
     async fn accept(&mut self) -> Result<(Self::Stream, PeerIdent)> {
         // Use existing server if available, otherwise create a new one
         if self.inner.is_none() {
-            let server = ServerOptions::new().create(&self.pipe_path)?;
+            let server = pipe_options().create(&self.pipe_path)?;
             self.inner = Some(server);
         }
 
@@ -247,7 +259,7 @@ impl Listener for IpcListener {
         server.connect().await?;
         // Prepare the next instance before handing this one to the connection driver.
         // If creation fails, keep the accepted connection and retry on the next accept.
-        self.inner = ServerOptions::new().create(&self.pipe_path).ok();
+        self.inner = pipe_options().create(&self.pipe_path).ok();
 
         Ok((
             IpcStream::Server(server),
@@ -422,7 +434,18 @@ fn tune_unix_buffers(stream: &IpcStream) {
 // ============================================================================
 
 #[cfg(target_os = "windows")]
+const ERROR_INVALID_PARAMETER: i32 = 87;
+
+#[cfg(target_os = "windows")]
 const ERROR_PIPE_BUSY: i32 = 231;
+
+/// The mode lets each side end its output, see [`end_pipe_output`].
+#[cfg(target_os = "windows")]
+fn pipe_options() -> ServerOptions {
+    let mut options = ServerOptions::new();
+    options.pipe_mode(PipeMode::Message);
+    options
+}
 
 #[cfg(target_os = "windows")]
 fn bind_named_pipe_windows(endpoint: &Endpoint, name: &str) -> Result<IpcListener> {
@@ -431,7 +454,7 @@ fn bind_named_pipe_windows(endpoint: &Endpoint, name: &str) -> Result<IpcListene
 
     // The first instance must be new: if another server already owns the
     // name, connecting clients would reach it instead of us.
-    let server = ServerOptions::new()
+    let server = pipe_options()
         .first_pipe_instance(true)
         .create(&pipe_path)?;
 
@@ -448,9 +471,20 @@ async fn connect_named_pipe_windows(name: &str) -> Result<IpcStream> {
     // Construct the full named pipe path
     let pipe_path = format!(r"\\.\pipe\{name}");
 
+    // Read one message at a time. A read of a stream of bytes takes the empty
+    // message of `end_pipe_output` along with the data before it.
+    let mut mode = PipeMode::Message;
     let client = loop {
-        match ClientOptions::new().open(&pipe_path) {
+        match ClientOptions::new().pipe_mode(mode).open(&pipe_path) {
             Ok(client) => break client,
+            // The pipe of a listener of an older version has no messages. This
+            // try has used it up, and the listener has to create the next one.
+            Err(e)
+                if mode == PipeMode::Message
+                    && e.raw_os_error() == Some(ERROR_INVALID_PARAMETER) =>
+            {
+                mode = PipeMode::Byte;
+            }
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }

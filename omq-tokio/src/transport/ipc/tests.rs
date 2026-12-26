@@ -13,6 +13,82 @@ fn temp_ipc(name: &str) -> Endpoint {
     Endpoint::Ipc(IpcPath::Filesystem(path))
 }
 
+#[cfg(target_os = "windows")]
+fn temp_ipc(name: &str) -> Endpoint {
+    Endpoint::Ipc(IpcPath::NamedPipe(format!(
+        "omq-pipe-{name}-{}",
+        std::process::id()
+    )))
+}
+
+/// The peer reads everything and then the end, and can still answer.
+#[tokio::test]
+async fn each_side_ends_its_output_alone() {
+    // More than the buffers hold.
+    let body = vec![7; 3 << 20];
+    let endpoint = temp_ipc("ends");
+    let mut listener = IpcTransport::bind(&endpoint).await.unwrap();
+    let dial = tokio::spawn(async move { IpcTransport::connect(&endpoint).await });
+    let (mut server, _) = listener.accept().await.unwrap();
+    let mut client = dial.await.unwrap().unwrap();
+
+    let exchange = async {
+        for direction in 0..2 {
+            let (from, to) = if direction == 0 {
+                (&mut client, &mut server)
+            } else {
+                (&mut server, &mut client)
+            };
+            let send = async {
+                from.write_all(&body).await.unwrap();
+                from.shutdown().await.unwrap();
+            };
+            let mut received = Vec::new();
+            let ((), end) = tokio::join!(send, to.read_to_end(&mut received));
+            end.unwrap();
+            assert!(received == body, "direction {direction}");
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), exchange)
+        .await
+        .expect("a side does not see the end of the other's output");
+}
+
+/// Listeners of older versions have pipes that cannot pass on an end.
+#[cfg(target_os = "windows")]
+#[tokio::test]
+async fn a_pipe_without_messages_still_connects() {
+    let name = format!("omq-pipe-bytes-{}", std::process::id());
+    let path = format!(r"\\.\pipe\{name}");
+    let mut pipe = ServerOptions::new().create(&path).unwrap();
+    let listen = async {
+        // It accepts again after the first try, which does not get far.
+        loop {
+            let mut data = [0; 5];
+            if pipe.connect().await.is_ok() && pipe.read_exact(&mut data).await.is_ok() {
+                pipe.write_all(&data).await.unwrap();
+                break;
+            }
+            pipe = ServerOptions::new().create(&path).unwrap();
+        }
+    };
+    let dial = async {
+        let endpoint = Endpoint::Ipc(IpcPath::NamedPipe(name));
+        let mut client = IpcTransport::connect(&endpoint).await.unwrap();
+        client.write_all(b"hello").await.unwrap();
+        let mut data = [0; 5];
+        client.read_exact(&mut data).await.unwrap();
+        data
+    };
+
+    let both = async { tokio::join!(dial, listen) };
+    let (data, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), both)
+        .await
+        .expect("no connection to a pipe without messages");
+
+    assert_eq!(&data, b"hello");
+}
+
 /// The listener removes its socket file on drop. A relative path must
 /// still name that file after the process changes its directory.
 #[cfg(unix)]

@@ -96,7 +96,8 @@ under `io/omq/native/...`.
 
 - `Context` owns native IO threads and creates sockets.
 - `Context.shareKey()` / `Context.fromShareKey(...)` explicitly share one
-  native context core and `inproc://` namespace across Java handles.
+  native context core and `inproc://` namespace across Java handles. The
+  context ends when its last handle closes.
 - `SocketOptions` builds reusable pre-I/O option sets for socket creation.
 - `Socket` is `AutoCloseable`; use try-with-resources.
 - `Message` is immutable and supports single-part and multipart payloads.

@@ -1,7 +1,7 @@
 //! Socket handles, materialization, and endpoint operations.
 
 use crate::closing::Closing;
-use crate::context::context_from_handle;
+use crate::context::{SharedContext, context_from_handle};
 use crate::convert::{
     byte_array, duration_from_millis, java_string, optional_duration_from_millis,
     socket_type_from_code,
@@ -12,13 +12,13 @@ use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jint, jlong, jstring};
 use omq_tokio::blocking::Socket as BlockingSocket;
-use omq_tokio::{Context, Endpoint, Error, Options, Socket, SocketType};
+use omq_tokio::{Endpoint, Error, Options, Socket, SocketType};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub(crate) struct JavaSocket {
-    ctx: Context,
+    ctx: Arc<SharedContext>,
     socket_type: SocketType,
     options: Mutex<Options>,
     socket: OnceLock<BlockingSocket>,
@@ -28,7 +28,7 @@ pub(crate) struct JavaSocket {
 }
 
 impl JavaSocket {
-    pub(crate) const fn context(&self) -> &Context {
+    pub(crate) const fn context(&self) -> &Arc<SharedContext> {
         &self.ctx
     }
 
@@ -152,11 +152,6 @@ pub extern "system" fn Java_io_omq_Native_socketCreate(
                 return 0;
             }
         };
-        if ctx.is_closed() {
-            throw_omq(env, Error::Closed);
-            return 0;
-        }
-
         let socket_type = match socket_type_from_code(socket_type) {
             Ok(socket_type) => socket_type,
             Err(error) => {
@@ -166,7 +161,7 @@ pub extern "system" fn Java_io_omq_Native_socketCreate(
         };
 
         Box::into_raw(Box::new(JavaSocket {
-            ctx: ctx.context().clone(),
+            ctx: Arc::clone(ctx),
             socket_type,
             options: Mutex::new(Options::default()),
             socket: OnceLock::new(),

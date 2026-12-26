@@ -1,6 +1,7 @@
 //! Monitor handles, events, and receive operations.
 
 use crate::closing::Closing;
+use crate::context::SharedContext;
 use crate::convert::{nullable_bytes, nullable_string, optional_duration_from_millis};
 use crate::error::{guard, jni_error, throw_omq};
 use crate::identity::peer_info_object;
@@ -10,13 +11,14 @@ use jni::JNIEnv;
 use jni::objects::{JClass, JObject, JValue};
 use jni::sys::{jint, jlong, jobject};
 use omq_tokio::{
-    Context, DisconnectReason, Error, MonitorEvent as NativeMonitorEvent, MonitorRecvError,
-    MonitorStream, MonitorTryRecvError, PeerCommandKind, PeerInfo as NativePeerInfo,
+    DisconnectReason, Error, MonitorEvent as NativeMonitorEvent, MonitorRecvError, MonitorStream,
+    MonitorTryRecvError, PeerCommandKind, PeerInfo as NativePeerInfo,
 };
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 
 struct JavaMonitor {
-    ctx: Context,
+    /// Does not keep the context open.
+    ctx: Weak<SharedContext>,
     stream: Mutex<Option<MonitorStream>>,
     closing: Closing,
 }
@@ -355,10 +357,10 @@ fn monitor_recv_with_timeout(
 
     let result = if timeout_millis == 0 {
         monitor_try_recv_result(stream.try_recv())
-    } else {
+    } else if let Some(ctx) = monitor.ctx.upgrade() {
         let timeout = optional_duration_from_millis(timeout_millis)?;
         let closing = monitor.closing.clone();
-        let (returned, result) = monitor.ctx.block_on(async move {
+        let (returned, result) = ctx.block_on(async move {
             let receive = async { stream.recv().await.map(Some).map_err(monitor_recv_error) };
             let receive = closing.end(receive);
             let result = match timeout {
@@ -371,6 +373,9 @@ fn monitor_recv_with_timeout(
         });
         stream = returned;
         result
+    } else {
+        monitor_try_recv_result(stream.try_recv())
+            .and_then(|event| event.map(Some).ok_or(Error::Closed))
     };
 
     let mut guard = monitor
@@ -392,7 +397,7 @@ pub extern "system" fn Java_io_omq_Native_socketMonitor(
             let socket = socket_from_handle(handle)?;
             let materialized = socket.materialize()?;
             Ok(Box::into_raw(Box::new(JavaMonitor {
-                ctx: socket.context().clone(),
+                ctx: Arc::downgrade(socket.context()),
                 stream: Mutex::new(Some(materialized.monitor())),
                 closing: Closing::new(),
             })) as jlong)

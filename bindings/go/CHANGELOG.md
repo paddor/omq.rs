@@ -47,6 +47,11 @@
 - Closing the context that a `ShareKey` came from aborted the process if a
   context from `OpenShared` still had a socket. The native context now ends
   with the last of its handles.
+- `Context.Close` dropped messages that a `Socket.Run` had sent and the socket
+  not taken yet, whatever its linger. Only `Socket.Close` kept them.
+- `Context.Close` closes all sockets at once. Calls that waited on one were
+  held up by the linger of others.
+- `Socket.Close` could take twice the linger after a `Socket.Run`.
 
 ## [0.2.8] - 2026-12-06
 

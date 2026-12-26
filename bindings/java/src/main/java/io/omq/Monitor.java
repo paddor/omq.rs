@@ -60,10 +60,14 @@ public final class Monitor implements AutoCloseable {
         }
 
         @Override
-        public synchronized void run() {
+        public void run() {
             long handle = this.handle.getAndSet(0);
             if (handle != 0) {
-                Native.monitorClose(handle);
+                // A receive holds the monitor of this state until it ends.
+                Native.monitorShutdown(handle);
+                synchronized (this) {
+                    Native.monitorClose(handle);
+                }
             }
         }
 

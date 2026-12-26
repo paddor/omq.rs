@@ -32,6 +32,9 @@
   had no timeout. One that bound, connected or closed a socket failed with
   "native OMQ panic". Callbacks now run on the thread that waits for the
   future or on one of a pool.
+- `Socket.close()` waited for a running `waitSubscribed`, and
+  `Monitor.close()` for a running `Monitor.receive`, forever if that had no
+  timeout. Both calls now end with a `ClosedException`.
 
 ## [0.6.6] - 2026-12-06
 

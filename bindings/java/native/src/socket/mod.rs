@@ -1,5 +1,6 @@
 //! Socket handles, materialization, and endpoint operations.
 
+use crate::closing::Closing;
 use crate::context::context_from_handle;
 use crate::convert::{
     byte_array, duration_from_millis, java_string, optional_duration_from_millis,
@@ -11,7 +12,7 @@ use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jint, jlong, jstring};
 use omq_tokio::blocking::Socket as BlockingSocket;
-use omq_tokio::{Context, Endpoint, Error, Options, SocketType};
+use omq_tokio::{Context, Endpoint, Error, Options, Socket, SocketType};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -23,6 +24,7 @@ pub(crate) struct JavaSocket {
     socket: OnceLock<BlockingSocket>,
     materialize_lock: Mutex<()>,
     closed: AtomicBool,
+    closing: Closing,
 }
 
 impl JavaSocket {
@@ -64,6 +66,16 @@ impl JavaSocket {
         Ok(created)
     }
 
+    /// Runs a wait on the async socket, which ends when this socket closes.
+    fn wait<T, W>(&self, wait: impl FnOnce(Socket) -> W) -> Result<T, Error>
+    where
+        T: Send + 'static,
+        W: Future<Output = Result<T, Error>> + Send + 'static,
+    {
+        let wait = wait(self.materialize()?.into_async());
+        self.ctx.block_on(self.closing.clone().end(wait))
+    }
+
     fn shutdown(&self) {
         self.shutdown_with(BlockingSocket::close);
     }
@@ -82,6 +94,7 @@ impl JavaSocket {
         if self.closed.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.closing.begin();
         if let Some(socket) = self.socket.get() {
             let _ = close(socket.clone());
         }
@@ -159,6 +172,7 @@ pub extern "system" fn Java_io_omq_Native_socketCreate(
             socket: OnceLock::new(),
             materialize_lock: Mutex::new(()),
             closed: AtomicBool::new(false),
+            closing: Closing::new(),
         })) as jlong
     })
 }
@@ -404,9 +418,9 @@ pub extern "system" fn Java_io_omq_Native_socketWaitConnected(
         let result = (|| {
             let socket = socket_from_handle(handle)?;
             let timeout = duration_from_millis(timeout_millis)?;
-            let count = socket
-                .materialize()?
-                .wait_connected(min_peers as usize, timeout)?;
+            let count = socket.wait(|socket| async move {
+                socket.wait_connected(min_peers as usize, timeout).await
+            })?;
             Ok(count as jint)
         })();
 
@@ -441,9 +455,11 @@ pub extern "system" fn Java_io_omq_Native_socketWaitSubscribed(
         let result = (|| {
             let socket = socket_from_handle(handle)?;
             let timeout = duration_from_millis(timeout_millis)?;
-            let count = socket
-                .materialize()?
-                .wait_subscribed(min_subscriptions as u64, timeout)?;
+            let count = socket.wait(|socket| async move {
+                socket
+                    .wait_subscribed(min_subscriptions as u64, timeout)
+                    .await
+            })?;
             Ok(count as jlong)
         })();
 

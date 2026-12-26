@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use helpers::{set_int_opt, set_rcvtimeo};
 use omq_zmq::{
-    zmq_bind, zmq_close, zmq_connect, zmq_ctx_new, zmq_ctx_term, zmq_errno, zmq_recv, zmq_send,
-    zmq_setsockopt, zmq_socket,
+    zmq_bind, zmq_close, zmq_connect, zmq_ctx_new, zmq_ctx_term, zmq_errno, zmq_getsockopt,
+    zmq_recv, zmq_send, zmq_setsockopt, zmq_socket,
 };
 
 const ZMQ_PAIR: i32 = 0;
@@ -34,9 +34,12 @@ const ZMQ_ROUTER_MANDATORY: i32 = 33;
 const ZMQ_IMMEDIATE: i32 = 39;
 const ZMQ_XPUB_VERBOSE: i32 = 40;
 const ZMQ_PROBE_ROUTER: i32 = 51;
+const ZMQ_CONFLATE: i32 = 54;
 const ZMQ_ROUTER_HANDOVER: i32 = 56;
 const ZMQ_XPUB_NODROP: i32 = 69;
 const ZMQ_XPUB_VERBOSER: i32 = 78;
+const OMQ_ON_MUTE: i32 = 1004;
+const OMQ_WORKLOAD_PROFILE: i32 = 1008;
 
 const ZMQ_DONTWAIT: i32 = 1;
 const ZMQ_SNDMORE: i32 = 2;
@@ -94,6 +97,13 @@ fn connect(socket: *mut c_void, endpoint: &CStr) {
 fn set_bytes(socket: *mut c_void, option: i32, value: &[u8]) {
     let set = zmq_setsockopt(socket, option, value.as_ptr().cast(), value.len());
     assert_eq!(set, 0, "errno {}", zmq_errno());
+}
+
+fn int_opt(socket: *mut c_void, option: i32) -> i32 {
+    let (mut value, mut size) = (0_i32, 4);
+    let value_ptr = (&raw mut value).cast();
+    assert_eq!(zmq_getsockopt(socket, option, value_ptr, &raw mut size), 0);
+    value
 }
 
 fn send(socket: *mut c_void, body: &[u8]) -> Result<(), i32> {
@@ -504,4 +514,32 @@ fn reconnect_interval_between_two_connects_holds_for_the_second() {
     hang_up(&second, 1);
     hang_up(&first, 6);
     assert!(second.accept().is_err());
+}
+
+/// The endpoints share the queues that these options shape. A change that could
+/// not apply is an error, and the old value reads back.
+#[test]
+fn options_of_shared_queues_cannot_change_after_the_bind() {
+    for (kind, option, value) in [
+        (ZMQ_PULL, ZMQ_CONFLATE, 1),
+        (ZMQ_PULL, OMQ_WORKLOAD_PROFILE, 1),
+        (ZMQ_PUSH, OMQ_ON_MUTE, 1),
+    ] {
+        let mut sockets = Sockets::new();
+        let socket = sockets.socket(kind);
+        let before = int_opt(socket, option);
+        bind(socket, c"tcp");
+
+        let set = |value: i32| zmq_setsockopt(socket, option, (&raw const value).cast(), 4);
+        assert_eq!(set(value), -1, "option {option}");
+        assert_eq!(zmq_errno(), libc::EBUSY, "option {option}");
+        assert_eq!(int_opt(socket, option), before, "option {option}");
+        assert_eq!(set(before), 0, "option {option}");
+    }
+
+    // No effect on a ROUTER at any time, as in libzmq.
+    let mut sockets = Sockets::new();
+    let router = sockets.socket(ZMQ_ROUTER);
+    bind(router, c"tcp");
+    set_int_opt(router, ZMQ_CONFLATE, 1);
 }

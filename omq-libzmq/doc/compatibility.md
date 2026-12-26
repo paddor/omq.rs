@@ -137,10 +137,12 @@ are at that time, and keeps them for its reconnects. That includes the security
 options, so each endpoint can have its own mechanism. These differ:
 
 - `ZMQ_SNDHWM` and `ZMQ_RCVHWM` change no existing connection, as they do in
-  libzmq. The subscribers of a PUB, XPUB or RADIO also share one queue, which
-  keeps the size that it got with the first bind, connect, send or receive.
-- `ZMQ_CONFLATE` has no effect after the first bind, connect, send or receive,
-  without an error.
+  libzmq. The subscribers of a PUB, XPUB or RADIO also share one queue, and so
+  do the messages that a ROUTER, or a socket with several peers, receives. These
+  keep the size that they got with the first bind, connect, send or receive.
+- `ZMQ_CONFLATE`, `OMQ_ON_MUTE` and `OMQ_WORKLOAD_PROFILE` cannot change after
+  the first bind, connect, send or receive: a new value fails with `EBUSY`. In
+  libzmq `ZMQ_CONFLATE` holds for the endpoints that follow.
 - The OMQ limits for parts, subscriptions and peers, the allowed origins and the
   QUIC options fail with `EBUSY` from then on.
 

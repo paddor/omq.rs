@@ -398,7 +398,8 @@ extern "C" {
     OMQ_WORKLOAD_PROFILE is an int32_t scheduling hint. The default (-1) uses
     OMQ's socket-type default: REQ/REP latency profile, other sockets
     throughput profile. Set 1 for latency-sensitive SERVER/CLIENT,
-    ROUTER/DEALER, or PAIR sockets. Set 0 to force throughput.
+    ROUTER/DEALER, or PAIR sockets. Set 0 to force throughput. It cannot
+    change after backend materialization (EBUSY).
 */
 
 /*  Message options ---------------------------------------------------------- */

@@ -54,6 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `zmq_bind` or `zmq_connect`, as in libzmq, so that each endpoint has its own
   security. They failed with `EBUSY`. `ZMQ_PLAIN_USERNAME` or `ZMQ_PLAIN_PASSWORD`
   without a value ends PLAIN for the next connects; it failed with `EINVAL`.
+- `ZMQ_CONFLATE`, `OMQ_ON_MUTE`, and `OMQ_WORKLOAD_PROFILE` fail with `EBUSY` when
+  they change after the first bind, connect, send, or receive. They had no effect
+  there, without an error, so a slow receiver still got all old messages.
 
 ## [0.19.1] - 2026-12-26
 

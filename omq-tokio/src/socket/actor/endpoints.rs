@@ -73,6 +73,7 @@ impl SocketDriver {
         overrides: EndpointOverrides,
         ack: super::oneshot::Sender<Result<()>>,
     ) {
+        self.keep_properties_from_now_on();
         let named = super::endpoint_resolution::needs_dns(&endpoint);
         let resolves_first = named && !(overrides.resolve_later && endpoint.is_tcp_family());
         let options = match self.capture_connect_options(&endpoint, overrides) {

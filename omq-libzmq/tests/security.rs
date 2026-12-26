@@ -466,12 +466,13 @@ fn curve_server_reports_its_derived_public_key() {
     zmq_ctx_term(ctx);
 }
 
-/// Security options are consumed when the socket starts. A later change
-/// fails instead of leaving the socket on its old mechanism.
+/// A socket takes its security options with each bind or connect, so they can
+/// change after a call that already started it.
 #[test]
-fn security_options_apply_after_subscribe_and_fail_with_ebusy_after_connect() {
+fn security_options_can_change_after_subscribe_and_connect() {
     const ZMQ_SUB: i32 = 2;
     const ZMQ_SUBSCRIBE: i32 = 6;
+    const ZMQ_MECHANISM: i32 = 43;
     let mut public = [0u8; 41];
     let mut secret = [0u8; 41];
     zmq_curve_keypair(public.as_mut_ptr().cast(), secret.as_mut_ptr().cast());
@@ -490,20 +491,20 @@ fn security_options_apply_after_subscribe_and_fail_with_ebusy_after_connect() {
     assert_eq!(zmq_connect(sub, c"tcp://127.0.0.1:1".as_ptr()), 0);
 
     let one = 1i32;
-    for (option, value, len) in [
-        (ZMQ_CURVE_SERVER, (&raw const one).cast::<c_void>(), 4),
-        (ZMQ_PLAIN_SERVER, (&raw const one).cast(), 4),
-        (ZMQ_CURVE_SECRETKEY, secret.as_ptr().cast(), 40),
-        (ZMQ_CURVE_SERVERKEY, public.as_ptr().cast(), 40),
-        (ZMQ_PLAIN_USERNAME, c"user".as_ptr().cast(), 4),
-        (ZMQ_ZAP_DOMAIN, c"domain".as_ptr().cast(), 6),
+    for (option, value, len, mechanism) in [
+        (ZMQ_CURVE_SERVER, (&raw const one).cast::<c_void>(), 4, 2),
+        (ZMQ_PLAIN_SERVER, (&raw const one).cast(), 4, 1),
+        (ZMQ_CURVE_SECRETKEY, secret.as_ptr().cast(), 40, 2),
+        (ZMQ_CURVE_SERVERKEY, public.as_ptr().cast(), 40, 2),
+        (ZMQ_PLAIN_USERNAME, c"user".as_ptr().cast(), 4, 1),
+        (ZMQ_ZAP_DOMAIN, c"domain".as_ptr().cast(), 6, 1),
     ] {
         assert_eq!(
             zmq_setsockopt(sub, option, value, len),
-            -1,
+            0,
             "option {option}"
         );
-        assert_eq!(omq_zmq::zmq_errno(), libc::EBUSY, "option {option}");
+        assert_eq!(get_i32(sub, ZMQ_MECHANISM), mechanism, "option {option}");
     }
     zmq_close(sub);
     zmq_ctx_term(ctx);
@@ -1663,6 +1664,23 @@ fn plain_server_honors_zap_rejection() {
     assert_eq!(omq_zmq::zmq_errno(), libc::EAGAIN);
 
     zmq_close(push);
+    zmq_close(pull);
+    zmq_ctx_term(ctx);
+}
+
+#[test]
+fn a_curve_key_does_not_replace_a_fixed_plain_allowlist() {
+    let ctx = zmq_ctx_new();
+    let pull = zmq_socket(ctx, ZMQ_PULL);
+    let credentials = [plain_credential(b"alice", b"secret")];
+    assert_eq!(
+        omq_socket_set_plain_server_credentials(pull, credentials.as_ptr(), credentials.len()),
+        0
+    );
+    set_bytes(pull, ZMQ_CURVE_SECRETKEY, &[7; 32]);
+    assert_eq!(get_i32(pull, ZMQ_CURVE_SERVER), 0);
+    assert_eq!(zmq_bind(pull, c"tcp://127.0.0.1:*".as_ptr()), -1);
+    assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
     zmq_close(pull);
     zmq_ctx_term(ctx);
 }

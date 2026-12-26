@@ -431,9 +431,24 @@ pub(crate) struct Resources {
     recv_ip_rate_limiter: Option<Arc<SharedIpRateLimiter>>,
     recv_sink_config: Option<Arc<crate::engine::RecvSinkConfig>>,
     authenticated_recv_sink: Option<crate::engine::RecvSink>,
+    /// The first peer whose messages go there with its properties.
+    first_with_properties: u64,
     /// Large-body buffers this socket's connections share. omq-libzmq
     /// sockets have none, so `zmq_msg_data` can expose each body in place.
     recv_buf_pool: Option<Arc<crate::engine::driver::RecvBufPool>>,
+}
+
+/// Wait for space in the queue of a blocked receive: that of `sender`, or the
+/// socket's own. Reserves nothing, so the caller tries again.
+async fn receive_space(
+    pipe: &super::recv::SharedRecvPipe,
+    sender: Option<&crate::engine::AuthenticatedSender>,
+) {
+    if let Some(sender) = sender {
+        let _ = sender.reserve().await;
+    } else {
+        pipe.space_ready().await;
+    }
 }
 
 impl SocketDriver {
@@ -464,6 +479,7 @@ impl SocketDriver {
             recv_ip_rate_limiter: recv_ip_rate_limiter(&options),
             recv_sink_config: env.recv_sink_config,
             authenticated_recv_sink,
+            first_with_properties: 0,
             recv_buf_pool: (env.compatibility == crate::routing::Compatibility::Native)
                 .then(crate::engine::driver::RecvBufPool::new),
         };
@@ -519,6 +535,7 @@ impl SocketDriver {
 
             let linger_sleep = self.linger_sleep();
             let close_seen = self.close_drain_wait();
+            let blocked_sender = self.blocked_sender();
 
             // Drained before the wait on close progress: loop again so the peers
             // get their close request without waiting on a select arm.
@@ -559,8 +576,7 @@ impl SocketDriver {
                     self.deliver_authenticated(permit).await;
                     authenticated_credit.set(reserve_authenticated(authenticated_sender.as_ref()));
                 }
-                () = self.link.recv_tx.space_ready(),
-                    if self.pending_receive.is_some() && authenticated_sender.is_none() => {}
+                () = receive_space(&self.link.recv_tx, blocked_sender.as_ref()), if retry_receive && self.pending_receive.is_some() => {}
                 Ok(data) = std::future::poll_fn(|context| self.mail.peer_out_rx.as_mut().unwrap().poll_recv(context)),
                     if self.pending_receive.is_none() && self.mail.pending_peer_data.is_none() => {
                     self.drain_peer_data(data).await;
@@ -578,6 +594,12 @@ impl SocketDriver {
             .authenticated_recv_sink
             .as_ref()
             .and_then(crate::engine::RecvSink::authenticated_sender)
+    }
+
+    /// Where a blocked receive with properties waits for space.
+    fn blocked_sender(&self) -> Option<crate::engine::AuthenticatedSender> {
+        self.pending_receive.as_ref()?.properties.as_ref()?;
+        self.authenticated_sender()
     }
 
     /// Work done before every select: retry the blocked receive, then drain
@@ -715,6 +737,7 @@ impl SocketDriver {
         overrides: EndpointOverrides,
         ack: oneshot::Sender<Result<Endpoint>>,
     ) {
+        self.keep_properties_from_now_on();
         // Snapshot options now; later option changes must not affect this bind.
         let options = match self.capture_bind_options(&endpoint, overrides) {
             Ok(options) => options,

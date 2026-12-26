@@ -297,8 +297,10 @@ pub extern "C" fn zmq_close(sock_ptr: *mut c_void) -> c_int {
     // SAFETY: this thread has the receive turn; the last recv may have run
     // on a different thread before ownership returned to this caller.
     let consumers = unsafe { arc.recv.consumers.get() }.take();
+    // SAFETY: as above.
+    let authenticated = unsafe { arc.recv.authenticated.get() }.take();
     drop(turn);
-    drop(consumers);
+    drop((consumers, authenticated));
 
     if let Some(space) = arc.recv.space.get() {
         space.notify_changed();

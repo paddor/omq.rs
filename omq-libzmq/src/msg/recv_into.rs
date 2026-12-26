@@ -6,9 +6,9 @@
 
 use std::ffi::{c_char, c_int, c_void};
 
-use super::{OmqMsgRepr, repr, store_message_frame, store_received_frame, zmq_msg_close};
+use super::{OmqMsgRepr, repr, store_first_frame, store_received_frame, zmq_msg_close};
 use crate::error::{ETERM, c_try, fail};
-use crate::send_recv::{ReceivedPart, c_int_len};
+use crate::send_recv::{FirstFrame, ReceivedPart, c_int_len};
 
 /// `ZMQ_GROUP_MAX_LENGTH` plus the NUL terminator.
 const GROUP_CAPACITY: usize = 256;
@@ -46,21 +46,15 @@ struct Target {
 
 impl Target {
     /// Deliver a frame borrowed from a ring message.
-    fn borrowed(
-        &self,
-        message: &omq_tokio::Message,
-        start: usize,
-        more: bool,
-    ) -> Result<c_int, c_int> {
-        let frame = message.get(start).unwrap_or(&[]);
-        self.report(more, 0, &[]);
-        if frame.len() <= self.size {
-            return Ok(self.copy(frame));
+    fn borrowed(&self, frame: FirstFrame<'_>) -> Result<c_int, c_int> {
+        self.report(frame.more, 0, &[]);
+        if frame.body().len() <= self.size {
+            return Ok(self.copy(frame.body()));
         }
         zmq_msg_close(self.overflow);
         // SAFETY: overflow is non-null (checked by the caller) and was just
         // closed.
-        store_message_frame(unsafe { repr(self.overflow) }, message, start, more)
+        store_first_frame(unsafe { repr(self.overflow) }, frame)
     }
 
     /// Deliver an owned frame with its metadata.
@@ -141,11 +135,9 @@ pub extern "C" fn omq_recv_into(
             crate::send_recv::pop_recv_message_with_metadata(turn, flags)
         }
         _ if crate::send_recv::direct_frame_recv(&sock) => {
-            return c_try!(crate::send_recv::pop_first_frame(
-                turn,
-                flags,
-                |message, start, more| target.borrowed(message, start, more)
-            ));
+            return c_try!(crate::send_recv::pop_first_frame(turn, flags, |frame| {
+                target.borrowed(frame)
+            }));
         }
         _ => crate::send_recv::pop_recv_frame_with_properties(turn, flags),
     };

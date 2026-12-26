@@ -10,7 +10,7 @@ use std::ffi::{CStr, c_int};
 use bytes::{Bytes, BytesMut};
 
 use crate::error::c_try;
-use crate::send_recv::{ReceivedPart, c_int_len};
+use crate::send_recv::{FirstFrame, ReceivedPart, c_int_len};
 
 mod recv_into;
 mod repr;
@@ -563,15 +563,11 @@ pub extern "C" fn zmq_msg_recv(
             crate::send_recv::pop_recv_message_with_metadata(turn, flags)
         }
         _ if crate::send_recv::direct_frame_recv(&sock) => {
-            return c_try!(crate::send_recv::pop_first_frame(
-                turn,
-                flags,
-                |message, start, more| {
-                    zmq_msg_close(msg);
-                    // SAFETY: msg is non-null and was just closed.
-                    store_message_frame(unsafe { repr(msg) }, message, start, more)
-                }
-            ));
+            return c_try!(crate::send_recv::pop_first_frame(turn, flags, |frame| {
+                zmq_msg_close(msg);
+                // SAFETY: msg is non-null and was just closed.
+                store_first_frame(unsafe { repr(msg) }, frame)
+            }));
         }
         _ => crate::send_recv::pop_recv_frame_with_properties(turn, flags),
     };
@@ -589,22 +585,20 @@ pub extern "C" fn zmq_msg_recv(
     c_int_len(sz)
 }
 
-/// Store frame `start` of a ring message in a closed message: small frames
-/// copy straight from the borrowed message, larger ones share its storage.
+/// Store the first frame of a ring message in a closed message: small ones copy
+/// straight from the borrowed message, larger ones share its storage.
 #[inline]
-fn store_message_frame(
-    r: &mut OmqMsgRepr,
-    message: &omq_tokio::Message,
-    start: usize,
-    more: bool,
-) -> Result<c_int, c_int> {
-    let frame = message.get(start).unwrap_or(&[]);
-    let len = c_int_len(frame.len());
-    let more = u8::from(more);
-    let fields = if frame.len() <= SMALL_FRAME_MAX {
-        MsgFields::new(KIND_HEAP, more, frame.len(), malloc_copy(frame)?)
+fn store_first_frame(r: &mut OmqMsgRepr, frame: FirstFrame<'_>) -> Result<c_int, c_int> {
+    let body = frame.body();
+    let len = c_int_len(body.len());
+    let more = u8::from(frame.more);
+    let fields = if frame.properties.is_some() {
+        let part = ReceivedPart::new(frame.to_bytes(), frame.more, frame.properties);
+        return store_received_frame(r, part).map(|()| len);
+    } else if body.len() <= SMALL_FRAME_MAX {
+        MsgFields::new(KIND_HEAP, more, body.len(), malloc_copy(body)?)
     } else {
-        bytes_fields(message.part_bytes(start).unwrap_or_default(), more)
+        bytes_fields(frame.to_bytes(), more)
     };
 
     r.init_fields(fields);

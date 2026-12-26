@@ -111,6 +111,10 @@ name = "omq_libzmq_late_options"
 path = "tests/late_options.rs"
 
 [[test]]
+name = "omq_libzmq_late_security"
+path = "tests/late_security.rs"
+
+[[test]]
 name = "omq_libzmq_libzmq_dealer_router"
 path = "tests/libzmq_dealer_router.rs"
 

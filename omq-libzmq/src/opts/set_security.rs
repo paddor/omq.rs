@@ -6,32 +6,11 @@
 )]
 use super::codes::*;
 use super::raw::{OptIn, none_if_empty, parse_origins};
-use super::{MechanismOverlay, SecretBytes, overlay};
+use super::{MechanismOverlay, SecretBytes, SocketOverlay, overlay};
 use crate::error::{c_try, fail};
 use crate::socket::OmqSocket;
 use std::ffi::c_int;
 use std::sync::Arc;
-
-/// The overlay, for a security option. The socket consumes these when it
-/// starts (first bind, connect, send or receive). A later change fails with
-/// `EBUSY` instead of silently not applying.
-fn security_overlay(
-    sock: &OmqSocket,
-) -> Result<std::sync::MutexGuard<'_, super::SocketOverlay>, c_int> {
-    if sock.inner.get().is_some() {
-        return Err(libc::EBUSY);
-    }
-    overlay(sock)
-}
-
-/// The CURVE secret key already set, whatever the role. Zero when unset.
-fn curve_secret_key(mechanism: &MechanismOverlay) -> [u8; 32] {
-    match mechanism {
-        MechanismOverlay::CurveServer { secret_key }
-        | MechanismOverlay::CurveClient { secret_key, .. } => *secret_key,
-        _ => [0; 32],
-    }
-}
 
 /// PLAIN server role and ZAP domain.
 pub(super) fn set_plain_server_option(
@@ -42,7 +21,7 @@ pub(super) fn set_plain_server_option(
     match option {
         ZMQ_PLAIN_SERVER => {
             let v = optval.i32()?;
-            let mut ov = security_overlay(sock_arc)?;
+            let mut ov = overlay(sock_arc)?;
 
             if v != 0 {
                 ov.mechanism = MechanismOverlay::PlainServer;
@@ -59,11 +38,11 @@ pub(super) fn set_plain_server_option(
                 return Err(libc::EINVAL);
             }
 
-            security_overlay(sock_arc)?.zap.domain = domain;
+            overlay(sock_arc)?.zap.domain = domain;
         }
         ZMQ_ZAP_ENFORCE_DOMAIN => {
             let value = optval.i32()?;
-            security_overlay(sock_arc)?.zap.enforce = value != 0;
+            overlay(sock_arc)?.zap.enforce = value != 0;
         }
         _ => return Ok(false),
     }
@@ -78,22 +57,19 @@ pub(super) fn set_plain_client_option(
     optval: OptIn,
 ) -> Result<bool, c_int> {
     match option {
+        // As in libzmq, a null pointer takes the credentials back.
+        ZMQ_PLAIN_USERNAME | ZMQ_PLAIN_PASSWORD if optval.is_unset() => {
+            overlay(sock_arc)?.mechanism = MechanismOverlay::Null;
+        }
         ZMQ_PLAIN_USERNAME => {
             let s = optval.string()?;
             if s.len() > 255 || !s.bytes().all(|byte| byte.is_ascii_graphic()) {
                 return Err(libc::EINVAL);
             }
 
-            let mut ov = security_overlay(sock_arc)?;
-            match &mut ov.mechanism {
-                MechanismOverlay::PlainClient { username, .. } => *username = s,
-                _ => {
-                    ov.mechanism = MechanismOverlay::PlainClient {
-                        username: s,
-                        password: String::new(),
-                    };
-                }
-            }
+            let mut ov = overlay(sock_arc)?;
+            ov.credentials.username = s;
+            ov.mechanism = MechanismOverlay::PlainClient;
         }
         ZMQ_PLAIN_PASSWORD => {
             let s = optval.string()?;
@@ -101,21 +77,26 @@ pub(super) fn set_plain_client_option(
                 return Err(libc::EINVAL);
             }
 
-            let mut ov = security_overlay(sock_arc)?;
-            match &mut ov.mechanism {
-                MechanismOverlay::PlainClient { password, .. } => *password = s,
-                _ => {
-                    ov.mechanism = MechanismOverlay::PlainClient {
-                        username: String::new(),
-                        password: s,
-                    };
-                }
-            }
+            let mut ov = overlay(sock_arc)?;
+            ov.credentials.password = s;
+            ov.mechanism = MechanismOverlay::PlainClient;
         }
         _ => return Ok(false),
     }
 
     Ok(true)
+}
+
+/// The socket got a key of its own. As in libzmq, a server keeps its role, also
+/// a PLAIN one. It derives its public key. The key alone makes no CURVE server
+/// of one with a list of logins, as that would let everybody in.
+fn use_curve(overlay: &mut SocketOverlay) {
+    overlay.mechanism = match overlay.mechanism {
+        MechanismOverlay::PlainServer | MechanismOverlay::CurveServer => {
+            MechanismOverlay::CurveServer
+        }
+        _ => MechanismOverlay::CurveClient,
+    };
 }
 
 /// CURVE server role and secret key.
@@ -127,31 +108,19 @@ pub(super) fn set_curve_option(
     match option {
         ZMQ_CURVE_SERVER => {
             let v = optval.i32()?;
-            let mut ov = security_overlay(sock_arc)?;
+            let mut ov = overlay(sock_arc)?;
 
             if v != 0 {
-                // Keep a secret key set before the role.
-                let secret_key = curve_secret_key(&ov.mechanism);
-                ov.mechanism = MechanismOverlay::CurveServer { secret_key };
-            } else if matches!(ov.mechanism, MechanismOverlay::CurveServer { .. }) {
+                ov.mechanism = MechanismOverlay::CurveServer;
+            } else if matches!(ov.mechanism, MechanismOverlay::CurveServer) {
                 ov.mechanism = MechanismOverlay::Null;
             }
         }
         ZMQ_CURVE_SECRETKEY => {
             let key = optval.key()?;
-            let mut ov = security_overlay(sock_arc)?;
-
-            match &mut ov.mechanism {
-                MechanismOverlay::CurveServer { secret_key, .. }
-                | MechanismOverlay::CurveClient { secret_key, .. } => *secret_key = key,
-                _ => {
-                    ov.mechanism = MechanismOverlay::CurveClient {
-                        public_key: [0; 32],
-                        secret_key: key,
-                        server_key: [0; 32],
-                    };
-                }
-            }
+            let mut ov = overlay(sock_arc)?;
+            ov.credentials.secret_key = key;
+            use_curve(&mut ov);
         }
         _ => return Ok(false),
     }
@@ -168,37 +137,16 @@ pub(super) fn set_curve_client_option(
     match option {
         ZMQ_CURVE_PUBLICKEY => {
             let key = optval.key()?;
-            let mut ov = security_overlay(sock_arc)?;
-
-            match &mut ov.mechanism {
-                MechanismOverlay::CurveClient { public_key, .. } => *public_key = key,
-                // A server derives its public key and keeps its role.
-                MechanismOverlay::CurveServer { .. } => {}
-                _ => {
-                    ov.mechanism = MechanismOverlay::CurveClient {
-                        public_key: key,
-                        secret_key: [0; 32],
-                        server_key: [0; 32],
-                    };
-                }
-            }
+            let mut ov = overlay(sock_arc)?;
+            ov.credentials.public_key = key;
+            use_curve(&mut ov);
         }
         ZMQ_CURVE_SERVERKEY => {
             let key = optval.key()?;
-            let mut ov = security_overlay(sock_arc)?;
-
-            match &mut ov.mechanism {
-                MechanismOverlay::CurveClient { server_key, .. } => *server_key = key,
-                // A server key makes the socket a client, as in libzmq.
-                // Its secret key stays.
-                other => {
-                    *other = MechanismOverlay::CurveClient {
-                        public_key: [0; 32],
-                        secret_key: curve_secret_key(other),
-                        server_key: key,
-                    };
-                }
-            }
+            let mut ov = overlay(sock_arc)?;
+            // It makes the socket a client, as in libzmq.
+            ov.credentials.server_key = key;
+            ov.mechanism = MechanismOverlay::CurveClient;
         }
         _ => return Ok(false),
     }
@@ -250,23 +198,23 @@ pub(super) fn set_wss_option(
     match option {
         ZMQ_WSS_KEY_PEM => {
             let v = optval.bytes()?;
-            security_overlay(sock_arc)?.wss.key_pem = none_if_empty(v).map(SecretBytes);
+            overlay(sock_arc)?.wss.key_pem = none_if_empty(v).map(SecretBytes);
         }
         ZMQ_WSS_CERT_PEM => {
             let v = optval.bytes()?;
-            security_overlay(sock_arc)?.wss.cert_pem = none_if_empty(v);
+            overlay(sock_arc)?.wss.cert_pem = none_if_empty(v);
         }
         ZMQ_WSS_TRUST_PEM => {
             let v = optval.bytes()?;
-            security_overlay(sock_arc)?.wss.trust_pem = none_if_empty(v);
+            overlay(sock_arc)?.wss.trust_pem = none_if_empty(v);
         }
         ZMQ_WSS_HOSTNAME => {
             let v = optval.string()?;
-            security_overlay(sock_arc)?.wss.hostname = if v.is_empty() { None } else { Some(v) };
+            overlay(sock_arc)?.wss.hostname = if v.is_empty() { None } else { Some(v) };
         }
         ZMQ_WSS_TRUST_SYSTEM => {
             let v = optval.i32()?;
-            security_overlay(sock_arc)?.wss.trust_system = v != 0;
+            overlay(sock_arc)?.wss.trust_system = v != 0;
         }
         _ => return Ok(false),
     }

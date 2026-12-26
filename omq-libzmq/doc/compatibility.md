@@ -107,10 +107,10 @@ have the value 0. Inproc connections are reported too.
 
 ## Message Metadata
 
-`zmq_msg_gets()` knows the properties of a peer only on sockets that use ZAP. On
-others it returns `NULL` with `EINVAL` for every name. libzmq also knows
-`Socket-Type`, `Identity` and `Peer-Address` there, except over inproc, and
-`Peer-Address` for `ZMQ_STREAM`.
+`zmq_msg_gets()` knows the properties of a peer only on sockets that use ZAP, and
+only of peers that connect after the first bind with it. For others it returns
+`NULL` with `EINVAL` for every name. libzmq also knows `Socket-Type`, `Identity`
+and `Peer-Address` there, except over inproc, and `Peer-Address` for `ZMQ_STREAM`.
 
 ## Option Behavior
 
@@ -133,14 +133,16 @@ Options can change after the first bind or connect, as in libzmq.
 `ZMQ_SNDTIMEO`, `ZMQ_RCVTIMEO`, `ZMQ_LINGER`, `ZMQ_ROUTER_MANDATORY`,
 `ZMQ_ROUTER_HANDOVER`, `ZMQ_PROBE_ROUTER`, the `ZMQ_XPUB` options and the two
 `ZMQ_REQ` options apply at once. Each bind and connect takes the others as they
-are at that time, and keeps them for its reconnects. These differ:
+are at that time, and keeps them for its reconnects. That includes the security
+options, so each endpoint can have its own mechanism. These differ:
 
 - `ZMQ_SNDHWM` and `ZMQ_RCVHWM` change no existing connection, as they do in
   libzmq. The subscribers of a PUB, XPUB or RADIO also share one queue, which
   keeps the size that it got with the first bind, connect, send or receive.
 - `ZMQ_CONFLATE` has no effect after the first bind, connect, send or receive,
   without an error.
-- Security options and OMQ limits fail with `EBUSY` from then on.
+- The OMQ limits for parts, subscriptions and peers, the allowed origins and the
+  QUIC options fail with `EBUSY` from then on.
 
 These options are accepted without an error and have no effect:
 

@@ -482,10 +482,8 @@ fn get_plain_option(sock_arc: &Arc<OmqSocket>, option: c_int, out: OptOut) -> Re
                 MechanismOverlay::Null => ZMQ_NULL,
                 MechanismOverlay::PlainServer
                 | MechanismOverlay::PlainServerCredentials { .. }
-                | MechanismOverlay::PlainClient { .. } => ZMQ_PLAIN,
-                MechanismOverlay::CurveServer { .. } | MechanismOverlay::CurveClient { .. } => {
-                    ZMQ_CURVE
-                }
+                | MechanismOverlay::PlainClient => ZMQ_PLAIN,
+                MechanismOverlay::CurveServer | MechanismOverlay::CurveClient => ZMQ_CURVE,
             };
 
             out.i32(v)
@@ -500,19 +498,11 @@ fn get_plain_option(sock_arc: &Arc<OmqSocket>, option: c_int, out: OptOut) -> Re
         }
         ZMQ_PLAIN_USERNAME => {
             let ov = overlay(sock_arc)?;
-            if let MechanismOverlay::PlainClient { ref username, .. } = ov.mechanism {
-                out.string(username.as_bytes())
-            } else {
-                out.string(b"")
-            }
+            out.string(ov.credentials.username.as_bytes())
         }
         ZMQ_PLAIN_PASSWORD => {
             let ov = overlay(sock_arc)?;
-            if let MechanismOverlay::PlainClient { ref password, .. } = ov.mechanism {
-                out.string(password.as_bytes())
-            } else {
-                out.string(b"")
-            }
+            out.string(ov.credentials.password.as_bytes())
         }
         ZMQ_ZAP_DOMAIN => {
             let overlay = overlay(sock_arc)?;
@@ -529,44 +519,25 @@ fn get_plain_option(sock_arc: &Arc<OmqSocket>, option: c_int, out: OptOut) -> Re
 fn get_curve_option(sock_arc: &Arc<OmqSocket>, option: c_int, out: OptOut) -> Result<bool, c_int> {
     match option {
         ZMQ_CURVE_SERVER => {
-            let v = matches!(
-                overlay(sock_arc)?.mechanism,
-                MechanismOverlay::CurveServer { .. }
-            );
+            let v = matches!(overlay(sock_arc)?.mechanism, MechanismOverlay::CurveServer);
 
             out.i32(i32::from(v))
         }
         ZMQ_CURVE_PUBLICKEY => {
             let ov = overlay(sock_arc)?;
-            match ov.mechanism {
-                MechanismOverlay::CurveClient { ref public_key, .. } => out.key(public_key),
-                // A server stores only its secret key. The public key it
-                // presents is derived from that.
-                MechanismOverlay::CurveServer { ref secret_key } if *secret_key != [0; 32] => {
-                    let secret = omq_tokio::CurveSecretKey::from_bytes(*secret_key);
-                    out.key(secret.derive_public().as_bytes())
-                }
-                _ => out.key(&[0; 32]),
-            }
-        }
-        ZMQ_CURVE_SECRETKEY => {
-            let ov = overlay(sock_arc)?;
-            let key = match ov.mechanism {
-                MechanismOverlay::CurveServer { ref secret_key, .. }
-                | MechanismOverlay::CurveClient { ref secret_key, .. } => secret_key,
-                _ => &[0; 32],
-            };
-
-            out.key(key)
-        }
-        ZMQ_CURVE_SERVERKEY => {
-            let ov = overlay(sock_arc)?;
-            if let MechanismOverlay::CurveClient { ref server_key, .. } = ov.mechanism {
-                out.key(server_key)
+            let credentials = &ov.credentials;
+            // The public key that a server presents comes from its secret key.
+            if matches!(ov.mechanism, MechanismOverlay::CurveServer)
+                && credentials.secret_key != [0; 32]
+            {
+                let secret = omq_tokio::CurveSecretKey::from_bytes(credentials.secret_key);
+                out.key(secret.derive_public().as_bytes())
             } else {
-                out.key(&[0; 32])
+                out.key(&credentials.public_key)
             }
         }
+        ZMQ_CURVE_SECRETKEY => out.key(&overlay(sock_arc)?.credentials.secret_key),
+        ZMQ_CURVE_SERVERKEY => out.key(&overlay(sock_arc)?.credentials.server_key),
         _ => return Ok(false),
     }?;
 

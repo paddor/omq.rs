@@ -73,8 +73,8 @@ impl Socket {
     }
 
     /// [`Self::bind`] with the options of this endpoint. `conflate`,
-    /// `on_mute`, `workload_profile` and the mechanism stay the socket's. For
-    /// the C API, whose sockets can change their options between two binds.
+    /// `on_mute` and `workload_profile` stay the socket's. For the C API,
+    /// whose sockets can change their options between two binds.
     #[doc(hidden)]
     pub async fn bind_with_options(
         &self,

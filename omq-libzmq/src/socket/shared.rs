@@ -60,6 +60,13 @@ struct Unread {
     authenticated: VecDeque<(Bytes, Arc<PeerProperties>)>,
 }
 
+fn without_properties(
+    plain: &mut VecDeque<Bytes>,
+    authenticated: &mut VecDeque<(Bytes, Arc<PeerProperties>)>,
+) {
+    authenticated.extend(plain.drain(..).map(|frame| (frame, Arc::default())));
+}
+
 impl Shared {
     /// `None` for a type that only one thread at a time may use.
     pub(super) fn new(socket_type: SocketType) -> Option<Box<Self>> {
@@ -183,6 +190,25 @@ impl<'a> RecvTurn<'a> {
             // count as a thread that waits.
             let watched = self.reset && self.socket.notify.is_watched();
             give_back(self.socket, turns, watched);
+        }
+    }
+
+    /// The socket keeps the properties of its peers from now on. The rest of
+    /// each message that a thread has begun to read has none.
+    pub(super) fn keep_properties(&mut self) {
+        let recv = &self.socket.recv;
+        // SAFETY: the calling thread has the turn.
+        let authenticated = unsafe { recv.authenticated_drain.get() };
+        without_properties(&mut lock(&recv.drain), authenticated);
+        // Relaxed: only read with the turn.
+        recv.drain_nonempty.store(false, Ordering::Relaxed);
+
+        let unread = self
+            .turns
+            .iter_mut()
+            .flat_map(|turns| turns.unread.values_mut());
+        for frames in unread {
+            without_properties(&mut frames.plain, &mut frames.authenticated);
         }
     }
 

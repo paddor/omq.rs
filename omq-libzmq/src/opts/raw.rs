@@ -27,6 +27,11 @@ impl OptIn {
         Some(unsafe { std::slice::from_raw_parts(self.ptr.cast::<u8>(), self.len) })
     }
 
+    /// A null pointer with length 0, with which some options are unset.
+    pub(super) fn is_unset(self) -> bool {
+        self.ptr.is_null() && self.len == 0
+    }
+
     pub(super) fn i32(self) -> Result<i32, c_int> {
         if self.ptr.is_null() || self.len < 4 {
             return Err(libc::EINVAL);

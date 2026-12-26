@@ -178,7 +178,8 @@ fn a_message_beyond_int_max_is_stored_whole() {
     let message = omq_tokio::Message::single(vec![0; size]);
     let mut stored = OmqMsgRepr::zeroed();
 
-    let len = store_message_frame(&mut stored, &message, 0, false).unwrap();
+    let frame = FirstFrame::new(&message, 0, false, None);
+    let len = store_first_frame(&mut stored, frame).unwrap();
     assert_eq!(len, c_int::MAX);
     assert_eq!(zmq_msg_size(&raw const stored), size);
     assert_eq!(zmq_msg_close(&raw mut stored), 0);

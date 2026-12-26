@@ -26,6 +26,29 @@ class FiberSchedulerTest < Minitest::Spec
       end.wait
     end
 
+    it "ends the receives of other fibers on close" do
+      Async do |task|
+        pull = socket(:pull)
+        pull.bind("inproc://ruby-close-fibers")
+        receivers = 2.times.map do
+          task.async do
+            Async::Task.current.with_timeout(2) { pull.recv }
+          rescue IOError, Async::TimeoutError => error
+            error
+          end
+        end
+        # The native socket is gone before the scheduler polls again.
+        pull.define_singleton_method(:wait_for_close) do |fd|
+          Fiber.blocking { sleep 0.05 }
+          super(fd)
+        end
+
+        pull.close
+
+        assert_equal ["socket closed"] * 2, receivers.map { |receiver| receiver.wait.message }
+      end.wait
+    end
+
     # A close lingers until the peer has read everything and closed its side.
     # A peer running as a fiber on the same thread can only do that while the
     # close yields to it.

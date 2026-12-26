@@ -253,6 +253,7 @@ impl SocketInner {
             space: recv_space.clone(),
         };
         let (socket, send_pump, recv_pump) = self.ctx.materialize(socket_type, opts, send, recv)?;
+        self.apply_rules(&socket);
         let latest = socket.latest_receiver(signal_latest);
         let topics = self.topics.lock().unwrap().clone();
         let replayed = if topics.is_empty() {
@@ -283,6 +284,39 @@ impl SocketInner {
     /// callback in it needs the GIL.
     fn backend_options(&self) -> PyResult<omq_tokio::Options> {
         Python::attach(|_| self.overlay.lock().unwrap().to_options())
+    }
+
+    /// Set the options that `omq_tokio::Options` does not have. As in libzmq,
+    /// they count at any time, `IMMEDIATE` for the endpoints that follow.
+    fn apply_rules(&self, socket: &omq_tokio::Socket) {
+        let (immediate, relaxed, correlate) = Python::attach(|_| {
+            let overlay = self.overlay.lock().unwrap();
+            (
+                overlay.immediate,
+                overlay.req_relaxed,
+                overlay.req_correlate,
+            )
+        });
+        if immediate {
+            socket.queue_only_for_connections();
+        }
+        if self.socket_type == omq_tokio::SocketType::Req {
+            socket.set_req_rules(relaxed, correlate);
+        }
+    }
+
+    pub(crate) fn apply_rules_to_backends(&self) {
+        let fork_gen = fork_gen();
+        if let Some(live) = self.materialized.read().as_ref()
+            && live.fork_gen == fork_gen
+        {
+            self.apply_rules(&live.socket);
+        }
+        if let Some(live) = self.blocking_materialized.read().as_ref()
+            && live.fork_gen == fork_gen
+        {
+            self.apply_rules(live.socket.as_ref());
+        }
     }
 
     /// Take transport items under queue locks; admit and drop them outside
@@ -381,6 +415,7 @@ impl SocketInner {
         }
         let opts = self.backend_options()?;
         let socket = self.ctx.materialize_blocking(self.socket_type, opts)?;
+        self.apply_rules(socket.as_ref());
         if let Some(fd) = self.blocking_fd() {
             fd.attach(&socket);
         }

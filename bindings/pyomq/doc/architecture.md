@@ -387,8 +387,15 @@ Post-materialization `setsockopt` for SUBSCRIBE/UNSUBSCRIBE dispatches
 to the tokio thread (the socket must process it). Most other options
 are read-only after materialization.
 
-Some options are accepted as no-ops for pyzmq compatibility: IMMEDIATE,
-IPV6, RATE, PROBE_ROUTER. AFFINITY raises ENOSYS.
+`apply_rules()` hands IMMEDIATE, REQ_RELAXED and REQ_CORRELATE to a new or live
+backend: `omq_tokio::Options` does not have them. An asyncio socket with
+IMMEDIATE still takes sends into its own queue without a connection.
+
+ROUTER_HANDOVER is 1 by default, and 0 in pyzmq. A peer with another
+authenticated identity never takes over a connection.
+
+Some options are accepted as no-ops for pyzmq compatibility: IPV6, RATE,
+CONNECT_TIMEOUT. AFFINITY raises ENOSYS.
 
 ## Authentication
 

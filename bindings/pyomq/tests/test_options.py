@@ -1,9 +1,11 @@
 """setsockopt / getsockopt round-trip + behaviour for Group A, B, C."""
 
+import asyncio
 import threading
 import time
 
 import pyomq as zmq
+import pyomq.asyncio as zmq_async
 import pytest
 
 
@@ -165,14 +167,131 @@ def test_huge_rcvtimeo_receives_late_message():
         ctx.term()
 
 
-def test_immediate_and_ipv6_accepted_as_noops():
+def test_ipv6_accepted_as_noop():
     ctx, s = _push()
     try:
-        s.setsockopt(zmq.IMMEDIATE, 1)
         s.setsockopt(zmq.IPV6, 0)
     finally:
         s.close()
         ctx.term()
+
+
+@pytest.mark.parametrize("after_bind", [False, True])
+def test_immediate_sends_only_to_connected_peers(tcp_endpoint, after_bind):
+    with zmq.Context() as ctx, ctx.socket(zmq.PULL) as pull:
+        push = ctx.socket(zmq.PUSH)
+        push.linger = 0
+        assert push.immediate == 0
+        if after_bind:
+            push.bind(tcp_endpoint)
+        push.immediate = 1
+        assert push.immediate == 1
+        push.connect("tcp://127.0.0.1:1")  # nobody is there
+        assert not push.poll(0, zmq.POLLOUT)
+        with pytest.raises(zmq.Again):
+            push.send(b"for nobody", zmq.NOBLOCK)
+
+        pull.bind(tcp_endpoint)
+        push.connect(pull.last_endpoint)
+        for number in range(10):
+            push.send(b"%d" % number)
+        assert [pull.recv() for _ in range(10)] == [b"%d" % n for n in range(10)]
+        push.close()
+
+
+@pytest.mark.asyncio
+async def test_immediate_of_an_asyncio_socket(tcp_endpoint):
+    with zmq_async.Context() as ctx, ctx.socket(zmq.PULL) as pull:
+        push = ctx.socket(zmq.PUSH)
+        push.linger = 0
+        push.immediate = 1
+        push.connect("tcp://127.0.0.1:1")
+        pull.bind(tcp_endpoint)
+        push.connect(pull.last_endpoint)
+        for number in range(10):
+            await push.send(b"%d" % number)
+        for number in range(10):
+            assert await asyncio.wait_for(pull.recv(), 5) == b"%d" % number
+        push.close()
+
+
+def test_probe_router_announces_the_peer(tcp_endpoint):
+    with (
+        zmq.Context() as ctx,
+        ctx.socket(zmq.ROUTER) as router,
+        ctx.socket(zmq.DEALER) as dealer,
+    ):
+        router.bind(tcp_endpoint)
+        dealer.probe_router = 1
+        assert dealer.probe_router == 1
+        dealer.identity = b"dealer"
+        dealer.connect(router.last_endpoint)
+        assert router.recv_multipart() == [b"dealer", b""]
+        router.send_multipart([b"dealer", b"welcome"])
+        assert dealer.recv() == b"welcome"
+
+
+@pytest.mark.parametrize("handover", [0, 1])
+def test_router_handover(tcp_endpoint, handover):
+    with (
+        zmq.Context() as ctx,
+        ctx.socket(zmq.ROUTER) as router,
+        ctx.socket(zmq.DEALER) as first,
+        ctx.socket(zmq.DEALER) as second,
+    ):
+        first.linger = second.linger = 0
+        router.router_handover = handover
+        assert router.router_handover == handover
+        router.bind(tcp_endpoint)
+        for dealer in (first, second):
+            dealer.identity = b"same"
+        first.connect(router.last_endpoint)
+        first.send(b"first")
+        assert router.recv_multipart() == [b"same", b"first"]
+        second.connect(router.last_endpoint)
+        second.send(b"second")
+        router.rcvtimeo = 5000 if handover else 200
+        if handover:
+            assert router.recv_multipart() == [b"same", b"second"]
+        else:
+            with pytest.raises(zmq.Again):
+                router.recv_multipart()
+        router.send_multipart([b"same", b"reply"])
+        assert (second if handover else first).recv() == b"reply"
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_a_relaxed_req_can_ask_again(tcp_endpoint, asynchronous):
+    """REQ_CORRELATE drops the late reply to the first request."""
+    with (
+        zmq.Context() as ctx,
+        zmq_async.Context() as async_ctx,
+        ctx.socket(zmq.ROUTER) as router,
+    ):
+        router.bind(tcp_endpoint)
+        req = (async_ctx if asynchronous else ctx).socket(zmq.REQ)
+        req.req_relaxed = 1
+        req.connect(router.last_endpoint)
+        req.req_correlate = 1  # counts after the connect too
+        assert (req.req_relaxed, req.req_correlate) == (1, 1)
+
+        requests = []
+        for body in (b"1", b"2"):
+            req.send(body)
+            requests.append(router.recv_multipart())
+            assert requests[-1][-2:] == [b"", body]
+        for request in requests:
+            router.send_multipart([*request[:-1], b"re " + request[-1]])
+
+        reply = req.recv()
+        if asynchronous:
+            reply = asyncio.run(_await(reply))
+        assert reply == b"re 2"
+        req.close()
+
+
+async def _await(value):
+    return await asyncio.wait_for(value, 5)
 
 
 # Group C: TCP keepalive.
@@ -402,10 +521,6 @@ def test_noop_options_accepted():
     ctx, s = _push()
     try:
         for opt in (
-            zmq.PROBE_ROUTER,
-            zmq.REQ_CORRELATE,
-            zmq.REQ_RELAXED,
-            zmq.ROUTER_HANDOVER,
             zmq.RATE,
             zmq.CONNECT_TIMEOUT,
             zmq.RECOVERY_IVL,

@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use omq_proto::options::{KeepAlive, OnMute, ReconnectPolicy};
+use omq_proto::options::{KeepAlive, OnMute, ReconnectPolicy, RouterHandover};
 use omq_proto::proto::Command;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
@@ -65,6 +65,12 @@ pub struct Overlay {
     pub max_message_parts: Option<usize>,
     pub max_peer_subscriptions: Option<usize>,
     pub router_mandatory: bool,
+    pub router_handover: bool,
+    pub probe_router: bool,
+    /// The next three do not live on `Options`: see `apply_rules()`.
+    pub immediate: bool,
+    pub req_relaxed: bool,
+    pub req_correlate: bool,
     pub backlog: u32,
     pub heartbeat_ivl: Option<Duration>,
     pub heartbeat_ttl: Option<Duration>,
@@ -119,6 +125,11 @@ impl Default for Overlay {
             max_message_parts: Some(DEFAULT_MAX_MESSAGE_PARTS),
             max_peer_subscriptions: Some(omq_proto::options::DEFAULT_MAX_PEER_SUBSCRIPTIONS),
             router_mandatory: false,
+            router_handover: true,
+            probe_router: false,
+            immediate: false,
+            req_relaxed: false,
+            req_correlate: false,
             backlog: omq_proto::options::DEFAULT_BACKLOG,
             heartbeat_ivl: None,
             heartbeat_ttl: None,
@@ -185,6 +196,13 @@ impl Overlay {
             max_message_parts: self.max_message_parts,
             max_peer_subscriptions: self.max_peer_subscriptions,
             router_mandatory: self.router_mandatory,
+            // As in omq-libzmq, one identity never takes over another's peer.
+            router_handover: if self.router_handover {
+                RouterHandover::SamePrincipal
+            } else {
+                RouterHandover::Reject
+            },
+            probe_router: self.probe_router,
             backlog: self.backlog,
             heartbeat_interval: self.heartbeat_ivl,
             heartbeat_ttl: self.heartbeat_ttl,
@@ -341,6 +359,11 @@ impl Overlay {
             max_message_parts: o.max_message_parts,
             max_peer_subscriptions: o.max_peer_subscriptions,
             router_mandatory: o.router_mandatory,
+            router_handover: o.router_handover != RouterHandover::Reject,
+            probe_router: o.probe_router,
+            immediate: false,
+            req_relaxed: false,
+            req_correlate: false,
             backlog: o.backlog,
             heartbeat_ivl: o.heartbeat_interval,
             heartbeat_ttl: o.heartbeat_ttl,
@@ -503,6 +526,23 @@ pub fn setsockopt(
         }
         constants::ROUTER_MANDATORY => {
             ov.router_mandatory = value.extract::<i64>()? != 0;
+        }
+        constants::ROUTER_HANDOVER => {
+            ov.router_handover = value.extract::<i64>()? != 0;
+        }
+        constants::PROBE_ROUTER => {
+            ov.probe_router = value.extract::<i64>()? != 0;
+        }
+        constants::IMMEDIATE | constants::REQ_RELAXED | constants::REQ_CORRELATE => {
+            let enabled = value.extract::<i64>()? != 0;
+            match option {
+                constants::IMMEDIATE => ov.immediate = enabled,
+                constants::REQ_RELAXED => ov.req_relaxed = enabled,
+                _ => ov.req_correlate = enabled,
+            }
+            drop(ov);
+            // Another thread can hold a lock of the socket and wait for the GIL.
+            py.detach(|| sock.apply_rules_to_backends());
         }
         constants::BACKLOG => {
             ov.backlog = u32::try_from(value.extract::<i64>()?).map_err(|_| {
@@ -686,15 +726,10 @@ pub fn setsockopt(
             ov.compression_auto_train = value.extract::<i64>()? != 0;
         }
         // No-ops accepted for source-compat with pyzmq:
-        constants::IMMEDIATE
-        | constants::IPV6
+        constants::IPV6
         | constants::IPV4ONLY
         | constants::RATE
         | constants::CONNECT_TIMEOUT
-        | constants::PROBE_ROUTER
-        | constants::REQ_CORRELATE
-        | constants::REQ_RELAXED
-        | constants::ROUTER_HANDOVER
         | constants::TCP_ACCEPT_FILTER
         | constants::MULTICAST_HOPS
         | constants::RECOVERY_IVL => {}
@@ -800,6 +835,26 @@ pub fn getsockopt<'py>(
         }
         constants::ROUTER_MANDATORY => {
             let v = sock.overlay.lock().unwrap().router_mandatory as i64;
+            Ok(int_to_bound(py, v))
+        }
+        constants::ROUTER_HANDOVER => {
+            let v = sock.overlay.lock().unwrap().router_handover as i64;
+            Ok(int_to_bound(py, v))
+        }
+        constants::PROBE_ROUTER => {
+            let v = sock.overlay.lock().unwrap().probe_router as i64;
+            Ok(int_to_bound(py, v))
+        }
+        constants::IMMEDIATE => {
+            let v = sock.overlay.lock().unwrap().immediate as i64;
+            Ok(int_to_bound(py, v))
+        }
+        constants::REQ_RELAXED => {
+            let v = sock.overlay.lock().unwrap().req_relaxed as i64;
+            Ok(int_to_bound(py, v))
+        }
+        constants::REQ_CORRELATE => {
+            let v = sock.overlay.lock().unwrap().req_correlate as i64;
             Ok(int_to_bound(py, v))
         }
         constants::BACKLOG => {
@@ -991,10 +1046,6 @@ pub fn getsockopt<'py>(
         constants::MECHANISM => Ok(int_to_bound(py, 0_i64)),
         constants::RATE
         | constants::CONNECT_TIMEOUT
-        | constants::PROBE_ROUTER
-        | constants::REQ_CORRELATE
-        | constants::REQ_RELAXED
-        | constants::ROUTER_HANDOVER
         | constants::MULTICAST_HOPS
         | constants::RECOVERY_IVL => Ok(int_to_bound(py, 0_i64)),
         constants::RECONNECT_STOP => Ok(int_to_bound(

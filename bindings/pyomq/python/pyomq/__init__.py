@@ -15,6 +15,7 @@ For asynchronous code::
 
 from __future__ import annotations
 
+import contextlib
 import errno as _errno
 import itertools
 import json
@@ -1156,8 +1157,8 @@ def _retry_after_wake[T](
 
 def _wait_readable(fd: int, seconds: float | None) -> bool:
     """Wait for ``fd``, at most 24 days. ``select()`` only takes fds up to 1023."""
-    waiter = _select.poll()
     assert sys.platform != "win32"  # waits on event handles instead
+    waiter = _select.poll()
     waiter.register(fd, _select.POLLIN)
     return bool(
         waiter.poll(None if seconds is None else min(seconds * 1000, 2**31 - 1))
@@ -1591,6 +1592,13 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
 _next_ctx_id: Iterator[int] = itertools.count(1)
 
 
+_DEFAULT_OPTIONS = {
+    name: option.option_code
+    for name, option in vars(_SocketOptionsBase).items()
+    if isinstance(option, _SocketOptionDescriptor)
+} | {"subscribe": SUBSCRIBE, "unsubscribe": UNSUBSCRIBE}
+
+
 class _ContextMeta(type):
     """Context metaclass with per-subclass singleton storage."""
 
@@ -1612,6 +1620,8 @@ class Context[SocketT: _BaseSocket[Any, Any]](metaclass=_ContextMeta):
     _closed: bool
     _sockets: weakref.WeakSet[SocketT]
     _ctx_id: int
+    # Options that new sockets get. ``ctx.linger = 0`` sets one, as in pyzmq.
+    sockopts: dict[int, int | bytes]
 
     @overload
     def __init__(self: Context[Socket], io_threads: int = 1): ...
@@ -1649,11 +1659,13 @@ class Context[SocketT: _BaseSocket[Any, Any]](metaclass=_ContextMeta):
         else:
             self._ctx = _native.Context(io_threads)
             self._is_shadow = False
+        self._init_state(_shadow_ctx)
+
+    def _init_state(self, shadow: Context[Any] | None = None) -> None:
         self._closed = False
         self._sockets = weakref.WeakSet()
-        self._ctx_id = (
-            _shadow_ctx._ctx_id if _shadow_ctx is not None else next(_next_ctx_id)
-        )
+        self._ctx_id = shadow._ctx_id if shadow is not None else next(_next_ctx_id)
+        self.sockopts = {}
 
     def _namespace_inproc[T: (str, bytes)](self, endpoint: T) -> T:
         # `inproc://` names are scoped by the native context core. Keep the
@@ -1676,6 +1688,10 @@ class Context[SocketT: _BaseSocket[Any, Any]](metaclass=_ContextMeta):
 
     def socket(self, socket_type, socket_class=None, **kwargs):
         s = self._new_socket(socket_type, socket_class)
+        for option, value in self.sockopts.items():
+            # Some options do not fit every socket type.
+            with contextlib.suppress(error.ZMQError):
+                s.setsockopt(option, value)
         self._sockets.add(s)
         if _zap._active:
             _zap.attach(s, first_use=False)
@@ -1691,6 +1707,28 @@ class Context[SocketT: _BaseSocket[Any, Any]](metaclass=_ContextMeta):
         s._last_endpoint = b""
         s._pid = os.getpid()
         return s
+
+    def setsockopt(self, option: int, value: int | bytes) -> None:
+        """Set an option for the sockets that this context creates from now on."""
+        self.sockopts[option] = value
+
+    def getsockopt(self, option: int) -> int | bytes:
+        """What ``setsockopt()`` has set. ``KeyError`` if nothing."""
+        return self.sockopts[option]
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        option = _DEFAULT_OPTIONS.get(name)
+        if option is None:
+            super().__setattr__(name, value)
+        else:
+            self.sockopts[option] = value
+
+    def __getattr__(self, name: str) -> Any:
+        option = _DEFAULT_OPTIONS.get(name)
+        if option is None or option not in self.sockopts:
+            kind = type(self).__name__
+            raise AttributeError(f"{kind!r} object has no attribute {name!r}")
+        return self.sockopts[option]
 
     @classmethod
     def shadow(cls, address: Context[Any] | int) -> Self:
@@ -1711,9 +1749,7 @@ class Context[SocketT: _BaseSocket[Any, Any]](metaclass=_ContextMeta):
         obj = object.__new__(cls)
         obj._ctx = _native.Context.from_share_key(key)
         obj._is_shadow = True
-        obj._closed = False
-        obj._sockets = weakref.WeakSet()
-        obj._ctx_id = next(_next_ctx_id)
+        obj._init_state()
         return obj
 
     @classmethod

@@ -107,6 +107,8 @@ pub(crate) enum SocketCommand {
         endpoint: Endpoint,
         ack: oneshot::Sender<Result<()>>,
     },
+    /// Tear down all listeners.
+    UnbindAll { ack: oneshot::Sender<()> },
     /// Tear down a previously-started dialer for `endpoint`.
     Disconnect {
         endpoint: Endpoint,

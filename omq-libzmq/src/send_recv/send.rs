@@ -23,13 +23,7 @@ pub(crate) fn send_bytes(sock: &Arc<OmqSocket>, data: &[u8], flags: c_int) -> c_
     let len = data.len();
     let ret_len = c_int_len(len);
 
-    let max = sock
-        .ctx
-        .options
-        .max_msg_size
-        .load(std::sync::atomic::Ordering::Relaxed);
-
-    if max > 0 && len > max as usize {
+    if sock.ctx.options.refuses_size(len) {
         return fail(libc::EMSGSIZE);
     }
 
@@ -284,13 +278,7 @@ pub(crate) fn send_message(
     ret_len: c_int,
     flags: c_int,
 ) -> c_int {
-    let max = sock
-        .ctx
-        .options
-        .max_msg_size
-        .load(std::sync::atomic::Ordering::Relaxed);
-
-    if max > 0 && msg.byte_len() > max as usize {
+    if sock.ctx.options.refuses_size(msg.byte_len()) {
         return fail(libc::EMSGSIZE);
     }
 

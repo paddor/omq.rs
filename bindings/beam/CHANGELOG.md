@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A PUB, XPUB or RADIO over `ws://`, or over `tcp://` with CURVE, sends in order
+  and keeps up to its send HWM of messages for a subscriber. A burst could
+  arrive out of order, and drop messages although the queue had space.
+
 ## [0.4.4] - 2026-12-06
 
 ### Changed

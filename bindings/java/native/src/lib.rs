@@ -3,6 +3,7 @@ compile_error!("OMQ.java native fast path requires a 64-bit target");
 
 mod async_ops;
 mod auth;
+mod closing;
 mod context;
 mod convert;
 mod error;
@@ -35,7 +36,7 @@ pub use identity::{
 };
 pub use monitor::{
     Java_io_omq_Native_monitorClose, Java_io_omq_Native_monitorRecv,
-    Java_io_omq_Native_socketMonitor,
+    Java_io_omq_Native_monitorShutdown, Java_io_omq_Native_socketMonitor,
 };
 pub use ring::recv::{
     Java_io_omq_Native_recvRingIdentity, omq_java_recv_ring_close, omq_java_recv_ring_control_addr,

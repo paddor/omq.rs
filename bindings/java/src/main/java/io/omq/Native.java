@@ -45,6 +45,8 @@ final class Native {
 
     static native MonitorEvent monitorRecv(long handle, long timeoutMillis);
 
+    static native void monitorShutdown(long handle);
+
     static native void monitorClose(long handle);
 
     static native long socketCreate(long contextHandle, int socketType);

@@ -76,6 +76,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   none of them.
 - Messages over `shm://` still arrive when the process that sent them is killed
   or exits without closing its sockets.
+- Calls from a task of the application's own Tokio runtime always return. After
+  128 calls such as `zmq_setsockopt` or `zmq_connect` in one task, the next one
+  hung. On Windows, a `zmq_send` that had to wait aborted the process.
 
 ## [0.19.0] - 2026-12-24
 

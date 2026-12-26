@@ -257,6 +257,10 @@ name = "omq_connection_errors"
 path = "tests/connection_errors.rs"
 
 [[test]]
+name = "omq_blocking_in_task"
+path = "tests/blocking_in_task.rs"
+
+[[test]]
 name = "omq_context"
 path = "tests/context.rs"
 

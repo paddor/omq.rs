@@ -297,6 +297,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A send on an XPUB with `xpub_nodrop` that meets a `close` tells what became of
   the message. `send` returned `Closed` for some that had arrived, and `try_send`
   returned `Ok` for a few that were lost, both mostly over inproc.
+- The blocking API no longer hangs in a Tokio task. After 128 calls such as
+  `subscribe` or `connect` in one poll of the task, the next one never returned,
+  and neither did a `send` that waited for space. Such calls still hold up the
+  thread, so `await` the async API there where you can.
 - A ROUTER without `router_mandatory` queues `send_hwm` messages for an inproc
   peer also when that peer has a small `recv_hwm`, or when `send_hwm` is above
   2048. Messages that the peer had already received still took up places, so the

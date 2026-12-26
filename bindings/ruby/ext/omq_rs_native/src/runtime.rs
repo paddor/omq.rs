@@ -116,7 +116,6 @@ pub struct Materialized {
     pub recv_notify: Arc<PipeNotify>,
     pub send_notify: Arc<PipeNotify>,
     pub recv_space: Arc<tokio::sync::Notify>,
-    pub send_waiting: tokio::sync::watch::Sender<bool>,
 
     pub monitor_rx: flume::Receiver<MonitorEventData>,
     pub monitor_notify: Arc<PipeNotify>,
@@ -314,7 +313,6 @@ async fn push_to_ring(
 pub struct PumpChannels {
     pub send_cons: yring::AsyncConsumer<omq_tokio::Message>,
     pub send_notify: Arc<PipeNotify>,
-    pub send_waiting: tokio::sync::watch::Sender<bool>,
     pub recv_prod: yring::Producer<omq_tokio::Message>,
     pub recv_notify: Arc<PipeNotify>,
     pub recv_space: Arc<tokio::sync::Notify>,
@@ -331,7 +329,8 @@ pub struct MonitorSinks {
 
 /// Background tasks owned by one materialized socket.
 pub struct SocketTasks {
-    pub send: JoinHandle<()>,
+    /// Not on a REP, whose replies go straight to the socket.
+    pub send: Option<JoinHandle<()>>,
     /// Not on a conflating socket.
     pub recv: Option<JoinHandle<()>>,
     pub monitor: JoinHandle<()>,
@@ -351,12 +350,13 @@ pub fn materialize(
     let _guard = handle.enter();
     let sock = Arc::new(InnerSocket::new(socket_type, options));
 
-    let send_pump = tokio::spawn(run_send_pump(
-        sock.clone(),
-        pumps.send_cons,
-        pumps.send_notify,
-        pumps.send_waiting,
-    ));
+    let send_pump = (socket_type != omq_tokio::SocketType::Rep).then(|| {
+        tokio::spawn(run_send_pump(
+            sock.clone(),
+            pumps.send_cons,
+            pumps.send_notify,
+        ))
+    });
     let signal = pumps.recv_notify.clone();
     let latest = sock.latest_receiver(Arc::new(move || signal.force_wake()));
     let recv_pump = latest.is_none().then(|| {
@@ -381,21 +381,12 @@ pub fn materialize(
     (sock, latest, tasks)
 }
 
-/// Feed queued Ruby sends to the socket with a drain budget. REP instead
-/// only watches send capacity.
+/// Feed queued Ruby sends to the socket with a drain budget.
 async fn run_send_pump(
     s: Arc<InnerSocket>,
     mut send_cons: yring::AsyncConsumer<omq_tokio::Message>,
     sn: Arc<PipeNotify>,
-    send_waiting: tokio::sync::watch::Sender<bool>,
 ) {
-    if s.socket_type() == omq_tokio::SocketType::Rep {
-        // REP submits at application send. Watch only failed sends;
-        // a successful retry cancels an obsolete capacity wait.
-        watch_rep_send_capacity(&s, &send_waiting, &sn).await;
-        return;
-    }
-
     let mut budget = omq_proto::flow::DrainBudget::new(256, 1024 * 1024);
     while let Some(msg) = futures::StreamExt::next(&mut send_cons).await {
         let byte_len = msg.byte_len();
@@ -499,27 +490,6 @@ async fn run_monitor_pump(
     }
 }
 
-async fn watch_rep_send_capacity(
-    socket: &InnerSocket,
-    requested: &tokio::sync::watch::Sender<bool>,
-    notify: &PipeNotify,
-) {
-    let mut waiting = requested.subscribe();
-    while waiting.wait_for(|requested| *requested).await.is_ok() {
-        tokio::select! {
-            () = socket.wait_send_ready() => {
-                requested.send_replace(false);
-                notify.force_wake();
-            }
-            changed = waiting.changed() => {
-                if changed.is_err() {
-                    break;
-                }
-            }
-        }
-    }
-}
-
 /// What closing a socket takes: its native socket, the send side of its
 /// binding queue, its pumps, and its linger time.
 pub struct Teardown {
@@ -556,7 +526,7 @@ pub fn spawn_destroy_socket(
         linger,
     } = teardown;
     let SocketTasks {
-        send: mut send_pump,
+        send: send_pump,
         recv: recv_pump,
         monitor: monitor_pump,
     } = tasks;
@@ -565,10 +535,6 @@ pub fn spawn_destroy_socket(
         recv_pump.abort();
     }
     monitor_pump.abort();
-    if sock.socket_type() == omq_tokio::SocketType::Rep {
-        // This task only watches capacity; REP has no binding send backlog.
-        send_pump.abort();
-    }
     drop(monitor_pump);
     let handle = ensure_runtime(io_threads);
     let close_timeout = linger
@@ -576,9 +542,10 @@ pub fn spawn_destroy_socket(
         .max(Duration::from_millis(10));
     let fut = async move {
         drop(send_prod);
-        if tokio::time::timeout(close_timeout, &mut send_pump)
-            .await
-            .is_err()
+        if let Some(mut send_pump) = send_pump
+            && tokio::time::timeout(close_timeout, &mut send_pump)
+                .await
+                .is_err()
         {
             send_pump.abort();
             let _ = send_pump.await;

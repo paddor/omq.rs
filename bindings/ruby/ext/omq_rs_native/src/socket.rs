@@ -394,7 +394,6 @@ fn spawn_materialized(
     let recv_notify = Arc::new(PipeNotify::new());
     let send_notify = Arc::new(PipeNotify::new());
     let recv_space = Arc::new(tokio::sync::Notify::new());
-    let (send_waiting, _) = tokio::sync::watch::channel(false);
 
     let (monitor_tx, monitor_rx) = flume::bounded(64);
     let monitor_notify = Arc::new(PipeNotify::new());
@@ -405,7 +404,6 @@ fn spawn_materialized(
     let pumps = runtime::PumpChannels {
         send_cons,
         send_notify: send_notify.clone(),
-        send_waiting: send_waiting.clone(),
         recv_prod,
         recv_notify: recv_notify.clone(),
         recv_space: recv_space.clone(),
@@ -428,7 +426,6 @@ fn spawn_materialized(
         recv_notify,
         send_notify,
         recv_space,
-        send_waiting,
         monitor_rx,
         monitor_notify,
         peer_connected_notify,
@@ -1176,28 +1173,12 @@ fn enqueue_message(rb_self: &RustSocket, msg: omq_tokio::Message) -> RbResult<VA
         .ok_or_else(|| RubyErr::runtime("socket not materialized"))?;
 
     if rb_self.socket_type == omq_tokio::SocketType::Rep {
-        // Capture the application-admitted request before Ruby can receive
-        // another one. The ordinary send pump must not claim this route later.
-        mat.send_notify.park_begin();
+        // Answer the request before Ruby can receive another one. The send pump
+        // would claim the route too late. A reply never waits for its client.
         return match mat.socket.try_send(msg) {
-            Ok(()) => {
-                mat.send_notify.cancel_park();
-                mat.send_waiting.send_if_modified(std::mem::take);
-                rb::symbol("ok")
-            }
-            Err(omq_tokio::TrySendError::Full(_)) => {
-                mat.send_waiting
-                    .send_if_modified(|waiting| !std::mem::replace(waiting, true));
-                rb::symbol("full")
-            }
-            Err(omq_tokio::TrySendError::Error(error)) => {
-                mat.send_notify.cancel_park();
-                Err(map_err(error))
-            }
-            Err(omq_tokio::TrySendError::Closed) => {
-                mat.send_notify.cancel_park();
-                Err(map_err(omq_tokio::Error::Closed))
-            }
+            Ok(()) | Err(omq_tokio::TrySendError::Full(_)) => rb::symbol("ok"),
+            Err(omq_tokio::TrySendError::Error(error)) => Err(map_err(error)),
+            Err(omq_tokio::TrySendError::Closed) => Err(map_err(omq_tokio::Error::Closed)),
         };
     }
 

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changed
+
+- REP drops a reply when `send_hwm` replies already wait for that client, as in
+  libzmq. `send` waited instead, so a client that read no replies kept all
+  others waiting.
+
 ### Fixed
 
 - A blocking send on a socket with a send HWM of 1 or 2 could wait forever

@@ -124,7 +124,7 @@ impl OmqContext {
     }
 
     pub(crate) fn handle(&self) -> Option<&Handle> {
-        if self.is_effectively_terminated() {
+        if self.has_no_threads() {
             return None;
         }
 
@@ -142,7 +142,7 @@ impl OmqContext {
     }
 
     pub(crate) fn io_context(&self) -> Option<&omq_tokio::Context> {
-        if self.is_effectively_terminated() {
+        if self.has_no_threads() {
             return None;
         }
 
@@ -198,6 +198,20 @@ impl OmqContext {
                 .ctx
                 .get()
                 .is_some_and(omq_tokio::Context::is_terminated)
+    }
+
+    /// Whether a forked child got the running context from its parent. It has
+    /// none of the threads that a close or `zmq_ctx_term` would wait for. It must
+    /// not drop anything either: the parent watches the same epoll instance and
+    /// event descriptors.
+    pub(crate) fn is_inherited(&self) -> bool {
+        self.ctx.get().is_some_and(omq_tokio::Context::is_inherited)
+    }
+
+    /// Whether nothing would do the work that a call hands over or waits for.
+    /// Not for every message: it asks for the process ID.
+    pub(crate) fn has_no_threads(&self) -> bool {
+        self.is_effectively_terminated() || self.is_inherited()
     }
 
     pub(crate) fn socket_opened(&self) {
@@ -268,6 +282,10 @@ impl OmqContext {
     }
 
     pub(crate) fn shutdown(&self) {
+        if self.is_inherited() {
+            return;
+        }
+
         self.terminated.store(true, Ordering::Release);
         self.shutdown_signal.notify_changed();
         self.zap.shutdown();
@@ -387,6 +405,14 @@ pub extern "C" fn zmq_ctx_term(ctx_ptr: *mut libc::c_void) -> c_int {
     // threads may still pass it to zmq_socket or zmq_ctx_get while term
     // waits; they must see ETERM.
     let arc = c_try!(unsafe { crate::handle::context(ctx_ptr) }).clone();
+
+    if arc.is_inherited() {
+        // Not libzmq's EINTR: a caller that tries again would never end.
+        std::mem::forget(arc);
+        // SAFETY: as below. The parent's copy of the handle stays valid.
+        std::mem::forget(unsafe { crate::handle::take_context(ctx_ptr) });
+        return 0;
+    }
 
     // Signal termination to all io threads and wake blocking socket calls.
     arc.shutdown();

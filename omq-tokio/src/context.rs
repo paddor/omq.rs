@@ -632,6 +632,13 @@ impl Context {
         self.inner.io_threads
     }
 
+    /// Whether this process is a fork of the one that created the context. The
+    /// IO threads do not exist here, and the parent still uses the descriptors.
+    #[doc(hidden)]
+    pub fn is_inherited(&self) -> bool {
+        !self.inner.is_owner_process()
+    }
+
     /// Whether this context core has been terminated.
     pub fn is_terminated(&self) -> bool {
         self.inner.terminated.load(Ordering::Acquire)

@@ -165,6 +165,11 @@ pub extern "C" fn zmq_poll(
         return ready;
     }
 
+    let mut sockets = items_slice.iter().filter_map(item_socket);
+    if sockets.any(|sock| sock.ctx.has_no_threads()) {
+        return crate::error::fail(crate::error::ETERM);
+    }
+
     let deadline = (timeout_ms > 0)
         .then(|| std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64));
     let mut waiter = crate::notify::PollWaiter::new(items_slice);

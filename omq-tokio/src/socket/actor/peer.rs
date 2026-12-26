@@ -599,8 +599,20 @@ impl SocketDriver {
         }
     }
 
+    /// Take up the sink for messages with their peer's properties, if the
+    /// socket got it only now. What earlier peers send stays on its way.
+    pub(super) fn keep_properties_from_now_on(&mut self) {
+        let resources = &mut self.resources;
+        if resources.authenticated_recv_sink.is_none()
+            && let Some(config) = &resources.recv_sink_config
+        {
+            resources.authenticated_recv_sink = config.authenticated_sink();
+            resources.first_with_properties = self.next_peer_id;
+        }
+    }
+
     pub(super) fn stage_receive(&mut self, peer_id: u64, message: Message) {
-        let properties = if self.resources.authenticated_recv_sink.is_some() {
+        let properties = if self.resources.keeps_properties(peer_id) {
             self.peers.get(&peer_id).and_then(PeerEntry::properties)
         } else {
             None
@@ -618,7 +630,7 @@ impl SocketDriver {
         message: Message,
     ) {
         debug_assert!(self.pending_receive.is_none());
-        let authenticated = self.resources.authenticated_recv_sink.is_some();
+        let authenticated = self.resources.keeps_properties(peer_id);
         if authenticated && properties.is_none() {
             self.begin_close(None, Some(Duration::ZERO));
             return;
@@ -677,6 +689,12 @@ impl SocketDriver {
             pending.message = message;
             self.pending_receive = Some(pending);
         }
+    }
+}
+
+impl super::Resources {
+    fn keeps_properties(&self, peer_id: u64) -> bool {
+        self.authenticated_recv_sink.is_some() && peer_id >= self.first_with_properties
     }
 }
 

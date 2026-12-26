@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use omq_proto::message::Message;
 
 use super::peer_rings::{Arrivals, Berth, PeerRings};
-use super::{RecvSink, YringSink};
+use super::{AuthenticatedRecvReceiver, RecvSink, YringSink};
 use crate::engine::signal::StateSignal;
 use crate::socket::recv::latest::Lane;
 
@@ -192,6 +192,23 @@ impl RecvSinkConfig {
         self
     }
 
+    /// Give the peers from now on queues that keep what their handshake said.
+    /// Those before keep theirs, which the application has to go on reading.
+    #[doc(hidden)]
+    pub fn keep_properties(&self) -> AuthenticatedRecvReceiver {
+        let (mut sink, receiver) = RecvSink::authenticated(self.cap, self.signal.clone());
+        let mut slot = self.slot.lock().unwrap();
+        if let RecvSink::Authenticated(sink) = &mut sink {
+            sink.space = Some(self.space.clone());
+            if slot.one_peer {
+                sink.registration.serve_one_peer();
+            }
+        }
+        slot.sink = Some(sink);
+
+        receiver
+    }
+
     /// Serve a PAIR or CHANNEL socket. The application gets every message of
     /// one connection before those of the next one.
     pub(crate) fn serve_one_peer(&self) {
@@ -375,9 +392,9 @@ impl RecvSinkConfig {
         let slot = self.slot.lock().unwrap();
         if let Some(RecvSink::Authenticated(sink)) = &slot.sink {
             sink.registration.peer_ready(peer_id);
-        } else {
-            self.pending.lock().unwrap().peer_ready(peer_id);
         }
+        // It may have its ring from before the socket kept properties.
+        self.pending.lock().unwrap().peer_ready(peer_id);
     }
 
     pub(crate) fn peer_disconnected(&self, peer_id: u64) {
@@ -428,12 +445,12 @@ impl RecvSinkConfig {
     pub(crate) fn departed_queues(&self) -> usize {
         // Registration and receive take only the lane lock, never this slot lock.
         let slot = self.slot.lock().unwrap();
-        if let Some(RecvSink::Authenticated(sink)) = slot.sink.as_ref() {
-            return sink.registration.departed_lanes();
-        }
-
+        let lanes = match slot.sink.as_ref() {
+            Some(RecvSink::Authenticated(sink)) => sink.registration.departed_lanes(),
+            _ => 0,
+        };
         let others = self.others.as_ref().map_or(0, |others| others.departed());
-        self.pending.lock().unwrap().departed() + others
+        lanes + self.pending.lock().unwrap().departed() + others
     }
 
     /// How many of these queues are allowed beyond the limit for all sockets.

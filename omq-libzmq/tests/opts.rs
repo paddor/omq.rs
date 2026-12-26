@@ -729,16 +729,16 @@ fn updated_compression_after_materialization_is_validated_before_dns() {
 }
 
 #[test]
-fn curve_overlay_cannot_change_on_a_materialized_socket() {
+fn curve_overlay_can_change_on_a_materialized_socket() {
     let ctx = zmq_ctx_new();
     let socket = zmq_socket(ctx, ZMQ_PUSH);
     assert_eq!(
         zmq_bind(socket, c"inproc://codec-snapshot-curve".as_ptr()),
         0
     );
-    // The running socket keeps its mechanism, so the change is refused.
-    assert_eq!(set_i32(socket, ZMQ_CURVE_SERVER, 1), -1);
-    assert_eq!(omq_zmq::zmq_errno(), libc::EBUSY);
+    // The endpoint keeps its mechanism. The next one takes the new one.
+    assert_eq!(set_i32(socket, ZMQ_CURVE_SERVER, 1), 0);
+    assert_eq!(get_i32(socket, ZMQ_CURVE_SERVER), 1);
 
     assert_eq!(zmq_close(socket), 0);
     assert_eq!(zmq_ctx_term(ctx), 0);

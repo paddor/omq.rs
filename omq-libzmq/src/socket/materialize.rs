@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use bytes::Bytes;
 use omq_tokio::AuthenticationStatus;
 use omq_tokio::engine::{
-    AuthenticatedRecvReceiver, LatestReceiver, PeerRings, StateSignal, YringSink,
+    AuthenticatedRecvReceiver, LatestReceiver, PeerRings, RecvSinkConfig, StateSignal, YringSink,
 };
 use omq_tokio::proto::PeerProperties;
 use tokio::sync::mpsc::error::TryRecvError;
@@ -23,13 +23,61 @@ pub(crate) enum AuthenticatedMessages {
     Queued(AuthenticatedRecvReceiver),
     /// With `ZMQ_CONFLATE`.
     Latest(LatestReceiver),
+    /// The socket asks a ZAP handler only since a later endpoint.
+    Mixed(Box<MixedMessages>),
+}
+
+/// The messages of a socket that got a ZAP handler after its first endpoint.
+#[derive(Debug)]
+pub(crate) struct MixedMessages {
+    queued: AuthenticatedRecvReceiver,
+    /// Serves the peers from before. Their messages have no properties.
+    plain: RecvConsumers,
+    config: Arc<RecvSinkConfig>,
+    no_properties: Arc<PeerProperties>,
+    /// Both sources take turns while they have messages.
+    prefer_queued: bool,
+    /// A PAIR or CHANNEL socket serves one connection after the other instead,
+    /// and those from before came first.
+    in_order: bool,
+}
+
+impl MixedMessages {
+    fn is_empty(&mut self) -> bool {
+        self.plain.refresh(Some(&self.config));
+        self.queued.is_empty() && self.plain.is_empty()
+    }
+
+    fn try_recv(&mut self) -> Option<(omq_tokio::Message, Arc<PeerProperties>)> {
+        if self.prefer_queued
+            && let Ok(item) = self.queued.try_recv()
+        {
+            self.prefer_queued = false;
+            return Some(item.into_parts());
+        }
+
+        self.plain.refresh(Some(&self.config));
+        let (message, released) = self.plain.try_pop();
+        if released {
+            self.config.notify_space();
+        }
+        if let Some(message) = message {
+            self.prefer_queued = !self.in_order;
+            return Some((message, self.no_properties.clone()));
+        }
+
+        // Once every sender is gone, there is nothing either.
+        let item = self.queued.try_recv().ok()?;
+        Some(item.into_parts())
+    }
 }
 
 impl AuthenticatedMessages {
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&mut self) -> bool {
         match self {
             Self::Queued(receiver) => receiver.is_empty(),
             Self::Latest(receiver) => receiver.is_empty(),
+            Self::Mixed(messages) => messages.is_empty(),
         }
     }
 
@@ -46,6 +94,7 @@ impl AuthenticatedMessages {
             Self::Latest(receiver) => Ok(receiver
                 .try_recv()
                 .map(|(message, properties)| (message, properties.unwrap_or_default()))),
+            Self::Mixed(messages) => Ok(messages.try_recv()),
         }
     }
 }
@@ -85,38 +134,28 @@ impl RecvConsumers {
     }
 
     #[inline]
-    pub(crate) fn refresh(&mut self, config: Option<&Arc<omq_tokio::engine::RecvSinkConfig>>) {
+    pub(crate) fn refresh(&mut self, config: Option<&Arc<RecvSinkConfig>>) {
         self.rings.refresh(config);
     }
 }
 
-/// ZAP-related overlay values, snapshotted under the overlay lock.
-struct ZapSettings {
-    mechanism: MechanismOverlay,
-    zap: ZapOverlay,
-    identity: Bytes,
+/// The options that the socket has now, for an endpoint or its backend.
+pub(super) struct CurrentOptions {
+    pub(super) options: omq_tokio::Options,
+    /// Messages carry the properties that a ZAP handler gave their peer.
+    pub(super) keeps_properties: bool,
 }
 
-/// Overlay values read under one lock when the backend socket is created.
-struct MaterializeSettings {
-    opts: omq_tokio::Options,
-    recv_hwm: usize,
-    zap: ZapSettings,
-}
+impl CurrentOptions {
+    pub(super) fn new(sock: &OmqSocket, overlay: &SocketOverlay) -> Result<Self, c_int> {
+        let mut options = overlay.to_options();
+        let keeps_properties = configure_zap_authentication(sock, &mut options, overlay)?;
+        options.validate().map_err(|_| libc::EINVAL)?;
 
-impl MaterializeSettings {
-    fn from_overlay(overlay: &SocketOverlay) -> Self {
-        let opts = overlay.to_options();
-
-        Self {
-            recv_hwm: opts.recv_queue_capacity(),
-            opts,
-            zap: ZapSettings {
-                mechanism: overlay.mechanism.clone(),
-                zap: overlay.zap.clone(),
-                identity: overlay.identity.clone(),
-            },
-        }
+        Ok(Self {
+            options,
+            keeps_properties,
+        })
     }
 }
 
@@ -126,20 +165,15 @@ impl MaterializeSettings {
 /// there is none, as in libzmq. Returns whether messages carry the properties
 /// that the handler gave their peer.
 fn configure_zap_authentication(
-    sock: &Arc<OmqSocket>,
+    sock: &OmqSocket,
     opts: &mut omq_tokio::Options,
-    zap_settings: ZapSettings,
+    overlay: &SocketOverlay,
 ) -> Result<bool, c_int> {
-    let ZapSettings {
-        mechanism,
-        zap: ZapOverlay { domain, enforce },
-        identity,
-    } = zap_settings;
-
+    let ZapOverlay { domain, enforce } = overlay.zap.clone();
     let has_domain = !domain.is_empty();
-    let (uses_zap, needs_handler) = match mechanism {
+    let (uses_zap, needs_handler) = match overlay.mechanism {
         MechanismOverlay::PlainServer => (true, true),
-        MechanismOverlay::CurveServer { .. } => (true, has_domain),
+        MechanismOverlay::CurveServer => (true, has_domain),
         MechanismOverlay::Null => (has_domain, true),
         _ => return Ok(false),
     };
@@ -151,6 +185,7 @@ fn configure_zap_authentication(
         return Ok(false);
     }
 
+    let identity = overlay.identity.clone();
     let zap = Arc::clone(&sock.ctx.zap);
     // A connection keeps the receive path of its socket, so the cheaper one
     // stays for servers that start without a handler.
@@ -275,23 +310,20 @@ fn materialize(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
         return Err(ETERM);
     };
 
-    let MaterializeSettings {
-        mut opts,
-        recv_hwm,
-        zap,
+    let CurrentOptions {
+        options,
+        keeps_properties,
     } = {
         let overlay = sock.overlay.lock().map_err(|_| ETERM)?;
-        MaterializeSettings::from_overlay(&overlay)
+        CurrentOptions::new(sock, &overlay)?
     };
-
-    let needs_zap = configure_zap_authentication(sock, &mut opts, zap)?;
-    opts.validate().map_err(|_| libc::EINVAL)?;
 
     sock.endpoints
         .bound_or_connected
         .store(true, Ordering::Release);
 
     let socket_type = sock.socket_type;
+    let recv_hwm = options.recv_queue_capacity();
 
     let (fast_prod, fast_cons) = omq_tokio::engine::queue_ring(recv_hwm);
     let rings = PeerRings::new(fast_cons, recv_signal(sock));
@@ -306,7 +338,7 @@ fn materialize(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
     let recv_space = Arc::new(StateSignal::new());
     let _ = sock.recv.space.set(recv_space.clone());
 
-    let recv_sink_cfg = build_recv_sink(sock, recv_hwm, needs_zap, fast_prod, recv_space);
+    let recv_sink_cfg = build_recv_sink(sock, recv_hwm, keeps_properties, fast_prod, recv_space);
     let recv_sink_cfg = Arc::new(recv_sink_cfg.with_peer_rings(&rings));
     let _ = sock.recv.sink_config.set(recv_sink_cfg.clone());
     // SAFETY: this thread has the receive turn.
@@ -316,7 +348,7 @@ fn materialize(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
     // tokio::spawn internally for its driver task) and the recv pump
     // spawn below are scheduled on the context's runtime.
     crate::blocking::enter(ctx.handle(), || {
-        let inner = Arc::new(ctx.socket_for_libzmq(socket_type, opts, Some(recv_sink_cfg)));
+        let inner = Arc::new(ctx.socket_for_libzmq(socket_type, options, Some(recv_sink_cfg)));
         if let Some(latest) = inner.latest_receiver(recv_signal(sock)) {
             receive_latest(sock, latest);
         } else {
@@ -352,6 +384,40 @@ fn receive_latest(sock: &OmqSocket, latest: LatestReceiver) {
     }
 }
 
+/// Keep the properties of the peers from now on, if the socket began without.
+pub(super) fn keep_properties(sock: &OmqSocket) -> Result<(), c_int> {
+    let mut turn = sock.recv_turn();
+    // SAFETY: this thread has the receive turn.
+    let (authenticated, consumers) =
+        unsafe { (sock.recv.authenticated.get(), sock.recv.consumers.get()) };
+    if authenticated.is_some() {
+        return Ok(());
+    }
+    let mut plain = consumers
+        .take()
+        .ok_or_else(|| sock.ended().unwrap_or(ETERM))?;
+    let config = sock.recv.sink_config.get().ok_or(ETERM)?.clone();
+    let queued = config.keep_properties();
+    turn.keep_properties();
+
+    *authenticated = Some(match plain.latest.take() {
+        // The latest messages keep their properties anyway.
+        Some(latest) => AuthenticatedMessages::Latest(latest),
+        None => AuthenticatedMessages::Mixed(Box::new(MixedMessages {
+            queued,
+            plain,
+            config,
+            no_properties: Arc::default(),
+            prefer_queued: false,
+            in_order: matches!(
+                sock.socket_type,
+                omq_tokio::SocketType::Pair | omq_tokio::SocketType::Channel
+            ),
+        })),
+    });
+    Ok(())
+}
+
 /// Build the direct receive sink. ZAP sockets use bounded per-peer rings
 /// that retain authentication properties; other sockets use the SPSC yring.
 fn build_recv_sink(
@@ -360,7 +426,7 @@ fn build_recv_sink(
     needs_zap: bool,
     fast_prod: yring::Producer<omq_tokio::Message>,
     recv_space: Arc<StateSignal>,
-) -> omq_tokio::engine::RecvSinkConfig {
+) -> RecvSinkConfig {
     let signal_cb = recv_signal(sock);
     let recv_sink = if needs_zap {
         let (sink, receiver) = omq_tokio::engine::RecvSink::authenticated(cap, signal_cb.clone());
@@ -379,7 +445,7 @@ fn build_recv_sink(
         })
     };
 
-    omq_tokio::engine::RecvSinkConfig::new(recv_sink, signal_cb, recv_space, cap)
+    RecvSinkConfig::new(recv_sink, signal_cb, recv_space, cap)
 }
 
 /// Relay complete transport items into the pump ring. Request/reply

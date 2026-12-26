@@ -88,11 +88,7 @@ impl SocketDriver {
     }
 
     /// The mechanism of one connect to the CURVE server `server_public`,
-    /// with the socket's own keypair.
-    ///
-    /// Send routing follows the socket's mechanism. On a socket without
-    /// CURVE, handles frame messages before the driver could encrypt them,
-    /// so such a socket cannot connect with CURVE.
+    /// with the socket's own keypair. A socket without CURVE has none.
     #[cfg(feature = "curve")]
     fn curve_connect_mechanism(
         &self,
@@ -178,7 +174,6 @@ impl SocketDriver {
             conflate: self.options.conflate,
             on_mute: self.options.on_mute,
             workload_profile: self.options.workload_profile,
-            mechanism: self.options.mechanism.clone(),
             ..options
         }
     }

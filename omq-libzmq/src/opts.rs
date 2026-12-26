@@ -66,6 +66,7 @@ pub(crate) struct SocketOverlay {
     pub conflate: bool,
     pub tcp: TcpOverlay,
     pub mechanism: MechanismOverlay,
+    pub credentials: CredentialsOverlay,
     pub zap: ZapOverlay,
     pub sndbuf: Option<usize>,
     pub rcvbuf: Option<usize>,
@@ -379,6 +380,7 @@ impl Default for SocketOverlay {
             conflate: false,
             tcp: TcpOverlay::default(),
             mechanism: MechanismOverlay::Null,
+            credentials: CredentialsOverlay::default(),
             zap: ZapOverlay::default(),
             sndbuf: None,
             rcvbuf: None,
@@ -404,6 +406,8 @@ impl Default for SocketOverlay {
     }
 }
 
+/// The mechanism and the role in it. A client and a CURVE server take what they
+/// need from [`CredentialsOverlay`].
 #[derive(Clone, Default)]
 pub(crate) enum MechanismOverlay {
     #[default]
@@ -412,18 +416,9 @@ pub(crate) enum MechanismOverlay {
     PlainServerCredentials {
         credentials: Vec<(String, String)>,
     },
-    PlainClient {
-        username: String,
-        password: String,
-    },
-    CurveServer {
-        secret_key: [u8; 32],
-    },
-    CurveClient {
-        public_key: [u8; 32],
-        secret_key: [u8; 32],
-        server_key: [u8; 32],
-    },
+    PlainClient,
+    CurveServer,
+    CurveClient,
 }
 
 impl std::fmt::Debug for MechanismOverlay {
@@ -435,26 +430,34 @@ impl std::fmt::Debug for MechanismOverlay {
                 .debug_struct("PlainServerCredentials")
                 .field("count", &credentials.len())
                 .finish(),
-            Self::PlainClient { username, .. } => f
-                .debug_struct("PlainClient")
-                .field("username", username)
-                .field("password", &"<redacted>")
-                .finish(),
-            Self::CurveServer { .. } => f
-                .debug_struct("CurveServer")
-                .field("secret_key", &"<redacted>")
-                .finish(),
-            Self::CurveClient {
-                public_key,
-                server_key,
-                ..
-            } => f
-                .debug_struct("CurveClient")
-                .field("public_key", public_key)
-                .field("secret_key", &"<redacted>")
-                .field("server_key", server_key)
-                .finish(),
+            Self::PlainClient => f.write_str("PlainClient"),
+            Self::CurveServer => f.write_str("CurveServer"),
+            Self::CurveClient => f.write_str("CurveClient"),
         }
+    }
+}
+
+/// The login and the CURVE keys of the socket. As in libzmq, they stay when
+/// another mechanism takes over, and apply again with their own.
+#[derive(Clone, Default)]
+pub(crate) struct CredentialsOverlay {
+    pub username: String,
+    pub password: String,
+    pub public_key: [u8; 32],
+    pub secret_key: [u8; 32],
+    /// Of the server that a CURVE client connects to.
+    pub server_key: [u8; 32],
+}
+
+impl std::fmt::Debug for CredentialsOverlay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CredentialsOverlay")
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("public_key", &self.public_key)
+            .field("secret_key", &"<redacted>")
+            .field("server_key", &self.server_key)
+            .finish()
     }
 }
 
@@ -529,6 +532,7 @@ impl SocketOverlay {
     }
 
     fn mechanism_setup(&self) -> MechanismSetup {
+        let credentials = &self.credentials;
         match &self.mechanism {
             MechanismOverlay::Null => MechanismSetup::Null,
             MechanismOverlay::PlainServer => MechanismSetup::PlainServer {
@@ -541,21 +545,17 @@ impl SocketOverlay {
                     authenticator: omq_tokio::Authenticator::plain_credentials(credentials.clone()),
                 }
             }
-            MechanismOverlay::PlainClient { username, password } => MechanismSetup::PlainClient {
-                username: username.clone(),
-                password: password.clone(),
+            MechanismOverlay::PlainClient => MechanismSetup::PlainClient {
+                username: credentials.username.clone(),
+                password: credentials.password.clone(),
             },
-            MechanismOverlay::CurveServer { secret_key } => curve_server_setup(secret_key),
-            MechanismOverlay::CurveClient {
-                public_key,
-                secret_key,
-                server_key,
-            } => MechanismSetup::CurveClient {
+            MechanismOverlay::CurveServer => curve_server_setup(&credentials.secret_key),
+            MechanismOverlay::CurveClient => MechanismSetup::CurveClient {
                 our_keypair: omq_tokio::CurveKeypair {
-                    secret: omq_tokio::CurveSecretKey::from_bytes(*secret_key),
-                    public: omq_tokio::CurvePublicKey::from_bytes(*public_key),
+                    secret: omq_tokio::CurveSecretKey::from_bytes(credentials.secret_key),
+                    public: omq_tokio::CurvePublicKey::from_bytes(credentials.public_key),
                 },
-                server_public: omq_tokio::CurvePublicKey::from_bytes(*server_key),
+                server_public: omq_tokio::CurvePublicKey::from_bytes(credentials.server_key),
             },
         }
     }

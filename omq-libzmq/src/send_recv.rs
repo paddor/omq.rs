@@ -18,7 +18,7 @@ mod recv;
 mod send;
 
 pub(crate) use recv::{
-    ReceivedPart, authenticated_recv_configured, authenticated_recv_has_data,
+    FirstFrame, ReceivedPart, authenticated_recv_configured, authenticated_recv_has_data,
     authenticated_recv_has_more, direct_frame_recv, discard_unexpected_replies, pop_first_frame,
     pop_recv_frame_with_properties, pop_recv_message_with_metadata,
 };

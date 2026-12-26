@@ -6,6 +6,7 @@ use std::ffi::{CStr, c_int, c_void};
 use std::net::{IpAddr, Ipv6Addr, UdpSocket};
 use std::os::raw::c_char;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use bytes::Bytes;
@@ -13,6 +14,7 @@ use omq_tokio::SocketType;
 use omq_tokio::endpoint::{Endpoint, Host};
 use omq_tokio::proto::Command;
 
+use super::materialize::{CurrentOptions, keep_properties};
 use super::{OmqSocket, materialized, run_on_socket};
 use crate::error::{ETERM, c_try, fail, map_omq_err, set_errno};
 use crate::handle::SocketRef;
@@ -231,18 +233,29 @@ unsafe fn parse_group_args<'a>(
 }
 
 /// The socket's options as they are now, for the endpoint of one call.
-/// Validate both the requested overlay mechanism and the backend's actual
-/// mechanism; the latter is checked by the native endpoint setup.
 fn options_for_endpoint(
+    sock: &OmqSocket,
     overlay: &SocketOverlay,
     endpoint: &Endpoint,
-) -> Result<omq_tokio::Options, c_int> {
-    let options = overlay.to_options();
-    omq_tokio::CompressionKind::for_endpoint_with_mechanism(endpoint, &options.mechanism)
+) -> Result<CurrentOptions, c_int> {
+    let current = CurrentOptions::new(sock, overlay)?;
+    omq_tokio::CompressionKind::for_endpoint_with_mechanism(endpoint, &current.options.mechanism)
         .map_err(|_| libc::EINVAL)?;
-    options.validate().map_err(|_| libc::EINVAL)?;
 
-    Ok(options)
+    Ok(current)
+}
+
+/// The backend socket, ready for an endpoint with these options.
+fn prepared<'a>(
+    sock: &'a Arc<OmqSocket>,
+    current: &CurrentOptions,
+) -> Result<&'a Arc<omq_tokio::Socket>, c_int> {
+    let inner = materialized(sock)?;
+    if current.keeps_properties {
+        keep_properties(sock)?;
+    }
+
+    Ok(inner)
 }
 
 /// Bind a null-terminated endpoint URI; return zero or -1 with errno.
@@ -283,13 +296,14 @@ pub extern "C" fn zmq_bind(sock_ptr: *mut c_void, addr: *const libc::c_char) -> 
     let private = given != endpoint;
 
     c_try!(check_path_length(&endpoint));
-    let options = c_try!(options_for_endpoint(&ov, &endpoint));
+    let current = c_try!(options_for_endpoint(&sock, &ov, &endpoint));
     drop(ov);
 
-    let inner = c_try!(materialized(&sock));
+    let inner = c_try!(prepared(&sock, &current));
     let resolved = c_try!(
         run_on_socket(&sock, inner, move |s| async move {
-            s.bind_with_options(endpoint.clone(), options).await?;
+            s.bind_with_options(endpoint.clone(), current.options)
+                .await?;
             if private && let Err(error) = keep_private(&endpoint) {
                 s.unbind(endpoint).await?;
                 return Err(error.into());
@@ -322,23 +336,24 @@ pub extern "C" fn zmq_connect(sock_ptr: *mut c_void, addr: *const libc::c_char) 
     c_try!(check_transport(&sock, &endpoint, SocketType::Radio));
     c_try!(check_path_length(&endpoint));
 
-    let (options, immediate, resolve) = {
+    let (current, immediate, resolve) = {
         let Ok(overlay) = sock.overlay.lock() else {
             return fail(ETERM);
         };
 
-        let options = c_try!(options_for_endpoint(&overlay, &endpoint));
-        (options, overlay.immediate, overlay.connect_resolve)
+        let current = c_try!(options_for_endpoint(&sock, &overlay, &endpoint));
+        (current, overlay.immediate, overlay.connect_resolve)
     };
 
     // As in libzmq, `ZMQ_IMMEDIATE` has no effect on inproc.
     let queues_at_once = !immediate || matches!(endpoint, Endpoint::Inproc { .. });
-    let inner = c_try!(materialized(&sock));
+    let inner = c_try!(prepared(&sock, &current));
     inner.queue_only_for_connections(immediate);
     let stream_endpoint = (sock.socket_type == SocketType::Stream).then(|| endpoint.clone());
     c_try!(
         run_on_socket(&sock, inner, move |s| async move {
-            s.connect_with_options(endpoint, options, !resolve).await
+            s.connect_with_options(endpoint, current.options, !resolve)
+                .await
         })
         .map_err(|errno| if resolve {
             errno

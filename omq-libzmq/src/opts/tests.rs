@@ -15,30 +15,21 @@ fn quic_overlay_debug_redacts_private_key() {
 
 #[test]
 fn overlay_debug_redacts_mechanism_secrets() {
-    let cases = [
-        MechanismOverlay::PlainServerCredentials {
+    let overlay = SocketOverlay {
+        mechanism: MechanismOverlay::PlainServerCredentials {
             credentials: vec![("alice".into(), "password-sentinel".into())],
         },
-        MechanismOverlay::PlainClient {
+        credentials: CredentialsOverlay {
             username: "alice".into(),
             password: "password-sentinel".into(),
-        },
-        MechanismOverlay::CurveServer {
             secret_key: [0xAA; 32],
+            ..Default::default()
         },
-    ];
-
-    for mechanism in cases {
-        let debug = format!(
-            "{:?}",
-            SocketOverlay {
-                mechanism,
-                ..Default::default()
-            }
-        );
-        assert!(!debug.contains("password-sentinel"));
-        assert!(!debug.contains("[170, 170"));
-    }
+        ..Default::default()
+    };
+    let debug = format!("{overlay:?}");
+    assert!(!debug.contains("password-sentinel"));
+    assert!(!debug.contains("[170, 170"));
 }
 
 #[test]

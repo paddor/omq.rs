@@ -7,6 +7,7 @@ use crate::notify::NotifyHandle;
 use crate::socket::{AuthenticatedMessages, OmqSocket, RecvTurn};
 use bytes::Bytes;
 use omq_tokio::flow::DrainBudget;
+use std::cell::Cell;
 use std::ffi::c_int;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -68,9 +69,11 @@ fn zmq_recv_impl(
         return zmq_recv_via_frame(turn, buf, buf_len, flags);
     }
 
-    c_try!(pop_first_frame(turn, flags, |message, start, _more| {
-        Ok(copy_out(buf, buf_len, message.get(start).unwrap_or(&[])))
-    }))
+    c_try!(pop_first_frame(turn, flags, |frame| Ok(copy_out(
+        buf,
+        buf_len,
+        frame.body()
+    ))))
 }
 
 /// Receive one frame like `zmq_msg_recv` and lend it to `f` with its more
@@ -122,9 +125,7 @@ fn recv_frame_on<T>(
         return Ok(f(&part.frame, part.more));
     }
 
-    pop_first_frame(turn, flags, |message, start, more| {
-        Ok(f(message.get(start).unwrap_or(&[]), more))
-    })
+    pop_first_frame(turn, flags, |frame| Ok(f(frame.body(), frame.more)))
 }
 
 /// Whether the next frame can be borrowed straight from a ring message: no
@@ -139,22 +140,59 @@ pub(crate) fn direct_frame_recv(sock: &OmqSocket) -> bool {
             .load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Pop one ring message and pass it to `map` with its first frame index and
-/// whether more frames follow. The later frames queue for the following
-/// receives. Borrowing avoids a `Bytes` copy of inline payloads. `map` runs
-/// without the turn: it may call into the application.
+/// The first frame of a ring message. Borrowing avoids a `Bytes` copy of inline
+/// payloads.
+pub(crate) struct FirstFrame<'a> {
+    message: &'a omq_tokio::Message,
+    /// Its index in the message.
+    start: usize,
+    pub(crate) more: bool,
+    /// See [`pop_message`].
+    pub(crate) properties: Option<Properties>,
+}
+
+impl<'a> FirstFrame<'a> {
+    #[inline]
+    pub(crate) fn new(
+        message: &'a omq_tokio::Message,
+        start: usize,
+        more: bool,
+        properties: Option<Properties>,
+    ) -> Self {
+        Self {
+            message,
+            start,
+            more,
+            properties,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn body(&self) -> &[u8] {
+        self.message.get(self.start).unwrap_or(&[])
+    }
+
+    #[inline]
+    pub(crate) fn to_bytes(&self) -> Bytes {
+        self.message.part_bytes(self.start).unwrap_or_default()
+    }
+}
+
+/// Pop one ring message and pass its first frame to `map`. The later frames
+/// queue for the following receives. `map` runs without the turn: it may call
+/// into the application.
 #[inline]
 pub(crate) fn pop_first_frame<T>(
     turn: &mut RecvTurn<'_>,
     flags: c_int,
-    map: impl FnOnce(&omq_tokio::Message, usize, bool) -> Result<T, c_int>,
+    map: impl FnOnce(FirstFrame<'_>) -> Result<T, c_int>,
 ) -> Result<T, c_int> {
-    pop_message(turn, flags, |turn, message| {
+    pop_message(turn, flags, |turn, message, properties| {
         let sock = turn.socket();
         let start = msg_start_index(sock, &message);
-        let more = stash_remaining_parts(sock, &message, start)?;
+        let more = stash_remaining_parts(sock, &message, start, properties.as_ref())?;
         turn.end();
-        map(&message, start, more)
+        map(FirstFrame::new(&message, start, more, properties))
     })
 }
 
@@ -165,34 +203,56 @@ fn zmq_recv_via_frame(
     buf_len: usize,
     flags: c_int,
 ) -> c_int {
-    let (frame, _more) = c_try!(pop_recv_frame(turn, flags));
-    copy_out(buf, buf_len, &frame)
+    let part = c_try!(pop_recv_frame(turn, flags));
+    copy_out(buf, buf_len, &part.frame)
 }
 
 /// Pop one message from the direct receive rings and `map` it, waiting per
-/// `flags` and `ZMQ_RCVTIMEO` while both rings are empty.
+/// `flags` and `ZMQ_RCVTIMEO` while both rings are empty. The message comes with
+/// the properties of its peer if the socket keeps them since the wait.
 #[inline]
 fn pop_message<T>(
     turn: &mut RecvTurn<'_>,
     flags: c_int,
-    map: impl FnOnce(&mut RecvTurn<'_>, omq_tokio::Message) -> Result<T, c_int>,
+    map: impl FnOnce(&mut RecvTurn<'_>, omq_tokio::Message, Option<Properties>) -> Result<T, c_int>,
 ) -> Result<T, c_int> {
     let sock = turn.socket();
+    let properties = Cell::new(None);
     let try_pop = || {
         // SAFETY: this thread has the receive turn whenever this runs, and
         // nothing else borrows the consumers during this call.
         match unsafe { sock.recv.consumers.get() } {
             Some(consumers) => Ok(try_pop_dual(consumers, sock)),
-            None => Err(sock.ended().unwrap_or(ETERM)),
+            None => try_pop_moved(sock, &properties),
         }
     };
 
     if let Some(message) = try_pop()? {
-        return map(turn, message);
+        return map(turn, message, None);
     }
 
     let message = block_recv_result(turn, RecvWait::new(sock, flags), try_pop)?;
-    map(turn, message)
+    map(turn, message, properties.take())
+}
+
+type Properties = Arc<omq_tokio::proto::PeerProperties>;
+
+/// The queues of a socket are elsewhere since another thread closed it or gave
+/// it a ZAP handler.
+#[cold]
+fn try_pop_moved(
+    sock: &OmqSocket,
+    properties: &Cell<Option<Properties>>,
+) -> Result<Option<omq_tokio::Message>, c_int> {
+    if let Some(errno) = sock.ended() {
+        return Err(errno);
+    }
+
+    let item = try_recv_authenticated_message(sock)?;
+    Ok(item.map(|(message, known)| {
+        properties.set(Some(known));
+        message
+    }))
 }
 
 /// Signal the recv pump that space is available in the recv ring after a
@@ -221,7 +281,7 @@ pub(crate) fn authenticated_recv_configured(sock: &OmqSocket) -> bool {
 pub(crate) fn authenticated_recv_has_data(sock: &OmqSocket) -> bool {
     // SAFETY: the caller has the receive turn.
     let queued = unsafe { sock.recv.authenticated.get() }
-        .as_ref()
+        .as_mut()
         .is_some_and(|receiver| !receiver.is_empty());
 
     // SAFETY: as above.
@@ -233,7 +293,7 @@ pub(crate) fn authenticated_recv_has_more(sock: &OmqSocket) -> bool {
     !unsafe { sock.recv.authenticated_drain.get() }.is_empty()
 }
 
-type AuthenticatedMessage = (omq_tokio::Message, Arc<omq_tokio::proto::PeerProperties>);
+type AuthenticatedMessage = (omq_tokio::Message, Properties);
 
 pub(super) fn try_recv_authenticated_message(
     sock: &OmqSocket,
@@ -265,7 +325,7 @@ pub(super) fn try_recv_authenticated_message(
 
 /// Reset readiness only when all metadata lanes are empty. Recheck after
 /// draining the descriptor to preserve concurrent arrivals.
-fn settle_authenticated_fd(sock: &OmqSocket, receiver: &AuthenticatedMessages) {
+fn settle_authenticated_fd(sock: &OmqSocket, receiver: &mut AuthenticatedMessages) {
     if !sock.notify.is_watched() || !receiver.is_empty() {
         return;
     }
@@ -296,8 +356,7 @@ pub(crate) fn pop_recv_frame_with_properties(
 ) -> Result<ReceivedPart, c_int> {
     let sock = turn.socket();
     if !authenticated_recv_configured(sock) {
-        return pop_recv_frame(turn, flags)
-            .map(|(frame, more)| ReceivedPart::new(frame, more, None));
+        return pop_recv_frame(turn, flags);
     }
 
     // SAFETY: this thread has the receive turn.
@@ -331,12 +390,13 @@ pub(crate) fn pop_recv_frame_with_properties(
 }
 
 /// Pop one frame from the socket, honoring flags/timeout.
-fn pop_recv_frame(turn: &mut RecvTurn<'_>, flags: c_int) -> Result<(Bytes, bool), c_int> {
+fn pop_recv_frame(turn: &mut RecvTurn<'_>, flags: c_int) -> Result<ReceivedPart, c_int> {
     use std::sync::atomic::Ordering;
 
     let sock = turn.socket();
     if sock.is_zap_handler() {
-        return pop_zap_frame(turn, RecvWait::new(sock, flags));
+        return pop_zap_frame(turn, RecvWait::new(sock, flags))
+            .map(|(frame, more)| ReceivedPart::new(frame, more, None));
     }
 
     // Drain leftover frames from a partially-consumed multipart message.
@@ -351,13 +411,15 @@ fn pop_recv_frame(turn: &mut RecvTurn<'_>, flags: c_int) -> Result<(Bytes, bool)
                 sock.recv.drain_nonempty.store(false, Ordering::Relaxed);
             }
 
-            return Ok((frame, more));
+            return Ok(ReceivedPart::new(frame, more, None));
         }
 
         sock.recv.drain_nonempty.store(false, Ordering::Relaxed);
     }
 
-    pop_message(turn, flags, |_, message| decompose_message(sock, &message))
+    pop_message(turn, flags, |_, message, properties| {
+        decompose_message(sock, &message, properties)
+    })
 }
 
 /// Pop one whole SERVER or DISH message with its metadata and any ZAP
@@ -372,7 +434,9 @@ pub(crate) fn pop_recv_message_with_metadata(
         let (message, properties) = pop_authenticated_message(turn, flags)?;
         (message, Some(properties))
     } else {
-        (pop_message(turn, flags, |_, message| Ok(message))?, None)
+        pop_message(turn, flags, |_, message, properties| {
+            Ok((message, properties))
+        })?
     };
 
     // A DISH message is `[group, body]`.
@@ -398,15 +462,11 @@ pub(crate) struct ReceivedPart {
     /// DISH group; empty for other socket types.
     pub(crate) group: Bytes,
     /// ZAP peer properties of an authenticated connection.
-    pub(crate) properties: Option<Arc<omq_tokio::proto::PeerProperties>>,
+    pub(crate) properties: Option<Properties>,
 }
 
 impl ReceivedPart {
-    fn new(
-        frame: Bytes,
-        more: bool,
-        properties: Option<Arc<omq_tokio::proto::PeerProperties>>,
-    ) -> Self {
+    pub(crate) fn new(frame: Bytes, more: bool, properties: Option<Properties>) -> Self {
         Self {
             frame,
             more,
@@ -503,12 +563,23 @@ fn stash_remaining_parts(
     sock: &OmqSocket,
     msg: &omq_tokio::Message,
     start: usize,
+    properties: Option<&Properties>,
 ) -> Result<bool, c_int> {
     let nparts = msg.len();
     let next = start + 1;
 
     if next >= nparts {
         return Ok(false);
+    }
+
+    let rest = (next..nparts).filter_map(|index| msg.part_bytes(index));
+    if authenticated_recv_configured(sock) {
+        // Since this receive began, see `try_pop_moved`.
+        // SAFETY: the caller has the receive turn.
+        let drain = unsafe { sock.recv.authenticated_drain.get() };
+        let properties = properties.cloned().unwrap_or_default();
+        drain.extend(rest.map(|frame| (frame, properties.clone())));
+        return Ok(true);
     }
 
     sock.recv
@@ -519,21 +590,21 @@ fn stash_remaining_parts(
         return Err(ETERM);
     };
 
-    for i in next..nparts {
-        if let Some(b) = msg.part_bytes(i) {
-            drain.push_back(b);
-        }
-    }
+    drain.extend(rest);
 
     Ok(true)
 }
 
-fn decompose_message(sock: &OmqSocket, msg: &omq_tokio::Message) -> Result<(Bytes, bool), c_int> {
+fn decompose_message(
+    sock: &OmqSocket,
+    msg: &omq_tokio::Message,
+    properties: Option<Properties>,
+) -> Result<ReceivedPart, c_int> {
     let start = msg_start_index(sock, msg);
     let head = msg.part_bytes(start).unwrap_or_default();
-    let more = stash_remaining_parts(sock, msg, start)?;
+    let more = stash_remaining_parts(sock, msg, start, properties.as_ref())?;
 
-    Ok((head, more))
+    Ok(ReceivedPart::new(head, more, properties))
 }
 
 /// Copy `data` into the caller buffer, truncating; return its full length.

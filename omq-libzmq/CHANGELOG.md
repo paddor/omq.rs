@@ -50,6 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as in libzmq. `ZMQ_MAXMSGSIZE`, `ZMQ_SNDHWM`, `ZMQ_RCVHWM`, `ZMQ_ROUTING_ID`,
   `ZMQ_IMMEDIATE`, and the options for reconnects, heartbeats, and TCP had no
   effect after the first bind, connect, send, or receive, without an error.
+- The PLAIN, CURVE, ZAP, and WSS options can also change between two calls of
+  `zmq_bind` or `zmq_connect`, as in libzmq, so that each endpoint has its own
+  security. They failed with `EBUSY`. `ZMQ_PLAIN_USERNAME` or `ZMQ_PLAIN_PASSWORD`
+  without a value ends PLAIN for the next connects; it failed with `EINVAL`.
 
 ## [0.19.1] - 2026-12-26
 

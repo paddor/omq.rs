@@ -295,6 +295,37 @@ class LifecycleTest < Minitest::Spec
       RUBY
     end
 
+    # Each step of opening a socket comes to run out of descriptors.
+    it "opens a socket once there are descriptors again" do
+      output = run_script(<<~RUBY)
+        files = []
+        pull = OMQ.rs(:pull, linger: 0)
+        Process.setrlimit(:NOFILE, 64)
+        begin
+          loop { files << File.open(File::NULL) }
+        rescue Errno::EMFILE
+        end
+
+        failed = 0
+        begin
+          endpoint = pull.bind("inproc://omq-rs-descriptors")
+        rescue Errno::EMFILE
+          failed += 1
+          files.pop.close
+          retry
+        end
+        push = OMQ.rs(:push, linger: 0)
+        20.times { files.pop&.close }
+        push.connect(endpoint) << "message"
+        puts failed > 12, pull.recv
+        loop { files << File.open(File::NULL) } rescue nil
+        [push, pull].each(&:close)
+        puts "closed"
+      RUBY
+
+      assert_equal %w[true message closed], output.split
+    end
+
     it "closes the parent's sockets in a forked child" do
       skip "fork unavailable" unless Process.respond_to?(:fork)
 

@@ -237,6 +237,19 @@ class LifecycleTest < Minitest::Spec
       assert closer.join(5), "the close still waits"
     end
 
+    # The same wait as in bind and connect, where it can take as long as a name
+    # server does not answer.
+    it "interrupts a wait for the IO threads" do
+      push = socket(:push, linger: 10)
+      push.connect("ipc://@omq-rs-interrupt-#{$$}") << "queued"
+      native = push.instance_variable_get(:@native)
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+      assert_raises(Timeout::Error) { Timeout.timeout(0.1) { native.close } }
+
+      assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 5
+    end
+
     it "counts the linger once" do
       push = socket(:push, send_hwm: 1, send_timeout: 0.1)
       push.connect("ipc://@omq-rs-linger-once-#{$$}")

@@ -1,3 +1,4 @@
+use std::ffi::c_void;
 use std::future::Future;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -11,7 +12,9 @@ use omq_tokio::engine::LatestReceiver;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 
+use crate::error::map_err;
 use crate::notify::Signals;
+use crate::rb::{self, RbResult, RubyErr};
 
 struct RuntimeState {
     pid: u32,
@@ -109,43 +112,63 @@ fn build_runtime(io_threads: usize) -> io::Result<tokio::runtime::Runtime> {
     }
 }
 
-fn recv_blocking<T>(rx: flume::Receiver<T>, missing: &'static str) -> T {
-    struct RecvBox<U> {
-        rx: flume::Receiver<U>,
-        result: Option<U>,
+/// Wait for a job on the IO threads without the GVL. An exception or a kill
+/// from another thread ends the wait, while the job goes on.
+fn recv_blocking<T>(job: &flume::Receiver<T>) -> RbResult<T> {
+    struct Wait<'a, T> {
+        job: &'a flume::Receiver<T>,
+        interrupts: flume::Receiver<()>,
+        result: Option<Result<T, flume::RecvError>>,
     }
 
-    extern "C" fn blocking_recv<U>(data: *mut libc::c_void) -> *mut libc::c_void {
-        let rd = unsafe { &mut *data.cast::<RecvBox<U>>() };
-        rd.result = rd.rx.recv().ok();
+    extern "C" fn wait<T>(data: *mut c_void) -> *mut c_void {
+        let wait = unsafe { &mut *data.cast::<Wait<'_, T>>() };
+        wait.result = flume::Selector::new()
+            .recv(wait.job, Some)
+            .recv(&wait.interrupts, |_| None)
+            .wait();
         std::ptr::null_mut()
     }
 
-    let mut rd = RecvBox { rx, result: None };
-    unsafe {
-        rb_sys::rb_thread_call_without_gvl(
-            Some(blocking_recv::<T>),
-            (&raw mut rd).cast::<libc::c_void>(),
-            None,
-            std::ptr::null_mut(),
-        );
+    extern "C" fn interrupt(data: *mut c_void) {
+        let _ = unsafe { &*data.cast::<flume::Sender<()>>() }.try_send(());
     }
-    rd.result.expect(missing)
+
+    let (interrupter, interrupts) = flume::bounded::<()>(1);
+    let mut data = Wait {
+        job,
+        interrupts,
+        result: None,
+    };
+    loop {
+        rb::protect_unit(|| unsafe {
+            rb_sys::rb_thread_call_without_gvl(
+                Some(wait::<T>),
+                (&raw mut data).cast::<c_void>(),
+                Some(interrupt),
+                (&raw const interrupter).cast_mut().cast::<c_void>(),
+            );
+        })?;
+        // Without a result, the interrupt was for a signal handler.
+        if let Some(result) = data.result.take() {
+            return result.map_err(|_| RubyErr::runtime("omq-rs: the IO threads ended"));
+        }
+    }
 }
 
-pub fn spawn_blocking<F, T>(io_threads: usize, fut: F) -> T
+pub fn spawn_blocking<F, T>(io_threads: usize, fut: F) -> RbResult<T>
 where
-    F: Future<Output = T> + Send + 'static,
+    F: Future<Output = omq_tokio::Result<T>> + Send + 'static,
     T: Send + 'static,
 {
     let handle = ensure_runtime(io_threads);
-    let (otx, orx) = flume::bounded::<T>(1);
+    let (otx, orx) = flume::bounded(1);
     handle.spawn(async move {
         let out = fut.await;
         let _ = otx.send(out);
     });
 
-    recv_blocking(orx, "omq-rs: runtime dropped result")
+    recv_blocking(&orx)?.map_err(map_err)
 }
 
 pub struct Materialized {
@@ -560,13 +583,13 @@ pub struct Teardown {
 /// Stop the pumps and close the socket, giving queued sends the linger time to
 /// flush: at least 10 ms, and any time without a linger. Blocks the calling
 /// thread until the socket is closed.
-pub fn destroy_socket(io_threads: usize, teardown: Teardown) {
+pub fn destroy_socket(io_threads: usize, teardown: Teardown) -> RbResult<()> {
     let (otx, orx) = flume::bounded::<()>(1);
     spawn_destroy_socket(io_threads, teardown, move || {
         let _ = otx.send(());
     });
 
-    recv_blocking(orx, "omq-rs: close failed");
+    recv_blocking(&orx)
 }
 
 /// Stop the pumps and close the socket on the IO runtime, as

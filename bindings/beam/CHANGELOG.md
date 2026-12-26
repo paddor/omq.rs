@@ -10,6 +10,15 @@
 - With `conflate`, `poll/2` and `select/4` leave the message in the socket, so
   the next receive returns the newest one. It returned the message that the
   poll had seen, however many came after it.
+- A socket that is garbage collected with unsent messages no longer blocks a
+  scheduler thread until a peer took them, which stopped the processes of that
+  scheduler, for ever without a peer. The messages still go out, for as long as
+  the `linger` option says, or without a limit if it was never set.
+- `close/2` with a linger waits in `receive`, not on a dirty scheduler, so
+  lingering closes no longer hold up file IO and other sockets. When the caller
+  dies, the messages still go out.
+- `close/1` follows the `linger` option, which was ignored. It can be set until
+  the close, and is still 0 by default.
 
 ## [0.4.4] - 2026-12-06
 

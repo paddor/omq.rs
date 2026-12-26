@@ -296,7 +296,7 @@ pub fn send_group(
   body: BitArray,
 ) -> Result(Nil, Error)
 
-/// Close socket with zero linger.
+/// Close socket. Unsent messages get the `linger` option, zero by default.
 @external(erlang, "omq_gleam_ffi", "close")
 pub fn close(socket: Socket) -> Result(Nil, Error)
 

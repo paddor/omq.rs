@@ -76,6 +76,10 @@ final class SendRing implements AutoCloseable {
         ATOMIC_LONG.setRelease(control, CONTROL_TAIL / Long.BYTES, tail);
         // Pairs with the worker's parked-flag store and tail recheck.
         VarHandle.fullFence();
+        if (shutdownRequested) {
+            // The worker may have ended without this message.
+            throw new ClosedException("native send ring closed");
+        }
         if ((long) ATOMIC_LONG.getVolatile(control, CONTROL_WORKER_PARKED / Long.BYTES) != 0
                 && ATOMIC_LONG.compareAndSet(control, CONTROL_WORKER_PARKED / Long.BYTES, 1L, 0L)) {
             NativeFfm.sendRingWake(handle);
@@ -172,14 +176,12 @@ final class SendRing implements AutoCloseable {
         return false;
     }
 
+    /**
+     * Rejects further sends. The native close hands over the messages in the ring and wakes a send
+     * that waits.
+     */
     void shutdown() {
         shutdownRequested = true;
-        long current = handle;
-        if (current == 0) {
-            return;
-        }
-        ATOMIC_LONG.setRelease(control, CONTROL_CLOSED / Long.BYTES, 1L);
-        NativeFfm.sendRingWake(current);
     }
 
     private long headAcquire() {
@@ -242,9 +244,6 @@ final class SendRing implements AutoCloseable {
         payloadTail = 0;
         payloadHead = 0;
         handle = created;
-        if (shutdownRequested) {
-            ATOMIC_LONG.setRelease(control, CONTROL_CLOSED / Long.BYTES, 1L);
-        }
     }
 
     @Override

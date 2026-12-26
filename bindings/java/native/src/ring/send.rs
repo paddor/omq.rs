@@ -15,11 +15,13 @@ use omq_tokio::{Error, Message};
 use std::collections::VecDeque;
 use std::ffi::CString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 
 #[repr(C, align(128))]
 struct SendRingControl {
@@ -83,7 +85,7 @@ struct JavaSendRing {
     worker: Option<JoinHandle<()>>,
 }
 
-struct JavaSendRingShared {
+pub(crate) struct JavaSendRingShared {
     socket: BlockingSocket,
     control: Box<SendRingControl>,
     desc: Box<[SendRingDesc]>,
@@ -92,12 +94,17 @@ struct JavaSendRingShared {
     desc_mask: usize,
     last_error_code: AtomicI32,
     last_error_message: Mutex<CString>,
+    /// Set by `finish`: the worker hands off every published message, then
+    /// exits instead of parking.
+    finishing: AtomicBool,
     reclaim: Mutex<SendRingReclaim>,
     worker: OnceLock<thread::Thread>,
     /// Interrupts a worker send blocked on a muted socket at close.
     send_cancel: BlockingRecvCancel,
     space: Mutex<()>,
     space_changed: Condvar,
+    /// Wakes async waits after a change that they wait for.
+    changed: Notify,
 }
 
 struct SendRingReclaim {
@@ -130,11 +137,13 @@ impl JavaSendRing {
             desc_mask: desc_capacity - 1,
             last_error_code: AtomicI32::new(RECV_RING_STATUS_OK),
             last_error_message: Mutex::new(empty_cstring()),
+            finishing: AtomicBool::new(false),
             reclaim: Mutex::new(SendRingReclaim { cursor: 0 }),
             worker: OnceLock::new(),
             send_cancel: BlockingRecvCancel::new(),
             space: Mutex::new(()),
             space_changed: Condvar::new(),
+            changed: Notify::new(),
         });
         let worker_shared = Arc::clone(&shared);
         let worker = thread::spawn(move || send_ring_worker(worker_shared));
@@ -178,9 +187,7 @@ impl JavaSendRing {
     }
 
     fn close(&mut self) {
-        self.shared.control.closed.store(1, Ordering::Release);
-        self.shared.send_cancel.cancel();
-        self.shared.wake();
+        self.shared.abort();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -206,26 +213,73 @@ impl JavaSendRingShared {
         self.control.closed.load(Ordering::Acquire) != 0
     }
 
-    /// Wake a parked worker and a producer waiting for space.
+    fn finishing(&self) -> bool {
+        self.finishing.load(Ordering::SeqCst)
+    }
+
+    /// Let the worker end once the socket has taken every published message.
+    /// A producer that waits gives up.
+    pub(crate) fn finish(&self) {
+        self.finishing.store(true, Ordering::SeqCst);
+        self.wake();
+    }
+
+    /// Wait after `finish` until the worker has ended, or end it after
+    /// `linger`. `None` waits forever.
+    pub(crate) async fn finished(&self, linger: Option<Duration>) {
+        let ended = self.wait_async(|| self.closed());
+        match linger {
+            None => ended.await,
+            Some(linger) => {
+                let _ = tokio::time::timeout(linger, ended).await;
+            }
+        }
+        self.abort();
+    }
+
+    /// Wait until `ready`. The change that makes it true is followed by a
+    /// notification of `changed`.
+    async fn wait_async(&self, ready: impl Fn() -> bool) {
+        loop {
+            let mut changed = pin!(self.changed.notified());
+            changed.as_mut().enable();
+            if ready() {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    /// End the worker. Messages that the socket has not taken are lost.
+    fn abort(&self) {
+        self.control.closed.store(1, Ordering::Release);
+        self.send_cancel.cancel();
+        self.wake();
+    }
+
+    /// Wake a parked worker, a waiting producer and async waits.
     fn wake(&self) {
         if let Some(worker) = self.worker.get() {
             worker.unpark();
         }
         let _space = self.space.lock();
         self.space_changed.notify_all();
+        self.changed.notify_waiters();
     }
 
-    /// Park the worker until the producer publishes past `cursor` or closes.
+    /// Park the worker until the producer publishes past `cursor` or the ring
+    /// closes or finishes.
     fn park_worker(&self, cursor: usize) {
         self.control.worker_parked.store(1, Ordering::SeqCst);
-        if self.control.tail.load(Ordering::SeqCst) == cursor && !self.closed() {
+        if self.control.tail.load(Ordering::SeqCst) == cursor && !self.closed() && !self.finishing()
+        {
             thread::park();
         }
         self.control.worker_parked.store(0, Ordering::Relaxed);
     }
 
-    /// Park the producer until the head moves past `seen`, the ring closes,
-    /// or `timeout` elapses. Returns false on timeout.
+    /// Park the producer until the head moves past `seen`, the ring closes or
+    /// finishes, or `timeout` elapses. Returns false on timeout.
     fn wait_space(&self, seen: usize, timeout: Option<Duration>) -> bool {
         self.wait_until(WAITS_FOR_SPACE, timeout, || {
             self.control.head.load(Ordering::SeqCst) != seen
@@ -233,16 +287,16 @@ impl JavaSendRingShared {
     }
 
     /// Park the producer until the socket has taken every message before
-    /// `cursor`, the ring closes, or `timeout` elapses. Returns false on
-    /// timeout.
+    /// `cursor`, the ring closes or finishes, or `timeout` elapses. Returns
+    /// false on timeout.
     fn wait_submitted(&self, cursor: usize, timeout: Option<Duration>) -> bool {
         self.wait_until(WAITS_FOR_SUBMISSION, timeout, || {
             self.control.submitted.load(Ordering::SeqCst) == cursor
         })
     }
 
-    /// Park the producer until `ready`, the ring closes, or `timeout` elapses.
-    /// The change that makes `ready` true is followed by
+    /// Park the producer until `ready`, the ring closes or finishes, or
+    /// `timeout` elapses. The change that makes `ready` true is followed by
     /// `notify_producer(waits_for)`. Returns false on timeout.
     fn wait_until(
         &self,
@@ -258,7 +312,7 @@ impl JavaSendRingShared {
             .producer_waiting
             .store(waits_for, Ordering::SeqCst);
         let moved = loop {
-            if ready() || self.closed() {
+            if ready() || self.closed() || self.finishing() {
                 break true;
             }
             let wait = match deadline {
@@ -398,6 +452,15 @@ fn send_ring_worker(shared: Arc<JavaSendRingShared>) {
             if shared.closed() {
                 break;
             }
+            if shared.finishing() {
+                // A producer that publishes later sees the shutdown, so this
+                // reload sees every message that counts.
+                cached_tail = shared.control.tail.load(Ordering::SeqCst);
+                if cached_tail == head {
+                    break;
+                }
+                continue;
+            }
             if spins < 512 {
                 send_ring_spin(&mut spins);
             } else {
@@ -495,12 +558,14 @@ pub extern "C" fn omq_java_send_ring_create(
                 "payloadCapacity must be greater than zero".to_string(),
             ));
         }
-        let socket = socket_from_handle(socket_handle)?.materialize()?;
-        Ok(Box::into_raw(Box::new(JavaSendRing::new(
-            socket,
+        let socket = socket_from_handle(socket_handle)?;
+        let ring = JavaSendRing::new(
+            socket.materialize()?,
             desc_capacity as usize,
             payload_capacity as usize,
-        ))) as i64)
+        );
+        socket.set_send_ring(Arc::clone(&ring.shared));
+        Ok(Box::into_raw(Box::new(ring)) as i64)
     }));
 
     match result {

@@ -191,6 +191,7 @@ async fn a_closed_socket_does_not_read_on_while_its_output_waits() {
         pool: None,
         send_pipe: None,
         socket: socket.clone(),
+        notify: true,
     };
     let (handle, _task) = spawn_on(stream, peer, &io, io.reserve_thread(), Ok);
     let inbox = crate::engine::data_inbox::SenderLanes::default().bind(&handle.data_inbox);

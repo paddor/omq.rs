@@ -96,8 +96,8 @@ pub(crate) fn disconnect(sock: *mut c_void, endpoint: &str) {
 }
 
 /// Send one message.
-pub(crate) fn send(sock: *mut c_void, frames: &[&str]) {
-    for (index, frame) in frames.iter().enumerate() {
+pub(crate) fn send(sock: *mut c_void, frames: &[impl AsRef<[u8]>]) {
+    for (index, frame) in frames.iter().map(AsRef::as_ref).enumerate() {
         let more = index + 1 < frames.len();
         let flags = if more { ZMQ_SNDMORE } else { 0 };
         let sent = zmq_send(sock, frame.as_ptr().cast(), frame.len(), flags);

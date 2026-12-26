@@ -103,6 +103,7 @@ impl SocketDriver {
                 .take()
                 .and_then(crate::engine::SendPipeLease::detach),
             socket: self.link.recv_tx.clone(),
+            notify: !peer.options.libzmq.stream_without_notify,
         };
 
         let (handle, task) = crate::transport::stream_raw::spawn_on(

@@ -566,7 +566,7 @@ impl AsyncSocket {
         let stream = py
             .detach(|| ctx.with_socket(&sock, |s| async move { Ok(s.monitor()) }))
             .map_err(map_err)?;
-        Ok(crate::socket::Monitor::from_stream(&self.inner.ctx, stream))
+        crate::socket::Monitor::from_stream(&self.inner.ctx, stream)
     }
 
     // ── Options ─────────────────────────────────────────────────────

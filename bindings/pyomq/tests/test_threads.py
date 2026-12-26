@@ -41,6 +41,40 @@ with Context() as ctx:
     )
 
 
+def test_a_socket_closes_during_its_first_use(run_script):
+    run_script(
+        """
+import sys
+import threading
+import pyomq as zmq
+
+sys.setswitchinterval(1e-5)
+errors = []
+
+def use(sock, started):
+    started.append(True)
+    try:
+        sock.connections()
+    except zmq.ContextTerminated:
+        pass
+    except BaseException as error:
+        errors.append(error)
+
+with zmq.Context() as ctx:
+    for _ in range(300):
+        sock = ctx.socket(zmq.DEALER)
+        started = []
+        thread = threading.Thread(target=use, args=(sock, started))
+        thread.start()
+        while not started:
+            pass
+        sock.close()
+        thread.join()
+assert not errors, errors[0]
+"""
+    )
+
+
 @pytest.mark.parametrize("module", ["pyomq", "pyomq.asyncio"])
 @pytest.mark.parametrize("end", ["ctx.term()", "ctx.destroy()", "del ctx"])
 def test_context_ends_while_a_callback_runs(run_script, module, end):

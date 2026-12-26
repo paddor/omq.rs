@@ -90,7 +90,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Blocking calls on a shadow of a `pyomq.asyncio` socket, and `result()` of its
   futures, work in a process with more than 1,000 open files. They raised
   `ValueError: filedescriptor out of range in select()`.
-- Threads that use a new socket at the same time no longer hang the process.
+- Threads that use a new socket at the same time no longer hang the process, and
+  a `close()` meanwhile ends their calls with `ContextTerminated`.
 - `Context.term()` and `destroy()` no longer hang the process while a PLAIN,
   CURVE or `pyomq.auth` callback runs, nor while a message sent with
   `copy=False` is freed. When the context ends during a proxy or another call in

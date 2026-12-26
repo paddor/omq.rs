@@ -98,9 +98,12 @@ impl ContextInner {
         Ok(Self::from_shared_context(ctx))
     }
 
-    fn ensure_runtime(&self) -> PyResult<Handle> {
+    /// The context of the runtime, which the first use starts.
+    ///
+    /// Does not take the GIL: a thread that has it may wait for `state`.
+    fn live_context(&self) -> Result<omq_tokio::Context, PError> {
         if self.terminated.load(Ordering::Acquire) {
-            return Err(crate::error::map_err(PError::Closed));
+            return Err(PError::Closed);
         }
         let mut guard = self.state.lock().unwrap();
         let pid = std::process::id();
@@ -108,17 +111,17 @@ impl ContextInner {
             && rt.pid == pid
         {
             if rt.ctx.is_terminated() {
-                return Err(crate::error::map_err(PError::Closed));
+                return Err(PError::Closed);
             }
-            return Ok(rt.ctx.handle().clone());
+            return Ok(rt.ctx.clone());
         }
-        if !self.owns_runtime {
-            return Err(crate::error::map_err(PError::Closed));
+        // `term()` in another thread may have taken it since the first look.
+        if !self.owns_runtime || self.terminated.load(Ordering::Acquire) {
+            return Err(PError::Closed);
         }
         let ctx = omq_tokio::Context::with_config(omq_tokio::ContextConfig {
             io_threads: self.io_threads,
         });
-        let handle = ctx.handle().clone();
         if let Some(stale) = guard.take() {
             // In a forked child the inherited runtime threads no longer
             // exist. Do not drop the context and try to join them.
@@ -127,10 +130,10 @@ impl ContextInner {
         let lingering = Some(Lingering::of_owner(ctx.share_key()));
         *guard = Some(RuntimeState {
             pid,
-            ctx,
+            ctx: ctx.clone(),
             lingering,
         });
-        Ok(handle)
+        Ok(ctx)
     }
 
     /// Begin to close a socket: the runtime, and what keeps `term()` waiting.
@@ -155,19 +158,11 @@ impl ContextInner {
     }
 
     pub fn runtime_handle(&self) -> PyResult<Handle> {
-        self.ensure_runtime()
+        Ok(self.runtime_context()?.handle().clone())
     }
 
     pub fn runtime_context(&self) -> PyResult<omq_tokio::Context> {
-        let _ = self.ensure_runtime()?;
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .as_ref()
-            .expect("runtime initialized")
-            .ctx
-            .clone())
+        self.live_context().map_err(crate::error::map_err)
     }
 
     /// Build a socket using omq-tokio's native blocking adapter.

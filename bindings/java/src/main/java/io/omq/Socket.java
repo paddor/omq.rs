@@ -220,11 +220,14 @@ public final class Socket implements AutoCloseable {
             byte[][] parts = message.toNative();
             synchronized (state) {
                 long handle = state.handle();
+                long start = System.nanoTime();
                 if (!drainSendRing(timeoutMillis)) {
                     return false;
                 }
+                long waited = (System.nanoTime() - start) / 1_000_000L;
                 return Native.socketSendMultipartTimeout(
-                        handle, parts, message.routingId().orElse(0), timeoutMillis) != 0;
+                        handle, parts, message.routingId().orElse(0),
+                        Math.max(0, timeoutMillis - waited)) != 0;
             }
         } finally {
             operationLock.unlock();

@@ -56,6 +56,8 @@
   As many waiting sends as carriers, by default one per CPU, stopped all
   virtual threads of the process, also those that would have received the
   messages. Such a send now parks like a blocking receive.
+- A timed send after `Socket.send(byte[])` on PUSH and SCATTER took up to
+  twice its timeout.
 
 ## [0.6.6] - 2026-12-06
 

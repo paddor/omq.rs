@@ -495,7 +495,7 @@ where
         let result = session.serve_to_the_end(&mut io, &mut waits).await;
         // A wait for a permit would take the space for the farewell.
         waits.authenticated.rearm();
-        session.deliver_farewell(&result).await;
+        session.deliver_farewells(&result).await;
         *transport = Some(io);
         result
     }
@@ -638,6 +638,8 @@ impl<'c> Session<'c> {
         enable_transmit_slot_after_handshake(self.transmit_slot.as_deref(), &self.connection);
         self.heartbeat.activate(&self.connection);
         self.control.socket_closed = self.delivery.receive_closed();
+        debug_assert!(self.delivery.pending.is_none());
+        self.delivery.pending = self.messages.arrival.take();
         Ok(())
     }
 

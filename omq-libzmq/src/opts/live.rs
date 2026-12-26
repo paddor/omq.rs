@@ -47,19 +47,25 @@ fn message(optval: OptIn) -> Result<Option<Bytes>, c_int> {
     Ok((!bytes.is_empty()).then(|| Bytes::from(bytes)))
 }
 
-/// `ZMQ_CONNECT_ROUTING_ID` of the next connect. A REP takes it, but its
-/// messages have no routing IDs that it could change.
-pub(super) fn set_connect_routing_id(
+/// What a ROUTER or STREAM hears of its peers. A REP takes these options too,
+/// without effect: it receives no routing IDs and no messages without a body.
+pub(super) fn set_peer_routing_option(
     sock: &Arc<OmqSocket>,
     option: c_int,
     optval: OptIn,
 ) -> Result<bool, c_int> {
-    if option != ZMQ_CONNECT_ROUTING_ID {
-        return Ok(false);
+    match option {
+        // For the next connect.
+        ZMQ_CONNECT_ROUTING_ID => {
+            let id = message(optval)?.ok_or(libc::EINVAL)?;
+            change_upcoming(sock, |options| options.connect_routing_id = Some(id))
+        }
+        ZMQ_ROUTER_NOTIFY => {
+            let notify = optval.i32()?;
+            change_upcoming(sock, |options| options.router_notify = notify)
+        }
+        _ => Ok(false),
     }
-
-    let id = message(optval)?.ok_or(libc::EINVAL)?;
-    change_upcoming(sock, |options| options.connect_routing_id = Some(id))
 }
 
 /// A connect has succeeded, and with the routing ID that was set for it.

@@ -11,7 +11,7 @@ impl InprocRelay {
     pub(super) async fn deliver_farewell(&mut self, completion: &mut CompletionProgress) {
         let partner_gone = !self.open.control && !self.open.receive;
         let closing = self.closing.requested || self.closing.discard_receive;
-        let farewell = self.messages.farewell.take();
+        let farewell = self.messages.farewells.pop_front();
         let Some(mut farewell) = farewell.filter(|_| partner_gone && !closing) else {
             return;
         };

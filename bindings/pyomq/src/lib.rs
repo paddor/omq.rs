@@ -10,6 +10,7 @@ mod error;
 mod fd;
 mod frame;
 mod interrupt;
+mod linger;
 mod notify;
 mod options;
 mod outbound;

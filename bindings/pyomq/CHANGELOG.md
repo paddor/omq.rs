@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `close()` returns at once, as in pyzmq, and the socket sends its messages in the
+  background for up to `LINGER`. `Context.term()` waits for that. A `close()` with
+  `LINGER` set blocked for that time while its peer took nothing, which hung a
+  program that reads the messages in the same thread or event loop. Ctrl+C ends
+  `term()`, and it can be called again.
 - Ctrl+C ends a blocking call in the main thread, as in pyzmq: `recv()`,
   `send()`, `poll()`, `proxy()`, `MessageTracker.wait()` and the `recv()` of a
   monitor. Other signal handlers run while such a call waits. Python programs

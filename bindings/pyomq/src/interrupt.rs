@@ -19,7 +19,7 @@ pub(crate) fn wait<T: Send>(
     timeout: Option<Duration>,
     mut wait: impl FnMut(Option<Duration>) -> Option<T> + Send,
 ) -> PyResult<Option<T>> {
-    if timeout == Some(Duration::ZERO) || !on_main_thread(py)? {
+    if timeout == Some(Duration::ZERO) || !on_main_thread(py) {
         return Ok(py.detach(|| wait(timeout)));
     }
     let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
@@ -53,7 +53,7 @@ pub(crate) fn receive<T: Send>(
 }
 
 /// Whether Python would run signal handlers in this thread.
-fn on_main_thread(py: Python<'_>) -> PyResult<bool> {
+fn on_main_thread(py: Python<'_>) -> bool {
     thread_local! {
         // A forked child goes on in the thread that forked, whichever it was.
         static KNOWN: Cell<Option<(u32, bool)>> = const { Cell::new(None) };
@@ -63,11 +63,15 @@ fn on_main_thread(py: Python<'_>) -> PyResult<bool> {
     if let Some((known_gen, main)) = KNOWN.get()
         && known_gen == fork_gen
     {
-        return Ok(main);
+        return main;
     }
-    let threading = py.import("threading")?;
-    let main = threading.call_method0("main_thread")?.getattr("ident")?;
-    let main = main.eq(threading.call_method0("get_ident")?)?;
+    let asked = || -> PyResult<bool> {
+        let threading = py.import("threading")?;
+        let main = threading.call_method0("main_thread")?.getattr("ident")?;
+        main.eq(threading.call_method0("get_ident")?)
+    };
+    // Python that ends has no modules any more. It does so in the main thread.
+    let main = asked().unwrap_or(true);
     KNOWN.set(Some((fork_gen, main)));
-    Ok(main)
+    main
 }

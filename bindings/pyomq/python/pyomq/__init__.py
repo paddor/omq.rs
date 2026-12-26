@@ -1724,6 +1724,25 @@ class Context[SocketT: _BaseSocket[Any, Any]](metaclass=_ContextMeta):
             return cast(Self, cls._instance)
 
     def term(self) -> None:
+        """Close the sockets and wait until all closed ones have sent their messages.
+
+        ``LINGER`` limits that. If a signal handler raises, this can be called
+        again.
+        """
+        self._close_sockets()
+        if not self._is_shadow:
+            self._ctx.term()
+
+    def destroy(self, linger: int | None = None) -> None:
+        """``term()`` with another ``LINGER`` for the sockets that are open."""
+        for s in list(self._sockets):
+            if not s.closed:
+                if linger is not None:
+                    s.setsockopt(LINGER, linger)
+                s.close()
+        self.term()
+
+    def _close_sockets(self) -> None:
         self._closed = True
         for s in list(self._sockets):
             if not s.closed:
@@ -1731,20 +1750,11 @@ class Context[SocketT: _BaseSocket[Any, Any]](metaclass=_ContextMeta):
         self._sockets.clear()
         if not self._is_shadow:
             _zap.forget(self)
-            self._ctx.term()
-
-    def destroy(self, linger: int | None = None) -> None:
-        for s in list(self._sockets):
-            if not s.closed:
-                if linger is not None:
-                    s.setsockopt(LINGER, linger)
-                s.close()
-        self._sockets.clear()
-        self.term()
 
     def __del__(self) -> None:
+        # The native context waits in the background for what the sockets send.
         if not self._closed:
-            self.term()
+            self._close_sockets()
 
     def __enter__(self) -> Self:
         return self

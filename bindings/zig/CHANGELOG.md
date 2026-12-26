@@ -7,6 +7,9 @@
 - `sendMultipart` sends the whole message or nothing. When the last part would
   have blocked or was too large, the parts before it went out in front of the
   next message. Without parts it returns `error.Invalid`, not success.
+- `recvMultipartAlloc` no longer frees a part twice, which crashed the program,
+  when the context is shut down between a part and the check for more parts. The
+  message is returned.
 
 ## [0.2.6] - 2026-11-28
 

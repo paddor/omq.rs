@@ -251,6 +251,11 @@ pub const FrameMessage = struct {
     }
 };
 
+const Part = struct {
+    data: []u8,
+    more: bool,
+};
+
 /// `struct iovec`, which `zmq.h` only declares.
 const IoVec = extern struct {
     base: *const anyopaque,
@@ -626,6 +631,10 @@ pub const Socket = struct {
     }
 
     pub fn recvAlloc(self: *Socket, allocator: std.mem.Allocator, flags: i32) ![]u8 {
+        return (try self.recvPart(allocator, flags)).data;
+    }
+
+    fn recvPart(self: *Socket, allocator: std.mem.Allocator, flags: i32) !Part {
         var msg: c.zmq_msg_t = undefined;
         try check(c.zmq_msg_init(&msg));
         defer _ = c.zmq_msg_close(&msg);
@@ -633,7 +642,10 @@ pub const Socket = struct {
         if (c.zmq_msg_recv(&msg, try self.ptr(), flags) == -1) return mapErrno();
 
         const len = c.zmq_msg_size(&msg);
-        return allocator.dupe(u8, try msgDataSlice(&msg, len));
+        return .{
+            .data = try allocator.dupe(u8, try msgDataSlice(&msg, len)),
+            .more = c.zmq_msg_more(&msg) != 0,
+        };
     }
 
     pub fn recvFrameAlloc(self: *Socket, allocator: std.mem.Allocator, flags: i32) !Frame {
@@ -672,10 +684,12 @@ pub const Socket = struct {
         }
 
         while (true) {
-            const part = try self.recvAlloc(allocator, flags);
-            errdefer allocator.free(part);
-            try parts.append(part);
-            if (try self.getInt(RCVMORE) == 0) break;
+            const part = try self.recvPart(allocator, flags);
+            {
+                errdefer allocator.free(part.data);
+                try parts.append(part.data);
+            }
+            if (!part.more) break;
         }
 
         return .{

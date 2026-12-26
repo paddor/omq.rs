@@ -591,6 +591,58 @@ fn expectParts(socket: *omq.Socket, expected: []const []const u8) !void {
     for (expected, got.parts) |want, part| try testing.expectEqualStrings(want, part);
 }
 
+/// Shuts a context down as soon as it allocates.
+const ShutdownAllocator = struct {
+    ctx: *omq.Context,
+
+    fn allocator(self: *ShutdownAllocator) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{
+            .alloc = alloc,
+            .resize = resize,
+            .remap = remap,
+            .free = free,
+        } };
+    }
+
+    fn alloc(raw: *anyopaque, len: usize, alignment: std.mem.Alignment, ret: usize) ?[*]u8 {
+        const self: *ShutdownAllocator = @ptrCast(@alignCast(raw));
+        self.ctx.shutdown() catch {};
+        return testing.allocator.rawAlloc(len, alignment, ret);
+    }
+
+    fn resize(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, len: usize, ret: usize) bool {
+        return testing.allocator.rawResize(memory, alignment, len, ret);
+    }
+
+    fn remap(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, len: usize, ret: usize) ?[*]u8 {
+        return testing.allocator.rawRemap(memory, alignment, len, ret);
+    }
+
+    fn free(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret: usize) void {
+        testing.allocator.rawFree(memory, alignment, ret);
+    }
+};
+
+test "a shutdown during a multipart receive does not cost the message" {
+    var ctx = try omq.Context.init();
+    defer ctx.deinit();
+
+    var pull = try ctx.socket(omq.PULL);
+    defer pull.deinit();
+    var push = try ctx.socket(omq.PUSH);
+    defer push.deinit();
+    const bound = try pull.bind(allocator, "inproc://zig-shutdown-receive");
+    defer allocator.free(bound);
+    try push.connect(allocator, bound);
+    _ = try push.send("whole", 0);
+
+    var shutdown: ShutdownAllocator = .{ .ctx = &ctx };
+    var got = try pull.recvMultipartAlloc(shutdown.allocator(), 0);
+    defer got.deinit();
+    try testing.expectEqual(@as(usize, 1), got.parts.len);
+    try testing.expectEqualStrings("whole", got.parts[0]);
+}
+
 test "identity and plain option bytes round trip" {
     var ctx = try omq.Context.init();
     defer ctx.deinit();

@@ -4,7 +4,7 @@ use crate::engine::transmit_slot::{SlotConfig, TryFrameResult};
 use omq_proto::options::Options;
 use omq_proto::proto::transform::{CompressionKind, MessageDecoder, MessageEncoder};
 
-fn kinds() -> Vec<Option<CompressionKind>> {
+pub(super) fn kinds() -> Vec<Option<CompressionKind>> {
     vec![
         None,
         #[cfg(feature = "lz4")]
@@ -32,19 +32,30 @@ fn worker(
     (worker, ctrl)
 }
 
-fn profile(kind: Option<CompressionKind>, options: &Options) -> Option<CodecProfile> {
+pub(super) fn profile(kind: Option<CompressionKind>, options: &Options) -> Option<CodecProfile> {
     kind.map(|kind| CodecProfile::new(kind, options))
 }
 
-/// Register a peer in codec group `group` subscribed to and joined on `topic`.
-fn add_peer(
-    worker: &mut LaneWorker,
+pub(super) fn dictionary(kind: CompressionKind) -> Bytes {
+    match kind {
+        #[cfg(feature = "lz4")]
+        CompressionKind::Lz4 => Bytes::from_static(b"topic common prefix body"),
+        #[cfg(feature = "zstd")]
+        CompressionKind::Zstd => omq_proto::proto::transform::train_zdict(
+            &[b"topic common prefix body".as_slice(); 200],
+            2048,
+        )
+        .unwrap(),
+        _ => unreachable!(),
+    }
+}
+
+pub(super) fn codec_slot(
     id: u64,
-    group: usize,
     codec: Option<CodecProfile>,
     cap: usize,
 ) -> Arc<PeerTransmitSlot> {
-    let slot = PeerTransmitSlot::with_config(
+    PeerTransmitSlot::with_config(
         id,
         SlotConfig {
             has_transform: codec.is_some(),
@@ -55,8 +66,18 @@ fn add_peer(
             msg_cap: cap,
             ..SlotConfig::default()
         },
-    );
+    )
+}
 
+/// Register a peer in codec group `group` subscribed to and joined on `topic`.
+fn add_peer(
+    worker: &mut LaneWorker,
+    id: u64,
+    group: usize,
+    codec: Option<CodecProfile>,
+    cap: usize,
+) -> Arc<PeerTransmitSlot> {
+    let slot = codec_slot(id, codec, cap);
     worker.handle_control(LaneControl::AddPeer {
         add: LanePeerAdd {
             peer_id: id,
@@ -64,6 +85,7 @@ fn add_peer(
             any_groups: false,
         },
         codec_group: group,
+        after: 0,
     });
 
     worker.handle_control(LaneControl::Subscribe {
@@ -83,7 +105,7 @@ fn dispatch(body: &[u8]) -> Message {
     Message::multipart([Bytes::from_static(b"topic"), Bytes::copy_from_slice(body)])
 }
 
-fn decoder(kind: Option<CompressionKind>, options: &Options) -> Option<MessageDecoder> {
+pub(super) fn decoder(kind: Option<CompressionKind>, options: &Options) -> Option<MessageDecoder> {
     kind.map(|kind| {
         MessageEncoder::for_compression_kind(kind, options)
             .unwrap()
@@ -93,7 +115,10 @@ fn decoder(kind: Option<CompressionKind>, options: &Options) -> Option<MessageDe
 }
 
 /// Decode using the production ZMTP frame decoder and production transforms.
-fn receive(slot: &PeerTransmitSlot, decoder: &mut Option<MessageDecoder>) -> (Vec<Message>, usize) {
+pub(super) fn receive(
+    slot: &PeerTransmitSlot,
+    decoder: &mut Option<MessageDecoder>,
+) -> (Vec<Message>, usize) {
     let mut chunks = Vec::new();
     slot.drain(&mut chunks, usize::MAX);
     let mut input = Bytes::from(
@@ -405,6 +430,7 @@ async fn nodrop_services_ready_groups_and_removal_discards_only_old_connection_o
             any_groups: false,
         },
         codec_group: 0,
+        after: 0,
     });
 
     assert!(

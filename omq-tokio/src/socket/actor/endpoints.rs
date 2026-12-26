@@ -26,6 +26,8 @@ pub(super) struct DialStart {
     /// The queue of the route this dial loop replaces.
     pub(super) queue: Option<CarriedQueue>,
     pub(super) contested: Option<ContestedIdentity>,
+    /// The fan-out lane that served the route.
+    pub(super) lane_start: Option<crate::routing::LaneStart>,
 }
 
 impl From<FirstAttempt> for DialStart {
@@ -531,6 +533,7 @@ impl SocketDriver {
             first_route,
             queue,
             contested,
+            lane_start,
         } = start;
         let Some(route_id) = self.alloc_id() else {
             return;
@@ -539,14 +542,7 @@ impl SocketDriver {
 
         let cancel = self.link.cancel.child_token();
         let failed_attempts = Arc::new(std::sync::atomic::AtomicU32::new(failed_attempts));
-        // Inproc and raw STREAM have no ZMTP handshake to admit.
-        let setup = crate::transport::setup::DialSetup {
-            admission: (!matches!(endpoint, Endpoint::Inproc { .. })
-                && self.socket_type != SocketType::Stream)
-                .then(|| self.endpoints.dial_admission.clone()),
-            timeout: dial_setup_timeout(&endpoint, &options),
-            cancel: cancel.clone(),
-        };
+        let setup = self.dial_setup(&endpoint, &options, cancel.clone());
 
         let task = tokio::spawn(
             super::dialer::DialTask {
@@ -565,6 +561,7 @@ impl SocketDriver {
                 first,
                 failed_attempts: failed_attempts.clone(),
                 first_delay,
+                io_thread: lane_start.map(|start| start.lane),
                 io_pool: self.resources.io_pool.clone(),
             }
             .run(),
@@ -584,11 +581,28 @@ impl SocketDriver {
             queue: RouteQueue::new(send_pipe_rx),
             failed_attempts,
             contested,
+            lane_start,
         });
     }
 }
 
 impl SocketDriver {
+    fn dial_setup(
+        &self,
+        endpoint: &Endpoint,
+        options: &Options,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> crate::transport::setup::DialSetup {
+        // Inproc and raw STREAM have no ZMTP handshake to admit.
+        let handshake =
+            !matches!(endpoint, Endpoint::Inproc { .. }) && self.socket_type != SocketType::Stream;
+        crate::transport::setup::DialSetup {
+            admission: handshake.then(|| self.endpoints.dial_admission.clone()),
+            timeout: dial_setup_timeout(endpoint, options),
+            cancel,
+        }
+    }
+
     /// The send pipe of a new connect route: a carried queue, or a new one.
     fn route_send_pipe(
         &mut self,

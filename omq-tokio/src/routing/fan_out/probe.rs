@@ -114,7 +114,7 @@ impl ProbePeer {
             .await
             .unwrap();
 
-        fanout.connection_added(id, self.handle.clone().into(), 0);
+        fanout.connection_added(id, self.handle.clone().into(), 0, &mut None);
         if let Some(ack) = fanout.peer_subscribe(id, Bytes::from_static(b"topic")) {
             ack.await.unwrap();
         }

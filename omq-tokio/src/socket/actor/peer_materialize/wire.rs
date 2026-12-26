@@ -161,9 +161,11 @@ fn prepare_shm_stream(
     Some((AnyStream::Shm(carrier), Some(state)))
 }
 
+/// `io_thread` served the connect route before.
 pub(super) fn reserve_peer_io(
     pool: &crate::context::IoPoolHandle,
     endpoint: &Endpoint,
+    io_thread: Option<usize>,
 ) -> crate::context::IoThreadLease {
     #[cfg(target_os = "linux")]
     if matches!(endpoint, Endpoint::Shm(_)) {
@@ -177,7 +179,7 @@ pub(super) fn reserve_peer_io(
 
     #[cfg(not(target_os = "linux"))]
     let _ = endpoint;
-    pool.reserve_thread()
+    pool.reserve_thread_or(io_thread)
 }
 
 fn codec_passthrough_info(setup: Option<&CodecSetup>) -> Option<(bytes::Bytes, usize)> {

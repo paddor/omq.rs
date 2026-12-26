@@ -34,6 +34,9 @@ pub(super) struct CarrierConnect<'a> {
     /// Data IO runtimes; QUIC connects on the peer's assigned runtime.
     #[cfg(feature = "quic")]
     pub(super) io_pool: &'a crate::context::IoPoolHandle,
+    /// The runtime that served the connect route before.
+    #[cfg(feature = "quic")]
+    pub(super) io_thread: Option<usize>,
 }
 
 /// What `bind_any` / `connect_any` hand back. Either a byte-stream
@@ -511,7 +514,7 @@ async fn connect_quic(endpoint: &Endpoint, carrier: CarrierConnect<'_>) -> Resul
         endpoint,
         carrier.options,
         carrier.deadline,
-        carrier.io_pool,
+        carrier.io_pool.reserve_thread_or(carrier.io_thread),
     )
     .await?;
     let peer_ident = PeerIdent::Socket(stream.remote_address());

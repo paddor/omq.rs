@@ -41,7 +41,9 @@ use omq_proto::routing::{FanOutKind, SendCategory, send_category};
 use tokio::sync::oneshot;
 
 pub(crate) use exclusive::{ExclusiveSend, Submitter as ExclusiveSubmitter};
-pub(crate) use fan_out::{ConflatingFanOut, FanOutMode, FanOutSend, Submitter as FanOutSubmitter};
+pub(crate) use fan_out::{
+    ConflatingFanOut, FanOutMode, FanOutSend, LaneStart, Submitter as FanOutSubmitter,
+};
 pub(crate) use identity::{IdentityRecv, IdentitySend, Submitter as IdentitySubmitter};
 pub(crate) use latency::{LatencySend, Submitter as LatencySubmitter};
 pub(crate) use recv_strategy::RecvStrategy;
@@ -126,13 +128,15 @@ pub(crate) fn rep_reply_with_envelope(envelope: &RepEnvelope, body: Message) -> 
 }
 
 /// A peer that just became routable, as handed to the send strategy.
-pub(crate) struct AddedPeer {
+pub(crate) struct AddedPeer<'a> {
     pub(crate) peer_id: u64,
     pub(crate) route_id: u64,
     pub(crate) handle: ActorPeerDriverHandle,
     pub(crate) identity: Bytes,
     pub(crate) is_inproc: bool,
     pub(crate) io_thread: usize,
+    /// Kept with the peer's connect route. Only fan-out uses it.
+    pub(crate) lane_start: &'a mut Option<LaneStart>,
 }
 
 /// Send-side policy.
@@ -422,7 +426,7 @@ impl SendStrategy {
 
     /// Route sends to a ready peer. Returns the producer of its connect
     /// route when the peer takes sends through its own.
-    pub(crate) fn connection_added(&mut self, peer: AddedPeer) -> Option<SendPipeProducer> {
+    pub(crate) fn connection_added(&mut self, peer: AddedPeer<'_>) -> Option<SendPipeProducer> {
         let AddedPeer {
             peer_id,
             route_id,
@@ -430,6 +434,7 @@ impl SendStrategy {
             identity: peer_identity,
             is_inproc,
             io_thread,
+            lane_start,
         } = peer;
 
         match self {
@@ -437,7 +442,7 @@ impl SendStrategy {
             Self::RoundRobin(s) => return s.connection_added(route_id, &handle),
             Self::Latency(s) => s.connection_added(route_id, &handle),
             Self::Exclusive(s) => return s.connection_added(route_id, &handle),
-            Self::FanOut(s) => s.connection_added(peer_id, handle, io_thread),
+            Self::FanOut(s) => s.connection_added(peer_id, handle, io_thread, lane_start),
             Self::Conflate(s) => s.connection_added(peer_id, &handle, false),
             Self::Identity(s) => s.connection_added(peer_id, handle, peer_identity, is_inproc),
         }

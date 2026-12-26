@@ -72,6 +72,7 @@ fn add_inbox_peer(
             routes: crate::engine::driver::DirectRoutes::default(),
         },
         0,
+        &mut None,
     );
 
     assert!(sender.peer_subscribe(id, Bytes::new()).is_none());

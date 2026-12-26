@@ -9,14 +9,16 @@ fn shm_endpoint_assignments_stay_on_one_thread_despite_peer_load() {
     let pool = context.core().io_pool_handle();
     let endpoint: Endpoint = "shm://@single-lane-test".parse().unwrap();
 
-    let first = reserve_peer_io(&pool, &endpoint);
-    let peers: Vec<_> = (0..32).map(|_| reserve_peer_io(&pool, &endpoint)).collect();
+    let first = reserve_peer_io(&pool, &endpoint, None);
+    let peers: Vec<_> = (0..32)
+        .map(|_| reserve_peer_io(&pool, &endpoint, None))
+        .collect();
     assert!(peers.iter().all(|peer| peer.index() == first.index()));
 
     let thread = first.index();
     drop(peers);
     drop(first);
-    assert_eq!(reserve_peer_io(&pool, &endpoint).index(), thread);
+    assert_eq!(reserve_peer_io(&pool, &endpoint, None).index(), thread);
 }
 
 #[tokio::test]
@@ -209,5 +211,6 @@ fn configured_peer(endpoint: &str, options: Options) -> PeerSetup {
         lane: Lane::Dialed(1),
         send_pipe_rx: None,
         options: Arc::new(options),
+        io_thread: None,
     }
 }

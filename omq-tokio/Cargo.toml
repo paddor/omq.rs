@@ -285,6 +285,10 @@ name = "omq_draft_types"
 path = "tests/draft_types.rs"
 
 [[test]]
+name = "omq_fan_out_reconnect"
+path = "tests/fan_out_reconnect.rs"
+
+[[test]]
 name = "omq_fuzz_parsers"
 path = "tests/fuzz_parsers.rs"
 

@@ -39,6 +39,7 @@ impl SocketDriver {
                     route_id: self.next_peer_id,
                     lane: Lane::Accepted(self.next_peer_id),
                     send_pipe_rx: None,
+                    io_thread: None,
                 };
 
                 self.spawn_on_handshake(*conn, peer);
@@ -51,23 +52,20 @@ impl SocketDriver {
                 // The route owns its original options even when a completed
                 // transport waits behind newer endpoint operations. A route
                 // that waits since this dial takes no connection.
-                let Some((options, first_route)) = self
-                    .endpoints
-                    .dialer(route_id)
-                    .filter(|dialer| dialer.waits_for().is_none())
-                    .map(|dialer| (dialer.options.clone(), dialer.first_route))
-                else {
+                let dialer = self.endpoints.dialer(route_id);
+                let Some(dialer) = dialer.filter(|dialer| dialer.waits_for().is_none()) else {
                     return;
                 };
 
                 let peer = PeerSetup {
                     endpoint,
                     ident: conn.peer_ident().clone(),
-                    options,
+                    options: dialer.options.clone(),
                     side: Side::Connect,
                     route_id,
-                    lane: Lane::Dialed(first_route),
+                    lane: Lane::Dialed(dialer.first_route),
                     send_pipe_rx: self.lend_route_queue(route_id),
+                    io_thread: dialer.lane_start.map(|start| start.lane),
                 };
 
                 self.spawn_on_handshake(*conn, peer);
@@ -212,6 +210,7 @@ impl SocketDriver {
         let iroh_node = dialer.iroh_node.clone();
         let contested = dialer.contested.clone();
         let first_route = Some(dialer.first_route);
+        let lane_start = dialer.lane_start;
         // Local admission limits can clear. No peer handshake has failed.
         let redial = !matches!(options.reconnect, ReconnectPolicy::Disabled);
         // Nothing took from the queue: the connection never became a peer.
@@ -228,6 +227,7 @@ impl SocketDriver {
                     first_route,
                     queue,
                     contested,
+                    lane_start,
                     ..Default::default()
                 },
             );
@@ -296,18 +296,14 @@ impl SocketDriver {
                 .saturating_add(1)
         };
 
+        let dialer = self.endpoints.dialer(route_id);
+        let lane_start = dialer.and_then(|dialer| dialer.lane_start);
         #[cfg(feature = "iroh")]
-        let iroh_node = self
-            .endpoints
-            .dialer(route_id)
-            .and_then(|dialer| dialer.iroh_node.clone());
-        let contested = self
-            .endpoints
-            .dialer(route_id)
+        let iroh_node = dialer.and_then(|dialer| dialer.iroh_node.clone());
+        let contested = dialer
             .and_then(|dialer| dialer.contested.clone())
             .map(ContestedIdentity::dialing);
-        let first_route = self.endpoints.dialer(route_id);
-        let first_route = first_route.map(|dialer| dialer.first_route);
+        let first_route = dialer.map(|dialer| dialer.first_route);
         let first_delay = delay.or_else(|| {
             if head_start.is_zero() {
                 return None;
@@ -328,6 +324,7 @@ impl SocketDriver {
                 first_route,
                 queue,
                 contested,
+                lane_start,
                 ..Default::default()
             },
         );

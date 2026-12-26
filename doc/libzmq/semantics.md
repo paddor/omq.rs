@@ -56,6 +56,17 @@ receive queued connect-side sends before the deadline. Bound no-peer sends are
 mute, so no bound no-peer queue exists. Zero linger cancels endpoints and drops
 queued sends immediately.
 
+## Subscribers That Connect Again
+
+A new connection to a `PUB`, `XPUB` or `RADIO` socket gets only what is
+published after it is ready, also if the subscriber had another one before. So
+no publication arrives twice. In libzmq the same is true from the subscription
+on.
+
+When a connection that the publisher dialed is lost, the next one of the same
+`connect()` goes on with the queue, as in libzmq. What is published while there
+is no connection is lost, though. libzmq queues that too.
+
 ## HWM
 
 libzmq `ZMQ_SNDHWM` and `ZMQ_RCVHWM` are message-count limits per pipe, not

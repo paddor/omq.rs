@@ -43,6 +43,9 @@ pub(super) struct DialTask {
     pub(super) first_delay: Option<std::time::Duration>,
     #[cfg_attr(not(feature = "quic"), expect(dead_code))]
     pub(super) io_pool: crate::context::IoPoolHandle,
+    /// The data IO thread that served the route before.
+    #[cfg_attr(not(feature = "quic"), expect(dead_code))]
+    pub(super) io_thread: Option<usize>,
 }
 
 impl DialTask {
@@ -125,6 +128,8 @@ impl DialTask {
                         deadline,
                         #[cfg(feature = "quic")]
                         io_pool: &self.io_pool,
+                        #[cfg(feature = "quic")]
+                        io_thread: self.io_thread,
                     },
                 ),
             )

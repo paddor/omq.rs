@@ -69,6 +69,8 @@ pub(super) struct PeerSetup {
     /// The connect route's queue, lent to this connection.
     pub(super) send_pipe_rx: Option<SendPipeLease>,
     pub(super) options: Arc<Options>,
+    /// The data IO thread that served the connect route before.
+    pub(super) io_thread: Option<usize>,
 }
 
 impl PeerSetup {
@@ -245,8 +247,9 @@ fn prepare_wire_driver(
     ));
     let mut handle = channels.handle;
     // QUIC already placed its connection on an IO thread during setup.
-    let io_assignment = take_carrier_io_lease(&mut stream)
-        .unwrap_or_else(|| reserve_peer_io(&socket.resources.io_pool, &peer.endpoint));
+    let io_assignment = take_carrier_io_lease(&mut stream).unwrap_or_else(|| {
+        reserve_peer_io(&socket.resources.io_pool, &peer.endpoint, peer.io_thread)
+    });
     let io_thread = io_assignment.index();
 
     let profile = WireProfile::new(socket, &peer.endpoint, transforms.as_ref());

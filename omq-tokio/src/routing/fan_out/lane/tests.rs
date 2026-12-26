@@ -201,9 +201,10 @@ fn add_peer_uses_supplied_lane_and_marks_it_active() {
             slot: test_slot(7),
             any_groups: false,
         },
+        None,
     );
 
-    assert_eq!(assigned, Some(2));
+    assert_eq!(assigned.map(|start| start.lane), Some(2));
     assert!(!lanes.active_flags[0].load(std::sync::atomic::Ordering::Acquire));
     assert!(!lanes.active_flags[1].load(std::sync::atomic::Ordering::Acquire));
     assert!(lanes.active_flags[2].load(std::sync::atomic::Ordering::Acquire));
@@ -221,6 +222,7 @@ fn remove_peer_clears_lane_when_last_peer_leaves() {
             slot: test_slot(11),
             any_groups: false,
         },
+        None,
     );
 
     lanes.add_lane_peer(
@@ -230,6 +232,7 @@ fn remove_peer_clears_lane_when_last_peer_leaves() {
             slot: test_slot(12),
             any_groups: false,
         },
+        None,
     );
 
     lanes.remove_peer(1, 11);
@@ -288,6 +291,7 @@ async fn dispatch_waits_for_space_signal_when_nodrop_ring_full() {
         distributor: Mutex::new(LaneDistributor {
             lanes: vec![LaneInput {
                 tx: data_tx,
+                published: 0,
                 signal: Arc::new(crate::engine::signal::DataSignal::new()),
                 exited: Arc::new(AtomicBool::new(false)),
             }],
@@ -334,6 +338,7 @@ async fn nodrop_dispatch_returns_when_worker_exits_before_dropping_ring() {
         distributor: Mutex::new(LaneDistributor {
             lanes: vec![LaneInput {
                 tx: data_tx,
+                published: 0,
                 signal: Arc::new(crate::engine::signal::DataSignal::new()),
                 exited: Arc::new(AtomicBool::new(false)),
             }],
@@ -388,6 +393,7 @@ async fn nodrop_dispatch_returns_if_worker_exited_before_send() {
             distributor: Mutex::new(LaneDistributor {
                 lanes: vec![LaneInput {
                     tx: data_tx,
+                    published: 0,
                     signal: Arc::new(crate::engine::signal::DataSignal::new()),
                     exited: Arc::new(AtomicBool::new(false)),
                 }],
@@ -769,7 +775,7 @@ fn test_plain_groups() -> [Option<super::CodecGroup>; super::MAX_CODEC_GROUPS] {
     groups
 }
 
-fn test_lanes(count: usize) -> FanOutLanes {
+pub(super) fn test_lanes(count: usize) -> FanOutLanes {
     let endpoints = test_endpoints(count);
     let inputs = endpoints
         .iter()
@@ -777,6 +783,7 @@ fn test_lanes(count: usize) -> FanOutLanes {
             let (tx, _rx) = yring::spsc(4);
             LaneInput {
                 tx,
+                published: 0,
                 signal: endpoint.data_signal.clone(),
                 exited: Arc::new(AtomicBool::new(false)),
             }
@@ -816,7 +823,10 @@ fn test_endpoint() -> LaneEndpoint {
 }
 
 /// An idle subscription-prefix worker on plain codec groups.
-fn test_worker(data_rx: yring::Consumer<Message>, mute_policy: FanOutMutePolicy) -> LaneWorker {
+pub(super) fn test_worker(
+    data_rx: yring::Consumer<Message>,
+    mute_policy: FanOutMutePolicy,
+) -> LaneWorker {
     let mut worker = LaneWorker::new(
         data_rx,
         Arc::new(crate::engine::signal::StateSignal::new()),
@@ -845,7 +855,7 @@ fn test_slot(peer_id: u64) -> Arc<crate::engine::transmit_slot::PeerTransmitSlot
     test_slot_with_msg_cap(peer_id, 16)
 }
 
-fn test_slot_with_msg_cap(
+pub(super) fn test_slot_with_msg_cap(
     peer_id: u64,
     msg_cap: usize,
 ) -> Arc<crate::engine::transmit_slot::PeerTransmitSlot> {

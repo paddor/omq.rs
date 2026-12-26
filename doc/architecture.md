@@ -160,7 +160,9 @@ compresses on its own, once per compatible codec group. Lanes share no
 encoder or compression state, so they never lock each other; repeating the
 compression per lane costs less than a shared encoder. A slow subscriber
 cannot stop the others: fan-out drops for muted peers unless `xpub_nodrop` is
-set. Lane control uses its own channel, drained every iteration.
+set. Lane control uses its own channel, drained every iteration. A new peer gets
+only what is published after it joined its lane. When a dialed connection is
+lost, the redial stays on the same IO thread and goes on in the lane's queue.
 
 PUB and XPUB pass each peer SUBSCRIBE through `Options::subscription_admission`
 before registration; rejected ones never reach XPUB receive and surface as

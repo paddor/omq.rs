@@ -103,4 +103,4 @@ def test_proxy_ends_with_its_context():
     ctx.term()
     thread.join(20)
     assert len(outcome) == 1
-    assert isinstance(outcome[0], zmq.ZMQError)
+    assert isinstance(outcome[0], zmq.ContextTerminated)

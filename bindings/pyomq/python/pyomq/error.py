@@ -60,6 +60,8 @@ _BY_ERRNO: Final[dict[int, type[ZMQError]]] = {
 
 def from_native(exc: ZMQError) -> ZMQError:
     """Promote a native ZMQError to the most specific subclass."""
+    if type(exc) is not ZMQError:
+        return exc  # is one already
     cls = _BY_ERRNO.get(getattr(exc, "errno", None) or -1, ZMQError)
     new = cls(str(exc))
     new.errno = getattr(exc, "errno", None)  # type: ignore[attr-defined]

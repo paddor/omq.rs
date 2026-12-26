@@ -19,6 +19,17 @@ fn padded_string_zeroes_the_rest_of_the_buffer() {
     assert_eq!(rc, Err(libc::EFAULT));
 }
 
+/// Messages of 2 GiB and more can be sent without any setting.
+#[test]
+fn only_a_set_message_size_limit_refuses_messages() {
+    let options = ContextOptions::default();
+    assert!(!options.refuses_size(usize::MAX));
+    for (max, len, refused) in [(0, 5, false), (4, 4, false), (4, 5, true)] {
+        options.max_msg_size.store(max, Ordering::Relaxed);
+        assert_eq!(options.refuses_size(len), refused, "{max} {len}");
+    }
+}
+
 #[test]
 fn final_close_and_work_wake_a_waiter_between_check_and_wait() {
     for work in [false, true] {

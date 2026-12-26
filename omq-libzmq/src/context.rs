@@ -4,7 +4,7 @@ use std::ffi::{c_int, c_void};
 #[cfg(unix)]
 use std::sync::Once;
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 
 use omq_tokio::engine::StateSignal;
@@ -32,7 +32,7 @@ pub(crate) struct OmqContext {
 pub(crate) struct ContextOptions {
     pub(crate) configured_io_threads: AtomicI32,
     pub(crate) max_sockets: AtomicI32,
-    pub(crate) max_msg_size: AtomicI64,
+    pub(crate) max_msg_size: AtomicI32,
     pub(crate) ipv6: AtomicBool,
     pub(crate) blocky: AtomicBool,
     pub(crate) zero_copy_recv: AtomicBool,
@@ -45,7 +45,7 @@ impl Default for ContextOptions {
         Self {
             configured_io_threads: AtomicI32::new(1),
             max_sockets: AtomicI32::new(1023),
-            max_msg_size: AtomicI64::new(-1),
+            max_msg_size: AtomicI32::new(i32::MAX),
             ipv6: AtomicBool::new(false),
             blocky: AtomicBool::new(true),
             zero_copy_recv: AtomicBool::new(true),
@@ -75,6 +75,15 @@ fn install_process_guards() {}
 
 pub(crate) fn next_socket_id() -> u64 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+impl ContextOptions {
+    /// Whether `ZMQ_MAX_MSGSZ` forbids a message of this size. Neither 0 nor the
+    /// default, the largest value of the option, sets a limit.
+    pub(crate) fn refuses_size(&self, bytes: usize) -> bool {
+        let max = self.max_msg_size.load(Ordering::Relaxed);
+        (1..c_int::MAX).contains(&max) && bytes > max as usize
+    }
 }
 
 impl OmqContext {
@@ -161,19 +170,14 @@ impl OmqContext {
         (!ctx.is_terminated()).then_some(ctx)
     }
 
-    fn set_thread_name_prefix(&self, prefix: String) -> Result<(), ()> {
+    /// Has no effect once the threads run, as in libzmq.
+    fn set_thread_name_prefix(&self, prefix: String) {
         let mut stored = self
             .options
             .thread_name_prefix
             .lock()
             .expect("thread name prefix poisoned");
-
-        if self.socket_count.load(Ordering::Acquire) != 0 || self.ctx.get().is_some() {
-            return Err(());
-        }
-
         *stored = Some(prefix);
-        Ok(())
     }
 
     fn thread_name_prefix(&self) -> String {
@@ -304,10 +308,14 @@ pub extern "C" fn zmq_ctx_new() -> *mut libc::c_void {
 }
 
 /// Create a context with the requested IO thread count; legacy alias for context creation.
+/// Return null with `EINVAL` for a negative count.
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_init(io_threads: c_int) -> *mut libc::c_void {
+    let Ok(n) = usize::try_from(io_threads) else {
+        crate::error::set_errno(libc::EINVAL);
+        return std::ptr::null_mut();
+    };
     install_process_guards();
-    let n = io_threads.max(0) as usize;
     let arc = OmqContext::new(n);
 
     crate::handle::context_into_raw(arc)
@@ -443,33 +451,34 @@ const ZMQ_ZERO_COPY_RECV: c_int = 10;
 const ZMQ_IPV6_CTX: c_int = 42;
 const ZMQ_BLOCKY: c_int = 70;
 
+/// What `ZMQ_SOCKET_LIMIT` reads: the largest `ZMQ_MAX_SOCKETS`, as in libzmq.
+const SOCKET_LIMIT: c_int = 65_535;
+
 /// Set an integer context option; return zero on success or -1 with errno on failure.
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_ctx_set(ctx_ptr: *mut libc::c_void, option: c_int, value: c_int) -> c_int {
     // SAFETY: C callers pass null or a pointer from this API.
     let ctx = c_try!(unsafe { crate::handle::context(ctx_ptr) });
-    match option {
-        ZMQ_IO_THREADS => {
-            if value < 0 || ctx.socket_count.load(Ordering::Acquire) != 0 || ctx.ctx.get().is_some()
-            {
-                return crate::error::fail(libc::EINVAL);
-            }
+    if value < 0 && option != ZMQ_THREAD_NAME_PREFIX {
+        return crate::error::fail(libc::EINVAL);
+    }
 
+    match option {
+        // Has no effect once the threads run, as in libzmq.
+        ZMQ_IO_THREADS => {
             ctx.options
                 .configured_io_threads
                 .store(value, Ordering::Release);
         }
         ZMQ_MAX_SOCKETS => {
-            if value < 0 {
+            if value == 0 {
                 return crate::error::fail(libc::EINVAL);
             }
 
             ctx.options.max_sockets.store(value, Ordering::Relaxed);
         }
         ZMQ_MAX_MSGSZ => {
-            ctx.options
-                .max_msg_size
-                .store(i64::from(value), Ordering::Relaxed);
+            ctx.options.max_msg_size.store(value, Ordering::Relaxed);
         }
         ZMQ_IPV6_CTX => {
             ctx.options.ipv6.store(value != 0, Ordering::Release);
@@ -483,10 +492,9 @@ pub extern "C" fn zmq_ctx_set(ctx_ptr: *mut libc::c_void, option: c_int, value: 
                 .store(value != 0, Ordering::Release);
         }
         ZMQ_THREAD_NAME_PREFIX => {
-            if ctx.set_thread_name_prefix(value.to_string()).is_err() {
-                return crate::error::fail(libc::EINVAL);
-            }
+            ctx.set_thread_name_prefix(value.to_string());
         }
+        // Also `ZMQ_THREAD_PRIORITY`, which has no effect.
         ZMQ_SOCKET_LIMIT => {}
         _ => return crate::error::fail(libc::EINVAL),
     }
@@ -501,8 +509,9 @@ pub extern "C" fn zmq_ctx_get(ctx_ptr: *mut libc::c_void, option: c_int) -> c_in
     let ctx = c_try!(unsafe { crate::handle::context(ctx_ptr) });
     match option {
         ZMQ_IO_THREADS => ctx.options.configured_io_threads.load(Ordering::Acquire),
-        ZMQ_MAX_SOCKETS | ZMQ_SOCKET_LIMIT => ctx.options.max_sockets.load(Ordering::Relaxed),
-        ZMQ_MAX_MSGSZ => ctx.options.max_msg_size.load(Ordering::Relaxed) as c_int,
+        ZMQ_MAX_SOCKETS => ctx.options.max_sockets.load(Ordering::Relaxed),
+        ZMQ_SOCKET_LIMIT => SOCKET_LIMIT,
+        ZMQ_MAX_MSGSZ => ctx.options.max_msg_size.load(Ordering::Relaxed),
         ZMQ_MSG_T_SIZE => c_int::try_from(crate::msg::ZMQ_MSG_T_SIZE).unwrap_or(c_int::MAX),
         ZMQ_ZERO_COPY_RECV => c_int::from(ctx.options.zero_copy_recv.load(Ordering::Acquire)),
         ZMQ_THREAD_NAME_PREFIX => ctx.thread_name_prefix().parse().unwrap_or(0),
@@ -547,10 +556,8 @@ pub extern "C" fn zmq_ctx_set_ext(
 
         // SAFETY: C callers pass null or a pointer from this API.
         let ctx = c_try!(unsafe { crate::handle::context(ctx_ptr) });
-        return match ctx.set_thread_name_prefix(prefix.to_owned()) {
-            Ok(()) => 0,
-            Err(()) => crate::error::fail(libc::EINVAL),
-        };
+        ctx.set_thread_name_prefix(prefix.to_owned());
+        return 0;
     }
 
     if optval.is_null() || optvallen < std::mem::size_of::<c_int>() {
@@ -585,7 +592,7 @@ pub extern "C" fn zmq_ctx_get_ext(
     }
 
     let value = zmq_ctx_get(ctx_ptr, option);
-    if value == -1 && option != ZMQ_MAX_MSGSZ {
+    if value == -1 {
         return -1;
     }
 

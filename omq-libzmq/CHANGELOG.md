@@ -159,6 +159,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `zmq_errno` returns 0 after a program has set `errno` to 0. It returned the
   error of an earlier call, so code that resets `errno` and then looks at
   `zmq_errno` alone saw a failure in a call that had succeeded.
+- `zmq_ctx_get` reads 65535 for `ZMQ_SOCKET_LIMIT`, the largest number that
+  `ZMQ_MAX_SOCKETS` takes, and `INT_MAX` for `ZMQ_MAX_MSGSZ` by default. It read
+  the current `ZMQ_MAX_SOCKETS`, so a program that raises its limit to
+  `ZMQ_SOCKET_LIMIT` stayed at 1023 sockets, and -1, which means an error.
+- `zmq_ctx_set` refuses negative values, and 0 for `ZMQ_MAX_SOCKETS`, with
+  `EINVAL`. It stored them: a program could open no socket after the latter.
+  `zmq_init` returns null for a negative number of IO threads.
 - `zmq_has` returns 1 for `WS`, `WSS` and `draft`, as libzmq spells them. Those
   transports and the draft functions were there, but a program that asks first
   did not use them.
@@ -166,6 +173,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reported success and wrote nothing, so a missing CURVE key went unnoticed.
 - `zmq_strerror` has the text of libzmq for `EHOSTUNREACH`, which a mandatory
   ROUTER reports, and for `EMTHREAD`.
+- `zmq_ctx_set` takes `ZMQ_IO_THREADS` and `ZMQ_THREAD_NAME_PREFIX` also once
+  there are sockets, without effect, as in libzmq. It failed with `EINVAL`.
 - `ZMQ_HEARTBEAT_TTL` is cut to tenths of a second and refuses values above
   6553599 with `EINVAL`, as documented by libzmq. Such a value was accepted, and
   `zmq_bind` or `zmq_connect` then failed.

@@ -120,7 +120,15 @@ fence, such as the one of a mutex or a thread start.
 Unnamed contexts use background thread names such as `OMQ0/IO/0`. Contexts
 configured with more than one IO thread also have an `OMQ0/Ctrl` thread.
 `ZMQ_THREAD_NAME_PREFIX` replaces the generated `OMQ0` context name and must be
-set before creating a socket.
+set before creating a socket. Later changes of it and of `ZMQ_IO_THREADS` have
+no effect, as in libzmq.
+
+The other options for the threads of a context are not supported.
+`ZMQ_THREAD_SCHED_POLICY`, `ZMQ_THREAD_AFFINITY_CPU_ADD` and
+`ZMQ_THREAD_AFFINITY_CPU_REMOVE` fail with `EINVAL`. `ZMQ_THREAD_PRIORITY` is
+accepted without an effect. The threads start at the first bind, connect, send
+or receive of a socket and inherit the CPU affinity and scheduling policy of the
+calling thread.
 
 ### QUIC options
 

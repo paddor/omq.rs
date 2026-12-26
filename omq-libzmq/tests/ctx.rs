@@ -24,6 +24,7 @@ const ZMQ_SOCKET_LIMIT: i32 = 3;
 const ZMQ_MAX_MSGSZ: i32 = 5;
 const ZMQ_MSG_T_SIZE: i32 = 6;
 const ZMQ_THREAD_NAME_PREFIX: i32 = 9;
+const ZMQ_ZERO_COPY_RECV: i32 = 10;
 const ZMQ_RCVTIMEO: i32 = 27;
 const ZMQ_SNDHWM: i32 = 23;
 const ZMQ_RCVHWM: i32 = 24;
@@ -227,18 +228,24 @@ fn ctx_thread_name_prefix_names_background_threads() {
     zmq_ctx_term(ctx);
 }
 
+/// A program that sets them late goes on with the threads that it has.
 #[test]
-fn ctx_set_io_threads_rejects_negative_and_late_changes() {
+fn late_thread_options_are_accepted_without_effect() {
     let ctx = zmq_ctx_new();
+    let sock = zmq_socket(ctx, ZMQ_PUSH);
+    assert!(!sock.is_null());
+    assert_eq!(
+        omq_zmq::zmq_bind(sock, c"inproc://late-options".as_ptr()),
+        0
+    );
+
+    for (option, value) in [(ZMQ_IO_THREADS, 2), (ZMQ_THREAD_NAME_PREFIX, 7)] {
+        assert_eq!(zmq_ctx_set(ctx, option, value), 0);
+        assert_eq!(zmq_ctx_get(ctx, option), value);
+    }
     assert_eq!(zmq_ctx_set(ctx, ZMQ_IO_THREADS, -1), -1);
     assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
 
-    let sock = zmq_socket(ctx, ZMQ_PUSH);
-    assert!(!sock.is_null());
-    assert_eq!(zmq_ctx_set(ctx, ZMQ_IO_THREADS, 2), -1);
-    assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
-    assert_eq!(zmq_ctx_set(ctx, ZMQ_THREAD_NAME_PREFIX, 2), -1);
-    assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
     zmq_close(sock);
     zmq_ctx_term(ctx);
 }
@@ -394,11 +401,41 @@ fn ctx_get_max_sockets_default() {
     zmq_ctx_term(ctx);
 }
 
+/// Programs raise their socket limit to what `ZMQ_SOCKET_LIMIT` reads.
 #[test]
-fn ctx_get_socket_limit_alias() {
+fn ctx_socket_limit_is_the_largest_max_sockets() {
     let ctx = zmq_ctx_new();
-    assert_eq!(zmq_ctx_get(ctx, ZMQ_SOCKET_LIMIT), 1023);
+    let limit = zmq_ctx_get(ctx, ZMQ_SOCKET_LIMIT);
+    assert_eq!(limit, 65_535);
+    assert_eq!(zmq_ctx_set(ctx, ZMQ_MAX_SOCKETS, limit), 0);
+    assert_eq!(zmq_ctx_get(ctx, ZMQ_MAX_SOCKETS), limit);
     zmq_ctx_term(ctx);
+}
+
+#[test]
+fn ctx_set_refuses_values_out_of_range() {
+    let ctx = zmq_ctx_new();
+    for (option, value) in [
+        (ZMQ_IO_THREADS, -1),
+        (ZMQ_MAX_SOCKETS, -1),
+        (ZMQ_MAX_SOCKETS, 0),
+        // The same number as `ZMQ_THREAD_PRIORITY`.
+        (ZMQ_SOCKET_LIMIT, -1),
+        (ZMQ_MAX_MSGSZ, -1),
+        (ZMQ_ZERO_COPY_RECV, -1),
+        (ZMQ_IPV6, -1),
+        (ZMQ_BLOCKY, -1),
+    ] {
+        let before = zmq_ctx_get(ctx, option);
+        assert!(before >= 0, "option {option} reads {before}");
+        assert_eq!(zmq_ctx_set(ctx, option, value), -1, "option {option}");
+        assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
+        assert_eq!(zmq_ctx_get(ctx, option), before, "option {option}");
+    }
+    zmq_ctx_term(ctx);
+
+    assert!(zmq_init(-1).is_null());
+    assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
 }
 
 #[test]
@@ -410,17 +447,9 @@ fn ctx_set_max_sockets() {
 }
 
 #[test]
-fn ctx_set_negative_max_sockets_returns_einval() {
-    let ctx = zmq_ctx_new();
-    assert_eq!(zmq_ctx_set(ctx, ZMQ_MAX_SOCKETS, -1), -1);
-    assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
-    assert_eq!(zmq_ctx_get(ctx, ZMQ_MAX_SOCKETS), 1023);
-    zmq_ctx_term(ctx);
-}
-
-#[test]
 fn ctx_set_max_msgsz() {
     let ctx = zmq_ctx_new();
+    assert_eq!(zmq_ctx_get(ctx, ZMQ_MAX_MSGSZ), i32::MAX);
     assert_eq!(zmq_ctx_set(ctx, ZMQ_MAX_MSGSZ, 65536), 0);
     assert_eq!(zmq_ctx_get(ctx, ZMQ_MAX_MSGSZ), 65536);
     zmq_ctx_term(ctx);

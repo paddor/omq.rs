@@ -194,7 +194,8 @@ module OMQ
       end
     end
 
-    # Enumerable stream of socket lifecycle events.
+    # Enumerable stream of socket lifecycle events. A +:lagged+ event stands for
+    # +:count+ events that were lost because nobody read them in time.
     class Monitor
       include Enumerable
 

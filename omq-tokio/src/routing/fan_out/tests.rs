@@ -23,22 +23,22 @@ fn drop_oldest_policy_is_pub_xpub_radio_only() {
     let options = Options::default().on_mute(OnMute::DropOldest);
 
     assert_eq!(
-        fan_out_mute_policy(SocketType::Pub, &options),
+        fan_out_mute_policy(SocketType::Pub, &options).get(),
         FanOutMutePolicy::DropOldest
     );
     assert_eq!(
-        fan_out_mute_policy(SocketType::Radio, &options),
+        fan_out_mute_policy(SocketType::Radio, &options).get(),
         FanOutMutePolicy::DropOldest
     );
     assert_eq!(
-        fan_out_mute_policy(SocketType::XPub, &options),
+        fan_out_mute_policy(SocketType::XPub, &options).get(),
         FanOutMutePolicy::DropOldest
     );
 
     let mut nodrop_options = options;
     nodrop_options.xpub_nodrop = true;
     assert_eq!(
-        fan_out_mute_policy(SocketType::XPub, &nodrop_options),
+        fan_out_mute_policy(SocketType::XPub, &nodrop_options).get(),
         FanOutMutePolicy::Block
     );
 }
@@ -54,7 +54,7 @@ async fn fan_out_send_new_wires_drop_oldest_policy() {
         (SocketType::Radio, FanOutMode::Group),
     ] {
         let send = FanOutSend::new(socket_type, &options, mode, &io_pool);
-        assert_eq!(send.config.mute_policy, FanOutMutePolicy::DropOldest);
+        assert_eq!(send.lanes.mute_policy.get(), FanOutMutePolicy::DropOldest);
         send.shutdown();
     }
 }

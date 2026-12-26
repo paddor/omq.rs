@@ -23,7 +23,7 @@ mod probe;
 mod registration;
 mod submit;
 
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
@@ -76,6 +76,33 @@ impl FanOutMutePolicy {
     }
 }
 
+/// The mute policy of a socket. A C socket may turn it into a blocking one,
+/// and back, while it runs.
+#[derive(Debug)]
+struct MutePolicy {
+    nodrop: AtomicBool,
+    /// Without `nodrop`.
+    lossy: FanOutMutePolicy,
+}
+
+impl MutePolicy {
+    fn new(nodrop: bool, lossy: FanOutMutePolicy) -> Self {
+        Self {
+            nodrop: AtomicBool::new(nodrop),
+            lossy,
+        }
+    }
+
+    #[inline]
+    fn get(&self) -> FanOutMutePolicy {
+        if self.nodrop.load(Ordering::Relaxed) {
+            FanOutMutePolicy::Block
+        } else {
+            self.lossy
+        }
+    }
+}
+
 /// Peer table and counters shared by `FanOutSend` and every `Submitter`.
 #[derive(Debug)]
 struct FanOutShared {
@@ -98,7 +125,7 @@ impl FanOutShared {
         self.changed.notify_changed();
     }
 
-    fn deactivate_target(&self, target: &PeerOutbound) {
+    fn deactivate_target(&self, target: &PeerOutbound, policy: &MutePolicy) {
         let PeerOutbound::Wire { slot, .. } = target else {
             return;
         };
@@ -109,6 +136,11 @@ impl FanOutShared {
             // the peer still counts as active. That would leave the peer
             // muted with nothing left to unmute it.
             let mut g = self.inner.lock().expect("fanout inner poisoned");
+            // Changes under it, too, and a blocking policy skips nobody.
+            if !policy.get().is_lossy() {
+                return;
+            }
+
             slot.clear_fanout_active();
             if g.deactivate_fanout_peer(slot.peer_id) {
                 self.generation.fetch_add(1, Ordering::Release);
@@ -123,7 +155,6 @@ impl FanOutShared {
 #[derive(Clone, Copy, Debug)]
 struct FanOutConfig {
     mode: FanOutMode,
-    mute_policy: FanOutMutePolicy,
     compatibility: super::Compatibility,
     #[cfg(feature = "dart")]
     native_pending_limit: usize,
@@ -131,17 +162,15 @@ struct FanOutConfig {
     native_peer_limit: usize,
 }
 
-fn fan_out_mute_policy(socket_type: SocketType, options: &Options) -> FanOutMutePolicy {
-    if options.xpub_nodrop {
-        return FanOutMutePolicy::Block;
-    }
-
-    match (socket_type, options.on_mute) {
+fn fan_out_mute_policy(socket_type: SocketType, options: &Options) -> MutePolicy {
+    let lossy = match (socket_type, options.on_mute) {
         (SocketType::Pub | SocketType::XPub | SocketType::Radio, OnMute::DropOldest) => {
             FanOutMutePolicy::DropOldest
         }
         _ => FanOutMutePolicy::DropNewest,
-    }
+    };
+
+    MutePolicy::new(options.xpub_nodrop, lossy)
 }
 
 /// Fan-out send strategy.
@@ -211,8 +240,8 @@ impl FanOutInner {
 impl FanOutSend {
     /// Whether a peer with a full queue loses new messages rather than
     /// holding the publisher back.
-    pub(crate) const fn drops_when_full(&self) -> bool {
-        self.config.mute_policy.is_lossy()
+    pub(crate) fn drops_when_full(&self) -> bool {
+        self.lanes.mute_policy.get().is_lossy()
     }
 
     #[cfg(target_os = "linux")]
@@ -248,7 +277,6 @@ impl FanOutSend {
             shared,
             config: FanOutConfig {
                 mode,
-                mute_policy,
                 compatibility: super::Compatibility::Native,
                 #[cfg(feature = "dart")]
                 native_pending_limit: options.send_queue_capacity(),

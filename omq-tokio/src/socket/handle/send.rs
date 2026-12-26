@@ -436,6 +436,12 @@ impl Socket {
         self.send_submitter.wait_send_progress(msg).await;
     }
 
+    /// libzmq's `ZMQ_XPUB_NODROP`, for the next message on.
+    #[doc(hidden)]
+    pub fn set_xpub_nodrop(&self, nodrop: bool) {
+        self.send_submitter.set_nodrop(nodrop);
+    }
+
     /// Whether a REP holds a request that it has not answered.
     fn has_request(&self) -> bool {
         self.inner

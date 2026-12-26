@@ -288,6 +288,14 @@ impl PeerTransmitSlot {
             .is_ok()
     }
 
+    /// Unmute the peer, for a mute policy that skips nobody. The caller also
+    /// unmutes it in its own tables.
+    pub(crate) fn reset_fanout_active(&self) {
+        if !self.is_dead() {
+            self.fan_out.active.store(true, Ordering::Release);
+        }
+    }
+
     /// Reactivate a muted peer whose queue is below the LWM already, so
     /// that no later drain would do it. A peer out of SHM credit waits for
     /// [`Self::shm_credit_returned`] instead.

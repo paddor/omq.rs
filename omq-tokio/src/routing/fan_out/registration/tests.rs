@@ -151,7 +151,8 @@ async fn deactivating_a_drained_fallback_peer_keeps_it_targetable() {
     };
     assert!(slot.is_empty());
 
-    sender.shared.deactivate_target(&target);
+    let policy = &sender.lanes.mute_policy;
+    sender.shared.deactivate_target(&target, policy);
 
     assert!(slot.fanout_active());
     assert!(sender.shared.inner.lock().unwrap().peers[&7].fanout_active);

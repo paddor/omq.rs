@@ -73,6 +73,7 @@ enum LaneControl {
         peer_id: u64,
         group: Bytes,
     },
+    MutePolicy(FanOutMutePolicy),
     Shutdown,
 }
 
@@ -420,10 +421,24 @@ impl LaneWorker {
             LaneControl::Leave { peer_id, group } => {
                 self.update_filter(peer_id, |filter| filter.leave(&group));
             }
+            LaneControl::MutePolicy(policy) => self.set_mute_policy(policy),
             LaneControl::Shutdown => return true,
         }
 
         false
+    }
+
+    fn set_mute_policy(&mut self, policy: FanOutMutePolicy) {
+        self.mute_policy = policy;
+        if policy.is_lossy() {
+            return;
+        }
+
+        // Only a lossy policy skips a muted peer.
+        let joining = self.joining.iter().map(|joining| &joining.peer);
+        for peer in self.peers.values().chain(joining) {
+            peer.slot.reset_fanout_active();
+        }
     }
 
     /// Peers of one codec profile share a codec group, created by its first

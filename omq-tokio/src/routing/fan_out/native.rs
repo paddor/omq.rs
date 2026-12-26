@@ -72,7 +72,7 @@ impl Submitter {
                 .filter(|peer| peer.is_active_fallback())
                 .map(|peer| {
                     let target = peer.target.bind(&self.data_lanes);
-                    if self.config.mute_policy == FanOutMutePolicy::Block {
+                    if self.mute_policy() == FanOutMutePolicy::Block {
                         let PeerOutbound::Inbox(inbox) = &target else {
                             unreachable!("native fanout snapshot")
                         };
@@ -84,7 +84,7 @@ impl Submitter {
                 })
                 .collect();
 
-            if self.config.mute_policy == FanOutMutePolicy::Block
+            if self.mute_policy() == FanOutMutePolicy::Block
                 && !targets.is_empty()
                 && cache.masks.is_none()
             {

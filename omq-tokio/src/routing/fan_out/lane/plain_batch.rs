@@ -161,6 +161,7 @@ impl LaneWorker {
                 biased;
                 () = self.ctrl.ready() => {
                     if self.drain_control() { return true; }
+                    if self.mute_policy.is_lossy() { pending.clear(); }
                 }
                 _ = waits.next() => {}
             }

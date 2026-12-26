@@ -511,7 +511,7 @@ module OMQ
         message
       end
 
-      # Waits for receive notification.
+      # Waits for receive notification, unless a message is there already.
       #
       # Notification may represent a message, close, or explicit {#wake_recv}.
       #
@@ -523,7 +523,7 @@ module OMQ
         as_waiter(:recv_waiting) do
           raise IOError, "socket closed" if closed?
 
-          wait_for(@recv_io, timeout, "receive timed out")
+          wait_for(@recv_io, timeout, "receive timed out") unless @native.readable?
         end
         true
       end

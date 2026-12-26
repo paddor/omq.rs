@@ -30,6 +30,8 @@
   of the parent returned although nobody was there.
 - An authenticator that was set before a fork is asked in the child, too. Its
   clients waited forever.
+- `wait_readable` returns at once while messages wait. It could wait for the next
+  one, if several had come at the same time.
 - Opening a socket without enough file descriptors raises `Errno::EMFILE`, and
   works later. It raised `native Rust panic`, and from then on no socket could be
   opened or this one not even closed.

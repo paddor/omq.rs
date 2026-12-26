@@ -709,6 +709,21 @@ unsafe extern "C" fn rust_socket_try_recv(rb_self: VALUE) -> VALUE {
     })
 }
 
+/// Whether a message is there for the next `try_recv`.
+fn rust_socket_readable_impl(rb_self: &RustSocket) -> bool {
+    let mat_guard = rb_self.materialized.read().unwrap();
+    live(mat_guard.as_ref()).is_some_and(|mat| {
+        !mat.recv_cons.lock().unwrap().is_empty() || mat.socket.latest_waits() == Some(true)
+    })
+}
+
+unsafe extern "C" fn rust_socket_readable(rb_self: VALUE) -> VALUE {
+    rb::wrap(|| {
+        let rb_self = unsafe { rust_socket_ref(rb_self)? };
+        Ok(rb::bool_value(rust_socket_readable_impl(rb_self)))
+    })
+}
+
 fn rust_socket_try_recv_routed_impl(rb_self: &RustSocket) -> RbResult<VALUE> {
     let mat_guard = rb_self.materialized.read().unwrap();
     let Some(mat) = live(mat_guard.as_ref()) else {
@@ -1390,6 +1405,7 @@ fn register_io_methods(class: VALUE) -> RbResult<()> {
         rb::define_method_0(class, c"try_recv_routed", rust_socket_try_recv_routed)?;
         rb::define_method_0(class, c"try_recv_batch", rust_socket_try_recv_batch)?;
         rb::define_method_0(class, c"wake_recv", rust_socket_wake_recv)?;
+        rb::define_method_0(class, c"readable?", rust_socket_readable)?;
         rb::define_method_1(class, c"recv_waiting", rust_socket_recv_waiting)?;
         rb::define_method_1(class, c"send_waiting", rust_socket_send_waiting)?;
         rb::define_method_1(class, c"monitor_waiting", rust_socket_monitor_waiting)?;

@@ -361,6 +361,21 @@ class FeaturesTest < Minitest::Spec
       assert_raises(StopIteration) { events.next }
     end
 
+    [false, true].each do |conflate|
+      it "returns from wait_readable while messages wait with conflate #{conflate}" do
+        pull = socket(:pull, conflate: conflate)
+        endpoint = pull.bind("inproc://omq-rs-waiting-#{conflate}")
+        pushes = Array.new(20) { socket(:push).connect(endpoint) }
+        pushes.each { |push| push << "message" }
+
+        received = 0
+        until received == pushes.size
+          pull.wait_readable(timeout: 2)
+          received += 1 if pull.try_recv
+        end
+      end
+    end
+
     it "returns from wait_readable on wake_recv" do
       pull = socket(:pull)
       pull.bind("inproc://ruby-wake-recv")

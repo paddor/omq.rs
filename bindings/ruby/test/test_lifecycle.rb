@@ -159,6 +159,48 @@ class LifecycleTest < Minitest::Spec
       end
     end
 
+    it "exits while an authenticator runs" do
+      assert_equal "asked\n", run_script(<<~'RUBY')
+        asked = Queue.new
+        authenticator = lambda do |_peer|
+          asked << true
+          sleep
+        end
+        pull = OMQ.rs(:pull, plain_server: true, plain_auth: authenticator)
+        push = OMQ.rs(:push, plain_username: "alice", plain_password: "secret")
+        push.connect(pull.bind("tcp://127.0.0.1:0"))
+        asked.pop
+        puts "asked"
+      RUBY
+    end
+
+    it "times out a close that waits for an authenticator" do
+      asked = Queue.new
+      answers = Queue.new
+      authenticator = lambda do |_peer|
+        asked << true
+        answers.pop
+      end
+      pull = socket(:pull, plain_server: true, plain_auth: authenticator)
+      endpoint = tcp_endpoint(pull)
+      3.times do
+        socket(:push, plain_username: "alice", plain_password: "secret").connect(endpoint)
+      end
+      asked.pop
+      # Lets the other clients queue up. Too short a wait only hides that they
+      # are asked, too.
+      sleep 0.2
+
+      assert_raises(Timeout::Error) { Timeout.timeout(0.1) { pull.close } }
+      assert_predicate pull, :closed?
+      worker = auth_workers.last
+      answers.close
+      worker&.join(2)
+      assert_empty asked
+    ensure
+      answers&.close
+    end
+
     it "collects CURVE callback workers without deadlock" do
       baseline = auth_workers.length
       10.times { abandon_curve_callback_socket }

@@ -1,4 +1,4 @@
-use std::ffi::{CStr, CString, c_char, c_long, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_long, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 
@@ -8,8 +8,12 @@ pub type RbResult<T = VALUE> = Result<T, RubyErr>;
 
 #[derive(Debug)]
 pub enum RubyErr {
-    Exception(VALUE),
-    Error { class: VALUE, message: String },
+    /// An exception, or the end of the thread. The state is from `rb_protect`.
+    Jump(c_int),
+    Error {
+        class: VALUE,
+        message: String,
+    },
 }
 
 impl RubyErr {
@@ -36,13 +40,20 @@ impl RubyErr {
         Self::new(unsafe { rb_sys::rb_eTypeError }, message)
     }
 
-    fn current_exception() -> Self {
-        let err = unsafe { rb_sys::rb_errinfo() };
-        if err == qnil() {
-            Self::runtime("Ruby exception")
-        } else {
-            Self::Exception(err)
+    /// Ignore an exception that Ruby raised. Returns anything else, which is
+    /// what ends a killed thread.
+    pub fn rescue(self) -> RbResult<()> {
+        const FIXNUM_FLAG: VALUE = rb_sys::ruby_special_consts::RUBY_FIXNUM_FLAG as VALUE;
+
+        if matches!(self, Self::Jump(_)) {
+            let raised = unsafe { rb_sys::rb_errinfo() };
+            if raised & FIXNUM_FLAG != 0 {
+                return Err(self);
+            }
+
+            unsafe { rb_sys::rb_set_errinfo(qnil()) };
         }
+        Ok(())
     }
 }
 
@@ -70,7 +81,7 @@ where
 
 pub fn raise(err: RubyErr) -> ! {
     match err {
-        RubyErr::Exception(exc) => unsafe { rb_sys::rb_exc_raise(exc) },
+        RubyErr::Jump(state) => unsafe { rb_sys::rb_jump_tag(state) },
         RubyErr::Error { class, message } => {
             let message = message.replace('\0', "\\0");
             let c_message =
@@ -122,7 +133,7 @@ where
     };
 
     if state != 0 {
-        Err(RubyErr::current_exception())
+        Err(RubyErr::Jump(state))
     } else if data.panicked {
         Err(RubyErr::runtime("native Rust panic"))
     } else {
@@ -197,6 +208,31 @@ pub fn hash_new() -> RbResult<VALUE> {
 pub fn hash_aset(hash: VALUE, key: VALUE, value: VALUE) -> RbResult<()> {
     protect_value(|| unsafe { rb_sys::rb_hash_aset(hash, key, value) })?;
     Ok(())
+}
+
+/// Let `object` refer to `value` without keeping it alive.
+pub fn attach_weak(object: VALUE, name: &CStr, value: VALUE) -> RbResult<()> {
+    let class =
+        protect_value(|| unsafe { rb_sys::rb_path2class(c"ObjectSpace::WeakMap".as_ptr()) })?;
+    let reference = call_method_0(class, c"new")?;
+    protect_value(|| unsafe {
+        let pair = [object, value];
+        rb_sys::rb_funcallv(
+            reference,
+            rb_sys::rb_intern(c"[]=".as_ptr()),
+            2,
+            pair.as_ptr(),
+        );
+        rb_sys::rb_ivar_set(object, rb_sys::rb_intern(name.as_ptr()), reference)
+    })?;
+    Ok(())
+}
+
+/// What [`attach_weak`] attached, or nil once it is gone.
+pub fn attached(object: VALUE, name: &CStr) -> RbResult<VALUE> {
+    let reference =
+        protect_value(|| unsafe { rb_sys::rb_ivar_get(object, rb_sys::rb_intern(name.as_ptr())) })?;
+    call_method_1(reference, c"[]", object)
 }
 
 pub fn array_new() -> RbResult<VALUE> {

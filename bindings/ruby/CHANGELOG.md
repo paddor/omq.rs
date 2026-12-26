@@ -30,6 +30,10 @@
   of the parent returned although nobody was there.
 - An authenticator that was set before a fork is asked in the child, too. Its
   clients waited forever.
+- A process that ended while a CURVE or PLAIN authenticator ran hung forever.
+- `close` waits only for the authenticator call that runs. It let the socket ask
+  for all clients that waited, and ignored a `Timeout.timeout` or a `Thread#kill`
+  meanwhile.
 - `conflate: true` on a receiving socket keeps only the last message of each
   peer. The socket kept all of them, up to its HWM, unless they arrived together.
 

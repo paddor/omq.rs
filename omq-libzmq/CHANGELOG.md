@@ -156,6 +156,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `EINVAL` for unknown event flags, and with `ENOTSOCK` for a pointer that is no
   socket. They accepted both, and the next wait failed or never returned.
   `zmq_poller_modify_fd` and `zmq_poller_remove_fd` fail with `EBADF` for -1.
+- `zmq_errno` returns 0 after a program has set `errno` to 0. It returned the
+  error of an earlier call, so code that resets `errno` and then looks at
+  `zmq_errno` alone saw a failure in a call that had succeeded.
+- `zmq_has` returns 1 for `WS`, `WSS` and `draft`, as libzmq spells them. Those
+  transports and the draft functions were there, but a program that asks first
+  did not use them.
+- `zmq_z85_decode` refuses an empty string with `EINVAL`, as in libzmq. It
+  reported success and wrote nothing, so a missing CURVE key went unnoticed.
+- `zmq_strerror` has the text of libzmq for `EHOSTUNREACH`, which a mandatory
+  ROUTER reports, and for `EMTHREAD`.
 - `ZMQ_HEARTBEAT_TTL` is cut to tenths of a second and refuses values above
   6553599 with `EINVAL`, as documented by libzmq. Such a value was accepted, and
   `zmq_bind` or `zmq_connect` then failed.

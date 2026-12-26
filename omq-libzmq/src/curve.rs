@@ -104,7 +104,7 @@ pub extern "C" fn zmq_z85_decode(dest: *mut u8, string: *const libc::c_char) -> 
         crate::error::set_errno(libc::EINVAL);
         return std::ptr::null_mut();
     };
-    if s.len() % 5 != 0 {
+    if s.is_empty() || s.len() % 5 != 0 {
         crate::error::set_errno(libc::EINVAL);
         return std::ptr::null_mut();
     }

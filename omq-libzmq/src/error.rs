@@ -15,25 +15,36 @@ pub(crate) fn set_errno(e: c_int) {
 /// Store `e` in the C `errno` too. C callers test `errno` itself after a
 /// failed call, as libzmq documents. `zmq_errno` keeps its own copy, which
 /// later library calls on this thread cannot overwrite.
-#[cfg(target_os = "linux")]
 fn set_c_errno(e: c_int) {
-    // SAFETY: `__errno_location` returns this thread's errno slot, which is
-    // valid for the thread's lifetime.
-    unsafe { *libc::__errno_location() = e };
+    if let Some(errno) = c_errno() {
+        // SAFETY: this thread's errno slot, valid for the thread's lifetime.
+        unsafe { *errno = e };
+    }
 }
 
-#[cfg(target_os = "android")]
-fn set_c_errno(e: c_int) {
-    // SAFETY: `__errno` returns this thread's errno slot, which is valid
-    // for the thread's lifetime.
-    unsafe { *libc::__errno() = e };
+/// This thread's C `errno`, or `None` where this library cannot reach it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "same signature as where there is no errno to reach"
+)]
+fn c_errno() -> Option<*mut c_int> {
+    #[cfg(target_os = "android")]
+    use libc::__errno as location;
+    #[cfg(target_os = "linux")]
+    use libc::__errno_location as location;
+    // SAFETY: only returns the address of this thread's errno slot.
+    Some(unsafe { location() })
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
-fn set_c_errno(e: c_int) {
-    // SAFETY: `__error` returns this thread's errno slot, which is valid
-    // for the thread's lifetime.
-    unsafe { *libc::__error() = e };
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "same signature as where there is no errno to reach"
+)]
+fn c_errno() -> Option<*mut c_int> {
+    // SAFETY: only returns the address of this thread's errno slot.
+    Some(unsafe { libc::__error() })
 }
 
 #[cfg(not(any(
@@ -43,7 +54,9 @@ fn set_c_errno(e: c_int) {
     target_os = "ios",
     target_os = "freebsd"
 )))]
-const fn set_c_errno(_: c_int) {}
+const fn c_errno() -> Option<*mut c_int> {
+    None
+}
 
 pub(crate) fn fail(e: c_int) -> c_int {
     set_errno(e);
@@ -107,10 +120,16 @@ pub(crate) use posix::{
 pub(crate) const ETERM: c_int = 156_384_765;
 pub(crate) const EFSM: c_int = 156_384_763;
 pub(crate) const ENOCOMPATPROTO: c_int = 156_384_764;
+const EMTHREAD: c_int = 156_384_766;
 
-/// Return the calling thread's last compatibility API error number.
+/// Return the calling thread's last compatibility API error number, or zero
+/// when the program has set `errno` to zero since.
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_errno() -> c_int {
+    // SAFETY: this thread's errno slot, valid for the thread's lifetime.
+    if c_errno().is_some_and(|errno| unsafe { *errno } == 0) {
+        return 0;
+    }
     ERRNO.with(std::cell::Cell::get)
 }
 
@@ -122,6 +141,8 @@ pub extern "C" fn zmq_strerror(errnum: c_int) -> *const libc::c_char {
         ENOTSUP => c"Operation not supported".as_ptr(),
         EFSM => c"Operation cannot be accomplished in current state".as_ptr(),
         ENOCOMPATPROTO => c"The protocol is not compatible with the socket type".as_ptr(),
+        EMTHREAD => c"No thread available".as_ptr(),
+        libc::EHOSTUNREACH => c"Host unreachable".as_ptr(),
         ENOTSOCK => c"Not a socket".as_ptr(),
         EMSGSIZE => c"Message too large".as_ptr(),
         EADDRINUSE => c"Address already in use".as_ptr(),
@@ -167,3 +188,6 @@ pub(crate) fn map_omq_err(e: &omq_tokio::error::Error) -> c_int {
         _ => libc::EIO,
     }
 }
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests;

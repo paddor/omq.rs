@@ -52,6 +52,11 @@
 - `Context.Close` closes all sockets at once. Calls that waited on one were
   held up by the linger of others.
 - `Socket.Close` could take twice the linger after a `Socket.Run`.
+- `Proxy` forwards both ways at the same time. When one side did not take
+  messages, it stopped forwarding the other way too, which could block both
+  peers for good, and it ignored `Control`.
+- When `Proxy` ends, a message it could not forward yet goes back to its socket
+  instead of being dropped.
 
 ## [0.2.8] - 2026-12-06
 

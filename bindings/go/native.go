@@ -352,6 +352,12 @@ func receiveAnyNative(sockets []*nativeSocket, cancel *nativeCancel) (int, Messa
 	return int(index), messageFromC(out), nil
 }
 
+func socketMessagePutBackNative(socket *nativeSocket, msg Message) error {
+	parts, count, free := messageToC(msg)
+	defer free()
+	return statusErr(C.omq_go_socket_put_back((*C.OmqGoSocket)(socket), parts, count, C.uint32_t(msg.routingID)))
+}
+
 func socketMessageRecvNative(socket *nativeSocket) (Message, error) {
 	var out C.OmqGoMessage
 	err := statusErr(C.omq_go_socket_recv((*C.OmqGoSocket)(socket), &out))

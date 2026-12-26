@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"sync"
 )
 
 // ProxyOptions configures Proxy.
@@ -12,11 +13,13 @@ type ProxyOptions struct {
 	Capture *Socket
 	// Control receives PAUSE, RESUME, TERMINATE, and KILL commands.
 	Control *Socket
-	// BurstSize limits messages forwarded from one side per turn.
+	// BurstSize has no effect: neither side waits for the other's messages.
 	BurstSize int
 }
 
-// Proxy forwards messages between frontend and backend.
+// Proxy forwards messages between frontend and backend, in both directions at
+// the same time. When it returns, a message that it has received and could not
+// forward yet goes back to its socket.
 func Proxy(ctx context.Context, frontend, backend *Socket, opts ProxyOptions) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -24,102 +27,103 @@ func Proxy(ctx context.Context, frontend, backend *Socket, opts ProxyOptions) er
 	if frontend == nil || backend == nil {
 		return &ConfigError{Err: "proxy sockets must not be nil"}
 	}
-	burst := opts.BurstSize
-	if burst <= 0 {
-		burst = 64
+	var flows []*proxyFlow
+	if frontend.socketType.canRecv() && backend.socketType.canSend() {
+		flows = append(flows, &proxyFlow{source: frontend, target: backend, capture: opts.Capture})
 	}
+	if frontend != backend && backend.socketType.canRecv() && frontend.socketType.canSend() {
+		flows = append(flows, &proxyFlow{source: backend, target: frontend, capture: opts.Capture})
+	}
+	if len(flows) == 0 {
+		return &ConfigError{Err: "proxy sockets cannot forward in either direction"}
+	}
+	defer func() {
+		for _, flow := range flows {
+			flow.release()
+		}
+	}()
+
 	paused := false
 	for {
-		if err := errFromContext(ctx); err != nil {
+		active := flows
+		if paused {
+			active = nil
+		}
+		command, err := proxyUntilCommand(ctx, active, opts.Control)
+		if err != nil {
 			return err
 		}
-		if opts.Control != nil {
-			done, err := proxyHandleControl(ctx, opts.Control, &paused)
-			if done || err != nil {
-				return err
-			}
+		done, err := proxyApplyControl(ctx, opts.Control, command, &paused)
+		if done || err != nil {
+			return err
 		}
-		if paused {
-			if opts.Control == nil {
-				return &ConfigError{Err: "proxy paused without control socket"}
-			}
-			event, err := ReceiveAny(ctx, opts.Control)
+	}
+}
+
+// proxyUntilCommand runs flows until control receives a command, ctx ends, or a
+// flow fails. None of them runs any more when it returns.
+func proxyUntilCommand(ctx context.Context, flows []*proxyFlow, control *Socket) (command Message, err error) {
+	phase, stop := context.WithCancel(ctx)
+	var running sync.WaitGroup
+	defer running.Wait()
+	defer stop()
+
+	failed := make(chan error, len(flows))
+	for _, flow := range flows {
+		running.Go(func() {
+			failed <- flow.run(phase)
+			stop()
+		})
+	}
+	if control == nil {
+		return Message{}, <-failed
+	}
+	command, err = control.Recv(phase)
+	if err != nil && ctx.Err() == nil {
+		// A flow may have ended the phase.
+		select {
+		case err = <-failed:
+		default:
+		}
+	}
+	return command, err
+}
+
+// proxyFlow is one direction of a proxy.
+type proxyFlow struct {
+	source, target, capture *Socket
+	// held is a received message that target has not taken yet.
+	held    Message
+	holding bool
+}
+
+func (f *proxyFlow) run(ctx context.Context) error {
+	for {
+		if !f.holding {
+			msg, err := f.source.Recv(ctx)
 			if err != nil {
 				return err
 			}
-			done, err := proxyApplyControl(ctx, opts.Control, event.Message, &paused)
-			if done || err != nil {
-				return err
-			}
-			continue
+			f.held, f.holding = msg, true
 		}
-		var event ReceiveEvent
-		var err error
-		if opts.Control != nil {
-			event, err = ReceiveAny(ctx, opts.Control, frontend, backend)
-		} else {
-			event, err = ReceiveAny(ctx, frontend, backend)
+		err := f.target.Send(ctx, f.held)
+		if err != nil && (ctx.Err() != nil || errors.Is(err, ErrClosed)) {
+			return err
 		}
+		f.holding = false
 		if err != nil {
 			return err
 		}
-		if event.Socket == opts.Control {
-			done, err := proxyApplyControl(ctx, opts.Control, event.Message, &paused)
-			if done || err != nil {
-				return err
-			}
-		} else if event.Socket == frontend {
-			if err := proxyForwardBurst(ctx, frontend, backend, opts.Capture, event.Message, burst); err != nil {
-				return err
-			}
-		} else if err := proxyForwardBurst(ctx, backend, frontend, opts.Capture, event.Message, burst); err != nil {
-			return err
+		if f.capture != nil {
+			_ = f.capture.TrySend(f.held)
 		}
 	}
 }
 
-func proxyForwardBurst(
-	ctx context.Context,
-	source *Socket,
-	target *Socket,
-	capture *Socket,
-	first Message,
-	burst int,
-) error {
-	if err := proxyForward(ctx, target, capture, first); err != nil {
-		return err
+func (f *proxyFlow) release() {
+	if f.holding {
+		f.source.putBack(f.held)
 	}
-	for i := 1; i < burst; i++ {
-		msg, err := source.TryRecv()
-		if errors.Is(err, ErrAgain) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if err := proxyForward(ctx, target, capture, msg); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func proxyForward(ctx context.Context, target *Socket, capture *Socket, msg Message) error {
-	if capture != nil {
-		_ = capture.TrySend(msg)
-	}
-	return target.Send(ctx, msg)
-}
-
-func proxyHandleControl(ctx context.Context, control *Socket, paused *bool) (bool, error) {
-	msg, err := control.TryRecv()
-	if errors.Is(err, ErrAgain) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return proxyApplyControl(ctx, control, msg, paused)
 }
 
 func proxyApplyControl(ctx context.Context, control *Socket, msg Message, paused *bool) (bool, error) {

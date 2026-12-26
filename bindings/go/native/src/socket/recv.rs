@@ -3,8 +3,8 @@
 use crate::cancel::OmqGoCancel;
 use crate::convert::bytes_from_c_mut;
 use crate::error::{AGAIN, CANCELED, CLOSED, CONFIG, status_from_result};
-use crate::ffi::{OmqGoMessage, OmqGoStatus};
-use crate::message::message_to_c;
+use crate::ffi::{OmqGoMessage, OmqGoPart, OmqGoStatus};
+use crate::message::{message_from_c, message_to_c};
 use crate::socket::OmqGoSocket;
 use crate::socket::read_ahead::Next;
 use futures::future::{Either, select, select_all};
@@ -166,6 +166,23 @@ pub extern "C" fn omq_go_receive_any(
         Ok(None) => OmqGoStatus::err(CANCELED, "operation canceled"),
         Err(error) => OmqGoStatus::from_error(error),
     }
+}
+
+/// Returns a received message, so that the next receive gets it.
+#[unsafe(no_mangle)]
+pub extern "C" fn omq_go_socket_put_back(
+    socket: *mut OmqGoSocket,
+    parts: *const OmqGoPart,
+    part_count: usize,
+    routing_id: u32,
+) -> OmqGoStatus {
+    if socket.is_null() {
+        return OmqGoStatus::err(CLOSED, "socket closed");
+    }
+    let socket = unsafe { &*socket };
+    let result = message_from_c(parts, part_count, routing_id)
+        .map(|message| socket.read_ahead.put_back(std::iter::once(message)));
+    status_from_result(result)
 }
 
 #[unsafe(no_mangle)]

@@ -70,7 +70,7 @@ pub use socket::options::{
     omq_go_socket_set_xpub_verbose, omq_go_socket_set_xpub_verboser,
 };
 pub use socket::recv::{
-    omq_go_receive_any, omq_go_socket_recv, omq_go_socket_recv_cancelable,
+    omq_go_receive_any, omq_go_socket_put_back, omq_go_socket_recv, omq_go_socket_recv_cancelable,
     omq_go_socket_recv_one_into, omq_go_socket_recv_one_into_cancelable,
 };
 pub use socket::send::{

@@ -264,10 +264,6 @@ func socketMessageSendNative(socket *nativeSocket, msg Message) error {
 	return socketMessageSendNativeTimeout(socket, msg, 0)
 }
 
-func socketMessageSendWaitNative(socket *nativeSocket, msg Message) error {
-	return socketMessageSendNativeTimeout(socket, msg, -1)
-}
-
 func socketMessageSendNativeTimeout(socket *nativeSocket, msg Message, timeoutMillis int64) error {
 	if parts := msg.partsView(); len(parts) == 1 {
 		part := parts[0]
@@ -301,6 +297,8 @@ func socketMessageSendCancelableNative(socket *nativeSocket, cancel *nativeCance
 	))
 }
 
+// socketMessagesTrySendNative sends messages until one does not go. It returns
+// the number of those before it, and its error if that is not ErrAgain.
 func socketMessagesTrySendNative(socket *nativeSocket, messages []Message) (int, error) {
 	if len(messages) == 0 {
 		return 0, nil

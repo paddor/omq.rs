@@ -38,6 +38,12 @@
 - `Socket.Close` and `Context.Close` were stuck while a function in
   `Socket.Run` waited in a receive or send. These calls now return
   `ErrClosed`.
+- One message that a socket refused, such as one to an unknown peer with
+  `RouterMandatory`, ended the sending of `SocketChannels` for good: later
+  sends to `Tx` blocked. Now only that message is dropped, with its error in
+  `Errors`.
+- After `Socket.Close`, the goroutines of `SocketChannels` kept running and
+  `Errors` stayed open until `SocketChannels.Close`.
 
 ## [0.2.8] - 2026-12-06
 

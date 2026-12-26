@@ -14,4 +14,7 @@ pub struct LibzmqOptions {
     pub hiccup_message: Option<Bytes>,
     /// `ZMQ_XPUB_WELCOME_MSG`: the first message to each new subscriber.
     pub welcome_message: Option<Bytes>,
+    /// `ZMQ_INVERT_MATCHING`: publish to the peers without a matching
+    /// subscription.
+    pub invert_matching: bool,
 }

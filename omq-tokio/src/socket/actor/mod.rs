@@ -12,6 +12,7 @@ mod handover;
 mod handshake;
 mod held;
 mod inproc_driver;
+mod libzmq_options;
 mod lifecycle;
 mod link;
 mod listener;
@@ -693,7 +694,7 @@ impl SocketDriver {
                 let _ = ack.send(self.set_ip_allowlist(allowlist));
             }
             SocketCommand::SetLibzmqOptions { options, ack } => {
-                self.options.libzmq = *options;
+                self.set_libzmq_options(*options);
                 let _ = ack.send(());
             }
             SocketCommand::Subscribe { prefix, ack } => {

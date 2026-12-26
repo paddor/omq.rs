@@ -11,8 +11,21 @@ use crate::routing::subscription::SubscriptionSet;
 pub(crate) enum FanOutMode {
     /// PUB / XPUB: prefix-match against peer subscriptions.
     SubscriptionPrefix,
+    /// PUB / XPUB: every peer without a matching subscription.
+    InvertedPrefix,
     /// RADIO: exact-match against peer joined groups.
     Group,
+}
+
+impl FanOutMode {
+    /// How a PUB or XPUB selects peers.
+    pub(in crate::routing) const fn by_subscription(inverted: bool) -> Self {
+        if inverted {
+            Self::InvertedPrefix
+        } else {
+            Self::SubscriptionPrefix
+        }
+    }
 }
 
 pub(super) fn prepare(
@@ -20,7 +33,7 @@ pub(super) fn prepare(
     msg: &Message,
 ) -> core::result::Result<Option<&[u8]>, Error> {
     match mode {
-        FanOutMode::SubscriptionPrefix => Ok(None),
+        FanOutMode::SubscriptionPrefix | FanOutMode::InvertedPrefix => Ok(None),
         FanOutMode::Group => validate_group(msg),
     }
 }
@@ -108,6 +121,7 @@ pub(super) fn peer_matches(
     match (mode, group) {
         (FanOutMode::Group, Some(grp)) => peer.any_groups || peer.groups.contains(grp),
         (FanOutMode::SubscriptionPrefix, _) => peer.subscriptions.matches(topic),
+        (FanOutMode::InvertedPrefix, _) => !peer.subscriptions.matches(topic),
         (FanOutMode::Group, None) => false,
     }
 }

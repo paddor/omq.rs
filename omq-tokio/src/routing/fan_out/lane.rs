@@ -24,15 +24,15 @@ mod blocking;
 mod codec_arena;
 mod distributor;
 mod frame;
-mod joining;
 mod lossy;
 mod plain_batch;
 mod shm;
+mod upcoming;
 
 pub(super) use distributor::FanOutLanes;
 pub(crate) use distributor::LaneStart;
 use frame::{GroupPeers, Parked, PendingPeer, PreparedFrame, frame_publication};
-use joining::JoiningPeer;
+use upcoming::{Change, Upcoming};
 
 const PLAIN_BATCH_MESSAGES: usize = 8;
 const PLAIN_BATCH_BYTES: usize = 16 * 1024;
@@ -55,6 +55,11 @@ enum LaneControl {
     },
     RemovePeer {
         peer_id: u64,
+    },
+    /// Select the peers this way behind the first `after` publications.
+    SetMode {
+        mode: FanOutMode,
+        after: u64,
     },
     Subscribe {
         peer_id: u64,
@@ -124,7 +129,7 @@ struct LaneWorker {
     data_rx: yring::Consumer<Message>,
     /// Publications taken from `data_rx` so far.
     received: u64,
-    joining: Vec<JoiningPeer>,
+    upcoming: Vec<Upcoming>,
     ctrl: Arc<ControlQueue<LaneControl>>,
     ctrl_batch: VecDeque<LaneControl>,
     data_signal: Arc<DataSignal>,
@@ -198,7 +203,7 @@ impl LaneWorker {
             shm_pool,
             data_rx,
             received: 0,
-            joining: Vec::new(),
+            upcoming: Vec::new(),
             ctrl: Arc::new(ControlQueue::new()),
             ctrl_batch: VecDeque::new(),
             data_signal: Arc::new(DataSignal::new()),
@@ -359,7 +364,7 @@ impl LaneWorker {
     /// observe the exit instead of waiting forever.
     fn stop(&mut self, touched: &mut SmallVec<[u64; 32]>) {
         self.flush_touched(touched);
-        self.joining.clear();
+        self.upcoming.clear();
         self.peers.clear();
         self.codec_groups = std::array::from_fn(|_| None);
         self.subscribe_all_count = 0;
@@ -401,6 +406,12 @@ impl LaneWorker {
                 after,
             } => self.add_peer(add, codec_group, after),
             LaneControl::RemovePeer { peer_id } => self.remove_peer(peer_id),
+            LaneControl::SetMode { mode, after } => {
+                self.upcoming.push(Upcoming {
+                    after,
+                    change: Change::Mode(mode),
+                });
+            }
             LaneControl::Subscribe {
                 peer_id,
                 prefix,
@@ -435,7 +446,7 @@ impl LaneWorker {
         }
 
         // Only a lossy policy skips a muted peer.
-        let joining = self.joining.iter().map(|joining| &joining.peer);
+        let joining = self.upcoming.iter().filter_map(Upcoming::peer);
         for peer in self.peers.values().chain(joining) {
             peer.slot.reset_fanout_active();
         }
@@ -453,16 +464,16 @@ impl LaneWorker {
         });
         group.peers += 1;
 
-        self.joining.push(JoiningPeer {
-            peer_id: add.peer_id,
-            peer: LanePeer::new(add.slot, add.any_groups, codec_group),
+        let peer = LanePeer::new(add.slot, add.any_groups, codec_group);
+        self.upcoming.push(Upcoming {
             after,
+            change: Change::Peer(add.peer_id, Box::new(peer)),
         });
-        self.admit_peers(|peer| peer.after == 0);
+        self.apply_changes(|upcoming| upcoming.after == 0);
     }
 
     fn remove_peer(&mut self, peer_id: u64) {
-        self.admit_peers(|peer| peer.peer_id == peer_id);
+        self.apply_changes(|upcoming| upcoming.joining(peer_id));
         let Some(peer) = self.peers.remove(&peer_id) else {
             return;
         };

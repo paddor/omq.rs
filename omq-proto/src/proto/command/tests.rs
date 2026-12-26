@@ -234,21 +234,11 @@ fn accepts_maximum_peer_identity() {
 }
 
 #[test]
-fn rejects_reserved_peer_identity() {
-    let mut body = BytesMut::new();
-    write_property(&mut body, b"Identity", b"\0reserved");
-    assert!(matches!(
-        decode_properties_inner(body.freeze()),
-        Err(Error::Protocol(reason)) if reason.contains("identity")
-    ));
-}
-
-#[test]
 fn accepts_zero_prefixed_peer_identity() {
     let mut body = BytesMut::new();
-    write_property(&mut body, b"Identity", b"\0\0");
+    write_property(&mut body, b"Identity", b"\0leading");
     let properties = decode_properties_inner(body.freeze()).unwrap();
-    assert_eq!(properties.identity.as_deref(), Some(&b"\0\0"[..]));
+    assert_eq!(properties.identity.as_deref(), Some(&b"\0leading"[..]));
 }
 
 #[test]

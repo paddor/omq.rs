@@ -72,6 +72,8 @@ impl StreamSocket {
         let mut buffer = [0; 256];
         let len = zmq_recv(self.socket, buffer.as_mut_ptr().cast(), buffer.len(), 0);
         assert!(len > 0, "receive identity: {}", zmq_errno());
+        // Programs keep the identities of libzmq in five bytes.
+        assert_eq!((len, buffer[0]), (5, 0));
         let identity = buffer[..usize::try_from(len).unwrap()].to_vec();
         assert_eq!(
             zmq_recv(self.socket, buffer.as_mut_ptr().cast(), buffer.len(), 0),

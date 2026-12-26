@@ -1686,20 +1686,21 @@ fn max_message_parts_drops_an_oversize_multipart_over_tcp() {
 }
 
 #[test]
-fn identity_rejects_reserved_prefix_and_preserves_previous_value() {
+fn an_identity_that_is_too_long_leaves_the_previous_one() {
     let ctx = zmq_ctx_new();
     let socket = zmq_socket(ctx, ZMQ_DEALER);
     assert_eq!(set_bytes(socket, ZMQ_IDENTITY, b"valid\x00suffix"), 0);
 
-    for identity in [b"\x00reserved".as_slice(), &[b'x'; 256]] {
-        assert_eq!(set_bytes(socket, ZMQ_IDENTITY, identity), -1);
-        assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
-        let mut previous = [0; 255];
-        let len = get_bytes(socket, ZMQ_IDENTITY, &mut previous);
-        assert_eq!(&previous[..len], b"valid\x00suffix");
-    }
+    assert_eq!(set_bytes(socket, ZMQ_IDENTITY, &[b'x'; 256]), -1);
+    assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
+    let mut previous = [0; 255];
+    let len = get_bytes(socket, ZMQ_IDENTITY, &mut previous);
+    assert_eq!(&previous[..len], b"valid\x00suffix");
 
-    assert_eq!(set_bytes(socket, ZMQ_IDENTITY, &[b'x'; 255]), 0);
+    // As in libzmq, any other one is fine, also of the form of generated ones.
+    for identity in [b"\x00\x01\x02\x03\x04".as_slice(), &[b'x'; 255]] {
+        assert_eq!(set_bytes(socket, ZMQ_IDENTITY, identity), 0);
+    }
     zmq_close(socket);
     zmq_ctx_term(ctx);
 }

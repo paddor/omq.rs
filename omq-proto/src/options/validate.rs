@@ -135,13 +135,6 @@ impl Options {
             )));
         }
 
-        if crate::message::is_generated_identity(&self.identity) {
-            return Err(crate::error::Error::Config(
-                "identity must not have the generated form: 9 bytes with a leading zero byte"
-                    .into(),
-            ));
-        }
-
         Ok(())
     }
 

@@ -96,7 +96,7 @@ async fn exchange_on_both_routes(router: &crate::Socket, dealer: &crate::Socket,
     assert!(
         identities
             .iter()
-            .any(|identity| identity.len() == 9 && identity[0] == 0)
+            .any(|identity| identity.len() == 5 && identity[0] == 0)
     );
     for _ in 0..2 {
         assert_eq!(dealer.recv().await.unwrap(), body);

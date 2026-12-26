@@ -195,6 +195,8 @@ pub(crate) struct SocketDriver {
     mail: Mailboxes,
     peers: FxHashMap<u64, PeerEntry>,
     next_peer_id: u64,
+    /// Where [`Self::generated_identity`] starts to count.
+    first_identity: u32,
     last_stream_routing_id: Option<bytes::Bytes>,
     /// Receive blocked on a full pipe or sink, retried every pass.
     pending_receive: Option<PendingReceive>,
@@ -431,6 +433,7 @@ impl SocketDriver {
             mail: Mailboxes::new(),
             peers: FxHashMap::default(),
             next_peer_id: 0,
+            first_identity: rand::random(),
             last_stream_routing_id: None,
             pending_receive: None,
             endpoints: EndpointTable::new(options.max_pending_handshakes),

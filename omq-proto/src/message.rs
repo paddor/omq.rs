@@ -455,32 +455,27 @@ impl TryFrom<Message> for Bytes {
     }
 }
 
-/// Synthesize a 9-byte routing identity for a peer that did not provide one.
+/// The routing identity of a peer that declared none: a zero byte and the low
+/// 32 bits of `id` in big-endian order.
 ///
-/// The leading null byte marks the identity as auto-generated (libzmq
-/// convention). The remaining 8 bytes are the connection/peer sequence
-/// ID in big-endian order, so the identity stays stable for the
-/// lifetime of the connection and cannot collide across peers.
+/// libzmq's have this form too, and programs rely on the length of five bytes.
 pub fn generated_identity(id: u64) -> Bytes {
-    let mut buf = [0u8; GENERATED_IDENTITY_LEN];
-    buf[1..].copy_from_slice(&id.to_be_bytes());
-    Bytes::copy_from_slice(&buf)
+    let mut identity = [0; GENERATED_IDENTITY_LEN];
+    identity[1..].copy_from_slice(&id.to_be_bytes()[4..]);
+    Bytes::copy_from_slice(&identity)
 }
 
 /// Length of a [`generated_identity`].
-const GENERATED_IDENTITY_LEN: usize = 9;
+const GENERATED_IDENTITY_LEN: usize = 5;
 
-/// Whether `identity` has the form of a [`generated_identity`]: nine bytes
-/// with a leading null byte. Neither peers nor local options may declare
-/// it, so a declared identity never names a connection that declared none.
-/// Other identities may start with a null byte, as libzmq allows.
+/// Whether `identity` has the form of a [`generated_identity`]: five bytes
+/// with a leading zero byte. A peer may declare such an identity as well.
 #[must_use]
 pub const fn is_generated_identity(identity: &[u8]) -> bool {
     identity.len() == GENERATED_IDENTITY_LEN && matches!(identity.first(), Some(0))
 }
 
-/// Whether a peer may declare `identity` as its routing identity: at most
-/// 255 bytes, and not of the generated form.
+/// Whether a peer may declare `identity` as its routing identity.
 pub(crate) const fn is_valid_peer_identity(identity: &[u8]) -> bool {
-    identity.len() <= 255 && !is_generated_identity(identity)
+    identity.len() <= 255
 }

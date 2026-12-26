@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `FrameBuffer::evict_oldest_unprotected_entry` hands over the bytes that it
   removes.
 
+### Fixed
+
+- `generated_identity` has the form of libzmq's: a zero byte and 32 bits, five
+  bytes in place of nine. `Options::identity` and a peer's READY may hold any
+  identity of at most 255 bytes, also one of that form.
+
 ## [0.47.0] - 2026-12-24
 
 ### Breaking

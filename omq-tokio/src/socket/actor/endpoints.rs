@@ -612,7 +612,7 @@ impl SocketDriver {
         // STREAM assigns the routing id at connect() so callers can query and
         // address the peer before it connects.
         if self.socket_type == SocketType::Stream {
-            let identity = super::generated_identity(route_id);
+            let identity = self.generated_identity(route_id);
             self.last_stream_routing_id = Some(identity.clone());
             return Some(self.routing.send_strategy.make_stream_connect_pipe(
                 route_id,

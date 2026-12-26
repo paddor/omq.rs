@@ -472,12 +472,12 @@ fn message_inline_max_push_part_payload() {
 }
 
 #[test]
-fn only_the_generated_form_is_reserved() {
+fn generated_identities_have_the_form_of_libzmq() {
+    assert_eq!(generated_identity(0x9_0102_0304)[..], [0, 1, 2, 3, 4]);
     assert!(is_generated_identity(&generated_identity(7)));
     assert!(!is_generated_identity(b"\0\0"));
-    assert!(!is_generated_identity(b"\0longer-than-nine"));
-    assert!(!is_generated_identity(b"generated"));
-    assert!(is_valid_peer_identity(b"\0\0"));
-    assert!(!is_valid_peer_identity(&generated_identity(7)));
+    assert!(!is_generated_identity(b"\0longer"));
+    assert!(!is_generated_identity(b"other"));
+    assert!(is_valid_peer_identity(&generated_identity(7)));
     assert!(!is_valid_peer_identity(&[b'x'; 256]));
 }

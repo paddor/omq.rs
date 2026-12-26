@@ -43,8 +43,8 @@ async fn check_mixed_identity(random: bool) {
     dealer.connect(iroh_address).await.unwrap();
     let tcp_id = probe_identity(&tcp_router).await;
     let iroh_id = probe_identity(&iroh_router).await;
-    // OMQ's existing generated TCP identity is a zero-prefixed u64.
-    assert_eq!(tcp_id.len(), 9);
+    // A generated TCP identity is a zero and four more bytes.
+    assert_eq!(tcp_id.len(), 5);
     assert_eq!(tcp_id[0], 0);
     if random {
         assert_eq!(iroh_id.len(), 5);

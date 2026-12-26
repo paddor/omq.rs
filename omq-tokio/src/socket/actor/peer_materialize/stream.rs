@@ -2,7 +2,6 @@
 
 use super::{AnyStream, PeerDriverHandle, PeerEntry, PeerHandshake, PeerSetup, Side, SocketDriver};
 use crate::routing::AddedPeer;
-use crate::socket::actor::generated_identity;
 use crate::socket::actor::lifecycle::PeerLifecycle;
 
 /// A spawned raw STREAM task with its handle and IO thread.
@@ -25,7 +24,7 @@ impl SocketDriver {
         // Bind side names peers by peer id. Connect side keeps the route id
         // that connect() already reported.
         let route_id = peer.route_id;
-        let identity = generated_identity(match peer.side {
+        let identity = self.generated_identity(match peer.side {
             Side::Bind => peer_id,
             Side::Connect => route_id,
         });

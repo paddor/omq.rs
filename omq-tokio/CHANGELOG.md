@@ -307,6 +307,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   peer also when that peer has a small `recv_hwm`, or when `send_hwm` is above
   2048. Messages that the peer had already received still took up places, so the
   ROUTER dropped some too early.
+- A message for a client of an earlier ROUTER no longer reaches another client.
+  Generated routing IDs started at 0 in each socket, so a late reply could go to
+  whoever got the same ID after a broker had started again. They start at a
+  random number, as in libzmq. They also have libzmq's five bytes, in place of
+  nine, also for STREAM.
+- An `Options::identity` of nine bytes with a leading zero byte is allowed, as
+  any other of at most 255 bytes. A peer that declares an identity which the
+  ROUTER generated for another peer is refused while that one is connected.
 
 ## [0.45.0] - 2026-12-24
 

@@ -110,6 +110,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ZMQ_REQ_RELAXED` and `ZMQ_REQ_CORRELATE` work, as in libzmq. They were stored
   and read back, but a second `zmq_send` before the reply failed with `EFSM`,
   and a late reply to an earlier request counted as the reply to the next one.
+- Generated routing IDs have five bytes, as in libzmq, on `ZMQ_STREAM` and
+  `ZMQ_ROUTER`. They had nine, so a program with room for five got a cut one and
+  reached nobody. They also start at a random number: a late reply no longer
+  reaches another client after a broker has started again.
+- `ZMQ_ROUTING_ID` takes every identity of at most 255 bytes. One of nine bytes
+  with a leading zero byte failed with `EINVAL`.
 
 ## [0.19.0] - 2026-12-24
 

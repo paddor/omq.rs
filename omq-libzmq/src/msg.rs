@@ -166,6 +166,7 @@ pub extern "C" fn zmq_msg_more(msg: *const OmqMsgRepr) -> c_int {
 }
 
 /// Release an initialized message's payload and metadata; return zero or -1 with errno.
+/// `zmq_msg_more` still tells whether another frame follows.
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_msg_close(msg: *mut OmqMsgRepr) -> c_int {
     if msg.is_null() {
@@ -174,6 +175,14 @@ pub extern "C" fn zmq_msg_close(msg: *mut OmqMsgRepr) -> c_int {
 
     // SAFETY: msg is non-null (checked above).
     let r = unsafe { repr(msg) };
+    let more = r.more();
+    release(r);
+    r.set_more(more);
+    0
+}
+
+/// Release what a message owns and leave it empty.
+fn release(r: &mut OmqMsgRepr) {
     match r.kind() {
         KIND_HEAP | KIND_HEAP_SHARED => {
             let ptr = r.ptr();
@@ -197,7 +206,6 @@ pub extern "C" fn zmq_msg_close(msg: *mut OmqMsgRepr) -> c_int {
 
     r.drop_group();
     r.clear();
-    0
 }
 
 /// Move a message into an initialized destination and leave the source empty.
@@ -394,6 +402,11 @@ pub extern "C" fn zmq_msg_set_routing_id(msg: *mut OmqMsgRepr, routing_id: u32) 
         return crate::error::fail(libc::EFAULT);
     }
 
+    // Zero says that a message has no routing ID.
+    if routing_id == 0 {
+        return crate::error::fail(libc::EINVAL);
+    }
+
     // SAFETY: msg is non-null (checked above).
     unsafe { repr(msg) }.set_routing_id(routing_id);
 
@@ -453,17 +466,20 @@ pub extern "C" fn zmq_msg_send(
     sock: *mut libc::c_void,
     flags: c_int,
 ) -> c_int {
-    if msg.is_null() || sock.is_null() {
-        return crate::error::fail(libc::EFAULT);
-    }
-
     // SAFETY: C callers pass null or a pointer from this API.
     let sock_arc = c_try!(unsafe { crate::handle::socket(sock) });
+    if sock_arc.ctx.is_effectively_terminated() {
+        return crate::error::fail(crate::error::ETERM);
+    }
+
+    if msg.is_null() {
+        return crate::error::fail(libc::EFAULT);
+    }
     c_try!(crate::socket::materialize_for_io(sock_arc));
 
     // We must NOT mutate `msg` here: libzmq leaves the message intact when a
     // send fails, and the caller may then retry, copy, or close it. On
-    // success zmq_msg_close below releases the payload.
+    // success the message becomes empty below.
     // SAFETY: msg is non-null (checked above).
     let r = unsafe { repr_ref(msg) };
     if r.boxed_bytes().is_none() && r.ptr().is_null() && r.size() > 0 {
@@ -491,7 +507,8 @@ pub extern "C" fn zmq_msg_send(
     };
 
     if ret >= 0 {
-        zmq_msg_close(msg);
+        // SAFETY: msg is non-null (checked above).
+        release(unsafe { repr(msg) });
     }
 
     crate::send_recv::fd_edge::after_send(sock_arc, ret)
@@ -534,19 +551,14 @@ pub extern "C" fn zmq_msg_recv(
     sock_ptr: *mut libc::c_void,
     flags: c_int,
 ) -> c_int {
-    if msg.is_null() || sock_ptr.is_null() {
-        return crate::error::fail(libc::EFAULT);
-    }
-
     // SAFETY: C callers pass null or a pointer from this API.
     let sock = c_try!(unsafe { crate::handle::socket(sock_ptr) });
-
-    if sock
-        .ctx
-        .terminated
-        .load(std::sync::atomic::Ordering::Acquire)
-    {
+    if sock.ctx.is_effectively_terminated() {
         return crate::error::fail(crate::error::ETERM);
+    }
+
+    if msg.is_null() {
+        return crate::error::fail(libc::EFAULT);
     }
     c_try!(crate::socket::materialize_for_io(sock));
 

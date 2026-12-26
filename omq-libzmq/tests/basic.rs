@@ -828,6 +828,35 @@ fn ctx_shutdown_wakes_send_blocked_on_a_full_pipe() {
     assert_eq!(zmq_ctx_term(ctx), 0);
 }
 
+/// A thread that only sends with `zmq_msg_send` must learn that the context
+/// ends. Otherwise it never closes its socket, and `zmq_ctx_term` waits for it.
+#[test]
+fn msg_send_after_ctx_shutdown_fails_with_eterm() {
+    for (receiver, sender) in [(ZMQ_PULL, ZMQ_PUSH), (ZMQ_SUB, ZMQ_PUB)] {
+        let ctx = zmq_ctx_new();
+        let bound = zmq_socket(ctx, receiver);
+        let connected = zmq_socket(ctx, sender);
+        let addr = caddr("inproc://msg-send-after-shutdown");
+        assert_eq!(zmq_bind(bound, addr.as_ptr()), 0);
+        assert_eq!(zmq_connect(connected, addr.as_ptr()), 0);
+        assert_eq!(zmq_ctx_shutdown(ctx), 0);
+
+        let mut msg = std::mem::MaybeUninit::<[u64; 8]>::uninit();
+        let msg = msg.as_mut_ptr().cast();
+        assert_eq!(omq_zmq::zmq_msg_init_size(msg, 5), 0);
+        assert_eq!(omq_zmq::zmq_msg_send(msg, connected, 0), -1);
+        assert_eq!(omq_zmq::zmq_errno(), ZMQ_ETERM);
+        assert_eq!(omq_zmq::zmq_msg_size(msg), 5, "the message is kept");
+        assert_eq!(omq_zmq::zmq_msg_recv(msg, bound, 0), -1);
+        assert_eq!(omq_zmq::zmq_errno(), ZMQ_ETERM);
+        assert_eq!(omq_zmq::zmq_msg_close(msg), 0);
+
+        assert_eq!(zmq_close(bound), 0);
+        assert_eq!(zmq_close(connected), 0);
+        assert_eq!(zmq_ctx_term(ctx), 0);
+    }
+}
+
 /// C callers test `errno` itself after a failed call, as libzmq documents.
 #[cfg(unix)]
 #[test]

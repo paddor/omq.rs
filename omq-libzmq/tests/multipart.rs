@@ -274,6 +274,11 @@ fn msg_routing_id_and_group_roundtrip() {
         omq_zmq::zmq_msg_set_routing_id(m.0.as_mut_ptr().cast(), 42),
         0
     );
+    assert_eq!(
+        omq_zmq::zmq_msg_set_routing_id(m.0.as_mut_ptr().cast(), 0),
+        -1
+    );
+    assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
     assert_eq!(omq_zmq::zmq_msg_routing_id(m.0.as_ptr().cast()), 42);
 
     assert_eq!(
@@ -499,6 +504,12 @@ fn msg_more_flag_in_recv() {
     );
     assert!(rcvmore(pull), "RCVMORE after frame 1");
 
+    // Callable after the close. An empty message has no flag again.
+    assert_eq!(zmq_msg_close(m.0.as_mut_ptr().cast()), 0);
+    assert_eq!(zmq_msg_more(m.0.as_ptr().cast()), 1);
+    zmq_msg_init(m.0.as_mut_ptr().cast());
+    assert_eq!(zmq_msg_more(m.0.as_ptr().cast()), 0);
+
     // Frame 2: more=1
     let rc = zmq_msg_recv(m.0.as_mut_ptr().cast(), pull, 0);
     assert_eq!(rc, 1);
@@ -507,6 +518,10 @@ fn msg_more_flag_in_recv() {
         1,
         "frame 2 should have more=1"
     );
+
+    // A sent message is empty.
+    assert_eq!(zmq_msg_send(m.0.as_mut_ptr().cast(), push, 0), 1);
+    assert_eq!(zmq_msg_more(m.0.as_ptr().cast()), 0);
 
     // Frame 3: more=0
     let rc = zmq_msg_recv(m.0.as_mut_ptr().cast(), pull, 0);

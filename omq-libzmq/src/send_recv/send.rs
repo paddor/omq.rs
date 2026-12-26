@@ -436,10 +436,6 @@ pub extern "C" fn zmq_send(
     len: usize,
     flags: c_int,
 ) -> c_int {
-    if sock_ptr.is_null() {
-        return fail(libc::EFAULT);
-    }
-
     // SAFETY: C callers pass null or a pointer from this API.
     let sock = c_try!(unsafe { crate::handle::socket(sock_ptr) });
     if sock.ctx.is_effectively_terminated() {
@@ -480,9 +476,8 @@ pub extern "C" fn zmq_sendiov(
     count: usize,
     _flags: c_int,
 ) -> c_int {
-    if sock_ptr.is_null() {
-        return fail(libc::EFAULT);
-    }
+    // SAFETY: C callers pass null or a pointer from this API.
+    c_try!(unsafe { crate::handle::socket(sock_ptr) });
 
     if iov.is_null() && count > 0 {
         return fail(libc::EFAULT);

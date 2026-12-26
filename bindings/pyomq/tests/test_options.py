@@ -514,6 +514,20 @@ def test_plain_options_round_trip():
         ctx.term()
 
 
+def test_mechanism_follows_the_options():
+    with (
+        zmq.Context() as ctx,
+        ctx.socket(zmq.PULL) as null,
+        ctx.socket(zmq.PULL) as plain,
+        ctx.socket(zmq.PUSH) as curve,
+    ):
+        assert null.mechanism == zmq.NULL
+        plain.plain_server = 1
+        assert plain.mechanism == zmq.PLAIN
+        curve.curve_serverkey = b"x" * 40
+        assert curve.mechanism == zmq.CURVE
+
+
 # Group G: no-op options don't raise.
 
 

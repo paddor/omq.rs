@@ -38,7 +38,8 @@ impl Session<'_> {
         let (slot_early, slot_late) = slot_arms(&mut waits.slot.ready, self.latency.profile);
         tokio::select! {
             biased;
-            exited = &mut waits.shm_peer_death, if waits.watch_shm_peer => exited.map(|()| Flow::Exit),
+            exited = &mut waits.shm_peer_death, if self.shm_driver.watches_peer() => self.shm_driver.peer_gone(exited, Flow::Next),
+
             () = &mut waits.cancelled => Ok(self.on_cancel()),
 
             () = sleep_until_opt(self.control.deadline()), if self.control.deadline().is_some() => Ok(Flow::Exit),

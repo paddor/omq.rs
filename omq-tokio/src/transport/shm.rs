@@ -142,6 +142,10 @@ impl ShmStream {
                 Poll::Ready(Ok(_)) => continue,
                 Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::WouldBlock => continue,
                 Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                // A child of the dead process may hold the stream open.
+                Poll::Pending if self.conn().has_peer_exited() => {
+                    return Poll::Ready(self.read_before_eof(bytes));
+                }
                 Poll::Pending => {}
             }
 

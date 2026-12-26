@@ -21,6 +21,7 @@ pub(super) use platform::{Outbound, poll_received};
 #[derive(Debug)]
 pub(super) struct Driver {
     state: Option<ShmState>,
+    peer_exited: bool,
     credit: Option<JoinHandle<()>>,
 }
 
@@ -36,8 +37,22 @@ impl Driver {
     pub(super) fn new(state: Option<ShmState>) -> Self {
         Self {
             state,
+            peer_exited: false,
             credit: None,
         }
+    }
+
+    /// Whether [`peer_death`] can still tell something.
+    pub(super) fn watches_peer(&self) -> bool {
+        self.state.is_some() && !self.peer_exited
+    }
+
+    /// The peer process is gone. As over TCP, writes fail from now on, and the
+    /// input ends once everything that the peer sent has been read. The driver
+    /// goes on with `next`, unless watching the process failed.
+    pub(super) fn peer_gone<T>(&mut self, watched: Result<()>, next: T) -> Result<T> {
+        self.peer_exited = true;
+        watched.map(|()| next)
     }
 
     pub(super) fn arm_credit_wait(&mut self, pending: bool, slot: Option<&PeerTransmitSlot>) {

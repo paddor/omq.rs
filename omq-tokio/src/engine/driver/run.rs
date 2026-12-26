@@ -87,8 +87,6 @@ struct Wiring<R, W> {
 /// Pinned waits and event routes that borrow locals of `run_inner_body`.
 struct Waits<'w, D, F, G, A, H, S> {
     shm_peer_death: Pin<&'w mut D>,
-    /// Only SHM connections can lose their peer process.
-    watch_shm_peer: bool,
     /// Registered once per driver, polled only after cancellation woke it.
     cancelled: WokenGate<Pin<&'w mut WaitForCancellationFutureOwned>>,
     /// Polls the control inbox only after a command or close woke it.
@@ -477,7 +475,6 @@ where
 
         let mut waits = Waits {
             shm_peer_death: shm_peer_death.as_mut(),
-            watch_shm_peer: session.receive.shm.is_some(),
             cancelled: WokenGate::new(cancelled),
             inbox_gate: WakeGate::new(),
             slot: SlotWait::new(slot_wait, slot_ready, session.transmit_slot.clone()),

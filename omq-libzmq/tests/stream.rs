@@ -161,6 +161,25 @@ fn stream_rejects_bad_routing_frames_without_corrupting_next_send() {
     }
 }
 
+/// A program checks the routing ID. Data for a peer that leaves after it is
+/// lost without an error, as in libzmq.
+#[test]
+fn stream_drops_data_whose_peer_has_left() {
+    for message_api in [false, true] {
+        let socket = StreamSocket::new();
+        let (peer, identity) = socket.accept();
+
+        assert!(socket.send(&identity, SNDMORE, message_api) > 0);
+        drop(peer);
+        assert_eq!(socket.notification(), identity);
+        assert_eq!(socket.send(b"late", 0, message_api), 4);
+
+        // The next frame is a routing ID again.
+        assert_eq!(socket.send(&identity, SNDMORE, message_api), -1);
+        assert_eq!(zmq_errno(), libc::EHOSTUNREACH);
+    }
+}
+
 #[test]
 fn stream_connect_identity_routes_to_each_raw_server() {
     for message_api in [false, true] {

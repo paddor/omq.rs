@@ -64,19 +64,23 @@ pub(crate) struct Submitter {
 }
 
 impl Submitter {
+    /// Whether a message to `identity` can be sent now. Always, when the socket
+    /// drops what it cannot send.
     pub(crate) fn check_route(&self, identity: &[u8]) -> Result<()> {
+        if !self.reject_unroutable {
+            return Ok(());
+        }
+
         let mut state = self.lock_open()?;
         let peer_id = state.route_id(identity).ok_or(Error::Unroutable)?;
         let peer = state.peers.get_mut(&peer_id).ok_or(Error::Unroutable)?;
 
-        if !peer.target.is_alive() {
-            return Err(Error::Unroutable);
-        }
-
         if peer.target.can_accept(&self.data_lanes) {
             Ok(())
-        } else {
+        } else if peer.target.is_alive() {
             Err(Error::WouldBlock)
+        } else {
+            Err(Error::Unroutable)
         }
     }
 

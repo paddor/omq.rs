@@ -97,7 +97,7 @@ impl PeerTarget {
     pub(super) fn can_accept(&mut self, lanes: &crate::engine::data_inbox::SenderLanes) -> bool {
         match self {
             Self::Pipe(p) | Self::RepInproc(p) => p.can_accept(),
-            Self::Direct(target) => target.bind(lanes).can_accept(),
+            Self::Direct(target) => target.can_accept_in(lanes),
             Self::Inbox(tx) => {
                 let tx = lanes.bind(tx);
                 !tx.is_closed() && tx.send_ready()

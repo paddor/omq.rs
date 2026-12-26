@@ -214,7 +214,7 @@ impl Submitter {
             return state
                 .peers
                 .iter()
-                .any(|peer| peer.target.bind(&self.data_lanes).can_accept());
+                .any(|peer| peer.target.can_accept_in(&self.data_lanes));
         }
 
         state.pending.iter_mut().any(|pipe| pipe.tx.can_accept())

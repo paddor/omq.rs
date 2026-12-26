@@ -104,17 +104,19 @@ fn router_full_destination_drop_and_mandatory_backpressure() {
         let (router, dealer) = connect_slow_dealer(ctx, mandatory);
         let mut buf = [0u8; 64];
 
+        // Only the first frame can fail, so nobody sees a part of a message.
         let send = |flags| {
-            assert_eq!(
-                zmq_send(router, b"slow".as_ptr().cast(), 4, ZMQ_SNDMORE | flags),
-                4
-            );
+            let first = zmq_send(router, b"slow".as_ptr().cast(), 4, ZMQ_SNDMORE | flags);
+            if first == -1 {
+                return -1;
+            }
+            assert_eq!(first, 4);
             assert_eq!(
                 zmq_send(router, b"header".as_ptr().cast(), 6, ZMQ_SNDMORE | flags),
                 6
             );
-
-            zmq_send(router, b"body".as_ptr().cast(), 4, flags)
+            assert_eq!(zmq_send(router, b"body".as_ptr().cast(), 4, flags), 4);
+            4
         };
 
         // Fill the route: mandatory sends hit EAGAIN, default sends drop silently.
@@ -154,6 +156,62 @@ fn router_full_destination_drop_and_mandatory_backpressure() {
     }
 }
 
+/// A mandatory ROUTER refuses the routing ID of a peer that is not there, not
+/// the end of the message that follows it. As in libzmq, a program can then
+/// go on with the next message.
+#[test]
+fn mandatory_router_refuses_the_identity_of_a_missing_peer() {
+    let ctx = zmq_ctx_new();
+    let (router, dealer) = connect_slow_dealer(ctx, 1);
+
+    for flags in [0, ZMQ_DONTWAIT] {
+        let missing = b"nobody";
+        assert_eq!(
+            zmq_send(
+                router,
+                missing.as_ptr().cast(),
+                missing.len(),
+                ZMQ_SNDMORE | flags
+            ),
+            -1
+        );
+        assert_eq!(omq_zmq::zmq_errno(), libc::EHOSTUNREACH);
+
+        for (frame, more) in [(b"slow", ZMQ_SNDMORE), (b"body", 0)] {
+            assert_eq!(zmq_send(router, frame.as_ptr().cast(), 4, more | flags), 4);
+        }
+        let mut buf = [0u8; 16];
+        assert_eq!(recv_frame(dealer, &mut buf), b"body");
+        assert!(!rcvmore(dealer));
+    }
+
+    zmq_close(router);
+    zmq_close(dealer);
+    zmq_ctx_term(ctx);
+}
+
+/// Only the routing ID can fail. When the peer leaves after it, the rest of the
+/// message is lost without an error, as in libzmq.
+#[test]
+fn mandatory_router_drops_the_rest_of_a_message_whose_peer_has_left() {
+    let ctx = zmq_ctx_new();
+    let (router, dealer) = connect_slow_dealer(ctx, 1);
+    let send = |frame: &[u8], flags| zmq_send(router, frame.as_ptr().cast(), frame.len(), flags);
+
+    assert_eq!(send(b"slow", ZMQ_SNDMORE), 4);
+    zmq_close(dealer);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(send(b"header", ZMQ_SNDMORE), 6);
+    assert_eq!(send(b"body", 0), 4);
+
+    // The next frame is a routing ID again.
+    assert_eq!(send(b"slow", ZMQ_SNDMORE), -1);
+    assert_eq!(omq_zmq::zmq_errno(), libc::EHOSTUNREACH);
+
+    zmq_close(router);
+    zmq_ctx_term(ctx);
+}
+
 /// A routing identity may start with a zero byte, as in libzmq. The ROUTER
 /// receives it and routes the reply by it over TCP.
 #[test]
@@ -190,6 +248,25 @@ fn zero_prefixed_routing_id_round_trips_over_tcp() {
     zmq_close(dealer);
     zmq_close(router);
     zmq_ctx_term(ctx);
+}
+
+/// A routing ID without `ZMQ_SNDMORE` is no message, as in libzmq.
+#[test]
+fn a_routing_id_alone_sends_nothing() {
+    for mandatory in [0, 1] {
+        let ctx = zmq_ctx_new();
+        let (router, dealer) = connect_slow_dealer(ctx, mandatory);
+        assert_eq!(zmq_send(router, b"slow".as_ptr().cast(), 4, 0), 4);
+        for (frame, flags) in [(b"slow", ZMQ_SNDMORE), (b"body", 0)] {
+            assert_eq!(zmq_send(router, frame.as_ptr().cast(), 4, flags), 4);
+        }
+        let mut buf = [0u8; 16];
+        assert_eq!(recv_frame(dealer, &mut buf), b"body");
+
+        zmq_close(router);
+        zmq_close(dealer);
+        zmq_ctx_term(ctx);
+    }
 }
 
 /// DEALER connects to ROUTER; ROUTER sees identity frame + payload.

@@ -200,10 +200,12 @@ impl PeerOutbound {
         }
     }
 
-    /// Whether `try_send` would admit a message now.
-    pub(crate) fn can_accept(&self) -> bool {
+    /// Whether `try_send_in` would admit a message now.
+    pub(crate) fn can_accept_in(&self, lanes: &crate::engine::data_inbox::SenderLanes) -> bool {
         match self {
-            Self::Wire { inbox, .. } | Self::Inbox(inbox) => self.is_alive() && inbox.send_ready(),
+            Self::Wire { inbox, .. } | Self::Inbox(inbox) => {
+                self.is_alive() && lanes.bind(inbox).send_ready()
+            }
             Self::Inproc(sender) => {
                 sender.admission() == crate::transport::inproc::Admission::Ready
             }

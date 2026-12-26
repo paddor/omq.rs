@@ -142,7 +142,8 @@ fn request_shape_matches_each_standard_mechanism() {
 #[test]
 fn request_rejects_invalid_rfc_string_fields() {
     let null = peer(omq_tokio::proto::MechanismName::NULL);
-    assert!(build_request("", "127.0.0.1", b"", &null).is_err());
+    // libzmq asks PLAIN and CURVE handlers also without a domain.
+    assert!(build_request("", "127.0.0.1", b"", &null).is_ok());
     let non_ascii_domain =
         String::from_utf8(vec![b'g', b'l', 0xc3, 0xb6, b'b', b'a', b'l']).expect("valid UTF-8");
     assert!(build_request(&non_ascii_domain, "127.0.0.1", b"", &null).is_err());

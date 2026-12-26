@@ -23,10 +23,12 @@ and polling differences.
 
 `ZMQ_PLAIN_SERVER` selects the PLAIN mechanism and delegates admission to a
 context-local ZAP REP or ROUTER handler at `inproc://zeromq.zap.01`; without
-one, authentication fails closed. A non-empty `ZMQ_ZAP_DOMAIN` enables ZAP
-filtering for NULL and CURVE. Status 300 closes silently; 400 and 500 send the
-matching mechanism ERROR. Successful user IDs and metadata are exposed by
-`zmq_msg_gets()` on received messages.
+one, authentication fails closed. A CURVE server asks the handler too. Without
+a `ZMQ_ZAP_DOMAIN` it admits every client while no handler is bound; with one it
+fails closed. NULL uses ZAP only with a domain. Status 300 closes silently; 400
+and 500 send the matching mechanism ERROR. Successful user IDs and metadata are
+exposed by `zmq_msg_gets()` on received messages. Bind the handler before the
+server: a CURVE server without a domain that was bound first keeps none.
 
 `omq_socket_set_plain_server_credentials()` is the OMQ-specific fixed
 credential allowlist used by high-level bindings. It accepts an array of

@@ -1442,13 +1442,91 @@ fn zap_and_plain_string_options_enforce_rfc_limits() {
     zmq_ctx_term(ctx);
 }
 
-#[test]
-fn plain_zap_rejects_an_empty_domain_before_bind() {
+/// Bind a CURVE server without a ZAP domain, send it one message, and return
+/// what the handler was asked and what the server received.
+fn curve_server_without_domain(status: &'static [u8], late_handler: bool) -> (Vec<Vec<u8>>, i32) {
+    let mut keys = [[0u8; 41]; 4];
+    for [public, secret] in keys.as_chunks_mut().0 {
+        zmq_curve_keypair(public.as_mut_ptr().cast(), secret.as_mut_ptr().cast());
+    }
+    let [server_public, server_secret, client_public, client_secret] = &keys;
+
     let ctx = zmq_ctx_new();
+    let handler = || {
+        start_zap_handler(ctx, ZMQ_REP, move |request| {
+            vec![
+                b"1.0".to_vec(),
+                request[1].clone(),
+                status.to_vec(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ]
+        })
+    };
+    let early = (!late_handler).then(handler);
+    let pull = zmq_socket(ctx, ZMQ_PULL);
+    helpers::set_int_opt(pull, ZMQ_CURVE_SERVER, 1);
+    set_bytes(pull, ZMQ_CURVE_SECRETKEY, &server_secret[..40]);
+    helpers::set_int_opt(pull, ZMQ_RCVTIMEO, 500);
+    helpers::set_int_opt(pull, ZMQ_LINGER, 0);
+    let addr = helpers::bind_random_tcp(pull);
+    let zap = early.unwrap_or_else(handler);
+
+    let push = zmq_socket(ctx, ZMQ_PUSH);
+    set_bytes(push, ZMQ_CURVE_PUBLICKEY, &client_public[..40]);
+    set_bytes(push, ZMQ_CURVE_SECRETKEY, &client_secret[..40]);
+    set_bytes(push, ZMQ_CURVE_SERVERKEY, &server_public[..40]);
+    helpers::set_int_opt(push, ZMQ_LINGER, 0);
+    assert_eq!(zmq_connect(push, addr.as_ptr()), 0);
+    let _ = zmq_send(push, b"curve".as_ptr().cast(), 5, 0);
+
+    let request = zap.join().unwrap();
+    let mut buf = [0u8; 16];
+    let received = zmq_recv(pull, buf.as_mut_ptr().cast(), buf.len(), 0);
+
+    zmq_close(push);
+    zmq_close(pull);
+    zmq_ctx_term(ctx);
+    (request, received)
+}
+
+/// As in libzmq, a CURVE server asks a bound handler also without a domain. An
+/// allowlist would otherwise let every key pair in.
+#[test]
+fn curve_server_without_a_domain_asks_the_zap_handler() {
+    for late_handler in [false, true] {
+        for (status, expected) in [(b"400", -1), (b"200", 5)] {
+            let (request, received) = curve_server_without_domain(status, late_handler);
+            assert_eq!(request[2], b"", "the domain");
+            assert_eq!(request[5], b"CURVE");
+            assert_eq!(received, expected, "late handler: {late_handler}");
+        }
+    }
+}
+
+#[test]
+fn plain_server_without_a_domain_asks_the_zap_handler() {
+    let ctx = zmq_ctx_new();
+    let zap = start_plain_zap_handler(ctx);
     let pull = zmq_socket(ctx, ZMQ_PULL);
     helpers::set_int_opt(pull, ZMQ_PLAIN_SERVER, 1);
-    assert_eq!(zmq_bind(pull, c"tcp://127.0.0.1:0".as_ptr()), -1);
-    assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
+    helpers::set_timeouts(pull, 5000);
+    let addr = helpers::bind_random_tcp(pull);
+
+    let push = zmq_socket(ctx, ZMQ_PUSH);
+    set_bytes(push, ZMQ_PLAIN_USERNAME, b"alice");
+    set_bytes(push, ZMQ_PLAIN_PASSWORD, b"secret");
+    assert_eq!(zmq_connect(push, addr.as_ptr()), 0);
+    assert_eq!(zmq_send(push, b"plain".as_ptr().cast(), 5, 0), 5);
+
+    let request = zap.join().unwrap();
+    assert_eq!(request[2], b"", "the domain");
+    assert_eq!(request[6], b"alice");
+    let mut buf = [0u8; 16];
+    assert_eq!(zmq_recv(pull, buf.as_mut_ptr().cast(), buf.len(), 0), 5);
+
+    zmq_close(push);
     zmq_close(pull);
     zmq_ctx_term(ctx);
 }

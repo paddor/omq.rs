@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use bytes::Bytes;
+use omq_tokio::AuthenticationStatus;
 use omq_tokio::engine::{AuthenticatedRecvReceiver, LatestReceiver, RingDrain, StateSignal};
 use omq_tokio::proto::PeerProperties;
 use tokio::sync::mpsc::error::TryRecvError;
@@ -168,8 +169,11 @@ impl MaterializeSettings {
     }
 }
 
-/// Route server-side authentication through the context's ZAP handler when
-/// the mechanism and domain call for it. Returns whether ZAP is in use.
+/// Route server-side authentication through the context's ZAP handler. PLAIN
+/// always needs the handler, NULL only takes part with a domain. A CURVE server
+/// without a domain asks a handler that is bound and lets every peer in while
+/// there is none, as in libzmq. Returns whether messages carry the properties
+/// that the handler gave their peer.
 fn configure_zap_authentication(
     sock: &Arc<OmqSocket>,
     opts: &mut omq_tokio::Options,
@@ -177,52 +181,45 @@ fn configure_zap_authentication(
 ) -> Result<bool, c_int> {
     let ZapSettings {
         mechanism,
-        zap:
-            ZapOverlay {
-                domain: zap_domain,
-                enforce: zap_enforce,
-            },
+        zap: ZapOverlay { domain, enforce },
         identity,
     } = zap_settings;
 
-    let server_mechanism = matches!(
-        mechanism,
-        MechanismOverlay::Null
-            | MechanismOverlay::PlainServer
-            | MechanismOverlay::CurveServer { .. }
-    );
+    let has_domain = !domain.is_empty();
+    let (uses_zap, needs_handler) = match mechanism {
+        MechanismOverlay::PlainServer => (true, true),
+        MechanismOverlay::CurveServer { .. } => (true, has_domain),
+        MechanismOverlay::Null => (has_domain, true),
+        _ => return Ok(false),
+    };
 
-    if zap_enforce && zap_domain.is_empty() && server_mechanism {
+    if enforce && !has_domain {
         return Err(libc::EINVAL);
     }
-
-    // PLAIN servers always use ZAP; NULL and CURVE servers only with a domain.
-    let needs_zap = matches!(mechanism, MechanismOverlay::PlainServer)
-        || (!zap_domain.is_empty()
-            && matches!(
-                mechanism,
-                MechanismOverlay::Null | MechanismOverlay::CurveServer { .. }
-            ));
-
-    if !needs_zap {
+    if !uses_zap {
         return Ok(false);
     }
 
-    if zap_domain.is_empty() {
-        return Err(libc::EINVAL);
-    }
-
     let zap = Arc::clone(&sock.ctx.zap);
+    // A connection keeps the receive path of its socket, so the cheaper one
+    // stays for servers that start without a handler.
+    let keeps_properties = needs_handler || zap.is_bound();
+    let without_handler = if needs_handler {
+        AuthenticationStatus::InternalError
+    } else {
+        AuthenticationStatus::Success
+    };
     let timeout = opts
         .handshake_timeout
         .unwrap_or(std::time::Duration::from_secs(30));
 
     let authenticator = omq_tokio::Authenticator::new_with_result(move |peer| {
         let query = crate::zap::ZapQuery {
-            domain: &zap_domain,
+            domain: &domain,
             address: peer.peer_address.as_deref().unwrap_or(""),
             identity: &identity,
             peer,
+            without_handler,
         };
 
         zap.authorize(&query, timeout)
@@ -230,7 +227,7 @@ fn configure_zap_authentication(
 
     let setup = std::mem::replace(&mut opts.mechanism, omq_tokio::MechanismSetup::Null);
     opts.mechanism = with_authenticator(setup, authenticator);
-    Ok(true)
+    Ok(keeps_properties)
 }
 
 /// Hand a server mechanism's authentication to `authenticator`.

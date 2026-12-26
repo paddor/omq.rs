@@ -210,10 +210,9 @@ impl SendSubmitter {
             Self::RoundRobin(s) => s.try_send(msg),
             Self::Latency(s) => s.try_send(msg),
             Self::Exclusive(s) => s.try_send(msg),
-            // Fan-out and identity sends do more than one `try_send`.
-            Self::None | Self::FanOut(_) | Self::Conflate(_) | Self::Identity(_) => {
-                return Ok(Some(msg));
-            }
+            Self::FanOut(s) => return s.send_now(msg),
+            // Identity sends do more than one `try_send`.
+            Self::None | Self::Conflate(_) | Self::Identity(_) => return Ok(Some(msg)),
         };
 
         unsent(attempt)

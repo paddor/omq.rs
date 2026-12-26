@@ -144,16 +144,6 @@ impl Submitter {
         group: Option<&[u8]>,
         admission: LaneAdmission,
     ) -> core::result::Result<(), omq_proto::error::TrySendError> {
-        // Fast path: no fallback peers, push raw message directly to lanes.
-        if self.shared.fallback_peer_count.load(Ordering::Relaxed) == 0 {
-            let lane_count = self.shared.lane_peer_count.load(Ordering::Acquire);
-            if lane_count > 0 {
-                self.lanes.try_dispatch(msg.clone(), admission)?;
-            }
-
-            return Ok(());
-        }
-
         let topic = filter::first_frame_slice(msg);
         let (targets, has_lane_peers) = self.fallback_targets(topic, group);
         let fallback_targets = targets.as_slice();
@@ -438,10 +428,44 @@ impl Submitter {
         let group = filter::prepare(self.config.mode, &msg)
             .map_err(omq_proto::error::TrySendError::Error)?;
 
+        // Fast path: no fallback peers, the lanes take the message itself.
+        if self.shared.fallback_peer_count.load(Ordering::Relaxed) == 0 {
+            if self.shared.lane_peer_count.load(Ordering::Acquire) == 0 {
+                return Ok(());
+            }
+
+            return self.lanes.try_dispatch(msg, admission);
+        }
+
         match self.try_dispatch_raw(&msg, group, admission) {
             Err(omq_proto::TrySendError::Full(_)) => Err(omq_proto::TrySendError::Full(msg)),
             result => result,
         }
+    }
+
+    /// Publish at once if every peer has space and no yield is due. Returns
+    /// the message when the caller must await [`send`](Self::send).
+    ///
+    /// Not inlined: other socket types share the caller, and it slowed down
+    /// ROUTER sends over inproc.
+    #[inline(never)]
+    pub(crate) fn send_now(&self, msg: Message) -> Result<Option<Message>> {
+        let interval = yield_interval(self.peer_count(), msg.byte_len());
+        if self.send_count.load(Ordering::Relaxed) % interval == interval - 1 {
+            return Ok(Some(msg));
+        }
+
+        let unsent = crate::routing::unsent(self.try_send_for_send(msg))?;
+        if unsent.is_none() {
+            self.send_count.fetch_add(1, Ordering::Relaxed);
+        }
+
+        Ok(unsent)
+    }
+
+    fn peer_count(&self) -> usize {
+        self.shared.lane_peer_count.load(Ordering::Relaxed)
+            + self.shared.fallback_peer_count.load(Ordering::Relaxed)
     }
 
     pub(crate) async fn send(&self, msg: Message) -> Result<()> {
@@ -453,9 +477,7 @@ impl Submitter {
         let msg_bytes = msg.byte_len();
 
         self.dispatch_raw(&self.lanes, &msg, group).await?;
-        let target_count = self.shared.lane_peer_count.load(Ordering::Relaxed)
-            + self.shared.fallback_peer_count.load(Ordering::Relaxed);
-        self.maybe_yield(target_count, msg_bytes).await;
+        self.maybe_yield(self.peer_count(), msg_bytes).await;
 
         Ok(())
     }

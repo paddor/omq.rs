@@ -15,7 +15,9 @@ public static class SocketAsyncExtensions
         return socket.TrySend(data.Span) ? Task.CompletedTask : socket.SendAsync(new Message([data]), cancellationToken);
     }
 
-    /// Sends all frames in a message and completes when the native async send finishes.
+    /// Sends all frames in a message and completes when the native async send
+    /// finishes. Throws <see cref="OperationCanceledException"/> only when the
+    /// message was not sent.
     public static async Task SendAsync(this Socket socket, Message message, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -46,14 +48,13 @@ public static class SocketAsyncExtensions
         using var registration = cancellationToken.Register(static state => Native.omq_async_task_cancel((IntPtr)state!), task);
         try
         {
-            await state.Completion.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            // The native send alone knows whether it sent the message before
+            // it saw the cancellation.
+            await state.Completion.Task.ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
-            // Keep the native handle and GC root alive until the cancelled
-            // Tokio task has observed cancellation and invoked the callback.
-            try { await state.Completion.Task.ConfigureAwait(false); } catch { }
-            throw;
+            throw new OperationCanceledException(cancellationToken);
         }
         finally
         {

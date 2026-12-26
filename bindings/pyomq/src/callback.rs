@@ -1,8 +1,8 @@
-//! Python callbacks on the threads of the runtime.
+//! Python callbacks on the threads of the runtime, and the release of buffers.
 //!
-//! Python kills a thread that wants the GIL after the interpreter began to
-//! end. That unwinds through Rust, which aborts the process. So callbacks end
-//! first.
+//! Python kills or stops a thread that wants the GIL after the interpreter began
+//! to end. That aborts the process, or leaves it waiting for the thread. So
+//! callbacks end first.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

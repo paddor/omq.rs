@@ -101,7 +101,6 @@ struct ZapSettings {
 struct MaterializeSettings {
     opts: omq_tokio::Options,
     recv_hwm: usize,
-    queue_without_ready_peer: bool,
     zap: ZapSettings,
 }
 
@@ -112,7 +111,6 @@ impl MaterializeSettings {
         Self {
             recv_hwm: opts.recv_queue_capacity(),
             opts,
-            queue_without_ready_peer: !overlay.immediate,
             zap: ZapSettings {
                 mechanism: overlay.mechanism.clone(),
                 zap: overlay.zap.clone(),
@@ -280,7 +278,6 @@ fn materialize(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
     let MaterializeSettings {
         mut opts,
         recv_hwm,
-        queue_without_ready_peer,
         zap,
     } = {
         let overlay = sock.overlay.lock().map_err(|_| ETERM)?;
@@ -293,10 +290,6 @@ fn materialize(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
     sock.endpoints
         .bound_or_connected
         .store(true, Ordering::Release);
-    // Relaxed: `inner` is set after this.
-    sock.send
-        .queue_without_ready_peer
-        .store(queue_without_ready_peer, Ordering::Relaxed);
 
     let socket_type = sock.socket_type;
 
@@ -324,10 +317,6 @@ fn materialize(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
     // spawn below are scheduled on the context's runtime.
     crate::blocking::enter(ctx.handle(), || {
         let inner = Arc::new(ctx.socket_for_libzmq(socket_type, opts, Some(recv_sink_cfg)));
-        if !queue_without_ready_peer {
-            inner.queue_only_for_connections();
-        }
-
         if let Some(latest) = inner.latest_receiver(recv_signal(sock)) {
             receive_latest(sock, latest);
         } else {

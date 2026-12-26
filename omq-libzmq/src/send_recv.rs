@@ -4,9 +4,7 @@
 //! Recv: yring consumers -> block on `Notifier`.
 use std::ffi::c_int;
 use std::sync::Arc;
-use std::time::Duration;
-#[cfg(unix)]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 
@@ -399,11 +397,11 @@ fn can_queue_without_ready_peer(sock: &OmqSocket) -> bool {
     // While one thread waits, another one can connect a thread-safe socket. A
     // wait for a ready peer would miss that. One for space does not, and there
     // is none before.
-    if connects == 0 && sock.shared.is_none() {
-        return false;
+    if connects == 0 {
+        return sock.shared.is_some();
     }
 
-    // Relaxed: the load above or `inner` publishes it.
+    // Relaxed: the load above publishes it.
     sock.send
         .queue_without_ready_peer
         .load(std::sync::atomic::Ordering::Relaxed)
@@ -466,26 +464,28 @@ fn wait_for_ready_peer(sock: &OmqSocket, timeout: Option<Duration>) -> Result<()
         return Ok(());
     }
 
-    if inner.ready_peer_count() != 0 {
-        return Ok(());
+    // Another thread can connect a thread-safe socket so that the message may
+    // queue. Nothing signals that, so look every 100 ms.
+    let longest = match sock.shared {
+        Some(_) => Duration::from_millis(100),
+        None => Duration::from_hours(24),
+    };
+    let started = Instant::now();
+    while inner.ready_peer_count() == 0 && !can_queue_without_ready_peer(sock) {
+        let left = timeout.map_or(Duration::MAX, |timeout| {
+            timeout.saturating_sub(started.elapsed())
+        });
+        let slice = left.min(longest);
+        let waited = run_on_socket(sock, inner, move |s| async move {
+            s.wait_connected(1, slice).await.map(|_| ())
+        });
+        // `map_omq_err` turns a timeout into EAGAIN.
+        match waited {
+            Err(libc::EAGAIN) if slice < left => {}
+            waited => return waited,
+        }
     }
-
-    // `map_omq_err` turns a timeout into EAGAIN.
-    if let Some(timeout) = timeout {
-        run_on_socket(sock, inner, move |s| async move {
-            s.wait_connected(1, timeout).await.map(|_| ())
-        })
-    } else {
-        run_on_socket(sock, inner, move |s| async move {
-            loop {
-                match s.wait_connected(1, Duration::from_hours(24)).await {
-                    Ok(_) => return Ok(()),
-                    Err(omq_tokio::Error::Timeout) => {}
-                    Err(e) => return Err(e),
-                }
-            }
-        })
-    }
+    Ok(())
 }
 
 fn ensure_libzmq_send_route(sock: &OmqSocket, call: SendCall) -> Result<(), c_int> {

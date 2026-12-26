@@ -137,6 +137,7 @@ impl SocketDriver {
         &mut self,
         endpoint: Endpoint,
         original: Endpoint,
+        options: &omq_proto::Options,
     ) -> Result<()> {
         if self.socket_type != SocketType::Radio {
             return Err(Error::Protocol(
@@ -155,7 +156,7 @@ impl SocketDriver {
             mut handle,
             control,
             data,
-        } = self.peer_channels(true);
+        } = self.peer_channels(true, options);
         let cancel = handle.cancel.clone();
         let inbox = handle.inbox.clone();
         let pipe = self.options.conflate.then(|| {

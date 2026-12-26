@@ -112,10 +112,13 @@ fn connected_route(
     let rx = send
         .make_connect_pipe(
             1,
+            options,
+            false,
             #[cfg(feature = "dart")]
             None,
         )
-        .expect("connect-side pipe");
+        .expect("connect-side pipe")
+        .rx;
     (send, rx)
 }
 

@@ -62,9 +62,9 @@ fn receive_config_recycles_only_its_owner_and_retains_pending_queues() {
         4,
     );
 
-    let mut first = config.take_sink_for_peer(0).unwrap();
+    let mut first = config.take_sink_for_peer(0, 4).unwrap();
     config.peer_disconnected(1);
-    assert!(config.take_sink_for_peer(2).is_none());
+    assert!(config.take_sink_for_peer(2, 4).is_none());
 
     first.try_deliver(Message::single("first")).unwrap();
     assert_eq!(
@@ -74,19 +74,19 @@ fn receive_config_recycles_only_its_owner_and_retains_pending_queues() {
 
     drop(first);
     config.peer_disconnected(0);
-    let mut second = config.take_sink_for_peer(2).unwrap();
+    let mut second = config.take_sink_for_peer(2, 4).unwrap();
     second.try_deliver(Message::single("second")).unwrap();
     drop(second);
     config.peer_disconnected(2);
 
     assert!(
-        config.take_sink_for_peer(3).is_none(),
+        config.take_sink_for_peer(3, 4).is_none(),
         "pending ring must survive churn"
     );
     let mut pending = config.try_take_pending_consumer().unwrap();
     assert_eq!(pending.prefetch_and_pop(), Some(Message::single("second")));
 
-    let mut third = config.take_sink_for_peer(3).unwrap();
+    let mut third = config.take_sink_for_peer(3, 4).unwrap();
     third.try_deliver(Message::single("third")).unwrap();
     let mut newest = config.try_take_pending_consumer().unwrap();
     assert_eq!(newest.prefetch_and_pop(), Some(Message::single("third")));

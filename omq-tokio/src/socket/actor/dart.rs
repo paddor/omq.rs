@@ -140,9 +140,10 @@ impl SocketDriver {
         let route_id = id;
 
         let pipe = if side.is_connect() {
-            self.routing
-                .send_strategy
-                .make_connect_pipe(route_id, Some(self.socket_type))
+            let routes = &mut self.routing.send_strategy;
+            routes
+                .make_connect_pipe(route_id, &options, false, Some(self.socket_type))
+                .map(|pipe| pipe.rx)
         } else {
             None
         };
@@ -332,8 +333,10 @@ impl SocketDriver {
         let sink = if self.socket_type == SocketType::Peer {
             None
         } else {
-            let lane = self.endpoints.dart_endpoints[index].lane(peer_id);
-            Some(self.dart_recv_sink(peer_id, lane))
+            let entry = &self.endpoints.dart_endpoints[index];
+            let lane = entry.lane(peer_id);
+            let capacity = entry.options.recv_queue_capacity();
+            Some(self.dart_recv_sink(peer_id, lane, capacity))
         };
 
         handle.routes.send_pipe = send_pipe;
@@ -367,7 +370,7 @@ impl SocketDriver {
     /// The ring that a binding reads itself. The connections of a CHANNEL share
     /// one order, whatever transport each uses. Other sockets keep DART peers
     /// on their own receive path.
-    fn one_peer_ring(&self, peer_id: u64) -> Option<RecvSink> {
+    fn one_peer_ring(&self, peer_id: u64, capacity: usize) -> Option<RecvSink> {
         let one_peer = crate::routing::max_peer_count(self.socket_type) == Some(1);
         let resources = &self.resources;
         let config = resources.recv_sink_config.as_ref()?;
@@ -375,12 +378,11 @@ impl SocketDriver {
             return None;
         }
 
-        config.take_sink_for_peer(peer_id)
+        config.take_sink_for_peer(peer_id, capacity)
     }
 
-    fn dart_recv_sink(&mut self, peer_id: u64, lane: Lane) -> RecvSink {
-        let capacity = self.options.recv_queue_capacity();
-        let sink = if let Some(ring) = self.one_peer_ring(peer_id) {
+    fn dart_recv_sink(&mut self, peer_id: u64, lane: Lane, capacity: usize) -> RecvSink {
+        let sink = if let Some(ring) = self.one_peer_ring(peer_id, capacity) {
             ring
         } else if let Some(latest) = self.latest_sink(peer_id, lane) {
             RecvSink::Conflate(latest)
@@ -425,10 +427,10 @@ impl SocketDriver {
 
         let entry = &mut self.endpoints.dart_endpoints[index];
         entry.route_id = route_id;
-        entry.pipe = self
-            .routing
-            .send_strategy
-            .make_connect_pipe(route_id, Some(self.socket_type));
+        let routes = &mut self.routing.send_strategy;
+        entry.pipe = routes
+            .make_connect_pipe(route_id, &entry.options, false, Some(self.socket_type))
+            .map(|pipe| pipe.rx);
         Some(route_id)
     }
 

@@ -23,13 +23,15 @@ pub(super) struct WireProfile {
 impl WireProfile {
     pub(super) fn new(
         socket: &SocketDriver,
-        endpoint: &Endpoint,
+        peer: &PeerSetup,
         transforms: Option<&CodecSetup>,
     ) -> Self {
+        // The socket's send route has to support direct writes, too.
+        let latency = crate::socket::latency_profile(socket.socket_type, &peer.options);
         Self {
-            workload: crate::socket::effective_workload(socket.socket_type, &socket.options),
-            latency: crate::socket::latency_profile(socket.socket_type, &socket.options),
-            has_transforms: transforms.is_some() || matches!(endpoint, Endpoint::Shm(_)),
+            workload: crate::socket::effective_workload(socket.socket_type, &peer.options),
+            latency: latency && socket.uses_latency_profile(),
+            has_transforms: transforms.is_some() || matches!(peer.endpoint, Endpoint::Shm(_)),
         }
     }
 }
@@ -45,7 +47,6 @@ pub(super) struct TransmitProfile {
 
 impl TransmitProfile {
     pub(super) fn new(
-        socket: &SocketDriver,
         peer: &PeerSetup,
         transforms: Option<&CodecSetup>,
         profile: WireProfile,
@@ -55,7 +56,7 @@ impl TransmitProfile {
             has_transforms: profile.has_transforms,
             codec: transforms.map(|setup| setup.profile.clone()),
             passthrough: codec_passthrough_info(transforms),
-            arena: arena_config(&peer.endpoint, profile.latency, socket),
+            arena: arena_config(peer, profile.latency),
             framing,
         }
     }
@@ -286,13 +287,13 @@ pub(super) struct ArenaConfig {
     cap: usize,
 }
 
-fn arena_config(endpoint: &Endpoint, latency_profile: bool, socket: &SocketDriver) -> ArenaConfig {
-    let threshold = socket
+fn arena_config(peer: &PeerSetup, latency_profile: bool) -> ArenaConfig {
+    let threshold = peer
         .options
         .arena_threshold
         .unwrap_or(omq_proto::frame_buffer::ARENA_THRESHOLD);
 
-    let cap = if matches!(endpoint, Endpoint::Ipc(_) | Endpoint::Shm(_)) {
+    let cap = if matches!(peer.endpoint, Endpoint::Ipc(_) | Endpoint::Shm(_)) {
         omq_proto::frame_buffer::ARENA_INITIAL_CAP_IPC
     } else if latency_profile {
         4 * 1024
@@ -306,11 +307,12 @@ fn arena_config(endpoint: &Endpoint, latency_profile: bool, socket: &SocketDrive
 pub(super) fn build_transmit_slot(
     socket: &SocketDriver,
     peer_id: u64,
+    options: &omq_proto::Options,
     profile: TransmitProfile,
 ) -> Option<Arc<crate::engine::transmit_slot::PeerTransmitSlot>> {
     // Frame transforms (e.g. encryption) must encode on the driver, so
     // handles cannot pre-frame into a slot.
-    if socket.options.mechanism.has_frame_transform()
+    if options.mechanism.has_frame_transform()
         || !socket.routing.send_strategy.needs_transmit_slot()
     {
         return None;
@@ -319,12 +321,12 @@ pub(super) fn build_transmit_slot(
     // A full queue that drops counts only messages, so lossy fan-out drops
     // at the send HWM as in libzmq. A full queue that waits also paces on
     // queued bytes.
-    let transmit_slot_cap = match socket.options.transmit_slot_cap {
+    let transmit_slot_cap = match options.transmit_slot_cap {
         Some(cap) => cap,
         None if socket.routing.send_strategy.drops_when_full() => usize::MAX,
         None => crate::engine::transmit_slot::TRANSMIT_SLOT_CAP_DEFAULT,
     };
-    let transmit_slot_msg_cap = socket.options.send_queue_capacity();
+    let transmit_slot_msg_cap = options.send_queue_capacity();
 
     let config = crate::engine::transmit_slot::SlotConfig {
         has_transform: profile.has_transforms,

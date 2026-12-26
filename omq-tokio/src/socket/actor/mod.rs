@@ -24,6 +24,7 @@ mod udp_endpoints;
 mod xpub_reports;
 
 use close::{CloseState, PEER_TASK_JOIN_TIMEOUT, stop_peer_task};
+pub(crate) use endpoint_options::apply_type_defaults;
 pub(crate) use link::{
     CloseLinger, DriverEnv, EndpointOverrides, HandleLink, HandleShared, SocketCommand,
 };

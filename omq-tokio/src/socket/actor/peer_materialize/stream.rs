@@ -95,7 +95,7 @@ impl SocketDriver {
             peer_out: crate::engine::actor_output::PeerOutput::actor(peer_output),
             cancel: &self.link.cancel,
             completion,
-            capacity: self.options.send_queue_capacity(),
+            capacity: peer.options.send_queue_capacity(),
             pool: peer.options.recv_payload_pool.clone(),
             send_pipe: peer
                 .send_pipe_rx

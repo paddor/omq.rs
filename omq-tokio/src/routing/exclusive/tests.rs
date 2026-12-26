@@ -73,9 +73,11 @@ fn closed_peer_pipe_is_treated_as_unavailable() {
 fn connect_pipe(send: &mut ExclusiveSend, route_id: u64) -> SendPipeConsumer {
     send.make_connect_pipe(
         route_id,
+        false,
         #[cfg(feature = "dart")]
         None,
     )
+    .rx
 }
 
 fn drained(consumer: &mut SendPipeConsumer) -> Vec<Message> {
@@ -143,7 +145,7 @@ fn sends_wait_for_the_next_peer_of_several_connect_routes() {
 
     let tx = send.take_connect_pipe(1, true).unwrap();
     assert!(!submitter.send_ready(), "sends moved to another endpoint");
-    send.redial_connect_pipe(1, 11, tx);
+    send.redial_connect_pipe(1, 11, Some(tx));
     assert!(!submitter.send_ready(), "another route may connect first");
 
     send.connection_added(2, &borrowing_handle());
@@ -153,7 +155,7 @@ fn sends_wait_for_the_next_peer_of_several_connect_routes() {
     assert_eq!(send.finished_route(), Some(2));
 
     let tx = send.take_connect_pipe(2, true).unwrap();
-    send.redial_connect_pipe(2, 12, tx);
+    send.redial_connect_pipe(2, 12, Some(tx));
     assert_eq!(send.finished_route(), None, "no peer is in the way");
     send.connection_added(11, &borrowing_handle());
     submitter.try_send(Message::from("later")).unwrap();
@@ -173,7 +175,7 @@ fn the_only_connect_route_takes_sends_again_after_its_redial() {
 
     let tx = send.take_connect_pipe(1, true).unwrap();
     assert!(!submitter.send_ready());
-    send.redial_connect_pipe(1, 11, tx);
+    send.redial_connect_pipe(1, 11, Some(tx));
     submitter.try_send(Message::from("redialed")).unwrap();
     assert_eq!(drained(&mut pipe), [Message::from("redialed")]);
 }

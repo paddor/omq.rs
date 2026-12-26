@@ -26,7 +26,7 @@ pub struct RecvSinkConfig {
     pending: Mutex<PendingRings>,
     signal: Arc<dyn Fn() + Send + Sync>,
     space: Arc<StateSignal>,
-    cap: usize,
+    pub(super) cap: usize,
     others: Option<Arc<Arrivals>>,
 }
 
@@ -264,25 +264,20 @@ impl RecvSinkConfig {
         self.take_for_owner(None, None, self.cap)
     }
 
-    pub(crate) fn take_sink_for_peer(&self, peer_id: u64) -> Option<RecvSink> {
-        self.take_for_owner(Some(peer_id), None, self.cap)
+    /// Take a sink for one peer, with a queue for `capacity` messages.
+    #[cfg(any(test, feature = "dart"))]
+    pub(crate) fn take_sink_for_peer(&self, peer_id: u64, capacity: usize) -> Option<RecvSink> {
+        self.take_for_owner(Some(peer_id), None, capacity)
     }
 
-    /// Take a sink for a connection whose messages come after those of the
-    /// earlier connections in its lane.
-    pub(crate) fn take_sink_in_lane(&self, peer_id: u64, lane: Lane) -> Option<RecvSink> {
-        self.take_for_owner(Some(peer_id), lane.dialed(), self.cap)
-    }
-
-    /// Take a sink for an inproc peer. Its queue is the whole pipe between
-    /// both sockets, so it also holds the peer's send HWM, as in libzmq.
-    pub(crate) fn take_sink_for_inproc_peer(
+    /// Take a sink with a queue for `capacity` messages, for a connection
+    /// whose messages come after those of the earlier ones in its lane.
+    pub(crate) fn take_sink_in_lane(
         &self,
         peer_id: u64,
         lane: Lane,
-        peer_send_hwm: usize,
+        capacity: usize,
     ) -> Option<RecvSink> {
-        let capacity = self.cap.saturating_add(peer_send_hwm);
         self.take_for_owner(Some(peer_id), lane.dialed(), capacity)
     }
 

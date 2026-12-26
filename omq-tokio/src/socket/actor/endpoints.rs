@@ -10,6 +10,7 @@ use super::{
     Error, MonitorEvent, PeerInfo, Result, Side, SocketDriver, SocketType, bind_any,
     reject_encrypted_inproc,
 };
+use crate::routing::ConnectPipe;
 use crate::socket::actor::lifecycle::PeerLifecycle;
 
 /// How a dial loop starts.
@@ -25,6 +26,9 @@ pub(super) struct DialStart {
     pub(super) first_route: Option<u64>,
     /// The queue of the route this dial loop replaces.
     pub(super) queue: Option<CarriedQueue>,
+    /// Whether that route needs a connection to take sends. A new route does
+    /// as the socket says now.
+    pub(super) needs_connection: Option<bool>,
     /// The messages that an XSUB keeps for the route.
     pub(super) upstream: std::collections::VecDeque<crate::Message>,
     pub(super) contested: Option<ContestedIdentity>,
@@ -89,7 +93,9 @@ impl SocketDriver {
                 super::endpoint_resolution::Ack::Connect(ack),
             );
         } else if matches!(endpoint, Endpoint::Udp { .. }) {
-            let res = self.start_dial_udp(endpoint.clone(), endpoint).await;
+            let res = self
+                .start_dial_udp(endpoint.clone(), endpoint, &options)
+                .await;
             let _ = ack.send(res);
         } else if let Err(e) = reject_encrypted_inproc(&endpoint, &options.mechanism) {
             let _ = ack.send(Err(e));
@@ -601,6 +607,7 @@ impl SocketDriver {
             first_delay,
             first_route,
             queue,
+            needs_connection,
             upstream,
             contested,
             lane_start,
@@ -608,7 +615,9 @@ impl SocketDriver {
         let Some(route_id) = self.alloc_id() else {
             return;
         };
-        let send_pipe_rx = self.route_send_pipe(route_id, queue);
+        let needs_connection =
+            needs_connection.unwrap_or_else(|| self.new_route_needs_connection(&endpoint));
+        let pipe = self.route_send_pipe(route_id, queue, &options, needs_connection);
         let first_route = first_route.or_else(|| self.endpoints.take_unread_route(&endpoint));
 
         let cancel = self.link.cancel.child_token();
@@ -645,13 +654,12 @@ impl SocketDriver {
             options,
             route_id,
             first_route: first_route.unwrap_or(route_id),
-            queue: RouteQueue::new(send_pipe_rx),
+            queue: RouteQueue::new(pipe, needs_connection),
             upstream,
             failed_attempts,
             contested,
             lane_start,
         });
-        self.hold_route_producer(route_id);
     }
 }
 
@@ -672,30 +680,37 @@ impl SocketDriver {
         }
     }
 
-    /// The send pipe of a new connect route: a carried queue, or a new one.
+    /// The send pipe of a new connect route: a carried queue, or a new one. If it
+    /// is `held`, sends go there only once the route has a connection.
     fn route_send_pipe(
         &mut self,
         route_id: u64,
         queue: Option<CarriedQueue>,
-    ) -> Option<crate::engine::SendPipeConsumer> {
+        options: &Options,
+        held: bool,
+    ) -> Option<ConnectPipe> {
         // STREAM assigns the routing id at connect() so callers can query and
         // address the peer before it connects.
         if self.socket_type == SocketType::Stream {
             let identity = self.generated_identity(route_id);
             self.last_stream_routing_id = Some(identity.clone());
-            return Some(self.routing.send_strategy.make_stream_connect_pipe(
+            let rx = self.routing.send_strategy.make_stream_connect_pipe(
                 route_id,
                 identity,
-                self.options.send_queue_capacity(),
-            ));
+                options.send_queue_capacity(),
+            );
+            // Sends to it wait for the connection anyway.
+            return Some(ConnectPipe { rx, held: None });
         }
 
         if let Some(queue) = queue {
-            return Some(self.register_carried_queue(route_id, queue));
+            return Some(self.register_carried_queue(route_id, queue, held));
         }
 
         self.routing.send_strategy.make_connect_pipe(
             route_id,
+            options,
+            held,
             #[cfg(feature = "dart")]
             None,
         )

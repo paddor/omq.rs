@@ -9,9 +9,11 @@ use tokio_util::sync::CancellationToken;
 fn connect_pipe(send: &mut RoundRobinSend, route_id: u64) -> crate::engine::SendPipeConsumer {
     send.make_connect_pipe(
         route_id,
+        false,
         #[cfg(feature = "dart")]
         None,
     )
+    .rx
 }
 
 #[test]

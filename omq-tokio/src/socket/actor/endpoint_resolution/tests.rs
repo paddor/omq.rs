@@ -124,7 +124,7 @@ async fn a_connect_that_resolves_later_waits_for_the_name() {
     let endpoint: Endpoint = format!("tcp://omq-test-lookup.invalid:{}", address.port())
         .parse()
         .unwrap();
-    push.connect_and_resolve_later(endpoint, None)
+    push.connect_with_options(endpoint, Options::default(), true)
         .await
         .unwrap();
 

@@ -129,14 +129,18 @@ Socket options fall into three groups:
 libzmq refuses. `ZMQ_SOCKS_PROXY` fails for every proxy, as OMQ would connect
 directly.
 
-Set the options before the first bind, connect, send or receive.
-Subscriptions, joins and `zmq_socket_monitor()` may come first. After that, only
+Options can change after the first bind or connect, as in libzmq.
 `ZMQ_SNDTIMEO`, `ZMQ_RCVTIMEO`, `ZMQ_LINGER`, `ZMQ_ROUTER_MANDATORY`,
-`ZMQ_ROUTER_HANDOVER`, `ZMQ_PROBE_ROUTER`, `ZMQ_XPUB_VERBOSE`,
-`ZMQ_XPUB_VERBOSER`, `ZMQ_XPUB_NODROP` and the two `ZMQ_REQ` options still apply,
-and the compression options and `ZMQ_IPV6` for later endpoints. Security options
-and OMQ limits then fail with `EBUSY`; the others return 0 and read back, without
-effect. libzmq applies most of them to later endpoints, and the HWMs at once.
+`ZMQ_ROUTER_HANDOVER`, `ZMQ_PROBE_ROUTER`, the `ZMQ_XPUB` options and the two
+`ZMQ_REQ` options apply at once. Each bind and connect takes the others as they
+are at that time, and keeps them for its reconnects. These differ:
+
+- `ZMQ_SNDHWM` and `ZMQ_RCVHWM` change no existing connection, as they do in
+  libzmq. The subscribers of a PUB, XPUB or RADIO also share one queue, which
+  keeps the size that it got with the first bind, connect, send or receive.
+- `ZMQ_CONFLATE` has no effect after the first bind, connect, send or receive,
+  without an error.
+- Security options and OMQ limits fail with `EBUSY` from then on.
 
 These options are accepted without an error and have no effect:
 
@@ -176,7 +180,7 @@ messages. With 0, ROUTER refuses the new peer.
 defaults to 1024, not libzmq's 100.
 
 `OMQ_ARENA_THRESHOLD` is an OMQ extension. It sets the outbound frame arena
-threshold before first bind/connect; `-1` restores the 4 KiB native default.
+threshold for later binds and connects; `-1` restores the 4 KiB native default.
 
 `OMQ_MAX_MESSAGE_PARTS` (default 65,536) and `OMQ_MAX_PEER_SUBSCRIPTIONS`
 (default 1,048,576) are OMQ extensions. They bound the parts of one received

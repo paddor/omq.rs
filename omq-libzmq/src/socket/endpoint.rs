@@ -230,23 +230,19 @@ unsafe fn parse_group_args<'a>(
     Ok((sock, Bytes::copy_from_slice(group)))
 }
 
-/// Read codec parameters for this operation even after backend materialization.
+/// The socket's options as they are now, for the endpoint of one call.
 /// Validate both the requested overlay mechanism and the backend's actual
 /// mechanism; the latter is checked by the native endpoint setup.
-fn compression_options_for_endpoint(
+fn options_for_endpoint(
     overlay: &SocketOverlay,
     endpoint: &Endpoint,
-) -> Result<Option<omq_tokio::CompressionOptions>, c_int> {
-    if omq_tokio::CompressionKind::for_endpoint(endpoint).is_none() {
-        return Ok(None);
-    }
-
+) -> Result<omq_tokio::Options, c_int> {
     let options = overlay.to_options();
     omq_tokio::CompressionKind::for_endpoint_with_mechanism(endpoint, &options.mechanism)
         .map_err(|_| libc::EINVAL)?;
     options.validate().map_err(|_| libc::EINVAL)?;
 
-    Ok(Some(omq_tokio::CompressionOptions::from(&options)))
+    Ok(options)
 }
 
 /// Bind a null-terminated endpoint URI; return zero or -1 with errno.
@@ -287,18 +283,13 @@ pub extern "C" fn zmq_bind(sock_ptr: *mut c_void, addr: *const libc::c_char) -> 
     let private = given != endpoint;
 
     c_try!(check_path_length(&endpoint));
-    let compression = c_try!(compression_options_for_endpoint(&ov, &endpoint));
+    let options = c_try!(options_for_endpoint(&ov, &endpoint));
     drop(ov);
 
     let inner = c_try!(materialized(&sock));
     let resolved = c_try!(
         run_on_socket(&sock, inner, move |s| async move {
-            if let Some(compression) = compression {
-                s.bind_with_compression_options(endpoint.clone(), compression)
-                    .await?;
-            } else {
-                s.bind(endpoint.clone()).await?;
-            }
+            s.bind_with_options(endpoint.clone(), options).await?;
             if private && let Err(error) = keep_private(&endpoint) {
                 s.unbind(endpoint).await?;
                 return Err(error.into());
@@ -331,25 +322,23 @@ pub extern "C" fn zmq_connect(sock_ptr: *mut c_void, addr: *const libc::c_char) 
     c_try!(check_transport(&sock, &endpoint, SocketType::Radio));
     c_try!(check_path_length(&endpoint));
 
-    let (compression, resolve) = {
+    let (options, immediate, resolve) = {
         let Ok(overlay) = sock.overlay.lock() else {
             return fail(ETERM);
         };
 
-        let compression = c_try!(compression_options_for_endpoint(&overlay, &endpoint));
-        (compression, overlay.connect_resolve)
+        let options = c_try!(options_for_endpoint(&overlay, &endpoint));
+        (options, overlay.immediate, overlay.connect_resolve)
     };
 
-    let is_inproc = matches!(endpoint, Endpoint::Inproc { .. });
+    // As in libzmq, `ZMQ_IMMEDIATE` has no effect on inproc.
+    let queues_at_once = !immediate || matches!(endpoint, Endpoint::Inproc { .. });
     let inner = c_try!(materialized(&sock));
+    inner.queue_only_for_connections(immediate);
     let stream_endpoint = (sock.socket_type == SocketType::Stream).then(|| endpoint.clone());
     c_try!(
         run_on_socket(&sock, inner, move |s| async move {
-            match compression {
-                _ if !resolve => s.connect_and_resolve_later(endpoint, compression).await,
-                Some(options) => s.connect_with_compression_options(endpoint, options).await,
-                None => s.connect(endpoint).await,
-            }
+            s.connect_with_options(endpoint, options, !resolve).await
         })
         .map_err(|errno| if resolve {
             errno
@@ -358,8 +347,7 @@ pub extern "C" fn zmq_connect(sock_ptr: *mut c_void, addr: *const libc::c_char) 
         })
     );
 
-    if is_inproc {
-        // As in libzmq, `ZMQ_IMMEDIATE` has no effect on it.
+    if queues_at_once {
         // Relaxed: `connect_count` publishes it.
         sock.send
             .queue_without_ready_peer

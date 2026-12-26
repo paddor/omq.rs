@@ -1,21 +1,40 @@
 //! Receive paths that bypass the socket actor.
 
+use super::PeerSetup;
 use crate::engine::RecvSink;
 use crate::socket::actor::lifecycle::PeerLifecycle;
 use crate::socket::actor::{AnyStream, ConnectionDriver, SocketDriver, SocketType};
 use crate::socket::recv::latest::{Lane, LatestSink};
 use std::sync::Arc;
 
+/// The wire peer that a receive path is for.
+#[derive(Clone, Copy)]
+pub(super) struct WireReceiver {
+    peer_id: u64,
+    lane: Lane,
+    /// Of its endpoint.
+    recv_hwm: usize,
+}
+
+impl WireReceiver {
+    pub(super) fn new(peer_id: u64, peer: &PeerSetup) -> Self {
+        Self {
+            peer_id,
+            lane: peer.lane,
+            recv_hwm: peer.options.recv_queue_capacity(),
+        }
+    }
+}
+
 pub(super) fn attach_recv_bypass(
     socket: &mut SocketDriver,
     peer_driver: ConnectionDriver<AnyStream>,
-    peer_id: u64,
-    lane: Lane,
+    peer: WireReceiver,
 ) -> ConnectionDriver<AnyStream> {
     if socket.socket_type == SocketType::Dish && peer_driver.uses_shm() {
         // DISH's only receive transform is validating group + body. SHM
         // drivers can do that before the existing per-peer receive queue.
-        return attach_yring_recv_bypass(socket, peer_driver, peer_id, lane, false)
+        return attach_yring_recv_bypass(socket, peer_driver, peer, false)
             .with_recv_parts(SocketType::Dish.recv_parts());
     }
 
@@ -33,12 +52,12 @@ pub(super) fn attach_recv_bypass(
         || can_use_yring_recv_bypass(socket.socket_type, socket.uses_latency_profile());
 
     if can_use_direct_sink {
-        attach_yring_recv_bypass(socket, peer_driver, peer_id, lane, rep_latency)
+        attach_yring_recv_bypass(socket, peer_driver, peer, rep_latency)
     } else if rep_latency || matches!(socket.socket_type, SocketType::Server | SocketType::Req) {
         let sink = RecvSink::Channel(socket.link.recv_tx.clone());
         peer_driver.with_recv_sink(wrap_routed_sink(
             socket.socket_type,
-            peer_id,
+            peer.peer_id,
             sink,
             rep_latency,
         ))
@@ -50,10 +69,14 @@ pub(super) fn attach_recv_bypass(
 fn attach_yring_recv_bypass(
     socket: &mut SocketDriver,
     peer_driver: ConnectionDriver<AnyStream>,
-    peer_id: u64,
-    lane: Lane,
+    peer: WireReceiver,
     rep_latency: bool,
 ) -> ConnectionDriver<AnyStream> {
+    let WireReceiver {
+        peer_id,
+        lane,
+        recv_hwm,
+    } = peer;
     if let Some(mut latest) = socket.latest_sink(peer_id, lane) {
         if peer_driver.uses_shm() {
             latest = latest.copying();
@@ -69,7 +92,7 @@ fn attach_yring_recv_bypass(
             config.authenticated_sink()?;
             // A wire peer owns a distinct lane. Cloning the root sink would
             // make unrelated peers share its capacity and FIFO ordering.
-            config.take_sink_for_peer(peer_id)
+            config.take_sink_in_lane(peer_id, lane, recv_hwm)
         });
 
     let sink = if let Some(sink) = authenticated {
@@ -79,14 +102,15 @@ fn attach_yring_recv_bypass(
             .resources
             .recv_sink_config
             .as_ref()
-            .and_then(|cfg| cfg.take_sink_in_lane(peer_id, lane))
+            .and_then(|cfg| cfg.take_sink_in_lane(peer_id, lane, recv_hwm))
             .unwrap_or_else(|| {
                 if let Some(fanin) = &socket.link.spsc.fanin {
-                    return fanin_recv_sink(fanin, &socket.link.recv_tx, FaninProducer::Wire);
+                    let shared = recv_hwm == socket.options.recv_queue_capacity();
+                    let lane = FaninProducer::Wire((!shared).then_some(recv_hwm));
+                    return fanin_recv_sink(fanin, &socket.link.recv_tx, lane);
                 }
 
-                let cap = socket.options.recv_queue_capacity();
-                PeerLifecycle::new(socket).yring_sink(peer_id, cap, None)
+                PeerLifecycle::new(socket).yring_sink(peer_id, recv_hwm, None)
             })
     };
 
@@ -135,8 +159,8 @@ pub(in crate::socket::actor) fn wrap_routed_sink(
 /// How a peer joins the socket's fan-in queue.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::socket::actor) enum FaninProducer {
-    /// Wire peer on the shared default lane capacity.
-    Wire,
+    /// Wire peer, with a lane capacity unless it is the default one.
+    Wire(Option<usize>),
     /// Inproc receive port with its own lane capacity.
     Inproc(usize),
     /// DART peer with its own lane capacity; DART flushes deferred
@@ -151,7 +175,8 @@ pub(in crate::socket::actor) fn fanin_recv_sink(
     kind: FaninProducer,
 ) -> RecvSink {
     let producer = match kind {
-        FaninProducer::Wire => fanin.register(),
+        FaninProducer::Wire(None) => fanin.register(),
+        FaninProducer::Wire(Some(capacity)) => fanin.register_wire(capacity),
         FaninProducer::Inproc(capacity) => fanin.register_with_capacity(capacity),
         #[cfg(feature = "dart")]
         FaninProducer::Dart(capacity) => fanin.register_dart(capacity),

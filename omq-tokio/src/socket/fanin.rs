@@ -137,6 +137,11 @@ impl Fanin {
         self.register_capacity(Some(capacity), true, STANDARD_PRODUCER)
     }
 
+    /// Like [`Self::register`], for a peer whose endpoint has its own HWM.
+    pub(crate) fn register_wire(self: &Arc<Self>, capacity: usize) -> Option<Producer> {
+        self.register_capacity(Some(capacity), false, STANDARD_PRODUCER)
+    }
+
     #[cfg(feature = "dart")]
     pub(crate) fn register_dart(self: &Arc<Self>, capacity: usize) -> Option<Producer> {
         // DART flushes fanring's deferred publications. Custom capacity does

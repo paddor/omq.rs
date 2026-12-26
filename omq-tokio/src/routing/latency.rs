@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::engine::drop_later::DropLater;
-use crate::engine::{ActorPeerDriverHandle, SendPipeConsumer, SendPipeError, SendPipeProducer};
+use crate::engine::{ActorPeerDriverHandle, SendPipeError, SendPipeProducer};
+use crate::routing::ConnectPipe;
 use crate::routing::peer_outbound::PeerOutbound;
 use omq_proto::error::{Result, TrySendError};
 use omq_proto::message::Message;
@@ -42,7 +43,8 @@ struct State {
 #[derive(Debug)]
 pub(crate) struct LatencySend {
     shared: Shared,
-    pipe_cap: usize,
+    /// Capacity of the next connect route's pipe.
+    pub(super) pipe_cap: usize,
 }
 
 /// Route state shared by the strategy and its submitters.
@@ -101,14 +103,20 @@ impl LatencySend {
     pub(crate) fn make_connect_pipe(
         &mut self,
         route_id: u64,
+        held: bool,
         #[cfg(feature = "dart")] dart: Option<omq_proto::SocketType>,
-    ) -> SendPipeConsumer {
+    ) -> ConnectPipe {
         let (tx, rx) = crate::engine::send_pipe(self.pipe_cap);
         #[cfg(feature = "dart")]
         let tx = super::with_dart(tx, dart);
-        self.insert_connect_pipe(route_id, tx);
+        let mut pipe = ConnectPipe { rx, held: None };
+        if held {
+            pipe.held = Some(tx);
+        } else {
+            self.insert_connect_pipe(route_id, tx);
+        }
 
-        rx
+        pipe
     }
 
     /// Queue sends in a connect route's pipe until it has a ready peer.

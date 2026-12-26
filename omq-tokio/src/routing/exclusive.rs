@@ -2,9 +2,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::engine::signal::StateSignal;
-use crate::engine::{
-    ActorPeerDriverHandle, SendPipeConsumer, SendPipeError, SendPipeMode, SendPipeProducer,
-};
+use crate::engine::{ActorPeerDriverHandle, SendPipeError, SendPipeMode, SendPipeProducer};
+use crate::routing::ConnectPipe;
 use omq_proto::Options;
 use omq_proto::error::Result;
 use omq_proto::message::Message;
@@ -117,7 +116,8 @@ pub(crate) struct ExclusiveSend {
     current: Option<u64>,
     submitter: Submitter,
     connects: Vec<ConnectRoute>,
-    pipe_cap: usize,
+    /// Capacity of the next connect route's pipe.
+    pub(super) pipe_cap: usize,
     pipe_mode: SendPipeMode,
 }
 
@@ -154,30 +154,37 @@ impl ExclusiveSend {
     pub(crate) fn make_connect_pipe(
         &mut self,
         route_id: u64,
+        held: bool,
         #[cfg(feature = "dart")] dart: Option<omq_proto::SocketType>,
-    ) -> SendPipeConsumer {
+    ) -> ConnectPipe {
         let (tx, rx) = crate::engine::send_pipe_with_mode(self.pipe_cap, self.pipe_mode);
         #[cfg(feature = "dart")]
         let tx = super::with_dart(tx, dart);
-        self.connects.push(ConnectRoute {
-            route_id,
-            waiting: Some(tx),
-        });
+        let (held, waiting) = if held {
+            (Some(tx), None)
+        } else {
+            (None, Some(tx))
+        };
+        self.connects.push(ConnectRoute { route_id, waiting });
         self.route_without_peer();
 
-        rx
+        ConnectPipe { rx, held }
     }
 
-    /// Give a redialed route its pipe back, under its new ID.
-    pub(crate) fn redial_connect_pipe(&mut self, from: u64, route_id: u64, tx: SendPipeProducer) {
+    /// Give a redialed route its pipe back, under its new ID. Without `tx`, that
+    /// follows.
+    pub(crate) fn redial_connect_pipe(
+        &mut self,
+        from: u64,
+        route_id: u64,
+        tx: Option<SendPipeProducer>,
+    ) {
         if let Some(route) = self.connect_route(from) {
             route.route_id = route_id;
-            route.waiting = Some(tx);
+            route.waiting = tx;
         } else {
-            self.connects.push(ConnectRoute {
-                route_id,
-                waiting: Some(tx),
-            });
+            let waiting = tx;
+            self.connects.push(ConnectRoute { route_id, waiting });
         }
 
         self.route_without_peer();

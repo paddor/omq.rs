@@ -415,6 +415,31 @@ final class AsyncTest {
     }
 
     @Test
+    void waitingReceiveKeepsItsSocketOpen() throws Exception {
+        try (Context context = OMQ.context();
+             Socket push = context.socket(SocketType.PUSH)) {
+            String endpoint = TestSupport.inprocEndpoint("java-dropped-socket");
+            CompletableFuture<Message> received = receiveWithoutSocket(context, endpoint);
+            for (int i = 0; i < 10; i++) {
+                System.gc();
+                Thread.sleep(20);
+            }
+
+            push.connect(endpoint);
+            push.send("still open");
+
+            assertEquals("still open", received.get(5, TimeUnit.SECONDS).text());
+        }
+    }
+
+    private static CompletableFuture<Message> receiveWithoutSocket(
+            Context context, String endpoint) {
+        Socket pull = context.socket(SocketType.PULL);
+        pull.bind(endpoint);
+        return pull.receiveAsync();
+    }
+
+    @Test
     void receivedMessagesAreCollected() throws Exception {
         try (Context context = OMQ.context();
              Socket pull = context.socket(SocketType.PULL);

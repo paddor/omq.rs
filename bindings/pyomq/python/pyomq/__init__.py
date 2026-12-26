@@ -487,6 +487,36 @@ class _SocketOptionsBase[
     plain_username = _SocketOptionDescriptor[bytes](PLAIN_USERNAME)
     plain_password = _SocketOptionDescriptor[bytes](PLAIN_PASSWORD)
     zap_domain = _SocketOptionDescriptor[bytes](ZAP_DOMAIN)
+    probe_router = _SocketOptionDescriptor[int](PROBE_ROUTER)
+    req_correlate = _SocketOptionDescriptor[int](REQ_CORRELATE)
+    req_relaxed = _SocketOptionDescriptor[int](REQ_RELAXED)
+    router_handover = _SocketOptionDescriptor[int](ROUTER_HANDOVER)
+    xpub_verbose = _SocketOptionDescriptor[int](XPUB_VERBOSE)
+    xpub_verboser = _SocketOptionDescriptor[int](XPUB_VERBOSER)
+    connect_timeout = _SocketOptionDescriptor[int](CONNECT_TIMEOUT)
+    reconnect_stop = _SocketOptionDescriptor[int](RECONNECT_STOP)
+    tcp_maxrt = _SocketOptionDescriptor[int](TCP_MAXRT)
+
+    # pyzmq takes the names of options in any case, and `sub.subscribe = b"x"`.
+    if not TYPE_CHECKING:
+
+        def __setattr__(self, name: str, value: Any) -> None:
+            if name in _MISSING_OPTIONS:
+                raise AttributeError(f"PyOMQ does not have the option {name!r}")
+            option = _OPTION_NAMES.get(name)
+            if option is None:
+                object.__setattr__(self, name, value)
+                return
+            if option in (SUBSCRIBE, UNSUBSCRIBE) and isinstance(value, str):
+                value = value.encode()
+            self.setsockopt(option, value)
+
+        def __getattr__(self, name: str) -> Any:
+            option = _OPTION_NAMES.get(name) or _STATE_OPTIONS.get(name)
+            if option is None:
+                kind = type(self).__name__
+                raise AttributeError(f"{kind!r} object has no attribute {name!r}")
+            return self.getsockopt(option)
 
     # ── Shared properties ────────────────────────────────────────────
 
@@ -577,6 +607,48 @@ class _SocketOptionsBase[
     get_string = getsockopt_string
 
 
+def _in_any_case(options: dict[str, int]) -> dict[str, int]:
+    return options | {name.upper(): option for name, option in options.items()}
+
+
+_OPTION_NAMES = _in_any_case(
+    {
+        name: option.option_code
+        for name, option in vars(_SocketOptionsBase).items()
+        if isinstance(option, _SocketOptionDescriptor)
+    }
+    | {"subscribe": SUBSCRIBE, "unsubscribe": UNSUBSCRIBE}
+)
+_STATE_OPTIONS = _in_any_case(
+    {"fd": FD, "events": EVENTS, "type": TYPE, "last_endpoint": LAST_ENDPOINT}
+)
+# An attribute of that name would look like the option and do nothing.
+_MISSING_OPTIONS = _in_any_case(
+    dict.fromkeys(
+        (
+            "bindtodevice",
+            "connect_rid",
+            "connect_routing_id",
+            "disconnect_msg",
+            "hello_msg",
+            "hiccup_msg",
+            "invert_matching",
+            "router_notify",
+            "router_raw",
+            "socks_proxy",
+            "stream_notify",
+            "tos",
+            "xpub_manual",
+            "xpub_manual_last_value",
+            "xpub_nodrop",
+            "xpub_welcome_msg",
+            "zap_enforce_domain",
+        ),
+        0,
+    )
+)
+
+
 class _BaseSocket[
     NativeSocketT: _NativeSocket,
     SocketContextT: _SocketOwnerContext,
@@ -647,6 +719,7 @@ class _BaseSocket[
         return self.getsockopt(SNDHWM)
 
     hwm = property(get_hwm, set_hwm)
+    HWM = hwm
 
     # ── Shared I/O methods ───────────────────────────────────────────
 
@@ -1592,13 +1665,6 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
 _next_ctx_id: Iterator[int] = itertools.count(1)
 
 
-_DEFAULT_OPTIONS = {
-    name: option.option_code
-    for name, option in vars(_SocketOptionsBase).items()
-    if isinstance(option, _SocketOptionDescriptor)
-} | {"subscribe": SUBSCRIBE, "unsubscribe": UNSUBSCRIBE}
-
-
 class _ContextMeta(type):
     """Context metaclass with per-subclass singleton storage."""
 
@@ -1717,14 +1783,14 @@ class Context[SocketT: _BaseSocket[Any, Any]](metaclass=_ContextMeta):
         return self.sockopts[option]
 
     def __setattr__(self, name: str, value: Any) -> None:
-        option = _DEFAULT_OPTIONS.get(name)
+        option = _OPTION_NAMES.get(name)
         if option is None:
             super().__setattr__(name, value)
         else:
             self.sockopts[option] = value
 
     def __getattr__(self, name: str) -> Any:
-        option = _DEFAULT_OPTIONS.get(name)
+        option = _OPTION_NAMES.get(name)
         if option is None or option not in self.sockopts:
             kind = type(self).__name__
             raise AttributeError(f"{kind!r} object has no attribute {name!r}")

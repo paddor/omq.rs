@@ -213,6 +213,42 @@ class LifecycleTest < Minitest::Spec
       assert_operator auth_workers.length, :<=, baseline + 1
     end
 
+    # The peer reads only once it has sent its own messages.
+    it "takes messages while it lingers" do
+      options = { send_hwm: 1, recv_hwm: 1, recv_timeout: 5, send_timeout: 0.2, sndbuf: 65_536, rcvbuf: 65_536 }
+      closing, peer = 2.times.map { socket(:pair, **options) }
+      peer.connect(tcp_endpoint(closing)).wait_for_peer(timeout: 2)
+      queued = [peer, closing].map do |pair|
+        count = 0
+        begin
+          loop { pair << "x" * 100_000; count += 1 }
+        rescue IO::TimeoutError
+          count
+        end
+      end
+
+      closer = Thread.new { closing.close(linger: 20) }
+      # More than fits into the queues that the closing socket stopped to read.
+      Timeout.timeout(5) do
+        20.times { sleep 0.01 until peer.try_send("x" * 100_000) }
+      end
+
+      queued.last.times { assert_equal 100_000, peer.recv.first.bytesize }
+      assert closer.join(5), "the close still waits"
+    end
+
+    it "counts the linger once" do
+      push = socket(:push, send_hwm: 1, send_timeout: 0.1)
+      push.connect("ipc://@omq-rs-linger-once-#{$$}")
+      loop { push << "queued" }
+    rescue IO::TimeoutError
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      push.close(linger: 3)
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+      assert_includes 2.9..5, elapsed
+    end
+
     it "drops queued sends on close(linger: 0) despite a configured linger" do
       skip "abstract namespace only on Linux" unless RbConfig::CONFIG["host_os"].include?("linux")
 

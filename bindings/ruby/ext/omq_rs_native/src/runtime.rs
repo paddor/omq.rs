@@ -535,9 +535,9 @@ pub struct Teardown {
     pub linger: Option<Duration>,
 }
 
-/// Stop the pumps and close the socket, giving queued sends up to the
-/// linger time (30 s when unset, at least 10 ms) to flush. Blocks the
-/// calling thread until the socket is closed.
+/// Stop the pumps and close the socket, giving queued sends the linger time to
+/// flush: at least 10 ms, and any time without a linger. Blocks the calling
+/// thread until the socket is closed.
 pub fn destroy_socket(io_threads: usize, teardown: Teardown) {
     let (otx, orx) = flume::bounded::<()>(1);
     spawn_destroy_socket(io_threads, teardown, move || {
@@ -555,44 +555,45 @@ pub fn spawn_destroy_socket(
     teardown: Teardown,
     done: impl FnOnce() + Send + 'static,
 ) {
+    let handle = ensure_runtime(io_threads);
+    // The queued sends may wait for a peer that waits for us to read. From here
+    // on, the connections discard their input.
+    teardown.sock.close_external_recv();
+    if let Some(recv_pump) = &teardown.tasks.recv {
+        recv_pump.abort();
+    }
+    teardown.tasks.monitor.abort();
+
+    handle.spawn(async move {
+        finish_socket(teardown).await;
+        done();
+    });
+}
+
+async fn finish_socket(teardown: Teardown) {
     let Teardown {
         sock,
         send_prod,
         tasks,
         linger,
     } = teardown;
-    let SocketTasks {
-        send: send_pump,
-        recv: recv_pump,
-        monitor: monitor_pump,
-    } = tasks;
+    let started = tokio::time::Instant::now();
 
-    if let Some(recv_pump) = recv_pump {
-        recv_pump.abort();
-    }
-    monitor_pump.abort();
-    drop(monitor_pump);
-    let handle = ensure_runtime(io_threads);
-    let close_timeout = linger
-        .unwrap_or(Duration::from_secs(30))
-        .max(Duration::from_millis(10));
-    let fut = async move {
-        drop(send_prod);
-        if let Some(mut send_pump) = send_pump
-            && tokio::time::timeout(close_timeout, &mut send_pump)
-                .await
-                .is_err()
-        {
-            send_pump.abort();
+    // The pump ends once it has sent what is left in the queue.
+    drop(send_prod);
+    if let Some(mut send_pump) = tasks.send {
+        if let Some(linger) = linger {
+            let limit = linger.max(Duration::from_millis(10));
+            if tokio::time::timeout(limit, &mut send_pump).await.is_err() {
+                send_pump.abort();
+                let _ = send_pump.await;
+            }
+        } else {
             let _ = send_pump.await;
         }
+    }
 
-        let s = Arc::try_unwrap(sock).unwrap_or_else(|arc| (*arc).clone());
-        let _ = tokio::time::timeout(close_timeout, s.close_with_linger(linger)).await;
-    };
-
-    handle.spawn(async move {
-        fut.await;
-        done();
-    });
+    let linger = linger.map(|linger| linger.saturating_sub(started.elapsed()));
+    let sock = Arc::try_unwrap(sock).unwrap_or_else(|sock| (*sock).clone());
+    let _ = sock.close_with_linger(linger).await;
 }

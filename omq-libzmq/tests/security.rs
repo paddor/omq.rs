@@ -32,6 +32,14 @@ const ZMQ_PLAIN_USERNAME: i32 = 45;
 const ZMQ_PLAIN_PASSWORD: i32 = 46;
 const ZMQ_ZAP_DOMAIN: i32 = 55;
 const ZMQ_RCVMORE: i32 = 13;
+#[cfg(unix)]
+const ZMQ_FD: i32 = 14;
+#[cfg(unix)]
+const ZMQ_EVENTS: i32 = 15;
+#[cfg(unix)]
+const ZMQ_POLLIN: i32 = 1;
+#[cfg(unix)]
+const ZMQ_DONTWAIT: i32 = 1;
 const ZMQ_SNDMORE: i32 = 2;
 const ZMQ_LINGER: i32 = 17;
 const ZMQ_RCVHWM: i32 = 24;
@@ -555,24 +563,60 @@ fn curve_req_rep_round_trip(configure_server: impl FnOnce(*mut c_void, &[u8])) {
     zmq_ctx_term(ctx);
 }
 
+#[cfg(unix)]
+fn readable(fd: i32, timeout_ms: i32) -> bool {
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `pfd` is one valid pollfd.
+    unsafe { libc::poll(&raw mut pfd, 1, timeout_ms) > 0 }
+}
+
+/// A ZAP handler can run in an event loop. After the last request, its
+/// descriptor is not readable any more; the loop would spin for ever.
+#[cfg(unix)]
+#[test]
+fn zap_handler_fd_is_not_readable_without_a_request() {
+    let ctx = zmq_ctx_new();
+    let handler = zmq_socket(ctx, ZMQ_REP);
+    helpers::set_timeouts(handler, 5000);
+    assert_eq!(zmq_bind(handler, c"inproc://zeromq.zap.01".as_ptr()), 0);
+    let fd = get_i32(handler, ZMQ_FD);
+
+    let pull = zmq_socket(ctx, ZMQ_PULL);
+    set_bytes(pull, ZMQ_ZAP_DOMAIN, b"global");
+    helpers::set_timeouts(pull, 5000);
+    let endpoint = helpers::bind_random_tcp(pull);
+    let push = zmq_socket(ctx, ZMQ_PUSH);
+    assert_eq!(zmq_connect(push, endpoint.as_ptr()), 0);
+    helpers::set_timeouts(push, 5000);
+
+    assert!(readable(fd, 5000), "no request arrived");
+    let request = recv_multipart(handler);
+    let reply: [&[u8]; 6] = [b"1.0", &request[1], b"200", b"OK", b"", b""];
+    send_multipart(handler, &reply);
+
+    assert_eq!(zmq_send(push, b"x".as_ptr().cast(), 1, 0), 1);
+    let mut buf = [0u8; 8];
+    assert_eq!(zmq_recv(pull, buf.as_mut_ptr().cast(), buf.len(), 0), 1);
+
+    assert_eq!(get_i32(handler, ZMQ_EVENTS) & ZMQ_POLLIN, 0);
+    assert!(!readable(fd, 0), "the descriptor stayed readable");
+
+    for socket in [push, pull, handler] {
+        zmq_close(socket);
+    }
+    zmq_ctx_term(ctx);
+}
+
 /// `ZMQ_FD` is level-triggered. Once a ZAP-authenticated socket has no
 /// message left, the descriptor is not readable; otherwise an event loop
 /// that watches it spins.
 #[cfg(unix)]
 #[test]
 fn zap_socket_fd_is_not_readable_once_drained() {
-    const ZMQ_FD: i32 = 14;
-    const ZMQ_DONTWAIT: i32 = 1;
-    let readable = |fd: i32, timeout_ms: i32| {
-        let mut pfd = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: `pfd` is one valid pollfd.
-        unsafe { libc::poll(&raw mut pfd, 1, timeout_ms) > 0 }
-    };
-
     let ctx = zmq_ctx_new();
     let zap = start_plain_zap_handler(ctx);
     let pull = zmq_socket(ctx, ZMQ_PULL);

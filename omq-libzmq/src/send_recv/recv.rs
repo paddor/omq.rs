@@ -113,10 +113,7 @@ fn recv_frame_on<T>(
         return Ok(f(&part.frame, part.more));
     }
 
-    let mut f = Some(f);
     pop_first_frame(sock, flags, |message, start, more| {
-        // pop_message maps one popped message, so `f` is still here.
-        let f = f.take().ok_or(libc::EFAULT)?;
         Ok(f(message.get(start).unwrap_or(&[]), more))
     })
 }
@@ -140,7 +137,7 @@ pub(crate) fn direct_frame_recv(sock: &OmqSocket) -> bool {
 pub(crate) fn pop_first_frame<T>(
     sock: &OmqSocket,
     flags: c_int,
-    mut map: impl FnMut(&omq_tokio::Message, usize, bool) -> Result<T, c_int>,
+    map: impl FnOnce(&omq_tokio::Message, usize, bool) -> Result<T, c_int>,
 ) -> Result<T, c_int> {
     pop_message(sock, flags, |message| {
         let start = msg_start_index(sock, &message);
@@ -166,20 +163,21 @@ fn zmq_recv_via_frame(
 fn pop_message<T>(
     sock: &OmqSocket,
     flags: c_int,
-    mut map: impl FnMut(omq_tokio::Message) -> Result<T, c_int>,
+    map: impl FnOnce(omq_tokio::Message) -> Result<T, c_int>,
 ) -> Result<T, c_int> {
-    // SAFETY: libzmq sockets are accessed by at most one application thread.
-    let Some(cons) = (unsafe { sock.recv.consumers.get() }) else {
-        return Err(ETERM);
+    let try_pop = || {
+        // SAFETY: libzmq sockets are accessed by at most one application
+        // thread, and nothing else borrows the consumers during this call.
+        let consumers = unsafe { sock.recv.consumers.get() }.as_mut();
+        Ok(try_pop_dual(consumers.ok_or(ETERM)?, sock))
     };
 
-    if let Some(message) = try_pop_dual(cons, sock) {
+    if let Some(message) = try_pop()? {
         return map(message);
     }
 
-    block_recv_result(sock, RecvWait::new(sock, flags), || {
-        try_pop_dual(cons, sock).map(&mut map).transpose()
-    })
+    let message = block_recv_result(sock, RecvWait::new(sock, flags), try_pop)?;
+    map(message)
 }
 
 /// Signal the recv pump that space is available in the recv ring after a
@@ -252,7 +250,7 @@ pub(super) fn try_recv_authenticated_message(
 /// Reset readiness only when all metadata lanes are empty. Recheck after
 /// draining the descriptor to preserve concurrent arrivals.
 fn settle_authenticated_fd(sock: &OmqSocket, receiver: &AuthenticatedMessages) {
-    if !receiver.is_empty() {
+    if !sock.notify.is_watched() || !receiver.is_empty() {
         return;
     }
     let notify = sock.notify.recv_notifier();
@@ -439,8 +437,9 @@ fn prepare_external_recv(
 
 /// Keep `ZMQ_FD` level-triggered: once both rings are empty, reset the
 /// readiness counter. A message that lands in between is signaled again.
+/// Waits of this library reset it themselves.
 pub(super) fn settle_recv_fd(sock: &OmqSocket, cons: &mut crate::socket::RecvConsumers) {
-    if !cons.is_empty() {
+    if !sock.notify.is_watched() || !cons.is_empty() {
         return;
     }
 
@@ -582,7 +581,9 @@ fn block_recv_result<T>(
 ) -> Result<T, c_int> {
     check_receivable(sock)?;
     if wait.nonblocking {
-        return Err(libc::EAGAIN);
+        let arrived = super::fd_edge::settle(sock);
+        let value = if arrived { try_pop()? } else { None };
+        return value.ok_or(libc::EAGAIN);
     }
     if sock.ctx.has_no_threads() {
         return Err(ETERM);

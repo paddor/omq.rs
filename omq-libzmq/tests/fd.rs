@@ -141,6 +141,44 @@ fn fd_signals_when_a_blocked_send_can_proceed() {
     }
 }
 
+/// A writer can go without `ZMQ_EVENTS` and send until it gets `EAGAIN`. That
+/// consumes the wake too; otherwise its event loop runs without a pause.
+#[test]
+fn a_send_that_would_block_consumes_the_wake() {
+    let ctx = zmq_ctx_new();
+    let push = zmq_socket(ctx, ZMQ_PUSH);
+    let pull = zmq_socket(ctx, ZMQ_PULL);
+    helpers::set_rcvtimeo(pull, 5000);
+    let addr = c"inproc://test-fd-send-consumes";
+    assert_eq!(zmq_bind(pull, addr.as_ptr()), 0);
+    assert_eq!(zmq_connect(push, addr.as_ptr()), 0);
+    let fd = get_fd(push);
+    let fill = || {
+        let mut sent = 0;
+        while zmq_send(push, b"x".as_ptr().cast(), 1, ZMQ_DONTWAIT) == 1 {
+            sent += 1;
+        }
+        assert_eq!(omq_zmq::zmq_errno(), libc::EAGAIN);
+        sent
+    };
+
+    let sent = fill();
+    assert!(!fd_readable(fd, 50), "nothing changed yet");
+    let mut buf = [0u8; 8];
+    for _ in 0..sent {
+        assert_eq!(zmq_recv(pull, buf.as_mut_ptr().cast(), buf.len(), 0), 1);
+    }
+    assert!(fd_readable(fd, 5000), "fd must fire when sends can proceed");
+
+    assert!(fill() > 0);
+    assert!(!fd_readable(fd, 50), "the descriptor stayed readable");
+    assert_eq!(zmq_recv(pull, buf.as_mut_ptr().cast(), buf.len(), 0), 1);
+
+    zmq_close(push);
+    zmq_close(pull);
+    zmq_ctx_term(ctx);
+}
+
 /// The wake is also armed by a `ZMQ_EVENTS` read that reports no `POLLOUT`,
 /// here on a bound PUSH that has no peer yet.
 #[test]
@@ -340,6 +378,55 @@ fn fd_not_readable_after_recv() {
         "fd should not be readable after consuming the only message"
     );
 
+    zmq_close(push);
+    zmq_close(pull);
+    zmq_ctx_term(ctx);
+}
+
+/// A receiver that polls can take a message before its sender signals. That late
+/// signal must not keep the descriptor readable: an event loop would run
+/// without a pause until the next message.
+#[test]
+fn fd_does_not_stay_readable_after_a_late_signal() {
+    const ROUNDS: u32 = 4000;
+    let ctx = zmq_ctx_new();
+    let push = zmq_socket(ctx, ZMQ_PUSH);
+    let pull = zmq_socket(ctx, ZMQ_PULL);
+    let addr = helpers::bind_random_tcp(pull);
+    assert_eq!(zmq_connect(push, addr.as_ptr()), 0);
+    helpers::set_timeouts(push, 5000);
+    let fd = get_fd(pull);
+
+    let (next, rounds) = std::sync::mpsc::channel::<()>();
+    let push_addr = push as usize;
+    let sender = std::thread::spawn(move || {
+        while rounds.recv().is_ok() {
+            let push = push_addr as *mut c_void;
+            assert_eq!(zmq_send(push, b"x".as_ptr().cast(), 1, 0), 1);
+        }
+    });
+
+    let mut buf = [0u8; 8];
+    let mut recv = || zmq_recv(pull, buf.as_mut_ptr().cast(), buf.len(), ZMQ_DONTWAIT);
+    for round in 0..ROUNDS {
+        next.send(()).unwrap();
+        while recv() < 0 {}
+
+        // What an event loop does each time the descriptor is readable. A
+        // signal can land after the check, but then there is no further one.
+        let settled = (0..200).any(|_| {
+            if round % 2 == 0 {
+                assert_eq!(get_events(pull) & 1, 0);
+            } else {
+                assert!(recv() < 0);
+            }
+            !fd_readable(fd, 0)
+        });
+        assert!(settled, "round {round}: the descriptor stays readable");
+    }
+
+    drop(next);
+    sender.join().unwrap();
     zmq_close(push);
     zmq_close(pull);
     zmq_ctx_term(ctx);

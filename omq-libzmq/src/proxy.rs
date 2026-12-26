@@ -459,7 +459,7 @@ impl ProxyCtx {
             return 0;
         }
 
-        waiter.prepare_for_wait();
+        crate::poll::reset_signals(&items);
         // Recheck after draining: a later signal stays visible to the wait.
         let input = items.iter().any(|item| {
             // SAFETY: proxy sockets stay valid for the whole `zmq_proxy` call.

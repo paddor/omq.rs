@@ -17,8 +17,6 @@ use crate::socket::OmqSocket;
 /// Per-socket state of the write wake.
 #[derive(Debug, Default)]
 pub(crate) struct FdSendEdge {
-    /// The application fetched `ZMQ_FD`. Sockets that never do pay nothing.
-    watched: AtomicBool,
     /// A wake is waiting for the socket to turn writable.
     armed: Arc<AtomicBool>,
     /// A wake signaled the descriptor and `ZMQ_EVENTS` was not read since.
@@ -28,10 +26,38 @@ pub(crate) struct FdSendEdge {
 }
 
 /// The application fetched `ZMQ_FD` of `sock` or registered its ready
-/// callback; arm write wakes from now on.
+/// callback; signal every change and arm write wakes from now on. Sockets that
+/// never do pay nothing.
 pub(crate) fn watch(sock: &OmqSocket) {
-    // Relaxed: a plain flag, read by the same application thread.
-    sock.send.fd_edge.watched.store(true, Ordering::Relaxed);
+    if sock.notify.watch() {
+        // Nobody reset it so far when a receive took the last message.
+        restore(sock);
+    }
+}
+
+/// Reset the descriptor, but signal it again for what the application still has
+/// to notice. What lands in between is signaled by its producer. Returns
+/// whether there is input.
+fn restore(sock: &OmqSocket) -> bool {
+    let notify = sock.notify.recv_notifier();
+    notify.drain();
+    let readable = crate::poll::recv_ready(sock);
+    // Acquire: pairs with the wake task's Release store before its signal.
+    let writable = sock.send.fd_edge.signaled.load(Ordering::Acquire);
+    if readable || writable || sock.ctx.is_effectively_terminated() {
+        notify.signal();
+    }
+
+    readable
+}
+
+/// The application is about to learn that there is no input. The descriptor
+/// can be readable all the same: the signal for a message can land after the
+/// message was taken, and one for a ZAP request stays. An event loop would then
+/// run without a pause. Returns whether input has arrived.
+pub(crate) fn settle(sock: &OmqSocket) -> bool {
+    // A wake for a writer stays until that looks at the socket.
+    sock.notify.is_watched() && !sock.send.fd_edge.signaled.load(Ordering::Acquire) && restore(sock)
 }
 
 /// A `ZMQ_EVENTS` read: consume a fired wake, and arm one if the socket is
@@ -40,23 +66,18 @@ pub(crate) fn observe(sock: &OmqSocket, writable: bool) {
     let edge = &sock.send.fd_edge;
     // AcqRel: pairs with the wake task's Release store before its signal.
     if edge.signaled.swap(false, Ordering::AcqRel) {
-        // Reset the descriptor, then restore it for buffered input. A
-        // message that lands in between is signaled by its producer.
-        let notify = sock.notify.recv_notifier();
-        notify.drain();
-        if crate::poll::recv_ready(sock) {
-            notify.signal();
-        }
+        restore(sock);
     }
     if !writable {
         arm(sock);
     }
 }
 
-/// Pass a send result through; arm the wake if the send would block.
+/// Pass a send result through. If the send would block, that consumes a fired
+/// wake and arms the next one, as for a `ZMQ_EVENTS` read.
 pub(crate) fn after_send(sock: &OmqSocket, result: c_int) -> c_int {
     if result < 0 && crate::error::zmq_errno() == libc::EAGAIN {
-        arm(sock);
+        observe(sock, false);
     }
     result
 }
@@ -78,7 +99,7 @@ fn peer_makes_writable(socket_type: omq_tokio::SocketType) -> bool {
 /// Arm the wake unless one is waiting already.
 fn arm(sock: &OmqSocket) {
     let edge = &sock.send.fd_edge;
-    if !edge.watched.load(Ordering::Relaxed) || !peer_makes_writable(sock.socket_type) {
+    if !sock.notify.is_watched() || !peer_makes_writable(sock.socket_type) {
         return;
     }
     // AcqRel: the wake task clears the flag when it fires.

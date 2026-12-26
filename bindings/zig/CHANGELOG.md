@@ -12,6 +12,9 @@
   message is returned.
 - `plainUsernameAlloc` and `plainPasswordAlloc` return values of more than 63
   bytes. They failed with `error.Invalid`.
+- `recvMultipartAlloc` and `recvMultipartFramesAlloc` drop the whole message when the
+  allocator has no memory for it. The parts they had not read yet came as the next
+  message.
 
 ## [0.2.6] - 2026-11-28
 

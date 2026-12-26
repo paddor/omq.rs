@@ -672,6 +672,14 @@ pub const Socket = struct {
         };
     }
 
+    /// Drop what is left of a message that failed in the middle. The next
+    /// receive would take it for a message of its own.
+    fn dropRest(self: *Socket) void {
+        while (self.hasReceiveMore() catch false) {
+            _ = self.recvInto(&.{}, 0) catch return;
+        }
+    }
+
     pub fn recvMultipartAlloc(
         self: *Socket,
         allocator: std.mem.Allocator,
@@ -681,6 +689,7 @@ pub const Socket = struct {
         errdefer {
             for (parts.items) |part| allocator.free(part);
             parts.deinit();
+            self.dropRest();
         }
 
         while (true) {
@@ -707,6 +716,7 @@ pub const Socket = struct {
         errdefer {
             for (frames.items) |*frame| frame.deinit();
             frames.deinit();
+            self.dropRest();
         }
 
         while (true) {

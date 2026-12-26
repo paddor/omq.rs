@@ -643,6 +643,46 @@ test "a shutdown during a multipart receive does not cost the message" {
     try testing.expectEqualStrings("whole", got.parts[0]);
 }
 
+test "a multipart receive without memory leaves no parts" {
+    var ctx = try omq.Context.init();
+    defer ctx.deinit();
+
+    var pull = try ctx.socket(omq.PULL);
+    defer pull.deinit();
+    var push = try ctx.socket(omq.PUSH);
+    defer push.deinit();
+    const bound = try pull.bind(allocator, "inproc://zig-receive-memory");
+    defer allocator.free(bound);
+    try push.connect(allocator, bound);
+
+    const Frames = omq.Socket.recvMultipartFramesAlloc;
+    const Parts = omq.Socket.recvMultipartAlloc;
+    inline for (.{ Parts, Frames }) |receive| {
+        var failures: usize = 0;
+        while (true) : (failures += 1) {
+            try push.sendMultipart(&.{ "a", "b", "c" }, 0);
+            _ = try push.send("next", 0);
+
+            var memory = testing.FailingAllocator.init(allocator, .{ .fail_index = failures });
+            var got = receive(&pull, memory.allocator(), 0) catch |err| {
+                try testing.expectEqual(error.OutOfMemory, err);
+                try expectNext(&pull);
+                continue;
+            };
+            got.deinit();
+            try expectNext(&pull);
+            break;
+        }
+        try testing.expect(failures > 3);
+    }
+}
+
+fn expectNext(pull: *omq.Socket) !void {
+    const next = try pull.recvAlloc(allocator, 0);
+    defer allocator.free(next);
+    try testing.expectEqualStrings("next", next);
+}
+
 test "identity and plain option bytes round trip" {
     var ctx = try omq.Context.init();
     defer ctx.deinit();

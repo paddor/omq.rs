@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `poll()`, `Poller.poll()` and `select()` raise `ContextTerminated` when another
+  thread ends the context or closes the socket, as in pyzmq. They waited for ever.
 - Options set on a `Context`, such as `ctx.linger = 0` or `ctx.setsockopt()`, are
   the defaults of the sockets that it creates from then on, as in pyzmq. The
   attributes had no effect, and the method did not exist.

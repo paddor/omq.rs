@@ -14,7 +14,7 @@ use omq_tokio::{Message, SocketType};
 use pyo3::prelude::*;
 
 use crate::notify::ReadinessSignal;
-use crate::runtime::{self, POLLIN, POLLOUT};
+use crate::poll::{self, POLLIN, POLLOUT};
 use crate::socket::SocketInner;
 
 /// The descriptor and what signals it.
@@ -88,7 +88,7 @@ impl SocketFd {
     fn events(&self, inner: &SocketInner) -> i32 {
         self.consume();
         self.wake.unseen.store(false, Ordering::Release);
-        let events = runtime::events(inner);
+        let events = poll::events(inner);
         if events & POLLOUT == 0
             && can_send(inner.socket_type)
             && let Ok(socket) = inner.ensure_blocking_socket()
@@ -145,7 +145,7 @@ pub(crate) fn open(inner: &SocketInner) -> PyResult<i32> {
 pub(crate) fn events(inner: &SocketInner) -> i32 {
     match inner.blocking_fd() {
         Some(fd) => fd.events(inner),
-        None => runtime::events(inner),
+        None => poll::events(inner),
     }
 }
 

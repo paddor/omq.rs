@@ -257,7 +257,7 @@ class Socket {
         this.#checkOpen();
         return this.native.waitConnectedSync(minPeers, timeoutMs);
     }
-    /** Receive up to max messages synchronously. */
+    /** Receive up to max messages synchronously. Waits for the first one only. */
     recvManySync(max, timeoutMs) {
         this.#checkOpen();
         if (this.#receivesRoutingId) {
@@ -272,7 +272,11 @@ class Socket {
         }
         if (messages.length < max) {
             const remaining = max - messages.length;
-            if (timeoutMs === undefined) {
+            if (messages.length > 0) {
+                // Only an empty result waits.
+                messages.push(...messagesFromPacked(this.native.tryRecvPackedManySync(remaining)));
+            }
+            else if (timeoutMs === undefined) {
                 messages.push(...messagesFromPacked(this.native.recvPackedManySync(remaining)));
             }
             else {

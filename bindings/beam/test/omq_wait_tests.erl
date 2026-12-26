@@ -171,6 +171,102 @@ newest_after_poll(Pull, Push, Tries) ->
             newest_after_poll(Pull, Push, Tries - 1)
     end.
 
+collected_socket_still_sends_test() ->
+    Endpoint = unbound_tcp_endpoint(),
+    Bodies = [integer_to_binary(N) || N <- lists:seq(1, 10)],
+    %% The context of this process goes away with it too.
+    Owner = spawn(fun() ->
+        {ok, OwnCtx} = omq:context(),
+        {ok, Push} = omq:socket(OwnCtx, push),
+        ok = omq:set(Push, reconnect_ivl, 10),
+        ok = omq:connect(Push, Endpoint),
+        [ok = omq:send(Push, Body) || Body <- Bodies]
+    end),
+    Ref = monitor(process, Owner),
+    receive {'DOWN', Ref, process, Owner, Reason} -> ?assertEqual(normal, Reason) end,
+    {ok, Ctx} = omq:context(),
+    {ok, Pull} = omq:socket(Ctx, pull),
+    {ok, _} = omq:bind(Pull, Endpoint),
+    [?assertEqual({ok, Body}, omq:recv(Pull, 3000)) || Body <- Bodies],
+    ok = omq:term(Ctx).
+
+unbound_tcp_endpoint() ->
+    {ok, Socket} = gen_tcp:listen(0, [{ip, {127, 0, 0, 1}}]),
+    {ok, Port} = inet:port(Socket),
+    ok = gen_tcp:close(Socket),
+    <<"tcp://127.0.0.1:", (integer_to_binary(Port))/binary>>.
+
+collected_socket_with_unsent_messages_frees_its_scheduler_test() ->
+    {ok, Ctx} = omq:context(),
+    Owner = spawn(fun() ->
+        {ok, Push} = omq:socket(Ctx, push),
+        ok = omq:connect(Push, endpoint(<<"nobody">>)),
+        ok = omq:send(Push, <<"unsent">>)
+    end),
+    Ref = monitor(process, Owner),
+    receive {'DOWN', Ref, process, Owner, Reason} -> ?assertEqual(normal, Reason) end,
+    %% Each scheduler has to run its own process.
+    Schedulers = erlang:system_info(schedulers_online),
+    ?assertMatch({ok, _}, within(3000, fun() ->
+        [ok = visit_scheduler(Id) || Id <- lists:seq(1, Schedulers)]
+    end)),
+    ok = omq:term(Ctx).
+
+visit_scheduler(Id) ->
+    {_, Ref} = spawn_opt(fun() -> Id = erlang:system_info(scheduler_id) end, [monitor, {scheduler, Id}]),
+    receive {'DOWN', Ref, process, _, normal} -> ok end.
+
+lingering_closes_leave_dirty_schedulers_free_test() ->
+    {ok, Ctx} = omq:context(),
+    Parent = self(),
+    Count = erlang:system_info(dirty_io_schedulers) + 2,
+    Closers = [spawn(fun() ->
+        {ok, Push} = omq:socket(Ctx, push),
+        ok = omq:connect(Push, endpoint(<<"nobody">>)),
+        ok = omq:send(Push, <<"unsent">>),
+        Parent ! {closed, omq:close(Push, infinity)}
+    end) || _ <- lists:seq(1, Count)],
+    try
+        await_waiting(Closers),
+        ?assertMatch({ok, {ok, _}}, within(2000, fun() -> file:read_file(code:which(omq)) end))
+    after
+        ok = omq:term(Ctx)
+    end,
+    [?assertEqual(ok, await_reply(closed)) || _ <- Closers],
+    ok.
+
+killed_closer_still_sends_test() ->
+    {ok, Ctx} = omq:context(),
+    Endpoint = endpoint(<<"killed-closer">>),
+    Closer = spawn(fun() ->
+        {ok, Push} = omq:socket(Ctx, push),
+        ok = omq:connect(Push, Endpoint),
+        ok = omq:send(Push, <<"kept">>),
+        omq:close(Push, infinity)
+    end),
+    await_waiting([Closer]),
+    ?assertEqual(killed, kill_and_await_down(Closer)),
+    {ok, Pull} = omq:socket(Ctx, pull),
+    {ok, Endpoint} = omq:bind(Pull, Endpoint),
+    ?assertEqual({ok, <<"kept">>}, omq:recv(Pull, 2000)),
+    ok = omq:term(Ctx).
+
+close_heeds_the_linger_option_test() ->
+    {ok, Ctx} = omq:context(),
+    Endpoint = endpoint(<<"linger-option">>),
+    {ok, Push} = omq:socket(Ctx, push),
+    ok = omq:set(Push, linger, 5000),
+    ok = omq:connect(Push, Endpoint),
+    ok = omq:send(Push, <<"kept">>),
+    Parent = self(),
+    Closer = spawn(fun() -> Parent ! {closed, omq:close(Push)} end),
+    await_waiting([Closer]),
+    {ok, Pull} = omq:socket(Ctx, pull),
+    {ok, Endpoint} = omq:bind(Pull, Endpoint),
+    ?assertEqual({ok, <<"kept">>}, omq:recv(Pull, 2000)),
+    ?assertEqual(ok, await_reply(closed)),
+    ok = omq:term(Ctx).
+
 monitor_recv_waits_for_the_next_event_test() ->
     {ok, Ctx} = omq:context(),
     {ok, Pull} = omq:socket(Ctx, pull),

@@ -31,15 +31,18 @@ fn reply(build: impl for<'a> FnOnce(Env<'a>) -> Term<'a> + Send + 'static) -> Re
     Box::new(build)
 }
 
-/// Handle for a waiting task. Collecting it aborts the task.
+/// Handle for a waiting task. Collecting it aborts the task, if there is one
+/// to abort.
 struct NativeWait {
-    task: AbortHandle,
+    task: Option<AbortHandle>,
 }
 
 #[rustler::resource_impl]
 impl rustler::Resource for NativeWait {
     fn destructor(self, _env: Env<'_>) {
-        self.task.abort();
+        if let Some(task) = &self.task {
+            task.abort();
+        }
     }
 }
 
@@ -117,16 +120,27 @@ fn spawn<'a>(
     reference: Term<'a>,
     work: impl Future<Output = ReplyFn> + Send + 'static,
 ) -> Term<'a> {
+    let task = spawn_reply(env, ctx, reference, work);
+    wait_term(env, Some(task))
+}
+
+fn spawn_reply<'a>(
+    env: Env<'a>,
+    ctx: &Context,
+    reference: Term<'a>,
+    work: impl Future<Output = ReplyFn> + Send + 'static,
+) -> AbortHandle {
     let reply = Reply::new(env, reference);
     let task = ctx.handle().spawn(async move {
         let build = work.await;
         reply.send(build);
     });
 
-    let wait = ResourceArc::new(NativeWait {
-        task: task.abort_handle(),
-    });
-    (atoms::wait(), wait).encode(env)
+    task.abort_handle()
+}
+
+fn wait_term(env: Env<'_>, task: Option<AbortHandle>) -> Term<'_> {
+    (atoms::wait(), ResourceArc::new(NativeWait { task })).encode(env)
 }
 
 /// Run `work` until `deadline`. Returns false when the deadline passes first.
@@ -423,6 +437,29 @@ fn wait_subscribed<'a>(
         }),
         Err(error) => map_error(env, error),
     }
+}
+
+/// Linger is `None` for no limit. When the caller dies, the socket still sends
+/// what is left.
+#[rustler::nif(schedule = "DirtyIo")]
+fn close<'a>(
+    env: Env<'a>,
+    socket: ResourceArc<NativeSocket>,
+    linger_ms: i64,
+    reference: Term<'a>,
+) -> Term<'a> {
+    let Some(close) = socket.start_close(duration_from_millis(linger_ms)) else {
+        return ok_unit(env);
+    };
+    spawn_reply(env, &socket.ctx, reference, async move {
+        let closed = close.await;
+        reply(move |env| match closed {
+            Ok(()) => ok_unit(env),
+            Err(error) => map_error(env, error),
+        })
+    });
+
+    wait_term(env, None)
 }
 
 /// Called after the reply arrives. Keeps `Wait` alive until then.

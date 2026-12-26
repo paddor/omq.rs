@@ -56,7 +56,7 @@ down and reconnects.
 | accept4(SOCK_CLOEXEC) | Used where available | Set by mio on accept | **=** |
 | SO_EXCLUSIVEADDRUSE (Windows) | Yes (not SO_REUSEADDR) | Not set, OS default | **X** |
 | SO_REUSEADDR (POSIX) | Explicit | Set before bind via socket2 | **=** |
-| TCP accept filters (allowlist) | Address-based accept filtering | Not implemented | **X** |
+| TCP accept filters (allowlist) | Address-based accept filtering | `ip_allowlist` (exact addresses); networks in omq-libzmq | **=** |
 
 ---
 
@@ -84,7 +84,7 @@ down and reconnects.
 |------|--------|--------|------|
 | Path length validation | `>= sizeof(sun_path)` -> ENAMETOOLONG | Delegated to OS bind/connect | **~** |
 | Abstract sockets (Linux) | `@` prefix -> `\0` in sun_path | Yes, via `from_abstract_name()` | **=** |
-| Peer credential filtering | SO_PEERCRED, UID/GID/PID checks | Not implemented | **X** |
+| Peer credential filtering | SO_PEERCRED, UID/GID/PID checks | omq-libzmq only | **~** |
 | Socket file cleanup on close | unlink + rmdir, EVENT_CLOSE_FAILED on error | Drop handler removes file | **=** |
 | Wildcard IPC address | Temp dir + generated path | Not implemented | **X** |
 
@@ -244,11 +244,9 @@ down and reconnects.
 
 ### Features
 
-- **IPC peer credential filtering (SO_PEERCRED):** Cannot restrict IPC
-  connections by UID/GID/PID.
+- **IPC peer credential filtering (SO_PEERCRED):** omq-libzmq restricts IPC
+  connections by UID/GID/PID. The native API cannot.
 - **IPC wildcard address:** Cannot auto-generate a unique IPC path.
-- **TCP accept filter socket option:** `ZMQ_TCP_ACCEPT_FILTER` is unsupported;
-  use a NULL ZAP domain for address-based admission policy.
 - **`ZMQ_IO_THREADS` set to 0:** Runs one IO thread anyway for connection
   setup, the control plane, and receive relay tasks. Direct inproc paths
   stay on the calling threads, including REQ/REP with the direct receive

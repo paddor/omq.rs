@@ -61,6 +61,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sockets of the program can connect to `inproc://zeromq.zap.01`, for example to
   stop the handler, and it can bind and connect other endpoints too. These calls
   failed with `EINVAL`. A `zmq_proxy` or a monitor on the handler works.
+- **Security:** `ZMQ_TCP_ACCEPT_FILTER`, `ZMQ_IPC_FILTER_UID`,
+  `ZMQ_IPC_FILTER_GID` and `ZMQ_IPC_FILTER_PID` refuse other peers, as in libzmq.
+  They were accepted without an error, and everybody could connect. Bad values
+  fail with `EINVAL`, and so does reading these options.
 
 ## [0.19.1] - 2026-12-26
 

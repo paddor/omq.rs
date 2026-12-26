@@ -19,6 +19,7 @@ use crate::socket::DEFAULT_HWM;
 #[cfg(feature = "quic")]
 mod quic;
 
+mod access;
 mod check;
 mod codes;
 mod get;
@@ -68,6 +69,7 @@ pub(crate) struct SocketOverlay {
     pub mechanism: MechanismOverlay,
     pub credentials: CredentialsOverlay,
     pub zap: ZapOverlay,
+    pub access: access::AccessOverlay,
     pub sndbuf: Option<usize>,
     pub rcvbuf: Option<usize>,
     pub xpub_verbose: bool,
@@ -382,6 +384,7 @@ impl Default for SocketOverlay {
             mechanism: MechanismOverlay::Null,
             credentials: CredentialsOverlay::default(),
             zap: ZapOverlay::default(),
+            access: access::AccessOverlay::default(),
             sndbuf: None,
             rcvbuf: None,
             xpub_verbose: false,
@@ -513,6 +516,7 @@ impl SocketOverlay {
             backlog: u32::try_from(self.backlog).unwrap_or(DEFAULT_BACKLOG),
             recv_buffer_size: self.rcvbuf,
             mechanism: self.mechanism_setup(),
+            accept_filter: self.access.filter(),
             on_mute: self.on_mute,
             compression_level: self.compression.level,
             compression_dict: self.compression.dict.clone(),

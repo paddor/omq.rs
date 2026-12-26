@@ -7,11 +7,12 @@ use std::time::Duration;
 
 use omq_proto::flow::DrainBudget;
 use omq_proto::monitor::PeerIdent;
+use omq_proto::options::AcceptedPeer;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::{AnyConn, Endpoint, InternalEvent, MonitorEvent};
-use crate::socket::dispatch::AnyListener;
+use crate::socket::dispatch::{AnyListener, AnyStream};
 use crate::socket::monitor::MonitorPublisher;
 use crate::transport::setup::{Admission, IP_DENIED, PendingHandshake, SetupState, ip_admitted};
 
@@ -37,8 +38,11 @@ impl ListenerTask {
                 biased;
                 () = self.cancel.cancelled() => return,
                 result = listener.accept() => match result {
-                    Ok(mut conn) => {
-                        if self.admit(&mut conn) && !self.deliver(conn).await {
+                    Ok(conn) => {
+                        if let Some(mut conn) = self.filter(conn).await
+                            && self.admit(&mut conn)
+                            && !self.deliver(conn).await
+                        {
                             return;
                         }
                     }
@@ -63,6 +67,41 @@ impl ListenerTask {
             peer_ident: None,
             failure: error.into(),
         });
+    }
+
+    /// Ask the accept filter of the C library, before anything is read from
+    /// the peer or sent to it. Returns the connection if it may stay.
+    async fn filter(&self, conn: AnyConn) -> Option<AnyConn> {
+        let Some(filter) = self.options.accept_filter.clone() else {
+            return Some(conn);
+        };
+        let peer = filtered_peer(&conn);
+
+        let admitted = match peer {
+            FilteredPeer::Exempt => return Some(conn),
+            FilteredPeer::Unknown => false,
+            // The filter may look into the group database.
+            FilteredPeer::Known(peer @ AcceptedPeer::Process { .. }) => {
+                let answer = tokio::task::spawn_blocking(move || filter.admits(peer));
+                tokio::select! {
+                    biased;
+                    () = self.cancel.cancelled() => return None,
+                    answer = answer => answer.unwrap_or(false),
+                }
+            }
+            FilteredPeer::Known(peer) => filter.admits(peer),
+        };
+        if admitted {
+            return Some(conn);
+        }
+
+        let refused = omq_proto::Error::Io(std::io::ErrorKind::PermissionDenied.into());
+        self.monitor.publish(MonitorEvent::AcceptFailed {
+            endpoint: self.endpoint.clone(),
+            peer_ident: Some(conn.peer_ident().clone()),
+            failure: (&refused).into(),
+        });
+        None
     }
 
     fn admit(&self, conn: &mut AnyConn) -> bool {
@@ -153,6 +192,42 @@ impl ListenerTask {
             peer_ident,
             reason: reason.into(),
         });
+    }
+}
+
+/// How the accept filter sees a connection.
+enum FilteredPeer {
+    /// Of a transport that libzmq does not filter.
+    Exempt,
+    Known(AcceptedPeer),
+    /// The kernel does not tell who it is.
+    Unknown,
+}
+
+fn filtered_peer(conn: &AnyConn) -> FilteredPeer {
+    let AnyConn::ByteStream {
+        stream, peer_ident, ..
+    } = conn
+    else {
+        return FilteredPeer::Exempt;
+    };
+
+    match (stream, peer_ident) {
+        #[cfg(feature = "ws")]
+        (AnyStream::Ws(_), _) => FilteredPeer::Exempt,
+        #[cfg(windows)]
+        (AnyStream::Ipc(_), _) => FilteredPeer::Exempt,
+        #[cfg(unix)]
+        (AnyStream::Ipc(stream), _) => match stream.peer_cred() {
+            Ok(credentials) => FilteredPeer::Known(AcceptedPeer::Process {
+                uid: credentials.uid(),
+                gid: credentials.gid(),
+                pid: credentials.pid(),
+            }),
+            Err(_) => FilteredPeer::Unknown,
+        },
+        (_, PeerIdent::Socket(address)) => FilteredPeer::Known(AcceptedPeer::Address(address.ip())),
+        _ => FilteredPeer::Unknown,
     }
 }
 

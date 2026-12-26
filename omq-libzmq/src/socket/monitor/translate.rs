@@ -233,6 +233,8 @@ pub(super) fn failure_errno(failure: &omq_tokio::MonitorFailure) -> c_int {
     if failure.os_error.is_none() {
         match failure.kind {
             std::io::ErrorKind::InvalidInput => return libc::EINVAL,
+            // A peer that an accept filter refused.
+            std::io::ErrorKind::PermissionDenied => return libc::EACCES,
             std::io::ErrorKind::Unsupported => return crate::error::EPROTONOSUPPORT,
             _ => {}
         }

@@ -59,6 +59,10 @@ name = "omq_libzmq_abi_matrix"
 path = "tests/abi_matrix.rs"
 
 [[test]]
+name = "omq_libzmq_access"
+path = "tests/access.rs"
+
+[[test]]
 name = "omq_libzmq_basic"
 path = "tests/basic.rs"
 

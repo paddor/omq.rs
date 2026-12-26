@@ -156,28 +156,24 @@ fn required_metadata_and_duplicates_are_checked() {
 }
 
 #[test]
-fn only_the_generated_identity_form_is_reserved() {
+fn an_identity_may_start_with_a_zero_byte() {
     let mut output = [0; MAX_DATAGRAM];
-    let ready = Ready {
-        socket_type: SocketType::Peer,
-        identity: Some(b"\0\0"),
-        reply_requested: true,
-        session: 1,
-        echo: 0,
-        phase: Phase::Hello,
-    };
-    let n = encode_ready(ready, &mut output).unwrap();
-    assert_eq!(decode_ready(&output[..n]), Some(ready));
-
-    let reserved = encode_ready(
-        Ready {
-            identity: Some(b"\0reserved"),
-            ..ready
-        },
-        &mut output,
-    )
-    .unwrap();
-    assert_eq!(decode_ready(&output[..reserved]), None);
+    for identity in [
+        b"\0\0".as_slice(),
+        b"\0\x01\x02\x03\x04",
+        b"\0longer than that",
+    ] {
+        let ready = Ready {
+            socket_type: SocketType::Peer,
+            identity: Some(identity),
+            reply_requested: true,
+            session: 1,
+            echo: 0,
+            phase: Phase::Hello,
+        };
+        let n = encode_ready(ready, &mut output).unwrap();
+        assert_eq!(decode_ready(&output[..n]), Some(ready));
+    }
 }
 
 #[test]

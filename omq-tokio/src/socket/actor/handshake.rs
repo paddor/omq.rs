@@ -81,6 +81,41 @@ impl SocketDriver {
             })
     }
 
+    /// The routing identity for a peer or connect route that declares none.
+    ///
+    /// The numbers start at random, as in libzmq. A message can still name a
+    /// client of an earlier socket, say of a broker that has started again.
+    /// It must not reach another client here.
+    pub(super) fn generated_identity(&self, id: u64) -> bytes::Bytes {
+        generated_identity(id.wrapping_add(self.first_identity.into()))
+    }
+
+    /// A generated identity that no peer has. Another one can have declared it,
+    /// and the numbers repeat after 2^32 connections.
+    fn unused_identity(&self, peer_id: u64) -> bytes::Bytes {
+        /// Leads through all numbers, and away from those of the next peers.
+        const STEP: u64 = 0x9e37_79b1;
+
+        let mut identity = self.generated_identity(peer_id);
+        let mut id = peer_id;
+        while self.identity_holder(peer_id, &identity).is_some() {
+            id = id.wrapping_add(STEP);
+            identity = self.generated_identity(id);
+        }
+
+        identity
+    }
+
+    /// Whether a peer that declared `identity` finds it generated for another
+    /// one. That one keeps it, whatever the handover policy.
+    fn identity_generated_for_other(&self, peer_id: u64, identity: &bytes::Bytes) -> bool {
+        omq_proto::is_generated_identity(identity)
+            && self
+                .identity_holder(peer_id, identity)
+                .and_then(|holder| self.peers.get(&holder)?.handshake.info.as_ref())
+                .is_some_and(|info| info.peer_properties.identity.is_none())
+    }
+
     /// A routing identity in use stays with its principal.
     fn identity_held_by_other_principal(
         &self,
@@ -200,7 +235,7 @@ impl SocketDriver {
         let identity = peer_properties
             .identity
             .clone()
-            .unwrap_or_else(|| generated_identity(peer_id));
+            .unwrap_or_else(|| self.unused_identity(peer_id));
 
         if let Some(reason) = self.handshake_rejection(peer_id, &identity, &peer_properties) {
             self.refuse_identity(peer_id, &identity).await;
@@ -279,6 +314,10 @@ impl SocketDriver {
         identity: &bytes::Bytes,
         authentication: &PeerAuthentication,
     ) -> Option<&'static str> {
+        if self.identity_generated_for_other(peer_id, identity) {
+            return Some("routing identity already in use");
+        }
+
         if self.socket_type == SocketType::Router {
             let policy = self
                 .peers

@@ -5,28 +5,25 @@ use crate::proto::mechanism::MechanismPeerInfo;
 use crate::proto::mechanism::{CurveKeypair, CurvePublicKey};
 
 #[test]
-fn identity_limits_and_reserved_prefix() {
+fn identity_limits() {
     use bytes::Bytes;
     for valid in [
         Bytes::new(),
         Bytes::from_static(b"valid\x00suffix"),
         Bytes::from_static(b"\x00\x00"),
+        Bytes::from_static(b"\x00leading"),
         Bytes::from(vec![b'x'; 255]),
     ] {
         assert!(super::Options::default().identity(valid).validate().is_ok());
     }
 
-    for invalid in [
-        Bytes::from_static(b"\x00reserved"),
-        Bytes::from(vec![b'x'; 256]),
-    ] {
-        assert!(
-            super::Options::default()
-                .identity(invalid)
-                .validate()
-                .is_err()
-        );
-    }
+    let too_long = Bytes::from(vec![b'x'; 256]);
+    assert!(
+        super::Options::default()
+            .identity(too_long)
+            .validate()
+            .is_err()
+    );
 }
 
 #[cfg(feature = "dart")]

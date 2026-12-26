@@ -399,11 +399,6 @@ fn set_routing_option(
                 return Err(libc::EINVAL);
             }
 
-            // libzmq takes any identity; OMQ reserves the generated form.
-            if omq_tokio::message::is_generated_identity(bytes) {
-                return Err(libc::EINVAL);
-            }
-
             overlay(sock_arc)?.identity = Bytes::copy_from_slice(bytes);
         }
         ZMQ_ROUTER_MANDATORY => {

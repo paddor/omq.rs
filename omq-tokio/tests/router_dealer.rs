@@ -7,6 +7,8 @@
 
 #[path = "router_dealer/burst.rs"]
 mod burst;
+#[path = "router_dealer/generated_ids.rs"]
+mod generated_ids;
 mod test_support;
 
 use std::collections::HashSet;

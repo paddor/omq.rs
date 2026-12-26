@@ -67,14 +67,6 @@ impl Options {
             )));
         }
 
-        if omq_proto::is_generated_identity(&self.identity) {
-            return Err(Error::Config(
-                "exclusive socket identity must not have the generated form: 9 bytes with a \
-                 leading zero byte"
-                    .into(),
-            ));
-        }
-
         if self.connect_timeout.is_zero() {
             return Err(Error::Config(
                 "exclusive socket connect_timeout must be non-zero".into(),

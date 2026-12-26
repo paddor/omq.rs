@@ -5,7 +5,7 @@ fn try_new_returns_invalid_options() {
     assert!(matches!(
         Socket::try_new(
             SocketType::Pair,
-            Options::default().identity(omq_proto::generated_identity(7))
+            Options::default().identity(vec![b'x'; 256])
         ),
         Err(Error::Config(_))
     ));

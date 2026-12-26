@@ -384,7 +384,10 @@ impl FanOutSend {
         self.shared.fallback_peer_count.store(0, Ordering::Release);
     }
 
+    /// A no-drop publication looks for the close under the publish lock, so it
+    /// is either complete by now, or refused.
     pub(crate) fn stop_admission(&self) {
+        let _publishing = self.shared.publish.lock().expect("fanout publish poisoned");
         self.lanes.stop_admission();
     }
 

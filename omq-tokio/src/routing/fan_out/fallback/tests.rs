@@ -5,6 +5,8 @@ use bytes::Bytes;
 use super::*;
 use crate::engine::transmit_slot::SlotConfig;
 
+mod closing;
+
 #[tokio::test]
 async fn fanring_publication_reserves_all_clone_lanes_before_committing() {
     use crate::engine::data_inbox::{SenderLanes, channel};

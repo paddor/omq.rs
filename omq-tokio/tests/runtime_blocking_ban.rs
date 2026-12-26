@@ -50,6 +50,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "test writer models a per-byte write cost, bounded by its deadline",
     ),
     (
+        "omq-tokio/src/routing/fan_out/fallback/tests/closing.rs",
+        "std::hint::spin_loop();",
+        "two test threads meet within nanoseconds, bounded by the rounds",
+    ),
+    (
         "omq-libzmq/src/send_recv/send.rs",
         "std::hint::spin_loop();",
         "four bounded spins on the application thread before parking",

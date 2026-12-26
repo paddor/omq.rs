@@ -702,6 +702,7 @@ impl Sender {
         }
     }
 
+    #[cfg(test)]
     pub(crate) async fn send(
         &self,
         mut data: PeerDriverData,

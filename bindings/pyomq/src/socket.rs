@@ -27,6 +27,7 @@ use crate::notify::ReadinessSignal;
 use crate::options;
 use crate::outbound::{self, Outbound, SendArgs};
 use crate::runtime::{self, ContextInner};
+use crate::slot::Slot;
 
 /// Per-socket scratchpad for SNDMORE-style multipart construction.
 #[derive(Default)]
@@ -116,8 +117,8 @@ pub(crate) struct SocketInner {
     pub rxbuf: Mutex<Vec<Payload>>,
     pub rxmsgs: Mutex<Vec<omq_tokio::Message>>,
     pub pending_sends: Mutex<Vec<std::sync::Weak<crate::socket_async::PendingMessage>>>,
-    pub materialized: std::sync::RwLock<Option<Materialized>>,
-    pub blocking_materialized: std::sync::RwLock<Option<BlockingMaterialized>>,
+    pub materialized: Slot<Materialized>,
+    pub blocking_materialized: Slot<BlockingMaterialized>,
     /// Set when `FD` is read, under the write lock of the blocking socket.
     fd: Mutex<Option<Arc<SocketFd>>>,
     /// Serializes `set_ip_allowlist` calls.
@@ -138,8 +139,8 @@ impl SocketInner {
             rxbuf: Mutex::new(Vec::new()),
             rxmsgs: Mutex::new(Vec::new()),
             pending_sends: Mutex::new(Vec::new()),
-            materialized: std::sync::RwLock::new(None),
-            blocking_materialized: std::sync::RwLock::new(None),
+            materialized: Slot::new(),
+            blocking_materialized: Slot::new(),
             fd: Mutex::new(None),
             ip_allowlist_setter: Mutex::new(()),
             closed: AtomicBool::new(false),
@@ -160,12 +161,12 @@ impl SocketInner {
         }
         let fork_gen = FORK_GEN.load(Ordering::Relaxed);
         {
-            let slot = self.materialized.read().unwrap();
+            let slot = self.materialized.read();
             if slot.as_ref().is_some_and(|m| m.fork_gen == fork_gen) {
                 return Ok(());
             }
         }
-        let mut slot = self.materialized.write().unwrap();
+        let mut slot = self.materialized.write();
         if slot.as_ref().is_some_and(|m| m.fork_gen == fork_gen) {
             return Ok(());
         }
@@ -256,7 +257,7 @@ impl SocketInner {
         let mut bytes = 0;
         for _ in 0..256 {
             let (popped, protocol_socket) = {
-                let guard = self.materialized.read().unwrap();
+                let guard = self.materialized.read();
                 let state = guard.as_ref().ok_or_else(|| map_err(PError::Closed))?;
                 let request_reply = matches!(
                     self.socket_type,
@@ -292,7 +293,6 @@ impl SocketInner {
         let ready = self
             .materialized
             .read()
-            .unwrap()
             .as_ref()
             .map(|state| state.recv_ready.clone());
         // A bounded malformed scan must retain readiness for the next poll.
@@ -304,13 +304,13 @@ impl SocketInner {
 
     pub fn ensure_id(&self) -> PyResult<u64> {
         let fork_gen = FORK_GEN.load(Ordering::Relaxed);
-        if let Some(m) = self.blocking_materialized.read().unwrap().as_ref()
+        if let Some(m) = self.blocking_materialized.read().as_ref()
             && m.fork_gen == fork_gen
         {
             return Ok(m.id);
         }
         self.materialize()?;
-        Ok(self.materialized.read().unwrap().as_ref().unwrap().id)
+        Ok(self.materialized.read().as_ref().unwrap().id)
     }
 
     pub fn materialize_blocking(&self) -> PyResult<()> {
@@ -321,13 +321,12 @@ impl SocketInner {
         if self
             .blocking_materialized
             .read()
-            .unwrap()
             .as_ref()
             .is_some_and(|m| m.fork_gen == fork_gen)
         {
             return Ok(());
         }
-        let mut slot = self.blocking_materialized.write().unwrap();
+        let mut slot = self.blocking_materialized.write();
         if slot.as_ref().is_some_and(|m| m.fork_gen == fork_gen) {
             return Ok(());
         }
@@ -375,13 +374,11 @@ impl SocketInner {
         py.detach(|| {
             // Lock order: setter, async slot, blocking slot, overlay, as in
             // materialization and set_plain_auth. Held slots keep a new
-            // backend from taking the overlay before it changes. Nothing here
-            // may take the GIL: close() and first use wait on these slots
-            // while holding it.
+            // backend from taking the overlay before it changes.
             let _setter = self.ip_allowlist_setter.lock().unwrap();
             let fork_gen = FORK_GEN.load(Ordering::Relaxed);
-            let materialized = self.materialized.read().unwrap();
-            let blocking = self.blocking_materialized.read().unwrap();
+            let materialized = self.materialized.read();
+            let blocking = self.blocking_materialized.read();
 
             if let Some(live) = materialized.as_ref().filter(|m| m.fork_gen == fork_gen) {
                 let socket = live.socket.clone();
@@ -406,7 +403,6 @@ impl SocketInner {
         Ok(self
             .blocking_materialized
             .read()
-            .unwrap()
             .as_ref()
             .unwrap()
             .socket
@@ -415,7 +411,7 @@ impl SocketInner {
 
     /// Whether an open socket has no backend yet, so nothing can be queued.
     pub fn is_unbuilt(&self) -> bool {
-        self.blocking_materialized.read().unwrap().is_none()
+        self.blocking_materialized.read().is_none()
             && !self.closed.load(Ordering::Relaxed)
             && !self.ctx.is_terminated()
     }
@@ -430,12 +426,9 @@ impl SocketInner {
 
     /// The state behind `FD`, and whether this call attached it to a socket.
     /// Does not build the socket: options set after `FD` was read still count.
-    #[expect(
-        clippy::readonly_write_lock,
-        reason = "keeps another thread from building the socket meanwhile"
-    )]
     pub fn open_blocking_fd(&self) -> PyResult<(Arc<SocketFd>, bool)> {
-        let slot = self.blocking_materialized.write().unwrap();
+        // Keeps another thread from building the socket meanwhile.
+        let slot = self.blocking_materialized.write();
         if self.closed.load(Ordering::Relaxed) || self.ctx.is_terminated() {
             return Err(map_err(PError::Closed));
         }
@@ -455,26 +448,13 @@ impl SocketInner {
 
     pub fn ensure_blocking_id(&self) -> PyResult<u64> {
         self.materialize_blocking()?;
-        Ok(self
-            .blocking_materialized
-            .read()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .id)
+        Ok(self.blocking_materialized.read().as_ref().unwrap().id)
     }
 
     /// Return the Arc<Socket> after materializing. Used by dispatch.
     pub fn ensure_socket(&self) -> PyResult<Arc<omq_tokio::Socket>> {
         self.materialize()?;
-        Ok(self
-            .materialized
-            .read()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .socket
-            .clone())
+        Ok(self.materialized.read().as_ref().unwrap().socket.clone())
     }
 
     /// Push `bytes` onto the SNDMORE buffer. Returns `Some(msg)` if the
@@ -624,7 +604,7 @@ impl SocketInner {
     /// the next op and exit; the registry entry is removed separately.
     pub fn take_materialized(&self) -> Option<Materialized> {
         self.closed.store(true, Ordering::Relaxed);
-        let materialized = self.materialized.write().unwrap().take();
+        let materialized = self.materialized.write().take();
         let fork_gen = FORK_GEN.load(Ordering::Relaxed);
         if materialized
             .as_ref()
@@ -643,7 +623,7 @@ impl SocketInner {
 
     pub fn take_blocking_materialized(&self) -> Option<BlockingMaterialized> {
         self.closed.store(true, Ordering::Relaxed);
-        let materialized = self.blocking_materialized.write().unwrap().take();
+        let materialized = self.blocking_materialized.write().take();
         let fork_gen = FORK_GEN.load(Ordering::Relaxed);
         let fd = self.fd.lock().unwrap().take();
         // As the inherited socket, an inherited descriptor stays the parent's.
@@ -686,7 +666,6 @@ impl SocketInner {
     fn wakeup_signals(&self) -> Option<(Arc<ReadinessSignal>, Arc<ReadinessSignal>)> {
         self.materialized
             .read()
-            .unwrap()
             .as_ref()
             .map(|state| (state.recv_ready.clone(), state.send_ready.clone()))
     }

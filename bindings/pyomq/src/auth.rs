@@ -238,8 +238,8 @@ fn store_before_use(
     what: &str,
     store: impl FnOnce(&mut crate::options::Overlay),
 ) -> PyResult<()> {
-    let materialized = inner.materialized.read().unwrap();
-    let blocking_materialized = inner.blocking_materialized.read().unwrap();
+    let materialized = inner.materialized.read();
+    let blocking_materialized = inner.blocking_materialized.read();
     let fd_read = inner.blocking_fd().is_some();
     if materialized.is_some() || blocking_materialized.is_some() || fd_read {
         return Err(pyo3::exceptions::PyValueError::new_err(format!(

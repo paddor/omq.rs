@@ -21,6 +21,7 @@ use tokio::task::JoinHandle;
 
 use crate::notify::ReadinessSignal;
 use crate::poll_cancel::PollCancel;
+use crate::slot::detached;
 
 struct RuntimeState {
     pid: u32,
@@ -172,29 +173,12 @@ impl ContextInner {
             let id = next_id();
             let _ = otx.send((id, ctx.blocking_socket_for_libzmq(socket_type, options)));
         });
-        Ok(Python::attach(|py| {
-            py.detach(|| orx.recv().expect("pyomq: runtime dropped result"))
-        }))
+        // The runtime drops the reply if the context ends meanwhile.
+        detached(|| orx.recv()).map_err(|_| crate::error::map_err(omq_proto::error::Error::Closed))
     }
 
-    /// Spawn a Send future on the tokio runtime and block until it completes.
-    pub fn spawn_blocking<F, T>(&self, fut: F) -> T
-    where
-        F: Future<Output = T> + Send + 'static,
-        T: Send + 'static,
-    {
-        let handle = self.runtime_handle().expect("pyomq: context terminated");
-        let (otx, orx) = flume::bounded::<T>(1);
-        handle.spawn(async move {
-            let out = fut.await;
-            let _ = otx.send(out);
-        });
-        Python::attach(|py| py.detach(|| orx.recv().expect("pyomq: runtime dropped result")))
-    }
-
-    /// Run `fut` on the live runtime and wait for it. For callers that
-    /// released the GIL and hold locks a GIL holder may wait on: unlike
-    /// [`Self::spawn_blocking`], this never takes the GIL.
+    /// Run `fut` on the live runtime and wait for it, for callers that
+    /// released the GIL. `Closed` if the context ends first.
     pub fn run_detached<F, T>(&self, fut: F) -> Result<T, omq_proto::error::Error>
     where
         F: Future<Output = Result<T, omq_proto::error::Error>> + Send + 'static,
@@ -260,9 +244,8 @@ impl ContextInner {
             let _ = otx.send((id, sock, send_pump, recv_pump));
         });
 
-        Ok(Python::attach(|py| {
-            py.detach(|| orx.recv().expect("pyomq: runtime dropped result"))
-        }))
+        // The runtime drops the reply if the context ends meanwhile.
+        detached(|| orx.recv()).map_err(|_| crate::error::map_err(omq_proto::error::Error::Closed))
     }
 
     /// Close a socket: drain the send yring, then close with linger.
@@ -334,20 +317,24 @@ impl ContextInner {
         let _ = orx.recv();
     }
 
-    /// Run an async op against a socket and return the result.
-    pub fn with_socket<F, Fut, T>(&self, sock: &Arc<InnerSocket>, op: F) -> T
+    /// Run an async op against a socket, for callers that released the GIL.
+    pub fn with_socket<F, Fut, T>(
+        &self,
+        sock: &Arc<InnerSocket>,
+        op: F,
+    ) -> Result<T, omq_proto::error::Error>
     where
         F: FnOnce(Arc<InnerSocket>) -> Fut + Send + 'static,
-        Fut: Future<Output = T> + Send + 'static,
+        Fut: Future<Output = Result<T, omq_proto::error::Error>> + Send + 'static,
         T: Send + 'static,
     {
-        let s = sock.clone();
-        self.spawn_blocking(op(s))
+        self.run_detached(op(sock.clone()))
     }
 
     /// Shut down this context's runtime. Delegates to
     /// `omq_tokio::Context::term()` which cancels the runtime's
-    /// shutdown token and joins the background thread.
+    /// shutdown token and joins the background thread. That one may run
+    /// Python code, so the caller releases the GIL.
     pub fn term(&self) {
         self.terminated.store(true, Ordering::Release);
         let state = self.state.lock().unwrap().take();
@@ -532,7 +519,7 @@ impl Drop for ContextInner {
     fn drop(&mut self) {
         if let Some(s) = self.state.get_mut().unwrap().take() {
             if self.owns_runtime && s.pid == std::process::id() {
-                s.ctx.term();
+                detached(|| s.ctx.term());
             } else {
                 drop_or_forget_foreign(s);
             }
@@ -642,7 +629,7 @@ pub fn proxy_handles(
     if let Some(ctrl) = ctrl {
         proxy = proxy.control(ctrl.into_async());
     }
-    ctx.spawn_blocking(async move { proxy.run().await })
+    ctx.run_detached(async move { proxy.run().await })
 }
 
 struct ForwardRecvWake(Arc<ReadinessSignal>);
@@ -679,7 +666,7 @@ pub(crate) fn recv_ready(inner: &crate::socket::SocketInner) -> bool {
     if !inner.rxbuf.lock().unwrap().is_empty() || !inner.rxmsgs.lock().unwrap().is_empty() {
         return true;
     }
-    let materialized_guard = inner.materialized.read().unwrap();
+    let materialized_guard = inner.materialized.read();
     if let Some(materialized) = materialized_guard.as_ref() {
         let mut consumers = materialized.recv_cons.lock().unwrap();
         consumers.refresh(materialized.recv_config.as_ref());
@@ -712,7 +699,7 @@ pub(crate) fn send_ready(inner: &crate::socket::SocketInner) -> bool {
     {
         return false;
     }
-    if let Some(materialized) = inner.materialized.read().unwrap().as_ref() {
+    if let Some(materialized) = inner.materialized.read().as_ref() {
         return materialized.socket.send_ready();
     }
     inner
@@ -747,7 +734,7 @@ impl Drop for SendWait {
 }
 
 fn arm_send_wait(inner: &crate::socket::SocketInner, waker: &std::task::Waker) -> Option<SendWait> {
-    if let Some(materialized) = inner.materialized.read().unwrap().as_ref() {
+    if let Some(materialized) = inner.materialized.read().as_ref() {
         let socket = materialized.socket.clone();
         let waker = waker.clone();
         let task = inner.ctx.runtime_handle().ok()?.spawn(async move {
@@ -817,7 +804,7 @@ pub fn wait_ready(
     let deadline = timeout_ms.and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms)));
     let async_input = pollin
         .iter()
-        .any(|(_, inner)| inner.materialized.read().unwrap().is_some());
+        .any(|(_, inner)| inner.materialized.read().is_some());
     if async_input {
         return wait_ready_shared(&poll_ready, &pollin, &pollout, deadline, cancel);
     }
@@ -876,7 +863,7 @@ fn wait_ready_shared(
     let waker = std::task::Waker::from(Arc::new(ForwardRecvWake(recv_signal.clone())));
     let _registrations: Vec<_> = pollin
         .iter()
-        .filter(|(_, inner)| inner.materialized.read().unwrap().is_none())
+        .filter(|(_, inner)| inner.materialized.read().is_none())
         .filter_map(|(_, inner)| inner.ensure_blocking_socket().ok())
         .map(|sock| sock.register_recv_waker(waker.clone()))
         .collect();

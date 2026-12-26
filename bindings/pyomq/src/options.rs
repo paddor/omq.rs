@@ -1009,7 +1009,7 @@ pub fn getsockopt<'py>(
         )),
         constants::FD => {
             sock.materialize()?;
-            let materialized_guard = sock.materialized.read().unwrap();
+            let materialized_guard = sock.materialized.read();
             let materialized = materialized_guard.as_ref().unwrap();
             materialized.recv_ready.arm_persistent();
             Ok(int_to_bound(py, materialized.recv_ready.fd() as i64))

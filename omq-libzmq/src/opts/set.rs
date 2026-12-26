@@ -9,6 +9,7 @@ use super::access::set_access_option;
 use super::codes::*;
 use super::live::{
     change_subscriber, set_connection_message, set_peer_routing_option, set_publisher_option,
+    set_xsub_option,
 };
 #[cfg(feature = "quic")]
 use super::quic;
@@ -27,7 +28,7 @@ use std::ffi::c_int;
 use std::sync::Arc;
 use std::time::Duration;
 
-const SET_OPTIONS: [SetOption; 20] = [
+const SET_OPTIONS: [SetOption; 21] = [
     set_queue_option,
     set_message_option,
     set_peer_limit_option,
@@ -40,6 +41,7 @@ const SET_OPTIONS: [SetOption; 20] = [
     set_routing_option,
     set_pubsub_option,
     set_publisher_option,
+    set_xsub_option,
     set_peer_routing_option,
     set_connection_message,
     set_plain_server_option,

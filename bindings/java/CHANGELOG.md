@@ -19,6 +19,13 @@
   `Socket.send(byte[])` waited until the peer had received the earlier
   message if that was over 256 bytes, and `trySend` returned false. They now
   wait only until the socket has taken it.
+- `receiveAsync`, `recvFromAsync`, `sendAsync` and `OMQ.receiveAny` never
+  completed when another class loader than the system one had loaded OMQ.java,
+  as in application servers and executable jars. Blocking receives on virtual
+  threads waited forever too, and the authenticators of `plainServer` and
+  `curveServer` rejected every client.
+- Every message that `receiveAsync` and `OMQ.receiveAny` returned stayed in
+  memory until the context closed.
 
 ## [0.6.6] - 2026-12-06
 

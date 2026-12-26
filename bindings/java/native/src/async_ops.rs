@@ -1,14 +1,14 @@
 //! Java future completion and asynchronous operations.
 
 use crate::convert::optional_duration_from_millis;
-use crate::error::{exception_object, guard, jni_error, runtime_exception_object, throw_omq};
+use crate::error::{guard, jni_error, throw_omq};
 use crate::message::{
     bytes_from_parts, java_message, message_to_java_object, received_message_object,
 };
 use crate::socket::recv::receive_any_loop;
 use crate::socket::socket_from_handle;
 use jni::objects::{GlobalRef, JClass, JLongArray, JObject, JObjectArray, JValue};
-use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jlong};
+use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jlong, jobject};
 use jni::{JNIEnv, JavaVM};
 use omq_tokio::blocking::Socket as BlockingSocket;
 use omq_tokio::{Error, Message, Socket};
@@ -58,81 +58,79 @@ async fn unless_given_up<T>(
     .await
 }
 
-/// Runs `work` on the native runtime and hands its result to `complete`.
-fn spawn_task<T: 'static>(
-    runtime: &Handle,
-    work: impl Future<Output = T> + Send + 'static,
-    complete: impl FnOnce(T) + Send + 'static,
-) -> jlong {
-    let outcome = Arc::<Mutex<Outcome>>::default();
-    let task = unless_given_up(Arc::clone(&outcome), work);
-    let join = runtime.spawn(async move {
-        if let Some(result) = task.await {
-            complete(result);
-        }
-    });
-    let abort = join.abort_handle();
-    Box::into_raw(Box::new(JavaAsyncTask { abort, outcome })) as jlong
-}
+/// Turns the result of a finished task into a Java object. It runs in a call
+/// of `Native.asyncTaskResult`, so that `FindClass` uses the class loader of
+/// OMQ.java and the VM frees the local references. On a runtime thread it
+/// would use the system class loader and nothing would free them.
+type TaskResult = Box<dyn for<'l> FnOnce(&mut JNIEnv<'l>) -> Result<JObject<'l>, Error> + Send>;
 
-fn complete_future_exceptionally(env: &mut JNIEnv<'_>, future: &GlobalRef, error: Error) {
-    let throwable = exception_object(env, error)
-        .or_else(|_| runtime_exception_object(env, "failed to create native OMQ exception"));
-    if let Ok(throwable) = throwable {
-        let _ = env.call_method(
-            future,
-            "fail",
-            "(Ljava/lang/Throwable;)V",
-            &[JValue::Object(&throwable)],
-        );
-    }
-}
-
-fn complete_future_message(jvm: JavaVM, future: GlobalRef, result: Result<Message, Error>) {
-    let Ok(mut env) = jvm.attach_current_thread_as_daemon() else {
-        return;
-    };
-    match result {
-        Ok(message) => match message_to_java_object(&mut env, message) {
-            Ok(message) => {
-                let _ = env.call_method(
-                    &future,
-                    "finish",
-                    "(Ljava/lang/Object;)V",
-                    &[JValue::Object(&message)],
-                );
-            }
-            Err(error) => complete_future_exceptionally(&mut env, &future, error),
-        },
-        Err(error) => complete_future_exceptionally(&mut env, &future, error),
-    }
-}
-
-fn complete_future_received_message(
+/// A Java `NativeFuture` whose native task has not finished.
+struct PendingFuture {
     jvm: JavaVM,
     future: GlobalRef,
-    result: Result<Message, Error>,
-) {
-    let Ok(mut env) = jvm.attach_current_thread_as_daemon() else {
-        return;
-    };
-    let _ = env.with_local_frame(32, |env| -> jni::errors::Result<()> {
-        match result {
-            Ok(message) => match received_message_object(env, message) {
-                Ok(message) => {
-                    let _ = env.call_method(
-                        &future,
-                        "finish",
-                        "(Ljava/lang/Object;)V",
-                        &[JValue::Object(&message)],
-                    );
-                }
-                Err(error) => complete_future_exceptionally(env, &future, error),
-            },
-            Err(error) => complete_future_exceptionally(env, &future, error),
+}
+
+impl PendingFuture {
+    fn new(env: &JNIEnv<'_>, future: &JObject<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            jvm: env.get_java_vm().map_err(jni_error)?,
+            future: env.new_global_ref(future).map_err(jni_error)?,
+        })
+    }
+
+    fn finish(self, result: TaskResult) {
+        let Ok(mut env) = self.jvm.attach_current_thread_as_daemon() else {
+            return;
+        };
+        let result = Box::into_raw(Box::new(result)) as jlong;
+        let called = env.call_method(&self.future, "taskFinished", "(J)V", &[result.into()]);
+        if called.is_err() {
+            let _ = env.exception_clear();
         }
-        Ok(())
-    });
+    }
+
+    /// Runs `work` on `runtime` and completes the future with its result,
+    /// which `to_java` converts. Returns the task's handle.
+    fn complete_with<T: Send + 'static>(
+        self,
+        runtime: &Handle,
+        work: impl Future<Output = Result<T, Error>> + Send + 'static,
+        to_java: impl for<'l> FnOnce(&mut JNIEnv<'l>, T) -> Result<JObject<'l>, Error> + Send + 'static,
+    ) -> jlong {
+        let outcome = Arc::<Mutex<Outcome>>::default();
+        let task = unless_given_up(Arc::clone(&outcome), work);
+        let join = runtime.spawn(async move {
+            if let Some(result) = task.await {
+                self.finish(Box::new(move |env| to_java(env, result?)));
+            }
+        });
+        let abort = join.abort_handle();
+        Box::into_raw(Box::new(JavaAsyncTask { abort, outcome })) as jlong
+    }
+}
+
+/// Returns the result of a finished task, or throws its error.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_omq_Native_asyncTaskResult(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    result: jlong,
+) -> jobject {
+    guard(&mut env, std::ptr::null_mut(), |env| {
+        // SAFETY: Java passes each pointer that `PendingFuture::finish` made
+        // here once.
+        let result = unsafe { Box::from_raw(result as *mut TaskResult) };
+        match result(env) {
+            Ok(object) => object.into_raw(),
+            Err(error) => {
+                // The VM's own exception, such as OutOfMemoryError, says more.
+                if !env.exception_check().unwrap_or(false) {
+                    throw_omq(env, error);
+                }
+                std::ptr::null_mut()
+            }
+        }
+    })
 }
 
 fn receive_event_object<'local>(
@@ -148,30 +146,6 @@ fn receive_event_object<'local>(
         &[JValue::Object(&socket), JValue::Object(&message)],
     )
     .map_err(jni_error)
-}
-
-fn complete_future_receive_event(
-    jvm: JavaVM,
-    future: GlobalRef,
-    result: Result<(GlobalRef, Message), Error>,
-) {
-    let Ok(mut env) = jvm.attach_current_thread_as_daemon() else {
-        return;
-    };
-    match result {
-        Ok((socket, message)) => match receive_event_object(&mut env, &socket, message) {
-            Ok(event) => {
-                let _ = env.call_method(
-                    &future,
-                    "finish",
-                    "(Ljava/lang/Object;)V",
-                    &[JValue::Object(&event)],
-                );
-            }
-            Err(error) => complete_future_exceptionally(&mut env, &future, error),
-        },
-        Err(error) => complete_future_exceptionally(&mut env, &future, error),
-    }
 }
 
 fn optional_receive_event_object<'local>(
@@ -197,48 +171,6 @@ fn optional_receive_event_object<'local>(
     }
 }
 
-fn complete_future_optional_receive_event(
-    jvm: JavaVM,
-    future: GlobalRef,
-    result: Result<Option<(GlobalRef, Message)>, Error>,
-) {
-    let Ok(mut env) = jvm.attach_current_thread_as_daemon() else {
-        return;
-    };
-    match result {
-        Ok(event) => match optional_receive_event_object(&mut env, event) {
-            Ok(event) => {
-                let _ = env.call_method(
-                    &future,
-                    "finish",
-                    "(Ljava/lang/Object;)V",
-                    &[JValue::Object(&event)],
-                );
-            }
-            Err(error) => complete_future_exceptionally(&mut env, &future, error),
-        },
-        Err(error) => complete_future_exceptionally(&mut env, &future, error),
-    }
-}
-
-fn complete_future_void(jvm: JavaVM, future: GlobalRef, result: Result<(), Error>) {
-    let Ok(mut env) = jvm.attach_current_thread_as_daemon() else {
-        return;
-    };
-    match result {
-        Ok(()) => {
-            let value = JObject::null();
-            let _ = env.call_method(
-                &future,
-                "finish",
-                "(Ljava/lang/Object;)V",
-                &[JValue::Object(&value)],
-            );
-        }
-        Err(error) => complete_future_exceptionally(&mut env, &future, error),
-    }
-}
-
 /// Gives up a task and frees its handle. False if the task has finished: then
 /// it completes the Java future.
 #[unsafe(no_mangle)]
@@ -251,7 +183,7 @@ pub extern "system" fn Java_io_omq_Native_asyncTaskCancel(
         if handle == 0 {
             return JNI_TRUE;
         }
-        // SAFETY: Java passes each handle of `spawn_task` here once.
+        // SAFETY: Java passes each handle of `complete_with` here once.
         let task = unsafe { Box::from_raw(handle as *mut JavaAsyncTask) };
         let mut outcome = lock(&task.outcome);
         if matches!(*outcome, Outcome::Finished) {
@@ -264,6 +196,45 @@ pub extern "system" fn Java_io_omq_Native_asyncTaskCancel(
     })
 }
 
+/// Returns the handle of a started task, or throws.
+fn task_or_throw(env: &mut JNIEnv<'_>, task: Result<jlong, Error>) -> jlong {
+    task.unwrap_or_else(|error| {
+        throw_omq(env, error);
+        0
+    })
+}
+
+fn receive_any_entries(
+    env: &mut JNIEnv<'_>,
+    sockets: &JObjectArray<'_>,
+    handles: &JLongArray<'_>,
+) -> Result<(Handle, Vec<(BlockingSocket, GlobalRef)>), Error> {
+    let len = env.get_array_length(sockets).map_err(jni_error)?;
+    if len <= 0 {
+        return Err(Error::Config("at least one socket is required".to_string()));
+    }
+    if env.get_array_length(handles).map_err(jni_error)? != len {
+        return Err(Error::Config("socket and handle arrays differ".to_string()));
+    }
+    let mut raw_handles = vec![0; len as usize];
+    env.get_long_array_region(handles, 0, &mut raw_handles)
+        .map_err(jni_error)?;
+    let mut entries = Vec::with_capacity(len as usize);
+    for i in 0..len {
+        let java_socket = env
+            .get_object_array_element(sockets, i)
+            .map_err(jni_error)?;
+        if java_socket.is_null() {
+            return Err(Error::Config(format!("socket {i} must not be null")));
+        }
+        let socket = socket_from_handle(raw_handles[i as usize])?.materialize()?;
+        let java_socket = env.new_global_ref(&java_socket).map_err(jni_error)?;
+        entries.push((socket, java_socket));
+    }
+    let runtime = socket_from_handle(raw_handles[0])?.context().handle();
+    Ok((runtime.clone(), entries))
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_omq_Native_receiveAnyAsync(
     mut env: JNIEnv<'_>,
@@ -273,57 +244,16 @@ pub extern "system" fn Java_io_omq_Native_receiveAnyAsync(
     future: JObject<'_>,
 ) -> jlong {
     guard(&mut env, 0, |env| {
-        let result = (|| {
-            let len = env.get_array_length(&sockets).map_err(jni_error)?;
-            if len <= 0 {
-                return Err(Error::Config("at least one socket is required".to_string()));
-            }
-            if env.get_array_length(&handles).map_err(jni_error)? != len {
-                return Err(Error::Config("socket and handle arrays differ".to_string()));
-            }
-            let mut raw_handles = vec![0; len as usize];
-            env.get_long_array_region(&handles, 0, &mut raw_handles)
-                .map_err(jni_error)?;
-            let jvm = env.get_java_vm().map_err(jni_error)?;
-            let future = env.new_global_ref(&future).map_err(jni_error)?;
-            let mut entries = Vec::with_capacity(len as usize);
-            for i in 0..len {
-                let socket_obj = env
-                    .get_object_array_element(&sockets, i)
-                    .map_err(jni_error)?;
-                if socket_obj.is_null() {
-                    return Err(Error::Config(format!("socket {i} must not be null")));
-                }
-                let handle = raw_handles[i as usize];
-                let socket = socket_from_handle(handle)?;
-                let java_socket = env.new_global_ref(&socket_obj).map_err(jni_error)?;
-                let runtime = socket.context().handle().clone();
-                let socket = socket.materialize()?;
-                entries.push((runtime, socket, java_socket));
-            }
-
-            let parent_runtime = entries[0].0.clone();
-            let entries: Vec<(BlockingSocket, GlobalRef)> = entries
-                .into_iter()
-                .map(|(_runtime, socket, java_socket)| (socket, java_socket))
-                .collect();
-            Ok(spawn_task(
-                &parent_runtime,
-                receive_any_loop(entries, None),
-                move |result| {
-                    let result = result.and_then(|event| event.ok_or(Error::Closed));
-                    complete_future_receive_event(jvm, future, result);
-                },
-            ))
+        let task = (|| {
+            let future = PendingFuture::new(env, &future)?;
+            let (runtime, entries) = receive_any_entries(env, &sockets, &handles)?;
+            let receive = receive_any_loop(entries, None);
+            Ok(future.complete_with(&runtime, receive, |env, event| {
+                let (socket, message) = event.ok_or(Error::Closed)?;
+                receive_event_object(env, &socket, message)
+            }))
         })();
-
-        match result {
-            Ok(handle) => handle,
-            Err(error) => {
-                throw_omq(env, error);
-                0
-            }
-        }
+        task_or_throw(env, task)
     })
 }
 
@@ -337,55 +267,14 @@ pub extern "system" fn Java_io_omq_Native_receiveAnyAsyncOptional(
     future: JObject<'_>,
 ) -> jlong {
     guard(&mut env, 0, |env| {
-        let result = (|| {
+        let task = (|| {
             let timeout = optional_duration_from_millis(timeout_millis)?;
-            let len = env.get_array_length(&sockets).map_err(jni_error)?;
-            if len <= 0 {
-                return Err(Error::Config("at least one socket is required".to_string()));
-            }
-            if env.get_array_length(&handles).map_err(jni_error)? != len {
-                return Err(Error::Config("socket and handle arrays differ".to_string()));
-            }
-            let mut raw_handles = vec![0; len as usize];
-            env.get_long_array_region(&handles, 0, &mut raw_handles)
-                .map_err(jni_error)?;
-            let jvm = env.get_java_vm().map_err(jni_error)?;
-            let future = env.new_global_ref(&future).map_err(jni_error)?;
-            let mut entries = Vec::with_capacity(len as usize);
-            for i in 0..len {
-                let socket_obj = env
-                    .get_object_array_element(&sockets, i)
-                    .map_err(jni_error)?;
-                if socket_obj.is_null() {
-                    return Err(Error::Config(format!("socket {i} must not be null")));
-                }
-                let handle = raw_handles[i as usize];
-                let socket = socket_from_handle(handle)?;
-                let java_socket = env.new_global_ref(&socket_obj).map_err(jni_error)?;
-                let runtime = socket.context().handle().clone();
-                let socket = socket.materialize()?;
-                entries.push((runtime, socket, java_socket));
-            }
-
-            let parent_runtime = entries[0].0.clone();
-            let entries: Vec<(BlockingSocket, GlobalRef)> = entries
-                .into_iter()
-                .map(|(_runtime, socket, java_socket)| (socket, java_socket))
-                .collect();
-            Ok(spawn_task(
-                &parent_runtime,
-                receive_any_loop(entries, timeout),
-                move |result| complete_future_optional_receive_event(jvm, future, result),
-            ))
+            let future = PendingFuture::new(env, &future)?;
+            let (runtime, entries) = receive_any_entries(env, &sockets, &handles)?;
+            let receive = receive_any_loop(entries, timeout);
+            Ok(future.complete_with(&runtime, receive, optional_receive_event_object))
         })();
-
-        match result {
-            Ok(handle) => handle,
-            Err(error) => {
-                throw_omq(env, error);
-                0
-            }
-        }
+        task_or_throw(env, task)
     })
 }
 
@@ -399,28 +288,16 @@ pub extern "system" fn Java_io_omq_Native_socketSendAsync(
     future: JObject<'_>,
 ) -> jlong {
     guard(&mut env, 0, |env| {
-        let result = (|| {
+        let task = (|| {
             let socket = socket_from_handle(handle)?;
-            let jvm = env.get_java_vm().map_err(jni_error)?;
-            let future = env.new_global_ref(&future).map_err(jni_error)?;
-            let parts = bytes_from_parts(env, parts)?;
-            let message = java_message(parts, routing_id)?;
-            let handle = socket.context().handle().clone();
+            let future = PendingFuture::new(env, &future)?;
+            let message = java_message(bytes_from_parts(env, parts)?, routing_id)?;
+            let runtime = socket.context().handle();
             let socket = socket.materialize()?.into_async();
-            Ok(spawn_task(
-                &handle,
-                async move { socket.send(message).await },
-                move |result| complete_future_void(jvm, future, result),
-            ))
+            let send = async move { socket.send(message).await };
+            Ok(future.complete_with(runtime, send, |_env, ()| Ok(JObject::null())))
         })();
-
-        match result {
-            Ok(handle) => handle,
-            Err(error) => {
-                throw_omq(env, error);
-                0
-            }
-        }
+        task_or_throw(env, task)
     })
 }
 
@@ -433,6 +310,25 @@ async fn recv(socket: Socket, timeout: Option<Duration>) -> Result<Message, Erro
     }
 }
 
+/// Starts a receive that completes `future` with the message as `to_java`
+/// makes it.
+fn start_receive(
+    env: &JNIEnv<'_>,
+    handle: jlong,
+    timeout_millis: jlong,
+    future: &JObject<'_>,
+    to_java: impl for<'l> FnOnce(&mut JNIEnv<'l>, Message) -> Result<JObject<'l>, Error>
+    + Send
+    + 'static,
+) -> Result<jlong, Error> {
+    let socket = socket_from_handle(handle)?;
+    let timeout = optional_duration_from_millis(timeout_millis)?;
+    let future = PendingFuture::new(env, future)?;
+    let runtime = socket.context().handle();
+    let receive = recv(socket.materialize()?.into_async(), timeout);
+    Ok(future.complete_with(runtime, receive, to_java))
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_omq_Native_socketRecvAsync(
     mut env: JNIEnv<'_>,
@@ -442,25 +338,8 @@ pub extern "system" fn Java_io_omq_Native_socketRecvAsync(
     future: JObject<'_>,
 ) -> jlong {
     guard(&mut env, 0, |env| {
-        let result = (|| {
-            let socket = socket_from_handle(handle)?;
-            let timeout = optional_duration_from_millis(timeout_millis)?;
-            let jvm = env.get_java_vm().map_err(jni_error)?;
-            let future = env.new_global_ref(&future).map_err(jni_error)?;
-            let handle = socket.context().handle().clone();
-            let socket = socket.materialize()?.into_async();
-            Ok(spawn_task(&handle, recv(socket, timeout), move |result| {
-                complete_future_message(jvm, future, result);
-            }))
-        })();
-
-        match result {
-            Ok(handle) => handle,
-            Err(error) => {
-                throw_omq(env, error);
-                0
-            }
-        }
+        let task = start_receive(env, handle, timeout_millis, &future, message_to_java_object);
+        task_or_throw(env, task)
     })
 }
 
@@ -473,24 +352,13 @@ pub extern "system" fn Java_io_omq_Native_socketRecvFromAsync(
     future: JObject<'_>,
 ) -> jlong {
     guard(&mut env, 0, |env| {
-        let result = (|| {
-            let socket = socket_from_handle(handle)?;
-            let timeout = optional_duration_from_millis(timeout_millis)?;
-            let jvm = env.get_java_vm().map_err(jni_error)?;
-            let future = env.new_global_ref(&future).map_err(jni_error)?;
-            let handle = socket.context().handle().clone();
-            let socket = socket.materialize()?.into_async();
-            Ok(spawn_task(&handle, recv(socket, timeout), move |result| {
-                complete_future_received_message(jvm, future, result);
-            }))
-        })();
-
-        match result {
-            Ok(handle) => handle,
-            Err(error) => {
-                throw_omq(env, error);
-                0
-            }
-        }
+        let task = start_receive(
+            env,
+            handle,
+            timeout_millis,
+            &future,
+            received_message_object,
+        );
+        task_or_throw(env, task)
     })
 }

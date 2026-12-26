@@ -129,11 +129,9 @@ impl Socket {
         match self.inner.socket_type {
             SocketType::Req => {
                 let peer_id = u64::from(message.take_routing_id()?.checked_sub(1)?);
-                if message.len() < 2 || !message.pop_front()?.is_empty() {
-                    return None;
-                }
-
-                if !self.inner.shared.req_awaiting_reply.accept_reply(peer_id) {
+                let request = &self.inner.shared.req_awaiting_reply;
+                request.take_envelope(&mut message)?;
+                if !request.accept_reply(peer_id) {
                     return None;
                 }
 
@@ -155,6 +153,13 @@ impl Socket {
     #[doc(hidden)]
     pub fn req_expects_reply(&self) -> bool {
         self.inner.shared.req_awaiting_reply.expects_reply()
+    }
+
+    /// libzmq's `ZMQ_REQ_RELAXED` and `ZMQ_REQ_CORRELATE` for a REQ.
+    #[doc(hidden)]
+    pub fn set_req_rules(&self, relaxed: bool, correlate: bool) {
+        let request = &self.inner.shared.req_awaiting_reply;
+        request.set_rules(relaxed, correlate);
     }
 
     pub(crate) fn register_recv_waker(

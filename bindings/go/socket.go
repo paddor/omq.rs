@@ -497,6 +497,14 @@ func (s *socketState) recvWait(ctx context.Context, recv func(*nativeSocket, *na
 	})
 }
 
+// putBack returns a received message, so that the next receive gets it.
+func (s *Socket) putBack(msg Message) {
+	_ = doSocket(s, func(handle *nativeSocket) error {
+		return socketMessagePutBackNative(handle, msg)
+	})
+	s.state.restartRecv()
+}
+
 func (s *socketState) setRecvCancel(cancel *nativeCancel) {
 	s.cancelsMu.Lock()
 	defer s.cancelsMu.Unlock()
@@ -504,7 +512,7 @@ func (s *socketState) setRecvCancel(cancel *nativeCancel) {
 }
 
 // restartRecv makes a waiting receive look at the socket again. It doesn't
-// notice messages that a Run puts back.
+// notice messages that are put back.
 func (s *socketState) restartRecv() {
 	s.cancelsMu.Lock()
 	defer s.cancelsMu.Unlock()

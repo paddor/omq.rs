@@ -87,6 +87,51 @@ func TestSharedContextCloseDoesNotTerminateOwner(t *testing.T) {
 	defer closeSocket(t, socket)
 }
 
+func TestOwnerCloseKeepsSharedContextAlive(t *testing.T) {
+	owner := openTestContext(t)
+	key, err := owner.ShareKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared, err := OpenShared(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pull := newTestSocket(t, shared, Pull)
+	push := newTestSocket(t, shared, Push)
+	endpoint, err := pull.Bind("inproc://go-owner-close")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting := waitingCall(func() error {
+		event, err := ReceiveAnyTimeout(10*time.Second, pull)
+		if err == nil && event.Message.String() != "message" {
+			err = errors.New("received " + event.Message.String())
+		}
+		return err
+	})
+	closeContext(t, owner)
+
+	if err := push.Connect(endpoint); err != nil {
+		t.Fatal(err)
+	}
+	if err := push.SendTimeout(String("message"), time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := finishes(t, "ReceiveAny", func() error { return <-waiting }); err != nil {
+		t.Fatal(err)
+	}
+	third, err := OpenShared(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeContext(t, third)
+	closeContext(t, shared)
+	if _, err := OpenShared(key); !errors.Is(err, ErrClosed) {
+		t.Fatalf("OpenShared after the last close: err = %v, want ErrClosed", err)
+	}
+}
+
 func TestContextCloseContextCanTimeOutWhileCloseContinues(t *testing.T) {
 	ctx := openTestContext(t)
 	pull := newTestSocket(t, ctx, Pull)

@@ -63,7 +63,8 @@ func Open(config Config) (*Context, error) {
 	return ctx, nil
 }
 
-// OpenShared imports a process-local shared native context.
+// OpenShared imports a process-local shared native context. It ends when the
+// last of its handles is closed, whichever that is.
 func OpenShared(key ShareKey) (*Context, error) {
 	handle, err := contextFromShareKeyNative(key)
 	if err != nil {
@@ -124,7 +125,8 @@ func (c *Context) Socket(socketType SocketType, opts ...SocketOption) (*Socket, 
 	return socket, nil
 }
 
-// Close closes all owned sockets and terminates the context.
+// Close closes all sockets of this context. It ends the native context, unless
+// another handle from OpenShared is still open.
 func (c *Context) Close() error {
 	return c.CloseContext(context.Background())
 }

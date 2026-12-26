@@ -44,6 +44,9 @@
   `Errors`.
 - After `Socket.Close`, the goroutines of `SocketChannels` kept running and
   `Errors` stayed open until `SocketChannels.Close`.
+- Closing the context that a `ShareKey` came from aborted the process if a
+  context from `OpenShared` still had a socket. The native context now ends
+  with the last of its handles.
 
 ## [0.2.8] - 2026-12-06
 

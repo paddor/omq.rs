@@ -160,7 +160,12 @@ class ZMQStream:
                 break
             except Exception:
                 break
-            result = self._recv_callback(parts)
+            try:
+                result = self._recv_callback(parts)
+            except Exception:
+                # Nothing signals again for the messages behind this one.
+                self.io_loop.add_callback(self._handle_recv)
+                raise
             if asyncio.iscoroutine(result):
                 asyncio.ensure_future(result)
 

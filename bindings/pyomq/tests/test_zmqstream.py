@@ -267,3 +267,30 @@ async def test_options_set_after_on_recv_still_count(tcp_endpoint):
         dealer.close()
         router.close()
         ctx.term()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no descriptor on Windows")
+@pytest.mark.asyncio
+async def test_zmqstream_goes_on_after_a_callback_raises():
+    ctx = zmq.Context()
+    push, pull = ctx.socket(zmq.PUSH), ctx.socket(zmq.PULL)
+    stream = ZMQStream(pull)
+    try:
+        pull.bind("inproc://stream")
+        push.connect("inproc://stream")
+        received = asyncio.Queue()
+
+        def receive(msg):
+            received.put_nowait(msg)
+            raise ValueError(msg)
+
+        payloads = [b"0", b"1", b"2"]
+        for payload in payloads:
+            push.send(payload)
+        stream.on_recv(receive)
+        for payload in payloads:
+            assert await asyncio.wait_for(received.get(), timeout=5) == [payload]
+    finally:
+        stream.close()
+        push.close()
+        ctx.term()

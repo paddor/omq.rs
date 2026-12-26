@@ -30,6 +30,11 @@
   of the parent returned although nobody was there.
 - An authenticator that was set before a fork is asked in the child, too. Its
   clients waited forever.
+- Opening a socket without enough file descriptors raises `Errno::EMFILE`, and
+  works later. It raised `native Rust panic`, and from then on no socket could be
+  opened or this one not even closed.
+- `conflate: true` on a socket type without it raises `ArgumentError`, not
+  `native Rust panic` at the first `bind` or `connect`.
 - `close(linger: Float::INFINITY)` gave up after 30 seconds and dropped what was
   queued. A finite linger could take twice its time. A closing socket did not
   take messages meanwhile, so it waited in vain for a peer that had to send its

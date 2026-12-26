@@ -10,10 +10,20 @@ pub type RbResult<T = VALUE> = Result<T, RubyErr>;
 pub enum RubyErr {
     /// An exception, or the end of the thread. The state is from `rb_protect`.
     Jump(c_int),
+    /// A subclass of `SystemCallError`, such as `Errno::EMFILE`.
+    Os(c_int),
     Error {
         class: VALUE,
         message: String,
     },
+}
+
+impl From<std::io::Error> for RubyErr {
+    fn from(error: std::io::Error) -> Self {
+        error
+            .raw_os_error()
+            .map_or_else(|| Self::io(error.to_string()), Self::Os)
+    }
 }
 
 impl RubyErr {
@@ -82,6 +92,7 @@ where
 pub fn raise(err: RubyErr) -> ! {
     match err {
         RubyErr::Jump(state) => unsafe { rb_sys::rb_jump_tag(state) },
+        RubyErr::Os(errno) => unsafe { rb_sys::rb_syserr_fail(errno, ptr::null()) },
         RubyErr::Error { class, message } => {
             let message = message.replace('\0', "\\0");
             let c_message =

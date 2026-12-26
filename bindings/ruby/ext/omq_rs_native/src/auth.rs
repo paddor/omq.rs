@@ -215,7 +215,7 @@ pub fn callback(callback: VALUE) -> RbResult<(omq_proto::Authenticator, AuthWork
     let thread_name = rb::new_utf8_string("omq-auth")?;
     let (requests, receiver) = mpsc::channel();
     let signal = Arc::new(AuthSignal {
-        notify: PipeNotify::new(),
+        notify: PipeNotify::new()?,
         stopping: AtomicBool::new(false),
     });
     let data = Box::new(WorkerData {

@@ -25,6 +25,9 @@
 - `proxy/2,3` and `proxy_steerable/4` return the error when a message cannot be
   sent on, such as a timeout by `sndtimeo`, as `zmq_proxy` does. They dropped
   the message and went on.
+- When the last frame of a message sent with `sndmore` fails with `would_block`
+  or `timeout`, sending that frame again sends the whole message. The earlier
+  frames were lost, so the last one arrived alone.
 
 ## [0.4.4] - 2026-12-06
 

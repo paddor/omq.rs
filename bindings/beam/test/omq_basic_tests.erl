@@ -211,6 +211,35 @@ sndmore_flag_aggregates_test() ->
     ok = omq:close(Pull),
     ok = omq:term(Ctx).
 
+sndmore_frames_outlive_a_failed_final_frame_test() ->
+    {ok, Ctx} = omq:context(),
+    Endpoint = <<"inproc://beam-sndmore-retry">>,
+    {ok, Push} = omq:socket(Ctx, push),
+    {ok, Endpoint} = omq:bind(Push, Endpoint),
+    ok = omq:set(Push, sndtimeo, 10),
+    %% Without a peer the last frame fails, and may be sent again.
+    ok = omq:send(Push, <<"a">>, [sndmore]),
+    ?assertMatch({error, would_block, _}, omq:send(Push, <<"b">>, [noblock])),
+    ?assertMatch({error, timeout, _}, omq:send(Push, <<"b">>)),
+    {ok, Pull} = omq:socket(Ctx, pull),
+    ok = omq:connect(Pull, Endpoint),
+    {ok, _} = omq:wait_connected(Push, 1, 1000),
+    ok = omq:set(Push, sndtimeo, 1000),
+    ok = omq:send(Push, <<"b">>),
+    ?assertEqual({ok, [<<"a">>, <<"b">>]}, omq:recv_multipart(Pull, 1000)),
+    ok = omq:close(Pull),
+    %% Or the message starts again.
+    {ok, Push2} = omq:socket(Ctx, push),
+    {ok, Endpoint2} = omq:bind(Push2, <<"inproc://beam-sndmore-restart">>),
+    ok = omq:send(Push2, <<"a">>, [sndmore]),
+    ?assertMatch({error, would_block, _}, omq:send(Push2, <<"b">>, [noblock])),
+    {ok, Pull2} = omq:socket(Ctx, pull),
+    ok = omq:connect(Pull2, Endpoint2),
+    ok = omq:send(Push2, <<"c">>, [sndmore]),
+    ok = omq:send(Push2, <<"d">>),
+    ?assertEqual({ok, [<<"c">>, <<"d">>]}, omq:recv_multipart(Pull2, 1000)),
+    ok = omq:term(Ctx).
+
 send_recv_string_test() ->
     {ok, Ctx} = omq:context(),
     Endpoint = endpoint(<<"beam-string">>),

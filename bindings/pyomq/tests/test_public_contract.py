@@ -1,6 +1,7 @@
 """Runtime checks for public contracts not exercised by native stubtest."""
 
 import errno
+import inspect
 from typing import Any, cast
 
 import pyomq as zmq
@@ -138,6 +139,35 @@ def test_routing_id_keyword_contract():
 
         server.send_multipart(msg_parts=[b"pong"], routing_id=request.routing_id)
         assert client.recv() == b"pong"
+
+
+@pytest.mark.parametrize("module", [zmq, azmq], ids=["sync", "asyncio"])
+@pytest.mark.parametrize(
+    ("buffer", "nbytes", "error"),
+    [
+        (b"readonly", 0, BufferError),
+        (memoryview(bytearray(10))[::2], 0, BufferError),
+        (bytearray(10), -1, ValueError),
+        (bytearray(2), 3, ValueError),
+        (memoryview(bytearray(2)), 3, ValueError),
+        ("no buffer", 0, TypeError),
+    ],
+    ids=["readonly", "gaps", "negative", "too big", "too big for a view", "string"],
+)
+async def test_recv_into_a_bad_buffer_loses_no_message(module, buffer, nbytes, error):
+    async def result(call):
+        returned = call()
+        return await returned if inspect.isawaitable(returned) else returned
+
+    with module.Context() as ctx:
+        push, pull = ctx.socket(zmq.PUSH), ctx.socket(zmq.PULL)
+        pull.rcvtimeo = 5000
+        pull.bind("inproc://bad-buffer")
+        push.connect("inproc://bad-buffer")
+        await result(lambda: push.send(b"kept"))
+        with pytest.raises(error):
+            await result(lambda: pull.recv_into(buffer, nbytes=nbytes))
+        assert await result(pull.recv) == b"kept"
 
 
 @pytest.mark.asyncio

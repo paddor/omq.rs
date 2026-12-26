@@ -139,6 +139,73 @@ poll_on_closed_socket_times_out_test() ->
     ?assertEqual({ok, []}, omq:poll([{Pull, omq:pollin()}], 20)),
     ok = omq:term(Ctx).
 
+endless_waits_end_when_a_socket_closes_test() ->
+    {ok, Ctx} = omq:context(),
+    Parent = self(),
+    [begin
+        Front = bound(Ctx, router, <<Name/binary, "-front">>),
+        Back = bound(Ctx, dealer, <<Name/binary, "-back">>),
+        Control = bound(Ctx, pull, <<Name/binary, "-control">>),
+        Waiter = spawn(fun() -> Parent ! {ended, Wait(Front, Back, Control)} end),
+        await_waiting([Waiter]),
+        ok = omq:close(Back),
+        ?assertMatch(End when End =:= Expected; element(2, End) =:= Expected, await_reply(ended)),
+        %% The same for a socket that was closed before.
+        Late = Wait(Front, Back, Control),
+        ?assertMatch(End when End =:= Expected; element(2, End) =:= Expected, Late)
+    end || {Name, Expected, Wait} <- [
+        {<<"end-poll">>, closed, fun(F, B, _) ->
+            omq:poll([{F, omq:pollin()}, {B, omq:pollin()}], infinity)
+        end},
+        {<<"end-proxy">>, ok, fun(F, B, _) -> omq:proxy(F, B) end},
+        {<<"end-steerable">>, ok, fun(F, B, C) -> omq:proxy_steerable(F, B, undefined, C) end}
+    ]],
+    ok = omq:term(Ctx).
+
+proxy_reports_a_message_it_cannot_send_test() ->
+    {ok, Ctx} = omq:context(),
+    Parent = self(),
+    [begin
+        FrontEnd = endpoint(<<Name/binary, "-front">>),
+        {ok, Front} = omq:socket(Ctx, pull),
+        {ok, FrontEnd} = omq:bind(Front, FrontEnd),
+        {ok, Back} = omq:socket(Ctx, push),
+        ok = omq:set(Back, sndtimeo, 20),
+        {ok, _} = omq:bind(Back, endpoint(<<Name/binary, "-back">>)),
+        Control = bound(Ctx, pull, <<Name/binary, "-control">>),
+        spawn(fun() -> Parent ! {ended, Proxy(Front, Back, Control)} end),
+        {ok, Push} = omq:socket(Ctx, push),
+        ok = omq:connect(Push, FrontEnd),
+        ok = omq:send(Push, <<"nowhere to go">>),
+        ?assertMatch({error, timeout, _}, await_reply(ended))
+    end || {Name, Proxy} <- [
+        {<<"unsent-proxy">>, fun(F, B, _) -> omq:proxy(F, B) end},
+        {<<"unsent-steerable">>, fun(F, B, C) -> omq:proxy_steerable(F, B, undefined, C) end}
+    ]],
+    ok = omq:term(Ctx).
+
+proxy_ignores_subscriptions_of_a_sub_frontend_test() ->
+    {ok, Ctx} = omq:context(),
+    FrontEnd = endpoint(<<"sub-proxy-front">>),
+    BackEnd = endpoint(<<"sub-proxy-back">>),
+    {ok, Front} = omq:socket(Ctx, sub),
+    {ok, FrontEnd} = omq:bind(Front, FrontEnd),
+    ok = omq:subscribe(Front, <<>>),
+    {ok, Back} = omq:socket(Ctx, xpub),
+    {ok, BackEnd} = omq:bind(Back, BackEnd),
+    Proxy = spawn(fun() -> omq:proxy(Front, Back) end),
+    {ok, Pub} = omq:socket(Ctx, pub),
+    ok = omq:connect(Pub, FrontEnd),
+    {ok, _} = omq:wait_subscribed(Pub, 1, 2000),
+    {ok, Sub} = omq:socket(Ctx, sub),
+    ok = omq:connect(Sub, BackEnd),
+    ok = omq:subscribe(Sub, <<"a">>),
+    {ok, _} = omq:wait_subscribed(Back, 1, 2000),
+    ok = omq:send(Pub, <<"a1">>),
+    ?assertEqual({ok, <<"a1">>}, omq:recv(Sub, 2000)),
+    ?assert(is_process_alive(Proxy)),
+    ok = omq:term(Ctx).
+
 conflating_poll_leaves_the_message_to_newer_ones_test() ->
     {ok, Ctx} = omq:context(),
     Endpoint = endpoint(<<"conflating-poll">>),

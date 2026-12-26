@@ -31,11 +31,31 @@ use recv::{try_pop_dual, try_recv_authenticated_message};
 pub(crate) use send::{change_topics, map_send_err, send_bytes, send_errno, send_message};
 pub use send::{zmq_send, zmq_send_const, zmq_sendiov};
 
+/// One buffer of `zmq_sendiov` and `zmq_recviov`, the `iovec` of POSIX.
 #[repr(C)]
 #[derive(Debug)]
 pub struct ZmqIovec {
+    /// First byte. Null only if `iov_len` is 0.
     pub iov_base: *mut libc::c_void,
+    /// Number of bytes.
     pub iov_len: usize,
+}
+
+impl ZmqIovec {
+    /// Null, but not empty.
+    fn is_invalid(&self) -> bool {
+        self.iov_base.is_null() && self.iov_len > 0
+    }
+
+    fn bytes(&self) -> &[u8] {
+        if self.iov_base.is_null() {
+            return &[];
+        }
+
+        // SAFETY: a non-null buffer has iov_len readable bytes (caller
+        // contract of zmq_sendiov).
+        unsafe { std::slice::from_raw_parts(self.iov_base.cast::<u8>(), self.iov_len) }
+    }
 }
 
 /// The length that a send or receive returns. Like libzmq, this reports

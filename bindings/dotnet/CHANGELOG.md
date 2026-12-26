@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Canceling `SendAsync` throws only when the message was not sent. When it was
+  sent in the same moment, the call threw too, and a program that sent the
+  message again sent it twice.
+
 ## [0.3.6] - 2026-11-28
 
 ### Changed

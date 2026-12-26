@@ -34,12 +34,14 @@ impl OmqGoSocket {
         &self.ctx
     }
 
+    /// The handles share their send queues. A handle of its own for each send
+    /// would leave one queue behind per message.
     pub(crate) fn materialize(&self) -> Result<BlockingSocket, Error> {
         if self.closed.load(Ordering::Acquire) {
             return Err(Error::Closed);
         }
         if let Some(socket) = self.socket.get() {
-            return Ok(socket.clone());
+            return Ok(socket.clone_shared());
         }
 
         let _guard = self
@@ -47,7 +49,7 @@ impl OmqGoSocket {
             .lock()
             .map_err(|_| Error::Config("materialize lock poisoned".to_string()))?;
         if let Some(socket) = self.socket.get() {
-            return Ok(socket.clone());
+            return Ok(socket.clone_shared());
         }
 
         let options = self
@@ -58,7 +60,7 @@ impl OmqGoSocket {
         options.validate()?;
         let socket = self.ctx.blocking_socket(self.socket_type, options);
         self.socket
-            .set(socket.clone())
+            .set(socket.clone_shared())
             .map_err(|_| Error::Config("socket materialized concurrently".to_string()))?;
         Ok(socket)
     }

@@ -141,7 +141,7 @@ func (r *sendRing) waitSpace(ctx context.Context, seenHead uint64) error {
 
 // waitSubmitted waits until the socket has taken every message sent through the
 // ring, the ring closes, or ctx ends. It spins before it parks. It doesn't
-// yield: the owner goroutine is locked to its thread, so that is slower than
+// yield: the goroutine is locked to its thread, so that is slower than
 // parking.
 func (r *sendRing) waitSubmitted(ctx context.Context) error {
 	for range sendRingSubmitSpins {
@@ -222,6 +222,34 @@ func (r *sendRing) free() error {
 	r.descriptors = nil
 	r.payload = nil
 	return err
+}
+
+// runSendRing is the send ring of a Run.
+type runSendRing struct {
+	*sendRing
+	// stopped ends when the socket gives up the messages left in the ring.
+	stopped context.Context
+	stop    context.CancelFunc
+	// done is closed when the socket has every message of the Run, and the ring
+	// is freed. err is then what stopped the worker early, if anything.
+	done chan struct{}
+	err  error
+}
+
+func newRunSendRing(ring *sendRing) *runSendRing {
+	stopped, stop := context.WithCancel(context.Background())
+	return &runSendRing{sendRing: ring, stopped: stopped, stop: stop, done: make(chan struct{})}
+}
+
+// finish ends the ring in the background. The Run doesn't use it any more.
+func (r *runSendRing) finish() {
+	r.sendRing.finish()
+	go func() {
+		defer close(r.done)
+		defer r.stop()
+		_ = r.waitFinished(r.stopped)
+		r.err = r.free()
+	}()
 }
 
 func (r *sendRing) descIsFull() bool {

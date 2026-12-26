@@ -103,67 +103,6 @@ func TestReqScalarReceiveCancellationAndClose(t *testing.T) {
 	}
 }
 
-// A call that the owner has started returns its result, not the end of the
-// context: a receive may have taken a message, and a send handed one over.
-func TestCanceledCallReportsWhatItDid(t *testing.T) {
-	for name, kind := range map[string]socketOpKind{
-		"Recv":         socketOpRecvWait,
-		"RecvInto":     socketOpRecvIntoWait,
-		"Send":         socketOpSend,
-		"waiting Send": socketOpSendWait,
-	} {
-		t.Run(name, func(t *testing.T) {
-			testCanceledCallReportsWhatItDid(t, kind)
-		})
-	}
-}
-
-func testCanceledCallReportsWhatItDid(t *testing.T, kind socketOpKind) {
-	state := &socketState{
-		ops:       make(chan socketOp),
-		ownerDone: make(chan struct{}),
-	}
-	accepted := make(chan socketOp)
-	release := make(chan struct{})
-	go func() {
-		op := <-state.ops
-		op.call.started.Store(true)
-		accepted <- op
-		<-release
-		op.call.resp <- socketResult{message: String("welcome")}
-	}()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan socketResult, 1)
-	go func() {
-		result, err := state.do(ctx, false, socketOp{kind: kind})
-		result.err = err
-		done <- result
-	}()
-
-	<-accepted
-	cancel()
-	select {
-	case result := <-done:
-		close(release)
-		t.Fatalf("call returned before its result: %v", result.err)
-	case <-time.After(20 * time.Millisecond):
-	}
-	close(release)
-
-	select {
-	case result := <-done:
-		if result.err != nil {
-			t.Fatal(result.err)
-		}
-		if got := result.message.String(); got != "welcome" {
-			t.Fatalf("message = %q, want welcome", got)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("call did not return its result")
-	}
-}
-
 func TestTimeoutsLoseAndSendNothing(t *testing.T) {
 	ctx := openTestContext(t)
 	defer closeContext(t, ctx)

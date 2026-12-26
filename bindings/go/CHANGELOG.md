@@ -29,6 +29,12 @@
 - In `Socket.Run`, `BoundSocket.RecvInto` did not see messages that an earlier
   `Recv` had read ahead. It could wait on although they were there, or return
   later ones first.
+- Calls on a socket no longer wait for a `Send` or `Recv` of another goroutine
+  that waits. `Connect`, `Subscribe`, a `Send` beside a `Recv` or a `Recv` with
+  a timeout were stuck behind it, and `Socket.Channels` on `PAIR`, `DEALER`,
+  `ROUTER` and other two-way sockets did not send while nothing arrived.
+- `Socket.Run` returned while its function was still running, if the context
+  ended. It now returns what the function returns.
 
 ## [0.2.8] - 2026-12-06
 

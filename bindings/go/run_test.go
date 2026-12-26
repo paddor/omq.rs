@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -199,7 +200,8 @@ func TestCloseContextReturnsWhileRunCallbackIsActive(t *testing.T) {
 	}
 }
 
-func TestQueuedSendDoesNotRunAfterContextCancel(t *testing.T) {
+// After a send of a Run, other sends wait so that they don't overtake it.
+func TestSendThatWaitedForRunSendsNothingAfterItsContext(t *testing.T) {
 	ctx := openTestContext(t)
 	defer closeContext(t, ctx)
 
@@ -216,89 +218,26 @@ func TestQueuedSendDoesNotRunAfterContextCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	started := make(chan struct{})
-	release := make(chan struct{})
-	done := make(chan error, 1)
-	go func() {
-		done <- push.Run(context.Background(), func(socket *BoundSocket) error {
-			close(started)
-			<-release
-			return nil
-		})
-	}()
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("Run did not start")
-	}
-
-	sendCtx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
-	err = push.Send(sendCtx, String("late"))
-	cancel()
-	if !errors.Is(err, ErrTimeout) {
-		t.Fatalf("Send err = %v, want ErrTimeout", err)
-	}
-	close(release)
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pull.RecvTimeout(20 * time.Millisecond); !errors.Is(err, ErrTimeout) {
-		t.Fatalf("RecvTimeout err = %v, want ErrTimeout", err)
-	}
-}
-
-func TestQueuedRecvDoesNotRunAfterContextCancel(t *testing.T) {
-	ctx := openTestContext(t)
-	defer closeContext(t, ctx)
-
-	pull := newTestSocket(t, ctx, Pull)
-	defer closeSocket(t, pull)
-	push := newTestSocket(t, ctx, Push)
-	defer closeSocket(t, push)
-
-	endpoint, err := pull.Bind("inproc://go-run-canceled-recv")
+	err = push.Run(context.Background(), func(bound *BoundSocket) error {
+		if err := bound.TrySend(String("first")); err != nil {
+			return err
+		}
+		if err := push.TrySend(String("early")); !errors.Is(err, ErrAgain) {
+			t.Errorf("TrySend err = %v, want ErrAgain", err)
+		}
+		if err := push.SendTimeout(String("late"), 5*time.Millisecond); !errors.Is(err, ErrTimeout) {
+			t.Errorf("SendTimeout err = %v, want ErrTimeout", err)
+		}
+		return bound.TrySend(String("second"))
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := push.Connect(endpoint); err != nil {
+	if err := push.SendTimeout(String("last"), 5*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if err := push.SendTimeout(String("kept"), time.Second); err != nil {
-		t.Fatal(err)
-	}
-
-	started := make(chan struct{})
-	release := make(chan struct{})
-	done := make(chan error, 1)
-	go func() {
-		done <- pull.Run(context.Background(), func(socket *BoundSocket) error {
-			close(started)
-			<-release
-			return nil
-		})
-	}()
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("Run did not start")
-	}
-
-	recvCtx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
-	_, err = pull.Recv(recvCtx)
-	cancel()
-	if !errors.Is(err, ErrTimeout) {
-		t.Fatalf("Recv err = %v, want ErrTimeout", err)
-	}
-	close(release)
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	msg, err := pull.RecvTimeout(time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := msg.String(); got != "kept" {
-		t.Fatalf("message = %q, want kept", got)
+	for _, want := range []string{"first", "second", "last"} {
+		assertRecvString(t, pull, want)
 	}
 }
 
@@ -699,4 +638,26 @@ func TestRunLeavesUnreadMessagesToWaitingReceiveAny(t *testing.T) {
 		t.Fatalf("ReceiveAny got %q, want %q", msg.Parts(), unread.Parts())
 	}
 	assertRecvString(t, pull, "last")
+}
+
+func TestRunReturnsOnlyAfterItsFunction(t *testing.T) {
+	ctx := openTestContext(t)
+	defer closeContext(t, ctx)
+	pull := newTestSocket(t, ctx, Pull)
+	defer closeSocket(t, pull)
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	var ended atomic.Bool
+	err := pull.Run(runCtx, func(*BoundSocket) error {
+		cancel()
+		time.Sleep(50 * time.Millisecond)
+		ended.Store(true)
+		return nil
+	})
+	if !ended.Load() {
+		t.Fatalf("Run returned %v while its function ran", err)
+	}
+	if err != nil {
+		t.Fatalf("Run err = %v, want that of its function", err)
+	}
 }

@@ -4,8 +4,8 @@ Modern Go binding for OMQ backed by `omq-tokio`.
 
 The Go API owns a native OMQ context, and that context owns background IO
 thread(s), matching the normal libzmq architecture. Public socket calls are
-goroutine-safe and context-cancelable. Hot loops can bind directly to the
-socket owner goroutine.
+goroutine-safe and context-cancelable. Hot loops can use private native rings
+through `Socket.Run`.
 
 ![OMQ.go performance](https://raw.githubusercontent.com/paddor/omq.rs/main/bindings/go/doc/charts/bindings.svg)
 
@@ -38,18 +38,16 @@ runs the Go tests with the right library path:
 - `Context` owns native IO threads and creates sockets.
 - `Context.ShareKey()` / `OpenShared(...)` explicitly share one native context
   core and `inproc://` namespace across Go handles.
-- `Socket` serializes native access, so public calls are race-free across
-  goroutines. SPSC-backed socket types use the owner goroutine. `REQ` and `REP`
-  scalar data calls use thread-neutral native routes directly under a
-  per-socket mutex.
+- `Socket` calls can run at the same time in any goroutine. A call that waits
+  does not hold up the others.
 - `Message` supports single-part and multipart payloads and copies input on
   construction.
 - `RecvInto` is the direct single-part receive path when the caller owns the
   destination buffer. Blocking scalar receives wait natively and honor
   context cancellation for every socket type.
-- `Socket.Run(ctx, fn)` executes `fn` on the socket owner goroutine. Its
-  `BoundSocket` methods use private native send/receive rings to amortize cgo
-  cost without exposing public batch APIs.
+- `Socket.Run(ctx, fn)` calls `fn` with a `BoundSocket`. Its methods use
+  private native send/receive rings to amortize cgo cost without exposing
+  public batch APIs.
 - `Send`, `Recv`, and `RecvInto` take `context.Context`; `Try*` and timeout
   variants cover nonblocking and deadline-style code. If they return
   `ErrTimeout` or `ErrCanceled`, no message was sent or taken.

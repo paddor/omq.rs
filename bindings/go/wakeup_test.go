@@ -214,7 +214,7 @@ func TestFinishingSendRingWaitSeesContextEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ring := push.state.pendingSendRing
+	ring := push.state.runSendRing.sendRing
 	for deadline := time.Now().Add(wakeupTimeout); ring.headAcquire() != ring.tail; {
 		if time.Now().After(deadline) {
 			t.Fatal("ring worker did not take the message")

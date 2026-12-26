@@ -13,7 +13,6 @@ import (
 	"context"
 	"errors"
 	"runtime"
-	"sort"
 	"time"
 	"unsafe"
 )
@@ -302,31 +301,6 @@ func socketMessageSendCancelableNative(socket *nativeSocket, cancel *nativeCance
 	))
 }
 
-// sendCancelableNative parks on a muted socket until the message is accepted
-// or ctx ends.
-func sendCancelableNative(ctx context.Context, socket *nativeSocket, msg Message) error {
-	cancel := cancelNewNative()
-	if cancel == nil {
-		return &Error{Err: "send cancellation allocation failed"}
-	}
-	defer cancelFreeNative(cancel)
-	cancelDone := make(chan struct{})
-	stopCancel := context.AfterFunc(ctx, func() {
-		cancelNative(cancel)
-		close(cancelDone)
-	})
-	err := socketMessageSendCancelableNative(socket, cancel, msg)
-	if !stopCancel() {
-		<-cancelDone
-	}
-	if errors.Is(err, ErrCanceled) {
-		if ctxErr := errFromContext(ctx); ctxErr != nil {
-			return ctxErr
-		}
-	}
-	return err
-}
-
 func socketMessagesTrySendNative(socket *nativeSocket, messages []Message) (int, error) {
 	if len(messages) == 0 {
 		return 0, nil
@@ -353,85 +327,31 @@ func socketMessagesTrySendNative(socket *nativeSocket, messages []Message) (int,
 	return int(sent), err
 }
 
-func receiveAnyNative(sockets []*Socket, timeoutMillis int64) (ReceiveEvent, error) {
-	if len(sockets) == 0 {
-		return ReceiveEvent{}, &ConfigError{Err: "receive-any requires at least one socket"}
-	}
-	nativeHandles, unlock, err := lockNativeSockets(sockets)
-	if err != nil {
-		return ReceiveEvent{}, err
-	}
-	defer unlock()
-
+// receiveAnyNative receives from the first ready socket. It waits for one until
+// cancel fires, or not at all if that is nil.
+func receiveAnyNative(sockets []*nativeSocket, cancel *nativeCancel) (int, Message, error) {
 	size := C.size_t(len(sockets)) * C.size_t(unsafe.Sizeof(uintptr(0)))
 	ptr := C.malloc(size)
 	if ptr == nil {
-		return ReceiveEvent{}, &Error{Err: "receive-any allocation failed"}
+		return 0, Message{}, &Error{Err: "receive-any allocation failed"}
 	}
 	defer C.free(ptr)
-
-	handles := unsafe.Slice((**C.OmqGoSocket)(ptr), len(sockets))
-	for i, handle := range nativeHandles {
-		handles[i] = (*C.OmqGoSocket)(handle)
-	}
+	copy(unsafe.Slice((**nativeSocket)(ptr), len(sockets)), sockets)
 
 	var index C.size_t
 	var out C.OmqGoMessage
-	err = statusErr(C.omq_go_receive_any(
+	err := statusErr(C.omq_go_receive_any(
 		(**C.OmqGoSocket)(ptr),
 		C.size_t(len(sockets)),
-		C.int64_t(timeoutMillis),
+		(*C.OmqGoCancel)(cancel),
 		&index,
 		&out,
 	))
 	if err != nil {
-		return ReceiveEvent{}, err
+		return 0, Message{}, err
 	}
 	defer C.omq_go_message_free(out)
-	goIndex := int(index)
-	if goIndex < 0 || goIndex >= len(sockets) {
-		return ReceiveEvent{}, &Error{Err: "native receive-any returned invalid socket index"}
-	}
-	keepAlive(sockets)
-	return ReceiveEvent{Socket: sockets[goIndex], Message: messageFromC(out)}, nil
-}
-
-func lockNativeSockets(sockets []*Socket) ([]*nativeSocket, func(), error) {
-	order := append([]*Socket(nil), sockets...)
-	sort.Slice(order, func(i, j int) bool {
-		return uintptr(unsafe.Pointer(order[i])) < uintptr(unsafe.Pointer(order[j]))
-	})
-
-	locked := make([]*socketState, 0, len(order))
-	unlock := func() {
-		for i := len(locked) - 1; i >= 0; i-- {
-			locked[i].handleMu.RUnlock()
-		}
-	}
-	for _, socket := range order {
-		if socket == nil {
-			unlock()
-			return nil, nil, &ConfigError{Err: "receive-any socket is nil"}
-		}
-		state := socket.stateOrNil()
-		if state == nil {
-			unlock()
-			return nil, nil, ErrClosed
-		}
-		state.handleMu.RLock()
-		if state.closed.Load() || state.handle == nil {
-			state.handleMu.RUnlock()
-			unlock()
-			return nil, nil, ErrClosed
-		}
-		locked = append(locked, state)
-	}
-
-	handles := make([]*nativeSocket, len(sockets))
-	for i, socket := range sockets {
-		handles[i] = socket.state.handle
-	}
-	return handles, unlock, nil
+	return int(index), messageFromC(out), nil
 }
 
 func socketMessageRecvNative(socket *nativeSocket) (Message, error) {

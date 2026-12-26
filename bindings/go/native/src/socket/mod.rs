@@ -27,6 +27,12 @@ pub struct OmqGoSocket {
     closed: AtomicBool,
 }
 
+/// Go calls from any thread, and from several at the same time.
+const _: () = {
+    const fn assert_shared<T: Send + Sync>() {}
+    assert_shared::<OmqGoSocket>();
+};
+
 impl OmqGoSocket {
     pub(crate) const fn context(&self) -> &Context {
         &self.ctx
@@ -70,6 +76,10 @@ impl OmqGoSocket {
         if self.closed.load(Ordering::Acquire) {
             return Err(Error::Closed);
         }
+        let _guard = self
+            .materialize_lock
+            .lock()
+            .map_err(|_| Error::Config("materialize lock poisoned".to_string()))?;
         if self.socket.get().is_some() {
             return Err(Error::Config(
                 "socket options must be set before bind, connect, send, or recv".to_string(),

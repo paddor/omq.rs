@@ -198,9 +198,7 @@ func nativeOption(op func(*nativeSocket) error) SocketOption {
 
 func trackedOption(op func(*nativeSocket) error, record func(*SocketOptions)) SocketOption {
 	return func(s *Socket) error {
-		_, err := s.call(nil, false, func(handle *nativeSocket) (any, error) {
-			return nil, op(handle)
-		})
+		err := doSocket(s, op)
 		if err == nil {
 			s.recordOption(record)
 		}

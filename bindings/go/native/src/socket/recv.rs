@@ -1,8 +1,8 @@
 //! Receive operations and buffer conversion.
 
 use crate::cancel::OmqGoCancel;
-use crate::convert::{bytes_from_c_mut, duration_from_timeout_millis};
-use crate::error::{AGAIN, CANCELED, CLOSED, CONFIG, TIMEOUT, status_from_result};
+use crate::convert::bytes_from_c_mut;
+use crate::error::{AGAIN, CANCELED, CLOSED, CONFIG, status_from_result};
 use crate::ffi::{OmqGoMessage, OmqGoStatus};
 use crate::message::message_to_c;
 use crate::socket::OmqGoSocket;
@@ -11,7 +11,6 @@ use futures::future::{Either, select, select_all};
 use omq_tokio::blocking::{BlockingRecvCancel, Socket as BlockingSocket};
 use omq_tokio::{Error, Message};
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
 use std::{ptr, slice};
 
 fn recv_ready(socket: &OmqGoSocket) -> Result<Message, Error> {
@@ -50,11 +49,11 @@ struct ReceiveAnyEntry<'a> {
     native: BlockingSocket,
 }
 
-async fn receive_any_loop(
+/// Without `cancel`, returns at once. Otherwise returns `None` only after it.
+async fn receive_any(
     entries: Vec<ReceiveAnyEntry<'_>>,
-    timeout: Option<Duration>,
+    cancel: Option<&OmqGoCancel>,
 ) -> Result<Option<(usize, Message)>, Error> {
-    let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
     loop {
         // From before the look at the sockets, so that it misses nothing.
         let put_back = select_all(
@@ -72,9 +71,9 @@ async fn receive_any_loop(
                 Next::Wait(wait) => waiting.push(wait),
             }
         }
-        if timeout.is_some_and(|timeout| timeout.is_zero()) {
+        let Some(cancel) = cancel else {
             return Ok(None);
-        }
+        };
 
         // Async receives are cancel-safe: the losers consume nothing.
         let received = select_all(entries.iter().map(|entry| {
@@ -82,16 +81,11 @@ async fn receive_any_loop(
             let socket = entry.native.clone_shared().into_async();
             Box::pin(async move { socket.recv().await.map(|message| (index, message)) })
         }));
-        let woken = select(received, put_back);
-        let woken = match deadline {
-            None => woken.await,
-            Some(deadline) => match tokio::time::timeout_at(deadline.into(), woken).await {
-                Ok(woken) => woken,
-                Err(_) => return Ok(None),
-            },
-        };
-        if let Either::Left(((result, _, _), _)) = woken {
-            return result.map(Some);
+        let canceled = std::pin::pin!(cancel.canceled());
+        match select(received, select(canceled, put_back)).await {
+            Either::Left(((result, _, _), _)) => return result.map(Some),
+            Either::Right((Either::Left(_), _)) => return Ok(None),
+            Either::Right((Either::Right(_), _)) => {}
         }
     }
 }
@@ -115,11 +109,13 @@ fn copy_message_into(message: &Message, destination: &mut [u8]) -> Result<usize,
     Ok(part.len())
 }
 
+/// Receives from the first ready socket. Waits for one until `cancel` fires, or
+/// not at all if that is null.
 #[unsafe(no_mangle)]
 pub extern "C" fn omq_go_receive_any(
     sockets: *const *mut OmqGoSocket,
     socket_count: usize,
-    timeout_millis: i64,
+    cancel: *const OmqGoCancel,
     index: *mut usize,
     out: *mut OmqGoMessage,
 ) -> OmqGoStatus {
@@ -158,21 +154,16 @@ pub extern "C" fn omq_go_receive_any(
         }
     }
 
-    let timeout = duration_from_timeout_millis(timeout_millis);
+    let cancel = unsafe { cancel.as_ref() };
     let ctx = entries[0].socket.ctx.clone();
-    match ctx.block_on(receive_any_loop(entries, timeout)) {
+    match ctx.block_on(receive_any(entries, cancel)) {
         Ok(Some((event_index, message))) => unsafe {
             *index = event_index;
             *out = message_to_c(message);
             OmqGoStatus::ok()
         },
-        Ok(None) => {
-            if timeout_millis == 0 {
-                OmqGoStatus::err(AGAIN, "operation would block")
-            } else {
-                OmqGoStatus::err(TIMEOUT, "operation timed out")
-            }
-        }
+        Ok(None) if cancel.is_none() => OmqGoStatus::err(AGAIN, "operation would block"),
+        Ok(None) => OmqGoStatus::err(CANCELED, "operation canceled"),
         Err(error) => OmqGoStatus::from_error(error),
     }
 }

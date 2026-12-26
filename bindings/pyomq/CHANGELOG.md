@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `loop.run_until_complete(sock.recv())` and other receives that are called
+  before the event loop of `pyomq.asyncio` runs return a message that was waiting.
+  They raised `RuntimeError`, and the message was lost. On Windows, they still
+  need the running loop.
 - A program that ends without `Context.term()` while a callback of
   `set_curve_auth()`, `set_plain_auth()` or `pyomq.auth` runs no longer crashes
   at exit.

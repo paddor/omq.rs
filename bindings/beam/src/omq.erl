@@ -742,12 +742,25 @@ send_parts(Socket, Parts, RoutingId, Flags) ->
             append_send_more(Socket, Parts),
             ok;
         false ->
-            FinalParts = take_send_more(Socket) ++ Parts,
-            case (Flags band noblock()) =/= 0 of
-                true -> omq_nif:try_send(Socket, FinalParts, RoutingId);
-                false -> await(fun(Ref) -> omq_nif:send(Socket, FinalParts, RoutingId, Ref) end)
-            end
+            Staged = take_send_more(Socket),
+            Result = send_message(Socket, Staged ++ Parts, RoutingId, Flags),
+            keep_unsent(Socket, Staged, Result),
+            Result
     end.
+
+send_message(Socket, Parts, RoutingId, Flags) ->
+    case (Flags band noblock()) =/= 0 of
+        true -> omq_nif:try_send(Socket, Parts, RoutingId);
+        false -> await(fun(Ref) -> omq_nif:send(Socket, Parts, RoutingId, Ref) end)
+    end.
+
+%% When the last frame of a message would block, the caller can send it again,
+%% as with libzmq, or start again with the first frame.
+keep_unsent(Socket, [_ | _] = Staged, {error, Class, _})
+        when Class =:= would_block; Class =:= timeout ->
+    put(send_more_key(Socket), {retry, Staged});
+keep_unsent(_Socket, _Staged, _Result) ->
+    ok.
 
 %% Calls that can wait return {wait, Wait} from the NIF and reply later with
 %% {omq_wait, Ref, Reply}, so the caller waits here, not on a dirty scheduler.
@@ -782,15 +795,19 @@ try_send_parts(Socket, Parts, RoutingId, Flags) ->
     send_parts(Socket, Parts, RoutingId, Flags bor noblock()).
 
 append_send_more(Socket, Parts) ->
-    put(send_more_key(Socket), take_send_more(Socket) ++ Parts).
+    Key = send_more_key(Socket),
+    Staged = case get(Key) of
+        undefined -> [];
+        {retry, _GivenUp} -> [];
+        Earlier -> Earlier
+    end,
+    put(Key, Staged ++ Parts).
 
 take_send_more(Socket) ->
-    Key = send_more_key(Socket),
-    case get(Key) of
+    case erase(send_more_key(Socket)) of
         undefined -> [];
-        Parts ->
-            erase(Key),
-            Parts
+        {retry, Parts} -> Parts;
+        Parts -> Parts
     end.
 
 send_more_key(Socket) ->

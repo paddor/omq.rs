@@ -187,6 +187,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   peer. Other sockets with this profile do the same, except for REP. A ROUTER uses
   it only when it is set. Over `inproc://`, this applies to a ROUTER with
   `probe_router`. Others put their messages straight into the peer's queue.
+- A peer that sends without a pause gets the messages that wait for it. With the
+  latency profile, and for publishers over `ws://`, they waited until it paused.
 - Several clones of a SUB or XSUB with inproc and network peers that receive at
   once all wake for their messages. Some slept on while messages waited, until
   the next one came.

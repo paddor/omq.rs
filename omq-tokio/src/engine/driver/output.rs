@@ -207,6 +207,15 @@ impl QueuedOutput {
         connection: &mut Connection,
         slot: Option<&PeerTransmitSlot>,
     ) -> Result<DriverStep> {
+        // The select polls the inbox after the reader. A peer that sends
+        // without a pause would keep the messages for it waiting there.
+        if self.deferred.is_none()
+            && self.idle(connection)
+            && let Some(data) = self.data.as_mut().filter(|data| !data.is_empty())
+        {
+            self.deferred = data.try_recv().ok();
+        }
+
         if self.deferred.is_some()
             && self.pipe_batch.is_empty()
             && self.pipe.get().is_none_or(SendPipeConsumer::is_empty)

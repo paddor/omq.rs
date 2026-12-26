@@ -752,7 +752,6 @@ impl Receiver {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn try_recv(&mut self) -> Result<PeerDriverData, legacy::error::TryRecvError> {
         self.try_recv_admitted().map(|(data, _)| data)
     }

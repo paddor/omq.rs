@@ -13,15 +13,18 @@ use crate::socket::late_options::LateOptions;
 /// subscribe and last cancel among the peers are reported, unless
 /// `xpub_verbose` (every subscribe) or `xpub_verboser` (every subscribe and
 /// cancel) is set. In the manual mode of the C library, the application gets
-/// every one of them.
+/// every one of them, and in other modes also a cancel for what its peer had not
+/// subscribed to.
 ///
 /// The actor consults it when it stages a notification, so the reports
 /// keep the order the application sees them in, across peers.
 #[derive(Debug, Default)]
+#[expect(clippy::struct_excessive_bools, reason = "one per option")]
 pub(super) struct XpubReports {
     verbose: bool,
     verboser: bool,
     manual: bool,
+    unknown_cancels: bool,
     late: Arc<LateOptions>,
     /// Peers holding each prefix.
     holders: HashMap<Bytes, usize>,
@@ -51,6 +54,7 @@ impl XpubReports {
             verbose: options.xpub_verbose,
             verboser: options.xpub_verboser,
             manual: options.libzmq.xpub_manual,
+            unknown_cancels: options.libzmq.xpub_unknown_cancels,
             late,
             ..Self::default()
         }
@@ -101,7 +105,8 @@ impl XpubReports {
     /// Notes a cancel. True if it is to be reported: no peer holds
     /// `prefix` any more, or `xpub_verboser`.
     pub(super) fn cancel(&mut self, peer_id: u64, prefix: &[u8]) -> bool {
-        self.release(peer_id, prefix) || self.reports_every_cancel()
+        let released = self.release(peer_id, prefix);
+        released.unwrap_or(self.unknown_cancels) || self.reports_every_cancel()
     }
 
     /// Releases one prefix `peer_id` held when it went away. Returns it,
@@ -148,21 +153,19 @@ impl XpubReports {
         }
     }
 
-    /// The peer no longer holds `prefix`. True if it did, and no other peer
-    /// does.
-    fn release(&mut self, peer_id: u64, prefix: &[u8]) -> bool {
-        let Some(held) = self.peers.get_mut(&peer_id) else {
-            return false;
-        };
+    /// The peer no longer holds `prefix`. True if no other peer does either,
+    /// and None if it did not hold it.
+    fn release(&mut self, peer_id: u64, prefix: &[u8]) -> Option<bool> {
+        let held = self.peers.get_mut(&peer_id)?;
         if !held.prefixes.remove(prefix) {
-            return false;
+            return None;
         }
 
         if held.prefixes.is_empty() && held.lost.is_empty() {
             self.peers.remove(&peer_id);
         }
 
-        self.forget_holder(prefix)
+        Some(self.forget_holder(prefix))
     }
 
     /// One peer fewer holds `prefix`. True if it was the last.

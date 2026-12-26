@@ -57,6 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ZMQ_CONFLATE`, `OMQ_ON_MUTE`, and `OMQ_WORKLOAD_PROFILE` fail with `EBUSY` when
   they change after the first bind, connect, send, or receive. They had no effect
   there, without an error, so a slow receiver still got all old messages.
+- `ZMQ_XSUB_VERBOSE_UNSUBSCRIBE` works. It was accepted without effect. An XPUB
+  also reports an unsubscribe for a topic that the peer had not subscribed to.
 - `ZMQ_XPUB_MANUAL` and `ZMQ_XPUB_MANUAL_LAST_VALUE` work, with `ZMQ_SUBSCRIBE`
   and `ZMQ_UNSUBSCRIBE` on the XPUB. They were accepted without effect, so peers
   were subscribed to what they asked for, and not to what the application chose.

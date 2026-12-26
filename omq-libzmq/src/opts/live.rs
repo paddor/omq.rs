@@ -106,6 +106,19 @@ pub(super) fn set_publisher_option(
     }
 }
 
+pub(super) fn set_xsub_option(
+    sock: &Arc<OmqSocket>,
+    option: c_int,
+    optval: OptIn,
+) -> Result<bool, c_int> {
+    if option != ZMQ_XSUB_VERBOSE_UNSUBSCRIBE {
+        return Ok(false);
+    }
+
+    let verbose = optval.i32()? != 0;
+    change(sock, |options| options.xsub_verbose_unsubscribe = verbose)
+}
+
 /// Subscribe the peer whose notification an XPUB in manual mode received last,
 /// or cancel that. `false` for the sockets that subscribe themselves.
 pub(super) fn change_subscriber(

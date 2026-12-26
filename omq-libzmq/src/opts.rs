@@ -408,7 +408,10 @@ impl Default for SocketOverlay {
             limits: PeerLimitsOverlay::default(),
             ws: WsOverlay::default(),
             wss: WssOverlay::default(),
-            libzmq: LibzmqOptions::default(),
+            libzmq: LibzmqOptions {
+                xpub_unknown_cancels: true,
+                ..LibzmqOptions::default()
+            },
             #[cfg(feature = "quic")]
             quic: QuicOverlay::default(),
         }

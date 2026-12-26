@@ -478,14 +478,15 @@ impl SocketDriver {
             *subscriptions.entry(prefix.clone()).or_default() += 1;
         } else {
             // One CANCEL ends all subscriptions of this socket to a prefix.
-            let Some(count) = subscriptions.get_mut(&prefix) else {
-                return Ok(ProtocolSent::nothing());
-            };
-            *count -= 1;
-            if *count > 0 {
+            let last = subscriptions.get_mut(&prefix).is_some_and(|count| {
+                *count -= 1;
+                *count == 0
+            });
+            if last {
+                subscriptions.remove(&prefix);
+            } else if !self.options.libzmq.xsub_verbose_unsubscribe {
                 return Ok(ProtocolSent::nothing());
             }
-            subscriptions.remove(&prefix);
         }
 
         // Broadcast to every data-plane-ready peer. Pending peers are skipped;

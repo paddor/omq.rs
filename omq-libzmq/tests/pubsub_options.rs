@@ -16,8 +16,10 @@ const ZMQ_XSUB: i32 = 10;
 const ZMQ_SUBSCRIBE: i32 = 6;
 const ZMQ_UNSUBSCRIBE: i32 = 7;
 const ZMQ_CONFLATE: i32 = 54;
+const ZMQ_XPUB_VERBOSER: i32 = 78;
 const ZMQ_XPUB_WELCOME_MSG: i32 = 72;
 const ZMQ_INVERT_MATCHING: i32 = 74;
+const ZMQ_XSUB_VERBOSE_UNSUBSCRIBE: i32 = 115;
 const ZMQ_TOPICS_COUNT: i32 = 116;
 
 /// A bound publisher and subscribers that are connected to it over inproc. A
@@ -185,5 +187,44 @@ fn an_inverted_publisher_sends_what_a_peer_did_not_subscribe_to() {
         send(publisher, &["a3"]);
         assert_eq!(recv(subs[0]).unwrap(), ["a3"], "{transport}");
         assert_eq!(recv(subs[1]).unwrap(), ["b3"], "{transport}");
+    }
+}
+
+#[test]
+fn a_verbose_xsub_passes_on_every_unsubscribe() {
+    for transport in ["tcp://127.0.0.1:0", "inproc://verbose"] {
+        for verboser in [0, 1] {
+            let mut sockets = Sockets::new();
+            let publisher = sockets.open(ZMQ_XPUB);
+            set_int_opt(publisher, ZMQ_XPUB_VERBOSER, verboser);
+            let xsub = sockets.open(ZMQ_XSUB);
+            connect(xsub, &bind(publisher, transport));
+            send(xsub, &["\u{1}connected"]);
+            assert_eq!(recv(publisher).unwrap(), ["\u{1}connected"]);
+
+            let expect = |requests: &[&str], passed: &[&str]| {
+                for request in requests {
+                    send(xsub, &[request]);
+                }
+                for request in passed {
+                    let case = format!("{transport} {verboser}");
+                    assert_eq!(recv(publisher).unwrap(), [*request], "{case}");
+                }
+            };
+
+            // Only the last of two subscriptions ends the topic.
+            let twice = ["\0a", "\u{1}a", "\u{1}a", "\0a", "\0a", "\0a"];
+            if verboser == 0 {
+                expect(&twice, &["\u{1}a", "\0a"]);
+            } else {
+                expect(&twice, &["\u{1}a", "\u{1}a", "\0a"]);
+            }
+
+            set_int_opt(xsub, ZMQ_XSUB_VERBOSE_UNSUBSCRIBE, 1);
+            let requests = ["\0a", "\u{1}a", "\0a", "\0a", "\0unknown"];
+            expect(&requests, &requests);
+            set_int_opt(xsub, ZMQ_XSUB_VERBOSE_UNSUBSCRIBE, 0);
+            expect(&["\0unknown", "\u{1}b"], &["\u{1}b"]);
+        }
     }
 }

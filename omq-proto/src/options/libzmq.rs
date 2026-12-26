@@ -5,6 +5,7 @@ use bytes::Bytes;
 /// Options that only the C library sets. A bind or connect captures those that
 /// belong to its connections.
 #[derive(Clone, Debug, Default)]
+#[expect(clippy::struct_excessive_bools, reason = "one per option of libzmq")]
 pub struct LibzmqOptions {
     /// `ZMQ_HELLO_MSG`: the first message to each peer.
     pub hello_message: Option<Bytes>,
@@ -23,6 +24,12 @@ pub struct LibzmqOptions {
     /// `ZMQ_XPUB_MANUAL_LAST_VALUE`: in that mode, what is published behind a
     /// notification goes only to its peer.
     pub xpub_last_value: bool,
+    /// An XPUB receives an unsubscribe also for a prefix that its peer had not
+    /// subscribed to. Not an option in libzmq: the C library always sets it.
+    pub xpub_unknown_cancels: bool,
+    /// `ZMQ_XSUB_VERBOSE_UNSUBSCRIBE`: an XSUB passes on every unsubscribe, not
+    /// only the last one for a prefix.
+    pub xsub_verbose_unsubscribe: bool,
     /// `ZMQ_CONNECT_ROUTING_ID`: how a ROUTER or STREAM names the peer of its
     /// next connect.
     pub connect_routing_id: Option<Bytes>,

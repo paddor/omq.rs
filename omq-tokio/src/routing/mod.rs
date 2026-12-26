@@ -125,16 +125,6 @@ pub(crate) fn rep_reply_with_envelope(envelope: &RepEnvelope, body: Message) -> 
         })
 }
 
-/// The body of a reply built by [`rep_reply_with_envelope`], for a send
-/// that hands the reply back.
-pub(crate) fn rep_reply_body(envelope: &RepEnvelope, mut reply: Message) -> Message {
-    for _ in 0..=envelope.len() {
-        let _ = reply.pop_front_payload();
-    }
-
-    reply
-}
-
 /// A peer that just became routable, as handed to the send strategy.
 pub(crate) struct AddedPeer {
     pub(crate) peer_id: u64,
@@ -249,18 +239,6 @@ impl SendSubmitter {
         }
     }
 
-    pub(crate) async fn send_rep_to_peer(
-        &self,
-        peer_id: u64,
-        envelope: &RepEnvelope,
-        msg: Message,
-    ) -> Result<()> {
-        match self {
-            Self::Identity(s) => s.send_rep(peer_id, envelope, msg).await,
-            _ => Err(Error::Protocol("REP route unavailable".into())),
-        }
-    }
-
     pub(crate) async fn send_server(&self, msg: Message) -> Result<()> {
         match self {
             Self::Identity(s) => s.send_server(msg).await,
@@ -280,16 +258,16 @@ impl SendSubmitter {
         }
     }
 
-    pub(crate) fn send_rep_try_to_peer(
+    pub(crate) fn send_rep(
         &self,
         peer_id: u64,
         envelope: &RepEnvelope,
         msg: Message,
     ) -> core::result::Result<(), omq_proto::error::TrySendError> {
         match self {
-            Self::Identity(s) => s.try_send_rep(peer_id, envelope, msg),
+            Self::Identity(s) => s.send_rep(peer_id, envelope, msg),
             _ => Err(omq_proto::error::TrySendError::Error(Error::Protocol(
-                "REP latency route unavailable".into(),
+                "REP route unavailable".into(),
             ))),
         }
     }
@@ -352,19 +330,6 @@ impl SendSubmitter {
             none => std::future::pending().await,
             s => s.wait_send_ready().await,
         );
-    }
-
-    pub(crate) fn rep_send_ready(&self, peer_id: u64) -> bool {
-        match self {
-            Self::Identity(s) => s.rep_send_ready(peer_id),
-            _ => true,
-        }
-    }
-
-    pub(crate) async fn wait_rep_send_ready(&self, peer_id: u64) {
-        if let Self::Identity(s) = self {
-            s.wait_rep_send_ready(peer_id).await;
-        }
     }
 
     pub(crate) async fn wait_send_progress(&self, msg: &Message) {
@@ -682,7 +647,7 @@ impl SendStrategy {
     }
 
     /// Whether a peer with a full queue loses new messages: lossy PUB, XPUB,
-    /// and RADIO, and ROUTER unless it is mandatory.
+    /// and RADIO, REP, and ROUTER unless it is mandatory.
     pub(crate) fn drops_when_full(&self) -> bool {
         match self {
             Self::FanOut(s) => s.drops_when_full(),

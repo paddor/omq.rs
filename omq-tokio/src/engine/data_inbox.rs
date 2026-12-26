@@ -6,7 +6,7 @@
 //! share one more lane there, with one capacity between them.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::{Poll, Wake, Waker};
 
 use arc_swap::ArcSwap;
@@ -73,7 +73,11 @@ impl Shared {
 #[derive(Debug)]
 pub(crate) struct Template {
     id: u64,
+    /// Sends nothing itself, so its own lane has one slot.
     registrar: Mutex<mpsc::Sender<Queued, Coordinated>>,
+    /// All lanes, so that a dropped receiver can free their queues. The clones
+    /// keep the lanes until they bind to a new peer.
+    lanes: Mutex<Vec<Weak<Lane>>>,
     /// Shared by the clones beyond [`MAX_LANES`]. It refers back to this
     /// template, so the receiver's close has to take it out.
     overflow: Mutex<Option<Arc<Lane>>>,
@@ -86,7 +90,8 @@ pub(crate) struct Template {
 #[derive(Debug)]
 pub(crate) struct Lane {
     template: Arc<Template>,
-    /// `None` only in a lane bound after the receiver closed.
+    /// `None` in a lane bound after the receiver closed, and in all once the
+    /// receiver is gone.
     producer: Mutex<Option<Producer>>,
     queued: AtomicUsize,
     wake: Arc<SpaceWake>,
@@ -103,7 +108,7 @@ struct SpaceWake {
     signal: Arc<StateSignal>,
     waiting: AtomicBool,
     #[cfg(feature = "dart")]
-    shared: std::sync::Weak<Shared>,
+    shared: Weak<Shared>,
 }
 
 impl Wake for SpaceWake {
@@ -353,11 +358,10 @@ fn publish(
     queued: Queued,
     #[cfg(feature = "dart")] endpoint: Option<&Arc<super::signal::DataSignal>>,
 ) {
-    let result = producer
-        .as_mut()
-        .expect("reserved producer")
-        .sender
-        .try_send(queued);
+    let result = match producer.as_mut() {
+        Some(producer) => producer.sender.try_send(queued),
+        None => Err(mpsc::TrySendError::Disconnected(queued)),
+    };
 
     #[cfg(feature = "dart")]
     if let Some(signal) = endpoint {
@@ -407,11 +411,12 @@ fn channel_inner(
     #[cfg(feature = "dart")] dart: Option<omq_proto::SocketType>,
 ) -> (Sender, Receiver) {
     let capacity = capacity.max(1);
-    let (registrar, receiver) = mpsc::channel_with_policy(capacity);
+    let (registrar, receiver) = mpsc::channel_with_policy(1);
 
     let template = Arc::new(Template {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         registrar: Mutex::new(registrar),
+        lanes: Mutex::new(Vec::new()),
         overflow: Mutex::new(None),
         shared: Arc::new(Shared {
             admitted: AtomicUsize::new(0),
@@ -467,10 +472,15 @@ impl Template {
         &self,
         max_lanes: usize,
     ) -> Result<mpsc::Sender<Queued, Coordinated>, mpsc::TryRegisterBoundedError> {
-        self.registrar
-            .lock()
-            .expect("data registrar poisoned")
-            .try_register_bounded(max_lanes)
+        let registrar = self.registrar.lock().expect("data registrar poisoned");
+        // Nobody registers lanes elsewhere, so the count cannot grow here.
+        if registrar.registered_lanes() >= max_lanes {
+            return Err(mpsc::TryRegisterBoundedError::AtCapacity);
+        }
+
+        registrar
+            .try_register_with_capacity(self.capacity)
+            .map_err(|_| mpsc::TryRegisterBoundedError::Disconnected)
     }
 
     fn lane(self: &Arc<Self>, sender: Option<mpsc::Sender<Queued, Coordinated>>) -> Arc<Lane> {
@@ -481,7 +491,7 @@ impl Template {
             shared: Arc::downgrade(&self.shared),
         });
 
-        Arc::new(Lane {
+        let lane = Arc::new(Lane {
             template: self.clone(),
             producer: Mutex::new(sender.map(|sender| Producer {
                 sender,
@@ -489,7 +499,14 @@ impl Template {
             })),
             queued: AtomicUsize::new(0),
             wake,
-        })
+        });
+
+        let mut lanes = self.lanes.lock().expect("data lanes poisoned");
+        lanes.retain(|lane| lane.strong_count() > 0);
+        lanes.push(Arc::downgrade(&lane));
+        drop(lanes);
+
+        lane
     }
 }
 
@@ -800,6 +817,17 @@ impl Receiver {
 impl Drop for Receiver {
     fn drop(&mut self) {
         self.close();
+        let Self::Owned { template, .. } = self else {
+            return;
+        };
+
+        let lanes = std::mem::take(&mut *template.lanes.lock().expect("data lanes poisoned"));
+        for lane in lanes.iter().filter_map(Weak::upgrade) {
+            // Never wait for a send. One that is under way keeps its queue until
+            // the clone binds again.
+            let producer = lane.producer.try_lock().ok();
+            drop(producer.and_then(|mut producer| producer.take()));
+        }
     }
 }
 

@@ -6,13 +6,32 @@
 /// or when the window runs out. A producer parked on a full ring then wakes
 /// once per batch instead of once per message. The cached window stays valid
 /// after partial releases.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct RingDrain {
     pub(crate) remaining: usize,
     pub(crate) popped: usize,
+    /// Upper limit of the low-water mark. The producer sees the consumed slots
+    /// below the mark as full, so a ring behind a sender that drops when full
+    /// limits them to those beyond the send HWM.
+    pub(crate) max_lwm: usize,
+}
+
+impl Default for RingDrain {
+    fn default() -> Self {
+        Self {
+            remaining: 0,
+            popped: 0,
+            max_lwm: usize::MAX,
+        }
+    }
 }
 
 impl RingDrain {
+    /// The low-water mark for this drain of a ring with `capacity`.
+    pub(crate) fn watermark(&self, capacity: usize) -> usize {
+        Self::lwm(capacity).min(self.max_lwm)
+    }
+
     pub(crate) fn lwm(capacity: usize) -> usize {
         // libzmq keeps at most 1024 occupied slots at the large-ring boundary.
         if capacity > 2048 {
@@ -37,7 +56,7 @@ impl RingDrain {
     ///
     /// The flag reports that a producer waiting for space must be woken.
     pub fn pop<T>(&mut self, consumer: &mut yring::Consumer<T>) -> (Option<T>, bool) {
-        self.pop_with_watermark(consumer, Self::lwm(consumer.capacity()))
+        self.pop_with_watermark(consumer, self.watermark(consumer.capacity()))
     }
 
     // A semaphore can bound the lane below the physical ring capacity.

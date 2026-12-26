@@ -121,8 +121,8 @@ pub struct Options {
     /// explicitly on both endpoints.
     /// With the latency profile, a send can wait once 64 messages of a socket
     /// clone are queued for a connected peer, even if [`Self::send_hwm`] is
-    /// higher. A ROUTER without [`Self::router_mandatory`] drops what does not
-    /// fit, so it queues up to `send_hwm`.
+    /// higher. A REP, and a ROUTER without [`Self::router_mandatory`], drop what
+    /// does not fit, so they queue up to `send_hwm`.
     /// On owned runtimes, IPC and SHM latency drivers briefly keep the reactor
     /// polling after traffic, consuming additional IO CPU. Blocking receives
     /// spin only when [`Self::recv_spin`] is enabled.

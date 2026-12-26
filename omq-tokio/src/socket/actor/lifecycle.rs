@@ -75,16 +75,17 @@ impl<'a> PeerLifecycle<'a> {
     }
 
     /// New per-peer receive ring whose consumer joins the socket's receive
-    /// scan. Pushes wake async and blocking receivers.
+    /// scan. Pushes wake async and blocking receivers. `inproc_send_hwm` is
+    /// that of an inproc peer, which sends straight into the ring.
     pub(super) fn yring_sink(
         &mut self,
         peer_id: u64,
         capacity: usize,
-        spin_probe: bool,
+        inproc_send_hwm: Option<usize>,
     ) -> crate::engine::RecvSink {
         let (producer, consumer) = crate::engine::queue_ring(capacity);
         let space = Arc::new(StateSignal::new());
-        self.register_tcp_consumer(consumer, space.clone(), peer_id, spin_probe);
+        self.register_tcp_consumer(consumer, space.clone(), peer_id, inproc_send_hwm);
         let recv_signal = self.driver.link.spsc.recv_signal.clone();
         let blocking_waker = self.driver.link.spsc.blocking_recv_waker.clone();
 
@@ -104,12 +105,16 @@ impl<'a> PeerLifecycle<'a> {
         consumer: yring::Consumer<crate::Message>,
         space: Arc<StateSignal>,
         peer_id: u64,
-        spin_probe: bool,
+        inproc_send_hwm: Option<usize>,
     ) {
         let capacity = consumer.capacity();
+        // A REP or ROUTER drops when the ring is full. Its send HWM has to fit
+        // beside the consumed slots that the ring still holds.
+        let max_lwm = capacity.saturating_sub(inproc_send_hwm.unwrap_or(0));
         let entry = Arc::new(crate::socket::recv::TcpYringConsumer {
+            max_lwm: max_lwm.max(1),
             capacity,
-            spin_probe,
+            spin_probe: inproc_send_hwm.is_none(),
             consumer: crate::engine::receive_cell::ReceiveCell::new(
                 consumer,
                 self.driver.link.spsc.receive_handles.clone(),

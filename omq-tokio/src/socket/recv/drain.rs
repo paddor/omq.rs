@@ -69,6 +69,7 @@ pub(super) fn drain_peer_source(
     let mut progress = RingDrain {
         remaining: peer.batch_remaining.load(Ordering::Relaxed),
         popped: peer.batch_popped.load(Ordering::Relaxed),
+        max_lwm: peer.max_lwm,
     };
 
     let message = if latency {
@@ -136,7 +137,7 @@ pub(super) fn drain_yring(
     mut on_release: impl FnMut(),
 ) -> usize {
     let mut drained = 0;
-    let lwm = RingDrain::lwm(consumer.capacity());
+    let lwm = progress.watermark(consumer.capacity());
 
     while !budget.exhausted() {
         if progress.remaining == 0 {

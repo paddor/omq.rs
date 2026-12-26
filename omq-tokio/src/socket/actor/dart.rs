@@ -387,7 +387,7 @@ impl SocketDriver {
         } else if let Some(fanin) = &self.link.spsc.fanin {
             fanin_recv_sink(fanin, &self.link.recv_tx, FaninProducer::Dart(capacity))
         } else {
-            super::lifecycle::PeerLifecycle::new(self).yring_sink(peer_id, capacity, true)
+            super::lifecycle::PeerLifecycle::new(self).yring_sink(peer_id, capacity, None)
         };
 
         // DART carries no REQ/REP, so no REP envelope wrap.

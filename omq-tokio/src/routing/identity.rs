@@ -23,7 +23,7 @@ use crate::engine::send_pipe::SendPreparation;
 use crate::engine::signal::StateSignal;
 use crate::engine::{ActorPeerDriverHandle, SendPipeError};
 use crate::routing::peer_outbound::PeerOutbound;
-use crate::routing::{RepEnvelope, rep_reply_body, rep_reply_with_envelope};
+use crate::routing::{RepEnvelope, rep_reply_with_envelope};
 use omq_proto::error::{Error, Result, TrySendError};
 use omq_proto::message::Message;
 use omq_proto::options::Options;
@@ -204,59 +204,32 @@ impl Submitter {
         }
     }
 
-    pub(crate) async fn send_rep(
+    /// Send a reply to `peer_id`. As in libzmq, it is lost when the peer has
+    /// left or its queue is full, so a client that does not read its replies
+    /// never stops the others.
+    pub(crate) fn send_rep(
         &self,
         peer_id: u64,
         envelope: &RepEnvelope,
-        mut msg: Message,
-    ) -> Result<()> {
-        msg = rep_reply_with_envelope(envelope, msg);
-        while let Some(returned) = super::unsent(self.try_send_rep_wire(peer_id, msg))? {
-            msg = returned;
-            self.wait_peer_send_progress(peer_id).await;
-        }
-
-        Ok(())
-    }
-
-    pub(crate) fn try_send_rep(
-        &self,
-        peer_id: u64,
-        envelope: &RepEnvelope,
-        msg: Message,
+        body: Message,
     ) -> core::result::Result<(), TrySendError> {
-        let wire = rep_reply_with_envelope(envelope, msg);
-        match self.try_send_rep_wire(peer_id, wire) {
-            Ok(()) => Ok(()),
-            Err(TrySendError::Full(wire)) => {
-                Err(TrySendError::Full(rep_reply_body(envelope, wire)))
-            }
-            Err(error) => Err(error),
-        }
-    }
-
-    fn try_send_rep_wire(
-        &self,
-        peer_id: u64,
-        msg: Message,
-    ) -> core::result::Result<(), TrySendError> {
+        let reply = rep_reply_with_envelope(envelope, body);
         let mut g = self.inner.lock().expect("identity inner poisoned");
         let closed = g.closed;
 
-        let Some(peer) = g.peers.get_mut(&peer_id) else {
-            if closed {
-                return Err(TrySendError::Closed);
-            }
-
-            return Ok(());
+        let sent = match g.peers.get_mut(&peer_id) {
+            Some(peer) => peer.target.try_send(reply, &self.data_lanes),
+            None => Err(SendPipeError::Closed(reply)),
         };
 
-        match peer.target.try_send(msg, &self.data_lanes) {
+        // Payload owners may reenter routing when a lost reply is dropped.
+        drop(g);
+
+        match sent {
             #[cfg(feature = "dart")]
             Err(SendPipeError::Invalid(error)) => Err(TrySendError::Error(error)),
-            Err(SendPipeError::Full(m)) => Err(TrySendError::Full(m)),
             Err(SendPipeError::Closed(_)) if closed => Err(TrySendError::Closed),
-            Ok(()) | Err(SendPipeError::Closed(_)) => Ok(()),
+            Ok(()) | Err(SendPipeError::Full(_) | SendPipeError::Closed(_)) => Ok(()),
         }
     }
 
@@ -538,7 +511,11 @@ impl IdentitySend {
 
     /// Whether a message to a peer with a full queue is lost.
     pub(crate) fn drops_when_full(&self) -> bool {
-        self.socket_type == SocketType::Router && !self.router_mandatory
+        match self.socket_type {
+            SocketType::Router => !self.router_mandatory,
+            SocketType::Rep => true,
+            _ => false,
+        }
     }
 
     pub(crate) fn supports_inproc_direct(&self) -> bool {

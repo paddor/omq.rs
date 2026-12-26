@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `REP` drops a reply when `SNDHWM` replies already wait for that client, as in
+  libzmq. `send` waited instead, so a client that read no replies kept all others
+  waiting.
+
 ### Fixed
 
 - PAIR and CHANNEL sockets of `pyomq.asyncio` return the messages of successive

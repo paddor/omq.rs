@@ -8,7 +8,11 @@
 //!   REP server.
 //! - REP survives a client disconnect mid-cycle and serves the next client.
 
+#[path = "req_rep/slow_client.rs"]
+mod slow_client;
 mod test_support;
+#[path = "req_rep/window.rs"]
+mod window;
 
 use std::collections::HashSet;
 use std::net::Ipv4Addr;

@@ -310,6 +310,35 @@ fn a_dropped_receiver_releases_what_the_shared_lane_holds() {
     drop((own, shared));
 }
 
+/// The default send HWM makes a lane of 1024 slots, for each peer of a REP.
+#[test]
+fn only_a_lane_that_sends_has_room_for_the_send_hwm() {
+    let (root, _receiver) = hwm_channel(1000);
+    let clone = SenderLanes::default().bind(&root);
+    let registrar = lane(&clone).template.registrar.lock().unwrap();
+    assert_eq!(registrar.capacity(), 1);
+
+    let mut producer = lane(&clone).producer.lock().unwrap();
+    assert!(producer.as_mut().unwrap().sender.capacity() >= 1000);
+}
+
+#[test]
+fn a_dropped_receiver_frees_the_queues_of_idle_clones() {
+    let (root, receiver) = hwm_channel(1000);
+    let own = occupy_lanes(&root);
+    let shared = SenderLanes::default().bind(&root);
+    own[0].try_send(message(1)).unwrap();
+
+    drop(receiver);
+    for sender in own.iter().chain([&shared]) {
+        assert!(lane(sender).producer.lock().unwrap().is_none());
+        assert!(matches!(
+            sender.try_send(message(2)),
+            Err(legacy::error::TrySendError::Closed(_))
+        ));
+    }
+}
+
 struct ArcBytes(Arc<[u8; 128]>);
 
 impl AsRef<[u8]> for ArcBytes {

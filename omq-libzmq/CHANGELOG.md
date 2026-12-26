@@ -57,6 +57,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ZMQ_CONFLATE`, `OMQ_ON_MUTE`, and `OMQ_WORKLOAD_PROFILE` fail with `EBUSY` when
   they change after the first bind, connect, send, or receive. They had no effect
   there, without an error, so a slow receiver still got all old messages.
+- `ZMQ_CONNECT_ROUTING_ID` works on ROUTER and STREAM: the next connect gives its
+  peer that ID, and messages to it wait for the connection. It was accepted, and
+  messages to that ID were lost.
 - `ZMQ_INVERT_MATCHING` works on PUB and XPUB: they publish to the peers that have
   no matching subscription. It was accepted, and they went on as without it.
 - `ZMQ_XPUB_WELCOME_MSG` works as in libzmq: a PUB or XPUB sends it to each new

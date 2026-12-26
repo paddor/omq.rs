@@ -47,6 +47,27 @@ fn message(optval: OptIn) -> Result<Option<Bytes>, c_int> {
     Ok((!bytes.is_empty()).then(|| Bytes::from(bytes)))
 }
 
+/// `ZMQ_CONNECT_ROUTING_ID` of the next connect. A REP takes it, but its
+/// messages have no routing IDs that it could change.
+pub(super) fn set_connect_routing_id(
+    sock: &Arc<OmqSocket>,
+    option: c_int,
+    optval: OptIn,
+) -> Result<bool, c_int> {
+    if option != ZMQ_CONNECT_ROUTING_ID {
+        return Ok(false);
+    }
+
+    let id = message(optval)?.ok_or(libc::EINVAL)?;
+    change_upcoming(sock, |options| options.connect_routing_id = Some(id))
+}
+
+/// A connect has succeeded, and with the routing ID that was set for it.
+pub(crate) fn connected(sock: &OmqSocket) -> Result<(), c_int> {
+    overlay(sock)?.libzmq.connect_routing_id = None;
+    Ok(())
+}
+
 /// How a publisher treats its subscribers.
 pub(super) fn set_publisher_option(
     sock: &Arc<OmqSocket>,

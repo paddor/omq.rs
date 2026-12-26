@@ -90,6 +90,29 @@ impl SocketDriver {
         generated_identity(id.wrapping_add(self.first_identity.into()))
     }
 
+    /// The identity that the application chose for a peer that a ROUTER dialed.
+    /// It counts instead of the one that the peer declares.
+    fn chosen_identity(&self, peer_id: u64) -> Option<bytes::Bytes> {
+        let origin = &self.peers.get(&peer_id)?.origin;
+        let chosen = origin.options.libzmq.connect_routing_id.as_ref();
+        chosen
+            .filter(|_| self.socket_type == SocketType::Router && origin.side.is_connect())
+            .cloned()
+    }
+
+    /// Whether the application chose `identity` for another connect route. That
+    /// route keeps it, also without a connection.
+    fn identity_chosen_for_other(&self, peer_id: u64, identity: &bytes::Bytes) -> bool {
+        let routes = &self.routing.send_strategy;
+        let Some(holder) = routes.peer_for_identity(identity) else {
+            return false;
+        };
+
+        let chosen =
+            self.endpoints.dialer(holder).is_some() || self.chosen_identity(holder).is_some();
+        chosen && self.chosen_identity(peer_id).is_none()
+    }
+
     /// A generated identity that no peer has. Another one can have declared it,
     /// and the numbers repeat after 2^32 connections.
     fn unused_identity(&self, peer_id: u64) -> bytes::Bytes {
@@ -232,9 +255,9 @@ impl SocketDriver {
         peer_minor: u8,
         peer_properties: Arc<PeerProperties>,
     ) {
-        let identity = peer_properties
-            .identity
-            .clone()
+        let identity = self
+            .chosen_identity(peer_id)
+            .or_else(|| peer_properties.identity.clone())
             .unwrap_or_else(|| self.unused_identity(peer_id));
 
         if let Some(reason) = self.handshake_rejection(peer_id, &identity, &peer_properties) {
@@ -321,7 +344,9 @@ impl SocketDriver {
         identity: &bytes::Bytes,
         authentication: &PeerAuthentication,
     ) -> Option<&'static str> {
-        if self.identity_generated_for_other(peer_id, identity) {
+        if self.identity_generated_for_other(peer_id, identity)
+            || self.identity_chosen_for_other(peer_id, identity)
+        {
             return Some("routing identity already in use");
         }
 

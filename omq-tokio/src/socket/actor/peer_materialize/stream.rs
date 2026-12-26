@@ -24,14 +24,15 @@ impl SocketDriver {
         // Bind side names peers by peer id. Connect side keeps the route id
         // that connect() already reported.
         let route_id = peer.route_id;
-        let identity = self.generated_identity(match peer.side {
-            Side::Bind => peer_id,
-            Side::Connect => route_id,
-        });
-
-        if peer.side == Side::Bind {
+        let identity = match peer.side {
+            Side::Connect => self.connect_identity(route_id, &peer.options),
+            Side::Bind => None,
+        };
+        let identity = identity.unwrap_or_else(|| {
+            let identity = self.generated_identity(peer_id);
             self.last_stream_routing_id = Some(identity.clone());
-        }
+            identity
+        });
 
         let Some(RawStreamTask {
             handle,

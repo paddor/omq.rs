@@ -75,6 +75,10 @@ name = "omq_libzmq_pubsub_options"
 path = "tests/pubsub_options.rs"
 
 [[test]]
+name = "omq_libzmq_routing_options"
+path = "tests/routing_options.rs"
+
+[[test]]
 name = "omq_libzmq_fork"
 path = "tests/fork.rs"
 

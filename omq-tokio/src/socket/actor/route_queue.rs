@@ -46,6 +46,12 @@ pub(super) struct CarriedQueue {
     rx: SendPipeConsumer,
 }
 
+impl CarriedQueue {
+    pub(super) fn into_ends(self) -> (SendPipeProducer, SendPipeConsumer) {
+        (self.tx, self.rx)
+    }
+}
+
 impl SocketDriver {
     /// Lend a route's queue to its new connection.
     pub(super) fn lend_route_queue(&self, route_id: u64) -> Option<SendPipeLease> {
@@ -129,13 +135,19 @@ impl SocketDriver {
 
     /// Route sends to a held queue, as the connection is ready.
     pub(super) fn release_route_producer(&mut self, route_id: u64) {
-        let held = self
-            .route_without_early_sends(route_id)
-            .and_then(|dialer| dialer.queue.parked.take());
-        if let Some(tx) = held {
-            self.routing
-                .send_strategy
-                .redial_connect_pipe(route_id, route_id, Some(tx));
+        let Some(dialer) = self.route_without_early_sends(route_id) else {
+            return;
+        };
+        let Some(tx) = dialer.queue.parked.take() else {
+            return;
+        };
+
+        let options = dialer.options.clone();
+        let identity = self.connect_identity(route_id, &options);
+        let routes = &mut self.routing.send_strategy;
+        match identity {
+            Some(identity) => routes.insert_named_pipe(route_id, identity, tx),
+            None => routes.redial_connect_pipe(route_id, route_id, Some(tx)),
         }
     }
 

@@ -19,6 +19,13 @@ pub(super) enum PeerTarget {
 }
 
 impl PeerTarget {
+    pub(super) fn into_pipe(self) -> Option<SendPipeProducer> {
+        match self {
+            Self::Pipe(pipe) | Self::RepInproc(pipe) => Some(pipe),
+            Self::Direct(_) | Self::Inbox(_) => None,
+        }
+    }
+
     /// See [`PeerOutbound::discards`].
     pub(super) fn discards(&self) -> bool {
         match self {

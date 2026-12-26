@@ -32,6 +32,7 @@ mod set_security;
 
 use codes::DEFAULT_HANDSHAKE_IVL_MS;
 pub use get::zmq_getsockopt;
+pub(crate) use live::connected;
 pub(crate) use raw::OptOut;
 pub(crate) use set::apply_req_rules;
 pub use set::zmq_setsockopt;

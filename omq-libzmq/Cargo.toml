@@ -67,6 +67,10 @@ name = "omq_libzmq_basic"
 path = "tests/basic.rs"
 
 [[test]]
+name = "omq_libzmq_connection_events"
+path = "tests/connection_events.rs"
+
+[[test]]
 name = "omq_libzmq_pubsub_options"
 path = "tests/pubsub_options.rs"
 

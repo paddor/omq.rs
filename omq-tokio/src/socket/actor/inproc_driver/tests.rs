@@ -37,6 +37,7 @@ fn pair_ctx(
             socket_close_state: recv.clone(),
         },
         send: SendRoutes::new(None, crate::engine::SendPipeLease::default(), None, false),
+        messages: ConnectionMessages::default(),
         outside: RelayOutside {
             peer_control,
             peer_props: Arc::new(

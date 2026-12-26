@@ -487,8 +487,8 @@ const SOCKET_OPTION_MATRIX: &[SocketOptionEntry] = &[
     ),
     opt(
         "ZMQ_DISCONNECT_MSG",
-        SetStatus::AcceptedNoop,
-        GetStatus::CompatDefault,
+        SetStatus::Command,
+        GetStatus::WriteOnly,
     ),
     opt("ZMQ_EVENTS", SetStatus::AcceptedNoop, GetStatus::State),
     opt("ZMQ_FD", SetStatus::AcceptedNoop, GetStatus::State),
@@ -542,16 +542,8 @@ const SOCKET_OPTION_MATRIX: &[SocketOptionEntry] = &[
         SetStatus::RoundTrip,
         GetStatus::RoundTrip,
     ),
-    opt(
-        "ZMQ_HELLO_MSG",
-        SetStatus::AcceptedNoop,
-        GetStatus::CompatDefault,
-    ),
-    opt(
-        "ZMQ_HICCUP_MSG",
-        SetStatus::AcceptedNoop,
-        GetStatus::CompatDefault,
-    ),
+    opt("ZMQ_HELLO_MSG", SetStatus::Command, GetStatus::WriteOnly),
+    opt("ZMQ_HICCUP_MSG", SetStatus::Command, GetStatus::WriteOnly),
     opt("ZMQ_IDENTITY", SetStatus::RoundTrip, GetStatus::RoundTrip),
     opt("ZMQ_IMMEDIATE", SetStatus::RoundTrip, GetStatus::RoundTrip),
     opt(
@@ -1124,7 +1116,7 @@ fn option_status_counts_are_stable() {
     }
 
     assert_eq!(counts.get("RoundTrip/RoundTrip"), Some(&48));
-    assert_eq!(counts.get("AcceptedNoop/CompatDefault"), Some(&51));
+    assert_eq!(counts.get("AcceptedNoop/CompatDefault"), Some(&48));
     assert_eq!(counts.get("AcceptedNoop/State"), Some(&8));
-    assert_eq!(counts.get("Command/WriteOnly"), Some(&2));
+    assert_eq!(counts.get("Command/WriteOnly"), Some(&5));
 }

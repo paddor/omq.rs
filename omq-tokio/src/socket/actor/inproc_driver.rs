@@ -2,9 +2,11 @@
 
 use super::{DisconnectReason, Message, ZmtpEvent, mpsc};
 use crate::engine::PeerEvent;
+use crate::engine::connection_messages::ConnectionMessages;
 use crate::engine::peer_events::SubscriptionGate;
 use crate::transport::inproc::{RelayControl, SettleGuard};
 
+mod farewell;
 mod output;
 mod replaced;
 
@@ -20,6 +22,7 @@ pub(super) struct InprocDriverCtx {
     pub(super) max_message_size: Option<usize>,
     pub(super) receive: ReceiveRoutes,
     pub(super) send: SendRoutes,
+    pub(super) messages: ConnectionMessages,
     pub(super) outside: RelayOutside,
 }
 
@@ -194,6 +197,7 @@ async fn inproc_peer_driver_body(
         .await
     {
         relay.run(&outside.peer_control, completion).await;
+        relay.deliver_farewell(completion).await;
     }
     if let Some(input) = relay.into_replaced_input() {
         input.deliver().await;
@@ -249,6 +253,7 @@ struct InprocRelay {
     budget: omq_proto::flow::DrainBudget,
     receive: ReceiveRoutes,
     send: SendRoutes,
+    messages: ConnectionMessages,
     max_message_size: Option<usize>,
     cancel: tokio_util::sync::CancellationToken,
     peer_id: u64,
@@ -287,6 +292,7 @@ impl InprocRelay {
             max_message_size,
             receive,
             send,
+            messages,
             outside,
             completion: _,
         } = ctx;
@@ -308,6 +314,7 @@ impl InprocRelay {
             budget: omq_proto::flow::DrainBudget::new(64, 64 * 1024),
             receive,
             send,
+            messages,
             max_message_size,
             cancel,
             peer_id,
@@ -579,6 +586,9 @@ impl InprocRelay {
             self.pending
                 .outbound
                 .push_front(Message::single(bytes::Bytes::new()));
+        }
+        if let Some(hello) = self.messages.hello.take() {
+            self.pending.outbound.push_front(hello);
         }
         self.data_plane_active = true;
     }

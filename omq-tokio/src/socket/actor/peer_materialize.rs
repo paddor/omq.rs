@@ -8,6 +8,7 @@ use super::{
     ZmtpConnection, peer_ident_socket_addr,
 };
 use crate::engine::codec::CodecSetup;
+use crate::engine::connection_messages::ConnectionMessages;
 use crate::engine::driver::{ActorLink, ReceiveProfile};
 use crate::engine::framing::WireFraming;
 use crate::engine::send_pipe::SendPipeProducerHandle;
@@ -353,8 +354,11 @@ fn configure_actor_driver(
     let latency_polling = local_latency_polling(socket, &peer.endpoint, profile.latency);
     let receive_profile =
         ReceiveProfile::from_workload_for_socket(profile.workload, socket.socket_type);
+    let messages =
+        ConnectionMessages::for_wire(socket.socket_type, &peer.options, peer.side.is_connect());
 
     peer_driver
+        .with_messages(messages)
         .with_setup_deadline(
             setup.and_then(|state| state.deadline),
             setup.map(|state| state.cancel.clone()),

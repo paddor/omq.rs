@@ -17,6 +17,7 @@ use super::{
 use crate::engine::{
     actor_output::PeerOutlet,
     compression_pool::EncoderLoan,
+    connection_messages::ConnectionMessages,
     control_inbox,
     peer_completion::CompletionProgress,
     peer_events::{EventRoute, PeerEventDispatch},
@@ -40,6 +41,7 @@ use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
 mod activation;
 mod closing;
+mod farewell;
 mod full_queue;
 mod paced_io;
 mod replaced;
@@ -353,6 +355,9 @@ struct Session<'c> {
     transmit_slot: Option<Arc<PeerTransmitSlot>>,
     delivery: Delivery,
     config: PeerDriverConfig,
+    messages: ConnectionMessages,
+    /// The input has ended, so the peer closed this connection.
+    input_ended: bool,
     cancel: CancellationToken,
     outlet: PeerOutlet<'c>,
     inbox: control_inbox::Receiver,
@@ -488,6 +493,9 @@ where
         };
 
         let result = session.serve_to_the_end(&mut io, &mut waits).await;
+        // A wait for a permit would take the space for the farewell.
+        waits.authenticated.rearm();
+        session.deliver_farewell(&result).await;
         *transport = Some(io);
         result
     }
@@ -536,6 +544,8 @@ where
                 FullQueue::new(self.receive_handles, self.redials),
             ),
             config: self.config,
+            messages: self.messages,
+            input_ended: false,
             cancel: self.cancel,
             outlet: PeerOutlet::new(self.peer_out, self.peer_id, completion),
             inbox: self.inbox,
@@ -574,6 +584,7 @@ impl<'c> Session<'c> {
 
     /// Peer EOF: no later write can reach the peer.
     fn close_on_eof(&mut self) {
+        self.input_ended = true;
         self.mark_slot_dead();
         self.cancel.cancel();
         self.inbox.close();
@@ -610,10 +621,15 @@ impl<'c> Session<'c> {
 
     fn start_data_plane(&mut self) -> Result<()> {
         debug_assert!(self.output.frames.is_empty());
-        if self.config.probe_router {
-            // Probes are data messages and require the same transport framing.
+        let hello = self.messages.hello.take();
+        let probe = self
+            .config
+            .probe_router
+            .then(|| Message::single(bytes::Bytes::new()));
+        for message in hello.into_iter().chain(probe) {
+            // These are data messages and require the same transport framing.
             self.output.encoding.batch_encode(
-                &Message::single(bytes::Bytes::new()),
+                &message,
                 || None,
                 &mut self.connection,
                 &mut self.output.frames,

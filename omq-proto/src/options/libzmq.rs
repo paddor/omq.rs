@@ -1,0 +1,15 @@
+//! Options of libzmq that the native API does not offer.
+
+use bytes::Bytes;
+
+/// Options that only the C library sets. A bind or connect captures those that
+/// belong to its connections.
+#[derive(Clone, Debug, Default)]
+pub struct LibzmqOptions {
+    /// `ZMQ_HELLO_MSG`: the first message to each peer.
+    pub hello_message: Option<Bytes>,
+    /// `ZMQ_DISCONNECT_MSG`: received when a peer that connected here is gone.
+    pub disconnect_message: Option<Bytes>,
+    /// `ZMQ_HICCUP_MSG`: received when a connection of this side is lost.
+    pub hiccup_message: Option<Bytes>,
+}

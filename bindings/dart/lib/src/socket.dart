@@ -633,9 +633,16 @@ final class Socket {
 
   /// Closes the socket. Pending async waits fail with an
   /// [OmqClosedException]. Idempotent.
+  ///
+  /// The final frame of a committed message is lost if it still would block.
   void close() {
     if (isClosed) return;
     final handle = _handle;
+    try {
+      _flushTail(handle);
+    } on OmqException {
+      // The message has no way out any more.
+    }
     while (zmq_close(handle) < 0) {
       final errno = zmq_errno();
       if (errno != eintr) throw error('close', errno);

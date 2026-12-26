@@ -15,6 +15,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `zmq_bind` and `zmq_connect` fail with `ENOCOMPATPROTO` when the socket type
+  does not fit the transport: a RADIO that binds `udp://`, a DISH that connects
+  to it, any other type there, or a STREAM without TCP. They gave
+  `EPROTONOSUPPORT`, as for an unknown transport.
+- `zmq_join` fails with `EINVAL` for a group that the DISH has joined already,
+  `zmq_leave` for one that it has not joined, and both for a name of more than
+  255 bytes, as in libzmq. They returned 0. A name does not have to be UTF-8,
+  and on other sockets both fail with `ENOTSUP`, not `EPROTONOSUPPORT`.
+- `ZMQ_SNDMORE` fails with `EINVAL` on CLIENT, SERVER, SCATTER, CHANNEL and
+  RADIO sockets, as in libzmq. Before, the frame was kept and the final frame
+  failed instead, or the RADIO took the first frame for the group. On a DISH
+  it fails with `ENOTSUP`.
 - `ZMQ_PAIR` and `ZMQ_CHANNEL` return the messages of successive connections in
   order. When the application read late, the messages of the third and later
   connections came mixed with those of earlier ones. With ZAP the second
@@ -112,6 +124,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and a late reply to an earlier request counted as the reply to the next one.
 - A `ZMQ_ROUTER` that sends a routing ID without `ZMQ_SNDMORE` sends nothing, as
   in libzmq. The peer got an empty message.
+- These errors have the errno of libzmq: `EADDRINUSE` for an inproc name in use,
+  `ENOENT` for `zmq_unbind` and `zmq_disconnect` of an unknown endpoint,
+  `EPROTONOSUPPORT` for an unknown transport, `ENOTSUP` for `zmq_send` on a
+  socket that only receives. A `ZMQ_REP` without a request refuses already the
+  first frame of a reply.
 - `zmq_msg_gets` returns the IP address of the peer as `Peer-Address` on sockets
   with ZAP, as in libzmq. It returned an empty string.
 - Generated routing IDs have five bytes, as in libzmq, on `ZMQ_STREAM` and
@@ -216,6 +233,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the others, where they waited, for ever if the endpoint never came up. The
   option now also works on `ZMQ_PAIR` and `ZMQ_CHANNEL`, and no longer keeps an
   inproc socket from sending before the bind.
+- `zmq_socket_monitor` accepts only `inproc://` addresses. Any other transport
+  fails with `EPROTONOSUPPORT`, as in libzmq. It published the events there. An
+  event mask with more than 16 bits fails with `EINVAL`.
+- `zmq_bind` and `zmq_connect` fail with `ENAMETOOLONG` for an `ipc://` path that
+  no Unix socket address can hold, as in libzmq. `zmq_bind` failed with `EIO`.
+  `zmq_connect` returned 0, and the socket never connected.
 - `ZMQ_HEARTBEAT_TTL` is cut to tenths of a second and refuses values above
   6553599 with `EINVAL`, as documented by libzmq. Such a value was accepted, and
   `zmq_bind` or `zmq_connect` then failed.
@@ -224,6 +247,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A peer that leaves in the middle of a message no longer fails the last frame of
   a `ZMQ_STREAM` or a mandatory `ZMQ_ROUTER` with `EHOSTUNREACH`. As in libzmq,
   only the routing ID reports a missing peer; the rest is dropped.
+- A `ZMQ_SERVER` refuses a message without a routing ID with `EHOSTUNREACH`, as
+  in libzmq, not with `EPROTONOSUPPORT`.
 
 ## [0.19.0] - 2026-12-24
 

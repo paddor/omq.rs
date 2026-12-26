@@ -28,6 +28,8 @@ performance, or support for every draft/platform feature.
 - `zmq_connect_peer()` is a stub: it returns zero for the historical ABI
   shape but sets `errno` to `ENOTSUP`. `zmq_disconnect_peer()` works on SERVER
   sockets only; on others it returns `-1` with `ENOTSUP`.
+- `ZMQ_STREAM` works over `tcp://` only. On any other transport `zmq_bind()` and
+  `zmq_connect()` fail with `ENOCOMPATPROTO`.
 - `zmq_socket_monitor_versioned()` supports monitor version 1 only. Monitor v2
   and `ZMQ_EVENT_PIPES_STATS` are not implemented.
 - `zmq_socket_monitor_pipes_stats()` and `zmq_socket_get_peer_state()` return

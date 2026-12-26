@@ -25,6 +25,9 @@ pub extern "C" fn zmq_socket_monitor(
 
     // SAFETY: C callers pass null or a pointer from this API.
     let sock = c_try!(unsafe { crate::handle::socket(sock_ptr) });
+    let Ok(events_mask) = u16::try_from(events) else {
+        return fail(libc::EINVAL);
+    };
     // addr == NULL means stop monitoring.
     if addr.is_null() {
         c_try!(stop_monitor(sock));
@@ -36,10 +39,11 @@ pub extern "C" fn zmq_socket_monitor(
         return fail(libc::EINVAL);
     };
 
-    let Ok(endpoint) = omq_tokio::Endpoint::from_str(addr_str) else {
-        return fail(libc::EINVAL);
-    };
-    let events_mask = events as u16;
+    let endpoint =
+        c_try!(omq_tokio::Endpoint::from_str(addr_str).map_err(|error| map_omq_err(&error)));
+    if !matches!(endpoint, omq_tokio::Endpoint::Inproc { .. }) {
+        return fail(crate::error::EPROTONOSUPPORT);
+    }
 
     // A new monitor replaces the old one.
     c_try!(stop_monitor(sock));

@@ -1,6 +1,6 @@
 //! Send and receive state owned by the application thread.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -94,6 +94,8 @@ pub(crate) struct EndpointState {
     /// Subscriptions and joins made before there is a backend socket. That
     /// one gets them when it is created, so that they fix no options.
     pub early_topics: Mutex<Vec<Command>>,
+    /// What `zmq_join` joined and `zmq_leave` did not leave yet.
+    pub joined_groups: Mutex<HashSet<Bytes>>,
 }
 
 impl EndpointState {
@@ -103,6 +105,7 @@ impl EndpointState {
             bound_or_connected: AtomicBool::new(false),
             connect_count: AtomicUsize::new(0),
             early_topics: Mutex::new(Vec::new()),
+            joined_groups: Mutex::new(HashSet::new()),
         }
     }
 }

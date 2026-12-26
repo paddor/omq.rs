@@ -211,8 +211,9 @@ pub(crate) fn bind(
         if let Some(existing) = names.bound.get(name)
             && !existing.tx.is_closed()
         {
-            return Err(Error::InvalidEndpoint(format!(
-                "inproc name already bound: {name}"
+            return Err(Error::Io(std::io::Error::new(
+                std::io::ErrorKind::AddrInUse,
+                format!("inproc name already bound: {name}"),
             )));
         }
 

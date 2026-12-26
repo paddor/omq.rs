@@ -126,7 +126,7 @@ async fn double_bind_rejected() {
     .unwrap();
     assert!(matches!(
         bind(registry, "test-dup", snap(SocketType::Pair), config()),
-        Err(Error::InvalidEndpoint(_))
+        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::AddrInUse
     ));
 }
 

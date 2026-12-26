@@ -1150,6 +1150,16 @@ def _retry_after_wake[T](fd: int, try_fn: Callable[[], T | None]) -> T | None:
                 pass
 
 
+def _wait_readable(fd: int, seconds: float | None) -> bool:
+    """Wait for ``fd``, at most 24 days. ``select()`` only takes fds up to 1023."""
+    waiter = _select.poll()
+    assert sys.platform != "win32"  # waits on event handles instead
+    waiter.register(fd, _select.POLLIN)
+    return bool(
+        waiter.poll(None if seconds is None else min(seconds * 1000, 2**31 - 1))
+    )
+
+
 def _deadline(flags: int, timeout_ms: int) -> float | None:
     """When a call that would block raises Again. None: never."""
     if flags & NOBLOCK:
@@ -1334,7 +1344,7 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
                     return result
 
                 while True:
-                    _select.select([fd], [], [], _seconds_left(deadline))
+                    _wait_readable(fd, _seconds_left(deadline))
                     try:
                         result = _retry_after_wake(fd, try_fn)
                     except _native.ZMQError as e:
@@ -1562,7 +1572,7 @@ class _ShadowSocket(_SocketOptionsBase[_native.AsyncSocket, "Context[Socket]"]):
             try:
                 sent = try_send()
                 while sent is None:
-                    _select.select([fd], [], [], _seconds_left(deadline))
+                    _wait_readable(fd, _seconds_left(deadline))
                     sent = _retry_after_wake(fd, try_send)
                 return sent[0]
             finally:

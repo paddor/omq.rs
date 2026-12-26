@@ -180,14 +180,14 @@ async def test_blocking_receive_leaves_the_wake_for_an_awaited_one(
 
         messages = [b"1", b"2"]
 
-        def select_after_send(*args):
+        def wait_after_send(*args):
             while messages:
                 push.send(messages.pop(0))
-            return select.select(*args)
+            return wait_readable(*args)
 
-        proxy = types.SimpleNamespace(select=select_after_send)
-        monkeypatch.setattr(pyomq, "_select", proxy)
-        monkeypatch.setattr(zmq_async, "_select", proxy)
+        wait_readable = pyomq._wait_readable
+        monkeypatch.setattr(pyomq, "_wait_readable", wait_after_send)
+        monkeypatch.setattr(zmq_async, "_wait_readable", wait_after_send)
         if blocking == "result":
             assert pull.recv().result() == b"1"
         else:
@@ -246,18 +246,18 @@ async def test_blocking_send_leaves_the_wake_for_an_awaited_one(
         awaited = asyncio.create_task(_await(sent))
         await asyncio.sleep(0)
 
-        def select_after_drain(*args):
+        def wait_after_drain(*args):
             nonlocal accepted
             if accepted:
                 pull.connect(push.last_endpoint)
             while accepted:
                 assert pull.recv() == b"fill"
                 accepted -= 1
-            return select.select(*args)
+            return wait_readable(*args)
 
-        proxy = types.SimpleNamespace(select=select_after_drain)
-        monkeypatch.setattr(pyomq, "_select", proxy)
-        monkeypatch.setattr(zmq_async, "_select", proxy)
+        wait_readable = pyomq._wait_readable
+        monkeypatch.setattr(pyomq, "_wait_readable", wait_after_drain)
+        monkeypatch.setattr(zmq_async, "_wait_readable", wait_after_drain)
         # The peer frees every slot, but the queue asks for one wake.
         if blocking == "result":
             assert push.send(b"last").result() is None
@@ -292,18 +292,18 @@ def test_close_wakes_every_pending_result(tcp_endpoint, monkeypatch, direction):
             sock.close(linger=0)
             return os.read(fd, size)
 
-        def first_then_select(*args):
+        def first_then_wait(*args):
             # The first wait runs to its end after the second one looked at
             # the queue and before it sleeps.
-            monkeypatch.setattr(zmq_async, "_select", select)
+            monkeypatch.setattr(zmq_async, "_wait_readable", wait_readable)
             with pytest.raises(pyomq.ZMQError):
                 first.result()
-            return select.select(*args)
+            return wait_readable(*args)
 
         proxy = types.SimpleNamespace(**vars(os) | {"read": close_then_read})
         monkeypatch.setattr(pyomq, "os", proxy)
-        proxy = types.SimpleNamespace(select=first_then_select)
-        monkeypatch.setattr(zmq_async, "_select", proxy)
+        wait_readable = pyomq._wait_readable
+        monkeypatch.setattr(zmq_async, "_wait_readable", first_then_wait)
         with pytest.raises(pyomq.ZMQError):
             _result_within(second)
     finally:
@@ -456,3 +456,37 @@ def test_windows_schedule_failure_releases_native_claim():
 
     assert native.clear_calls == 1
     assert native.complete_calls == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix fd readiness path only")
+@pytest.mark.parametrize("blocking", ["result", "shadow"])
+def test_blocking_calls_take_high_descriptors(inproc_endpoint, blocking):
+    """select() refuses those above 1023."""
+    import resource
+
+    assert sys.platform != "win32"
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard != resource.RLIM_INFINITY and hard < 2048:
+        pytest.skip("this process may not open enough descriptors")
+    resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, 2048), hard))
+    opened: list[int] = []
+    try:
+        with zmq_async.Context() as ctx:
+            push, pull = ctx.socket(pyomq.PUSH), ctx.socket(pyomq.PULL)
+            pull.bind(inproc_endpoint)
+            push.connect(inproc_endpoint)
+            while not opened or opened[-1] < 1023:
+                opened.append(os.dup(0))
+
+            if blocking == "result":
+                receive = pull.recv().result
+            else:
+                receive = pyomq.Socket.shadow(pull).recv
+            with concurrent.futures.ThreadPoolExecutor(1) as executor:
+                received = executor.submit(receive)
+                push.send(b"1")
+                assert received.result(20) == b"1"
+    finally:
+        for fd in opened:
+            os.close(fd)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))

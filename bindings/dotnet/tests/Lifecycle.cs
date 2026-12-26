@@ -24,6 +24,54 @@ static async Task AsyncSendUnderHwmIsBounded()
     catch (OperationCanceledException) { }
 }
 
+static async Task CanceledSendTellsWhetherItWasSent()
+{
+    // The receiver makes room in the moment of the cancellation. Whatever
+    // wins, a canceled message never arrives and a sent one arrives once.
+    using var context = new Context();
+    using var pull = context.CreateSocket(SocketType.Pull, new SocketOptions { Linger = 0, ReceiveHwm = 1 });
+    using var push = context.CreateSocket(SocketType.Push, new SocketOptions { Linger = 0, SendHwm = 1 });
+    pull.Bind("inproc://dotnet-canceled-send");
+    push.Connect("inproc://dotnet-canceled-send");
+
+    var sent = new List<int>();
+    var received = new List<int>();
+    void Drain()
+    {
+        while (pull.TryReceive(out Message? message)) received.Add(BitConverter.ToInt32(message!.Data));
+    }
+
+    int next = 0;
+    int canceled = 0;
+    for (int round = 0; round < 500; round++)
+    {
+        while (push.TrySend(BitConverter.GetBytes(next))) sent.Add(next++);
+        using var cancellation = new CancellationTokenSource();
+        int number = next++;
+        Task pending = push.SendAsync(BitConverter.GetBytes(number), cancellation.Token);
+        Task drain = Task.Run(Drain);
+        Thread.SpinWait(round * 20);
+        cancellation.Cancel();
+        await drain;
+        try
+        {
+            await pending.WaitAsync(TimeSpan.FromSeconds(5));
+            sent.Add(number);
+        }
+        catch (OperationCanceledException) { canceled++; }
+        Drain();
+    }
+
+    while (received.Count < sent.Count)
+    {
+        Check(SpinWait.SpinUntil(() => { int count = received.Count; Drain(); return received.Count > count; }, 1000), $"sent {sent.Count} messages, {received.Count} arrived");
+    }
+    Drain();
+    int[] unexpected = received.Except(sent).ToArray();
+    Check(unexpected.Length == 0, $"{unexpected.Length} of {canceled} canceled messages arrived");
+    Check(received.Order().SequenceEqual(sent.Order()), $"sent {sent.Count} messages, {received.Count} arrived");
+}
+
 static async Task ShutdownAndCancellationBoundPoll()
 {
     using var context = new Context();
@@ -202,6 +250,7 @@ static void SerializedThreadMigration()
 }
 
 await AsyncSendUnderHwmIsBounded();
+await CanceledSendTellsWhetherItWasSent();
 await ShutdownAndCancellationBoundPoll();
 await ShutdownCompletesPendingSend();
 await MonitorStopWakesReceive();

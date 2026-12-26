@@ -76,42 +76,9 @@ macro_rules! c_try {
 
 pub(crate) use c_try;
 
-/// Codes that POSIX defines keep their system value, as in libzmq:
-/// `zmq.h` defines a HAUSNUMERO fallback only where `<errno.h>` lacks one.
-#[cfg(unix)]
-mod posix {
-    use std::ffi::c_int;
-
-    pub(crate) const ENOTSUP: c_int = libc::ENOTSUP;
-    pub(crate) const EPROTONOSUPPORT: c_int = libc::EPROTONOSUPPORT;
-    pub(crate) const ENOBUFS: c_int = libc::ENOBUFS;
-    pub(crate) const ENETDOWN: c_int = libc::ENETDOWN;
-    pub(crate) const EADDRINUSE: c_int = libc::EADDRINUSE;
-    pub(crate) const EADDRNOTAVAIL: c_int = libc::EADDRNOTAVAIL;
-    pub(crate) const ECONNREFUSED: c_int = libc::ECONNREFUSED;
-    pub(crate) const EINPROGRESS: c_int = libc::EINPROGRESS;
-    pub(crate) const ENOTSOCK: c_int = libc::ENOTSOCK;
-    pub(crate) const EMSGSIZE: c_int = libc::EMSGSIZE;
-}
-
-/// HAUSNUMERO fallbacks (base 156384712).
-#[cfg(not(unix))]
-mod posix {
-    use std::ffi::c_int;
-
-    pub(crate) const ENOTSUP: c_int = 156_384_713;
-    pub(crate) const EPROTONOSUPPORT: c_int = 156_384_714;
-    pub(crate) const ENOBUFS: c_int = 156_384_715;
-    pub(crate) const ENETDOWN: c_int = 156_384_716;
-    pub(crate) const EADDRINUSE: c_int = 156_384_717;
-    pub(crate) const EADDRNOTAVAIL: c_int = 156_384_718;
-    pub(crate) const ECONNREFUSED: c_int = 156_384_719;
-    pub(crate) const EINPROGRESS: c_int = 156_384_720;
-    pub(crate) const ENOTSOCK: c_int = 156_384_721;
-    pub(crate) const EMSGSIZE: c_int = 156_384_722;
-}
-
-pub(crate) use posix::{
+/// Codes that `<errno.h>` defines keep its value, as in libzmq, also on Windows.
+/// `zmq.h` defines a HAUSNUMERO fallback only where one is missing there.
+pub(crate) use libc::{
     EADDRINUSE, EADDRNOTAVAIL, ECONNREFUSED, EINPROGRESS, EMSGSIZE, ENETDOWN, ENOBUFS, ENOTSOCK,
     ENOTSUP, EPROTONOSUPPORT,
 };
@@ -158,15 +125,26 @@ pub extern "C" fn zmq_strerror(errnum: c_int) -> *const libc::c_char {
 }
 
 pub(crate) fn map_io_err(e: &std::io::Error) -> c_int {
-    if let Some(raw) = e.raw_os_error() {
+    use std::io::ErrorKind;
+
+    // The error numbers of Windows are not those of its `<errno.h>`.
+    if let Some(raw) = e.raw_os_error().filter(|_| cfg!(unix)) {
         return raw;
     }
 
     match e.kind() {
-        std::io::ErrorKind::AddrInUse => EADDRINUSE,
-        std::io::ErrorKind::ConnectionRefused => ECONNREFUSED,
-        std::io::ErrorKind::TimedOut => libc::ETIMEDOUT,
-        std::io::ErrorKind::WouldBlock => libc::EAGAIN,
+        ErrorKind::AddrInUse => EADDRINUSE,
+        ErrorKind::AddrNotAvailable => EADDRNOTAVAIL,
+        ErrorKind::ConnectionAborted => libc::ECONNABORTED,
+        ErrorKind::ConnectionRefused => ECONNREFUSED,
+        ErrorKind::ConnectionReset => libc::ECONNRESET,
+        ErrorKind::HostUnreachable => libc::EHOSTUNREACH,
+        ErrorKind::NetworkDown => ENETDOWN,
+        ErrorKind::NetworkUnreachable => libc::ENETUNREACH,
+        ErrorKind::NotFound => libc::ENOENT,
+        ErrorKind::PermissionDenied => libc::EACCES,
+        ErrorKind::TimedOut => libc::ETIMEDOUT,
+        ErrorKind::WouldBlock => libc::EAGAIN,
         _ => libc::EIO,
     }
 }

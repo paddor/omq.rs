@@ -3,9 +3,15 @@ use super::*;
 #[test]
 fn lifecycle_errors_keep_their_errno_and_endpoint_in_monitor_frames() {
     let endpoint: omq_tokio::Endpoint = "inproc://monitor-lifecycle".parse().unwrap();
-    let error = omq_tokio::Error::Io(std::io::Error::from_raw_os_error(libc::EADDRINUSE));
+    // Windows sockets have error numbers of their own.
+    let code = if cfg!(windows) {
+        10048
+    } else {
+        libc::EADDRINUSE
+    };
+    let error = omq_tokio::Error::Io(std::io::Error::from_raw_os_error(code));
     let failure = omq_tokio::MonitorFailure::from(&error);
-    assert_eq!(failure.os_error, Some(libc::EADDRINUSE));
+    assert_eq!(failure.os_error, Some(code));
     for (event, expected) in [
         (
             omq_tokio::MonitorEvent::BindFailed {

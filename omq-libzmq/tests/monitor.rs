@@ -27,15 +27,6 @@ const ZMQ_EVENT_HANDSHAKE_SUCCEEDED: u16 = 0x1000;
 const ZMQ_EVENT_ALL: i32 = 0xFFFF;
 const ZMQ_CURRENT_EVENT_VERSION: i32 = 1;
 const ZMQ_CURRENT_EVENT_VERSION_DRAFT: i32 = 2;
-// POSIX defines this code, so `zmq.h` keeps the system value there.
-#[cfg(unix)]
-const ZMQ_ENOTSUP: i32 = libc::ENOTSUP;
-#[cfg(not(unix))]
-const ZMQ_ENOTSUP: i32 = 156_384_713;
-#[cfg(unix)]
-const ZMQ_EPROTONOSUPPORT: i32 = libc::EPROTONOSUPPORT;
-#[cfg(not(unix))]
-const ZMQ_EPROTONOSUPPORT: i32 = 156_384_714;
 
 fn recv_monitor_event(mon: *mut c_void) -> Option<(u16, String)> {
     let mut header = [0u8; 64];
@@ -90,11 +81,11 @@ fn monitor_versioned_v1_delegates_and_v2_stubs_return_enotsup() {
         -1
     );
 
-    assert_eq!(omq_zmq::zmq_errno(), ZMQ_ENOTSUP);
+    assert_eq!(omq_zmq::zmq_errno(), libc::ENOTSUP);
     assert_eq!(zmq_socket_monitor_pipes_stats(pull2), -1);
-    assert_eq!(omq_zmq::zmq_errno(), ZMQ_ENOTSUP);
+    assert_eq!(omq_zmq::zmq_errno(), libc::ENOTSUP);
     assert_eq!(zmq_socket_get_peer_state(pull2, std::ptr::null(), 0), -1);
-    assert_eq!(omq_zmq::zmq_errno(), ZMQ_ENOTSUP);
+    assert_eq!(omq_zmq::zmq_errno(), libc::ENOTSUP);
 
     zmq_close(pull2);
     zmq_close(pull);
@@ -295,7 +286,7 @@ fn a_monitor_publishes_over_inproc_only() {
             zmq_socket_monitor(pull, address.as_ptr(), ZMQ_EVENT_ALL),
             -1
         );
-        assert_eq!(omq_zmq::zmq_errno(), ZMQ_EPROTONOSUPPORT);
+        assert_eq!(omq_zmq::zmq_errno(), libc::EPROTONOSUPPORT);
     }
 
     // The frames have 16 bits for the event.

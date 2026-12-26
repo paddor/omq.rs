@@ -479,6 +479,24 @@ fn recv_byte(sock: *mut c_void) -> Option<u8> {
     (rc > 0).then_some(byte)
 }
 
+#[test]
+fn an_endpoint_in_use_has_the_errno_of_libzmq() {
+    let ctx = zmq_ctx_new();
+    let [first, second] = [(); 2].map(|()| zmq_socket(ctx, ZMQ_PULL));
+    let ipc = CString::new(ipc_test_endpoint("in-use")).unwrap();
+    assert_eq!(zmq_bind(first, ipc.as_ptr()), 0);
+    let tcp = helpers::bind_random_tcp(first);
+
+    for endpoint in [ipc, tcp] {
+        assert_eq!(zmq_bind(second, endpoint.as_ptr()), -1, "{endpoint:?}");
+        assert_eq!(omq_zmq::zmq_errno(), libc::EADDRINUSE, "{endpoint:?}");
+    }
+
+    zmq_close(first);
+    zmq_close(second);
+    zmq_ctx_term(ctx);
+}
+
 /// `zmq_close()` frees the endpoints of a socket before it returns, also if
 /// its output lingers. A Windows pipe keeps its name as long as a connection.
 #[test]

@@ -41,7 +41,13 @@ fn handshake_failures_have_the_events_of_libzmq() {
         mechanism: omq_tokio::proto::MechanismName::PLAIN,
         reason: "400".into(),
     };
-    let reset = Error::Io(std::io::Error::from_raw_os_error(libc::ECONNRESET));
+    // Windows sockets have error numbers of their own.
+    let code = if cfg!(windows) {
+        10054
+    } else {
+        libc::ECONNRESET
+    };
+    let reset = Error::Io(std::io::Error::from_raw_os_error(code));
 
     for (reason, expected) in [
         (refused.to_string(), (0x4000, 400)),

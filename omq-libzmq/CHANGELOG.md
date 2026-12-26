@@ -114,6 +114,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Calls from a task of the application's own Tokio runtime always return. After
   128 calls such as `zmq_setsockopt` or `zmq_connect` in one task, the next one
   hung. On Windows, a `zmq_send` that had to wait aborted the process.
+- On Windows, `zmq_errno` returns the numbers of `<errno.h>`, as libzmq does. For
+  `ENOTSUP`, `ENOTSOCK`, `EMSGSIZE` and others it returned the replacements that
+  `zmq.h` has for systems without them, and for failed calls of the system the
+  number of Windows, such as 10048 for `EADDRINUSE`. A program that compared with
+  these names never found them.
 - On Windows, `zmq_ctx_term` returns once every `ipc://` peer has read everything.
   It took the whole `ZMQ_LINGER` time, or 10 seconds with unlimited linger, unless
   the peer closed too: a named pipe did not tell the peer that no more would come.

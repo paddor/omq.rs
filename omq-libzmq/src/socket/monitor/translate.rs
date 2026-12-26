@@ -212,8 +212,9 @@ fn handshake_failure(status: Option<AuthenticationStatus>, reason: &str) -> Even
         .strip_suffix(')')
         .and_then(|reason| reason.rsplit_once("(os error "))
         .and_then(|(_, errno)| errno.parse().ok());
-    if let Some(errno) = os_error {
-        (HANDSHAKE_FAILED_NO_DETAIL, errno)
+    if let Some(raw) = os_error {
+        let error = std::io::Error::from_raw_os_error(raw);
+        (HANDSHAKE_FAILED_NO_DETAIL, crate::error::map_io_err(&error))
     } else if reason.ends_with("timeout") {
         (HANDSHAKE_FAILED_NO_DETAIL, libc::ETIMEDOUT)
     } else if reason.starts_with("peer closed the connection") {

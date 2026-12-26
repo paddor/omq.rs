@@ -45,6 +45,9 @@ public static class SocketOption
     /// OMQ limits: parts of one received message, and prefixes or groups one peer may hold.
     /// -1 removes a limit. Set before bind or connect.
     public const int MaxMessageParts = 1020, MaxPeerSubscriptions = 1021;
+    /// With 1 (default here), Connect fails for a host name that does not resolve.
+    /// With 0, the lookup is repeated until it does, as in libzmq.
+    public const int ConnectResolve = 1022;
 }
 
 /// Common socket settings applied immediately after socket creation.

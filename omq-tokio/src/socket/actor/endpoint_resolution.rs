@@ -1,6 +1,7 @@
 //! Named endpoint resolution without blocking the socket actor.
 //!
-//! Initial bind/connect DNS errors go back to the API caller. A successful
+//! Initial bind/connect DNS errors go back to the API caller, except for a TCP
+//! connect of the C library, which leaves the name to the dialer. A successful
 //! connect retains the hostname for TLS and future reconnects. Later DNS
 //! failures belong to the dialer's silent retry loop, never send/recv.
 

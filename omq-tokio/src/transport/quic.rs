@@ -531,7 +531,7 @@ fn listener_sockets(addr: SocketAddr, io_threads: usize) -> Result<Vec<std::net:
     }
 
     let _ = io_threads;
-    Ok(vec![std::net::UdpSocket::bind(addr).map_err(Error::Io)?])
+    Ok(vec![super::udp::bind_addr(addr).map_err(Error::Io)?])
 }
 
 fn listener_endpoint_config(index: usize, count: usize) -> quinn::EndpointConfig {

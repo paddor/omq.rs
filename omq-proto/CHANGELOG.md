@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `generated_identity` has the form of libzmq's: a zero byte and 32 bits, five
   bytes in place of nine. `Options::identity` and a peer's READY may hold any
   identity of at most 255 bytes, also one of that form.
+- Host names may hold underscores, as names of containers and services do.
+  `tcp://my_service:5555` was an invalid endpoint.
 
 ## [0.47.0] - 2026-12-24
 

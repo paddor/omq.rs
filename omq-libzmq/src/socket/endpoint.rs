@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use std::ffi::{CStr, c_int, c_void};
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::{IpAddr, Ipv6Addr, UdpSocket};
 use std::os::raw::c_char;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -36,18 +36,31 @@ fn bracket_bare_ipv6(addr: &str) -> Cow<'_, str> {
     }
 }
 
-/// Rewrite `Host::Wildcard` to IPv6 unspecified (::) for dual-stack bind.
-fn ipv6_rewrite_wildcard(ep: Endpoint) -> Endpoint {
-    match ep {
-        Endpoint::Tcp {
-            host: Host::Wildcard,
-            port,
-        } => Endpoint::Tcp {
-            host: Host::Ip(IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
-            port,
-        },
-        other => other,
+/// Rewrite `Host::Wildcard` to IPv6 unspecified (::) for dual-stack bind. It
+/// stays IPv4 on a host without IPv6, as in libzmq.
+fn ipv6_rewrite_wildcard(mut endpoint: Endpoint) -> Endpoint {
+    let wildcard = Host::Ip(IpAddr::V6(Ipv6Addr::UNSPECIFIED));
+    let both_families = || UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).is_ok();
+    match &mut endpoint {
+        Endpoint::Tcp { host, .. }
+        | Endpoint::Lz4Tcp { host, .. }
+        | Endpoint::ZstdTcp { host, .. }
+        | Endpoint::Ws { host, .. }
+        | Endpoint::Wss { host, .. }
+        | Endpoint::Lz4Ws { host, .. }
+        | Endpoint::Udp { host, .. }
+            if *host == Host::Wildcard && both_families() =>
+        {
+            *host = wildcard;
+        }
+        #[cfg(feature = "quic")]
+        Endpoint::Quic { host, .. } if *host == Host::Wildcard && both_families() => {
+            *host = wildcard;
+        }
+        _ => {}
     }
+
+    endpoint
 }
 
 /// Fail with `ENOCOMPATPROTO` if this type of socket cannot use the transport,
@@ -63,6 +76,49 @@ fn check_transport(
     };
 
     fits.then_some(()).ok_or(crate::error::ENOCOMPATPROTO)
+}
+
+/// Give `ipc://*` a path of its own in the directory for temporary files, as
+/// libzmq does. `ZMQ_LAST_ENDPOINT` tells it.
+fn ipc_rewrite_wildcard(ep: Endpoint) -> Endpoint {
+    use omq_tokio::endpoint::IpcPath;
+    use std::hash::{BuildHasher, RandomState};
+
+    // Its keys are random.
+    let name = || {
+        format!(
+            "omq-{:016x}",
+            RandomState::new().hash_one(std::process::id())
+        )
+    };
+    match ep {
+        #[cfg(unix)]
+        Endpoint::Ipc(IpcPath::Filesystem(path)) if path.as_os_str() == "*" => {
+            Endpoint::Ipc(IpcPath::Filesystem(std::env::temp_dir().join(name())))
+        }
+        #[cfg(windows)]
+        Endpoint::Ipc(IpcPath::NamedPipe(pipe)) if pipe == "*" => {
+            Endpoint::Ipc(IpcPath::NamedPipe(name()))
+        }
+        other => other,
+    }
+}
+
+/// Let only this user connect to the socket file of an `ipc://*`, whatever the
+/// umask says. libzmq puts it into a directory that nobody else can enter.
+#[cfg_attr(
+    not(unix),
+    expect(clippy::unnecessary_wraps, reason = "only Unix has socket files")
+)]
+fn keep_private(endpoint: &Endpoint) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Endpoint::Ipc(omq_tokio::endpoint::IpcPath::Filesystem(path)) = endpoint {
+        use std::os::unix::fs::PermissionsExt;
+        return std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = endpoint;
+    Ok(())
 }
 
 /// Validate `sock_ptr` and `addr`, parse `addr` as a `CStr` and then as an
@@ -99,6 +155,13 @@ unsafe fn parse_endpoint_args<'a>(
     // feature unification must not silently expose it through the C facade.
     if addr_str.starts_with("dart://") {
         return Err(libc::EINVAL);
+    }
+
+    // No pipe can have this name. A bind takes another one for it.
+    #[cfg(windows)]
+    if addr_str == "ipc://*" {
+        let any = omq_tokio::endpoint::IpcPath::NamedPipe("*".to_owned());
+        return Ok((sock, addr_str, Endpoint::Ipc(any)));
     }
 
     // An unknown transport is `EPROTONOSUPPORT`, anything else `EINVAL`.
@@ -219,21 +282,31 @@ pub extern "C" fn zmq_bind(sock_ptr: *mut c_void, addr: *const libc::c_char) -> 
     if ov.ipv6 {
         endpoint = ipv6_rewrite_wildcard(endpoint);
     }
+    let given = endpoint.clone();
+    endpoint = ipc_rewrite_wildcard(endpoint);
+    let private = given != endpoint;
 
     c_try!(check_path_length(&endpoint));
     let compression = c_try!(compression_options_for_endpoint(&ov, &endpoint));
     drop(ov);
 
     let inner = c_try!(materialized(sock));
-    let resolved = c_try!(run_on_socket(sock, inner, move |s| async move {
-        if let Some(compression) = compression {
-            s.bind_with_compression_options(endpoint.clone(), compression)
-                .await?;
-        } else {
-            s.bind(endpoint.clone()).await?;
-        }
-        Ok(s.last_bound_endpoint().map(|ep| ep.to_string()))
-    }));
+    let resolved = c_try!(
+        run_on_socket(sock, inner, move |s| async move {
+            if let Some(compression) = compression {
+                s.bind_with_compression_options(endpoint.clone(), compression)
+                    .await?;
+            } else {
+                s.bind(endpoint.clone()).await?;
+            }
+            if private && let Err(error) = keep_private(&endpoint) {
+                s.unbind(endpoint).await?;
+                return Err(error.into());
+            }
+            Ok(s.last_bound_endpoint().map(|ep| ep.to_string()))
+        })
+        .map_err(|errno| unresolved_name(&addr_str, errno, libc::ENODEV))
+    );
 
     if let Ok(mut ep) = sock.endpoints.last.lock() {
         *ep = resolved.or(Some(addr_str));
@@ -258,25 +331,32 @@ pub extern "C" fn zmq_connect(sock_ptr: *mut c_void, addr: *const libc::c_char) 
     c_try!(check_transport(sock, &endpoint, SocketType::Radio));
     c_try!(check_path_length(&endpoint));
 
-    let compression = {
+    let (compression, resolve) = {
         let Ok(overlay) = sock.overlay.lock() else {
             return fail(ETERM);
         };
 
-        c_try!(compression_options_for_endpoint(&overlay, &endpoint))
+        let compression = c_try!(compression_options_for_endpoint(&overlay, &endpoint));
+        (compression, overlay.connect_resolve)
     };
 
     let is_inproc = matches!(endpoint, Endpoint::Inproc { .. });
     let inner = c_try!(materialized(sock));
     let stream_endpoint = (sock.socket_type == SocketType::Stream).then(|| endpoint.clone());
-    c_try!(run_on_socket(sock, inner, move |s| async move {
-        if let Some(compression) = compression {
-            s.connect_with_compression_options(endpoint, compression)
-                .await
+    c_try!(
+        run_on_socket(sock, inner, move |s| async move {
+            match compression {
+                _ if !resolve => s.connect_and_resolve_later(endpoint, compression).await,
+                Some(options) => s.connect_with_compression_options(endpoint, options).await,
+                None => s.connect(endpoint).await,
+            }
+        })
+        .map_err(|errno| if resolve {
+            errno
         } else {
-            s.connect(endpoint).await
-        }
-    }));
+            unresolved_name(&addr_str, errno, libc::EINVAL)
+        })
+    );
 
     if is_inproc {
         // As in libzmq, `ZMQ_IMMEDIATE` has no effect on it.
@@ -294,6 +374,36 @@ pub extern "C" fn zmq_connect(sock_ptr: *mut c_void, addr: *const libc::c_char) 
     }
 
     0
+}
+
+/// The `errno` of libzmq for a host name without an address. The resolver has no
+/// error of the operating system for it, so it comes as `EIO`.
+fn unresolved_name(address: &str, errno: c_int, unresolved: c_int) -> c_int {
+    use omq_tokio::endpoint::Host;
+
+    let named = matches!(
+        address
+            .parse()
+            .map(|endpoint: Endpoint| endpoint.without_compression()),
+        Ok(Endpoint::Tcp {
+            host: Host::Name(_),
+            ..
+        } | Endpoint::Udp {
+            host: Host::Name(_),
+            ..
+        } | Endpoint::Ws {
+            host: Host::Name(_),
+            ..
+        } | Endpoint::Wss {
+            host: Host::Name(_),
+            ..
+        })
+    );
+    if named && errno == libc::EIO {
+        unresolved
+    } else {
+        errno
+    }
 }
 
 /// libzmq's errno for an endpoint that the socket does not have.
@@ -327,11 +437,14 @@ pub extern "C" fn zmq_unbind(sock_ptr: *mut c_void, addr: *const libc::c_char) -
         return fail(libc::ENOENT);
     };
 
-    let unbound = run_on_socket(
-        sock,
-        inner,
-        move |s| async move { s.unbind(endpoint).await },
-    );
+    // With `ZMQ_IPV6`, the bind took a wildcard for the one of IPv6.
+    let rewritten = ipv6_rewrite_wildcard(endpoint.clone());
+    let unbound = run_on_socket(sock, inner, move |s| async move {
+        match s.unbind(&endpoint).await {
+            Err(omq_tokio::Error::Unroutable) if rewritten != endpoint => s.unbind(rewritten).await,
+            result => result,
+        }
+    });
     c_try!(unbound.map_err(unknown_endpoint));
 
     0

@@ -65,6 +65,7 @@ final class Context {
     try {
       // Isolates may resume on another thread; calls stay serialized.
       check(omq_socket_allow_thread_migration(handle), 'allow_thread_migration');
+      _reportUnknownHosts(socket);
       socket._apply(options);
     } catch (_) {
       socket.close();
@@ -72,6 +73,16 @@ final class Context {
     }
     _sockets.add(socket);
     return socket;
+  }
+
+  /// Makes connect() fail for a host name that does not resolve. Libraries
+  /// without this option always do so.
+  static void _reportUnknownHosts(Socket socket) {
+    try {
+      socket.setInt(SocketOption.connectResolve, 1);
+    } on OmqException catch (e) {
+      if (e.errno != einval) rethrow;
+    }
   }
 
   /// Closes all sockets of this context, then terminates it. Blocks while

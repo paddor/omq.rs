@@ -69,6 +69,8 @@ impl SocketDriver {
         overrides: EndpointOverrides,
         ack: super::oneshot::Sender<Result<()>>,
     ) {
+        let named = super::endpoint_resolution::needs_dns(&endpoint);
+        let resolves_first = named && !(overrides.resolve_later && endpoint.is_tcp_family());
         let options = match self.capture_connect_options(&endpoint, overrides) {
             Ok(options) => options,
             Err(error) => {
@@ -80,9 +82,7 @@ impl SocketDriver {
             let _ = ack.send(Err(Error::Protocol(
                 "STREAM sockets only support tcp:// endpoints".into(),
             )));
-        } else if matches!(endpoint, Endpoint::Udp { .. })
-            && super::endpoint_resolution::needs_dns(&endpoint)
-        {
+        } else if matches!(endpoint, Endpoint::Udp { .. }) && named {
             self.start_endpoint_resolution(
                 endpoint,
                 options,
@@ -98,7 +98,7 @@ impl SocketDriver {
             .and_then(|()| Self::validate_dial_settings(&endpoint, &options))
         {
             let _ = ack.send(Err(e));
-        } else if super::endpoint_resolution::needs_dns(&endpoint) {
+        } else if resolves_first {
             self.start_endpoint_resolution(
                 endpoint,
                 options,
@@ -111,7 +111,9 @@ impl SocketDriver {
                     .await
                     .map(|_| ()),
             );
-        } else if let Err(e) = super::preflight_connect_endpoint_resolution(&endpoint).await {
+        } else if !named
+            && let Err(e) = super::preflight_connect_endpoint_resolution(&endpoint).await
+        {
             let _ = ack.send(Err(e));
         } else if self.should_ignore_duplicate_connect(&endpoint) {
             let _ = ack.send(Ok(()));

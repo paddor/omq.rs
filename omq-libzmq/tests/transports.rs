@@ -7,8 +7,8 @@ use std::ffi::{CString, c_void};
 use std::time::{Duration, Instant};
 
 use omq_zmq::{
-    zmq_bind, zmq_close, zmq_connect, zmq_ctx_new, zmq_ctx_term, zmq_recv, zmq_send,
-    zmq_setsockopt, zmq_socket,
+    zmq_bind, zmq_close, zmq_connect, zmq_ctx_new, zmq_ctx_term, zmq_disconnect, zmq_recv,
+    zmq_send, zmq_setsockopt, zmq_socket,
 };
 
 const ZMQ_PUSH: i32 = 8;
@@ -24,6 +24,7 @@ const ZMQ_WSS_CERT_PEM: i32 = 104;
 const ZMQ_WSS_TRUST_PEM: i32 = 105;
 const ZMQ_WSS_HOSTNAME: i32 = 106;
 const ZMQ_WSS_TRUST_SYSTEM: i32 = 107;
+const OMQ_CONNECT_RESOLVE: i32 = 1022;
 
 /// Publish `msg` until `sub` receives it. PUB drops messages sent before
 /// the subscription arrives, so a single send races the connection.
@@ -118,6 +119,68 @@ fn an_ipc_path_that_no_socket_address_holds_is_refused() {
 
     zmq_close(push);
     zmq_ctx_term(ctx);
+}
+
+/// The dial goes on until the name resolves, and it is there to be ended.
+#[test]
+fn a_connect_does_not_need_the_host_name_to_resolve() {
+    let ctx = zmq_ctx_new();
+    let push = zmq_socket(ctx, ZMQ_PUSH);
+    let endpoint = c"tcp://omq-later.invalid:5555".as_ptr();
+
+    assert_eq!(zmq_connect(push, endpoint), 0);
+    assert_eq!(zmq_disconnect(push, endpoint), 0);
+    // This is no name, so it never will.
+    assert_eq!(zmq_connect(push, c"tcp://*:5555".as_ptr()), -1);
+    assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
+
+    // A program can also ask for the answer of the first lookup.
+    helpers::set_int_opt(push, OMQ_CONNECT_RESOLVE, 1);
+    assert_eq!(zmq_connect(push, endpoint), -1);
+    assert_eq!(omq_zmq::zmq_errno(), libc::EIO);
+    zmq_close(push);
+    zmq_ctx_term(ctx);
+}
+
+/// `ipc://*` binds a path that nobody else has.
+#[test]
+fn an_ipc_wildcard_binds_a_path_of_its_own() {
+    let ctx = zmq_ctx_new();
+    let push = zmq_socket(ctx, ZMQ_PUSH);
+    let bound = [(); 2].map(|()| {
+        let pull = zmq_socket(ctx, ZMQ_PULL);
+        helpers::set_timeouts(pull, 5000);
+        assert_eq!(zmq_bind(pull, c"ipc://*".as_ptr()), 0);
+        let endpoint = helpers::last_endpoint(pull);
+        #[cfg(unix)]
+        assert_user_only(ipc_path(&endpoint));
+        (pull, endpoint)
+    });
+    assert_ne!(bound[0].1, bound[1].1);
+
+    assert_eq!(zmq_connect(push, bound[1].1.as_ptr()), 0);
+    assert_eq!(zmq_send(push, [7].as_ptr().cast(), 1, 0), 1);
+    assert_eq!(recv_byte(bound[1].0), Some(7));
+
+    zmq_close(push);
+    for (pull, endpoint) in bound {
+        zmq_close(pull);
+        assert!(!ipc_path(&endpoint).exists());
+    }
+    zmq_ctx_term(ctx);
+}
+
+fn ipc_path(endpoint: &std::ffi::CStr) -> &std::path::Path {
+    let path = endpoint.to_str().unwrap().strip_prefix("ipc://").unwrap();
+    std::path::Path::new(path)
+}
+
+/// With a umask of 0, as many daemons have, every user could connect.
+#[cfg(unix)]
+fn assert_user_only(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o077, 0, "{mode:o}");
 }
 
 #[test]

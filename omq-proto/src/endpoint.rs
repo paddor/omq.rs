@@ -584,9 +584,10 @@ fn parse_host(s: &str) -> Result<Host> {
         return Ok(Host::Ip(ip));
     }
 
+    // Host names have no underscore, but names of containers and services do.
     if !s
         .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
     {
         return Err(Error::InvalidEndpoint(format!("invalid host {s}")));
     }

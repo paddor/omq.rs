@@ -129,6 +129,10 @@ threshold before first bind/connect; `-1` restores the 4 KiB native default.
 message and the prefixes or groups one peer may hold; `-1` removes the limit.
 Set them before first bind/connect; later changes fail with `EBUSY`.
 
+`OMQ_CONNECT_RESOLVE` is an OMQ extension. With 1, `zmq_connect` waits for the
+first lookup of a `tcp://` host name and fails with `EIO` if it finds nothing.
+With 0 (default) this is no error, as in libzmq: the lookup is repeated.
+
 `ZMQ_RECONNECT_STOP` is stored and returned. Both the connection-refused and
 handshake-failed bits stop automatic retries until an explicit reconnect.
 

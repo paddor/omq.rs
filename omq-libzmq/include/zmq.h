@@ -288,6 +288,7 @@ extern "C" {
 #define OMQ_QUIC_WEBTRANSPORT_PATH  1019
 #define OMQ_MAX_MESSAGE_PARTS       1020
 #define OMQ_MAX_PEER_SUBSCRIPTIONS  1021
+#define OMQ_CONNECT_RESOLVE         1022
 #define OMQ_ARENA_THRESHOLD         10001
 
 #define OMQ_ON_MUTE_BLOCK           0
@@ -388,6 +389,11 @@ extern "C" {
 
     Both reject 0 and values below -1 with EINVAL. Set them before backend
     materialization; later changes fail with EBUSY.
+
+    OMQ_CONNECT_RESOLVE is an int32_t flag for later zmq_connect calls. With 0
+    (default), a tcp:// host name that does not resolve is no error, as in
+    libzmq: the socket looks it up until it does. With 1, zmq_connect waits
+    for the first lookup and fails with EIO if it finds nothing.
 
     OMQ_WORKLOAD_PROFILE is an int32_t scheduling hint. The default (-1) uses
     OMQ's socket-type default: REQ/REP latency profile, other sockets

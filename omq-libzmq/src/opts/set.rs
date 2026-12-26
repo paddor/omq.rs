@@ -373,6 +373,13 @@ fn set_network_option(
             let v = optval.i32()?;
             overlay(sock_arc)?.ipv6 = v == 0;
         }
+        OMQ_CONNECT_RESOLVE => {
+            let v = optval.i32()?;
+            overlay(sock_arc)?.connect_resolve = match v {
+                0 | 1 => v == 1,
+                _ => return Err(libc::EINVAL),
+            };
+        }
         ZMQ_BACKLOG => {
             let v = optval.i32()?;
             if v < 0 {

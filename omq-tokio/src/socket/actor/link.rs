@@ -26,6 +26,9 @@ pub(crate) struct EndpointOverrides {
     /// Server key of one CURVE connect.
     #[cfg(feature = "curve")]
     pub(crate) curve_server_key: Option<Box<omq_proto::CurvePublicKey>>,
+    /// Leave the host name of a TCP connect to its dialer, which looks it up
+    /// until it resolves. Otherwise the first failure is the caller's.
+    pub(crate) resolve_later: bool,
 }
 
 #[cfg(feature = "curve")]
@@ -52,10 +55,7 @@ impl From<omq_proto::CompressionOptions> for EndpointOverrides {
     fn from(compression: omq_proto::CompressionOptions) -> Self {
         Self {
             compression: Some(Box::new(compression)),
-            #[cfg(feature = "iroh")]
-            iroh: None,
-            #[cfg(feature = "curve")]
-            curve_server_key: None,
+            ..Self::default()
         }
     }
 }

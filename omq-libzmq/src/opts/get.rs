@@ -402,6 +402,7 @@ fn get_network_option(
             out.i32(i32::from(v))
         }
         ZMQ_IPV4ONLY => out.i32(i32::from(!overlay(sock_arc)?.ipv6)),
+        OMQ_CONNECT_RESOLVE => out.i32(i32::from(overlay(sock_arc)?.connect_resolve)),
         ZMQ_BACKLOG => out.i32(overlay(sock_arc)?.backlog),
         ZMQ_IMMEDIATE => out.i32(i32::from(overlay(sock_arc)?.immediate)),
         _ => return Ok(false),

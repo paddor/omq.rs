@@ -208,7 +208,9 @@ with 1024 such lanes, a socket refuses new TCP, IPC, and other stream peers
 until it reads.
 
 Round-robin and exclusive sends wait when mute; nonblocking sends report
-`Full`. Fan-out applies its drop or block policy. Peer loss and slow consumers
+`Full`. REP, and ROUTER without `router_mandatory`, drop a message for a peer
+whose queue is full, so one client that does not read never stops the others.
+Fan-out applies its drop or block policy. Peer loss and slow consumers
 never become send errors; sockets reconnect and replay subscriptions and
 groups.
 

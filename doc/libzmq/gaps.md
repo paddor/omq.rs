@@ -140,6 +140,7 @@ down and reconnects.
 | PUB fan-out: slow sub blocks all | No; slow sub mutes and drops | Per-sub independent queues; slow sub drops | **=** |
 | PUB fan-out: ref counting | Manual rm_refs on failure | Bytes Arc clone | **=** equivalent |
 | ROUTER mandatory | EHOSTUNREACH | Error::Unroutable | **=** |
+| ROUTER, REP: peer at its HWM | Drop the message | Drop the message; a mandatory ROUTER waits | **=** |
 | ROUTER handover | Reassign old conn integral ID | Enabled by default for the same principal, configurable; evict old peer, `Disconnected(Handover)` | **=** better (no opt-in needed) |
 | ROUTER anonymous pipes | Separate set until identified | Not mentioned | **~** |
 | lb _dropping mode (mid-msg pipe death) | Silently consume remaining frames | Different architecture (whole-message queuing) | **N/A** |

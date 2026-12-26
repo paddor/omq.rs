@@ -72,8 +72,8 @@ async fn send_or_handle_commands(
 
 - `wait_send_ready()` only reports observed space; another clone can take it
   first, so always retry `try_send` in a loop.
-- Cancelling a REQ `send` leaves the socket able to send again. Cancelling a
-  REP `send` keeps the request answerable.
+- Cancelling a REQ `send` leaves the socket able to send again. A REP `send`
+  never waits: a reply is dropped once `send_hwm` replies wait for its client.
 
 ## Request timeouts (Lazy Pirate)
 

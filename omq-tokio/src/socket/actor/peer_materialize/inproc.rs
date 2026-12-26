@@ -349,7 +349,7 @@ fn inproc_port_sink(socket: &mut SocketDriver, source: InprocSource) -> RecvSink
             return fanin_recv_sink(fanin, &socket.link.recv_tx, FaninProducer::Inproc(cap));
         }
 
-        PeerLifecycle::new(socket).yring_sink(peer_id, cap, false)
+        PeerLifecycle::new(socket).yring_sink(peer_id, cap, Some(source.peer_send_hwm))
     });
 
     let rep = socket.socket_type == SocketType::Rep;

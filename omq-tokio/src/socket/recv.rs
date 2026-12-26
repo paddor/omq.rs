@@ -63,6 +63,8 @@ pub(crate) struct TcpYringConsumer {
     pub consumer: ReceiveCell<yring::Consumer<Message>>,
     pub batch_remaining: AtomicUsize,
     pub batch_popped: AtomicUsize,
+    /// See [`RingDrain::max_lwm`].
+    pub max_lwm: usize,
     pub capacity: usize,
     /// Direct receive rings allow idle probes without resetting data signals.
     pub spin_probe: bool,

@@ -75,40 +75,6 @@ impl Submitter {
         }
     }
 
-    /// Whether a REP reply to `peer_id` would be admitted now. A reply to a
-    /// departed peer is dropped, so it never waits.
-    pub(crate) fn rep_send_ready(&self, peer_id: u64) -> bool {
-        let mut g = self.inner.lock().expect("identity inner poisoned");
-        g.closed
-            || g.peers
-                .get_mut(&peer_id)
-                .is_none_or(|peer| peer.target.can_accept(&self.data_lanes))
-    }
-
-    pub(crate) async fn wait_rep_send_ready(&self, peer_id: u64) {
-        loop {
-            let (peer, changed) = {
-                let g = self.inner.lock().expect("identity inner poisoned");
-                (
-                    g.peers
-                        .get(&peer_id)
-                        .map(|peer| self.space_changed(&peer.target)),
-                    crate::engine::signal::any_changed([self.changed.clone()]),
-                )
-            };
-
-            if self.rep_send_ready(peer_id) {
-                return;
-            }
-
-            let Some(peer) = peer else { return };
-            tokio::select! {
-                () = peer => {},
-                () = changed.wait() => {},
-            }
-        }
-    }
-
     pub(crate) async fn wait_send_progress(&self, msg: &Message) {
         if let Some(peer) = &self.peer {
             peer.wait_send_progress(msg, &self.lanes).await;

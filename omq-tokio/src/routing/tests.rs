@@ -45,7 +45,7 @@ fn latency_profile_extends_client_pair_and_channel() {
 }
 
 #[test]
-fn rep_reply_wraps_and_returns_body() {
+fn rep_reply_wraps_body() {
     let envelopes = [
         RepEnvelope::new(),
         RepEnvelope::from_iter([Bytes::from_static(b"id")]),
@@ -67,7 +67,6 @@ fn rep_reply_wraps_and_returns_body() {
                 .chain(body.iter())
                 .collect();
             assert_eq!(reply.iter().collect::<Vec<_>>(), expected);
-            assert_eq!(&rep_reply_body(envelope, reply), body);
         }
     }
 }

@@ -292,63 +292,103 @@ async fn fallback_clones_have_separate_lanes_and_binding_copies_share_fifo() {
 }
 
 #[tokio::test]
-async fn routed_progress_wait_registers_without_an_application_identity_frame() {
-    for socket_type in [SocketType::Rep, SocketType::Server] {
-        for action in 0..3 {
-            let options =
-                Options::default().workload_profile(omq_proto::WorkloadProfile::Throughput);
-            let mut send = IdentitySend::new(socket_type, &options);
-            let (producer, mut consumer) = send_pipe(1);
-            send.connection_added(7, peer_handle(producer), Bytes::from_static(b"peer"), false);
+async fn server_progress_wait_registers_without_an_application_identity_frame() {
+    for action in 0..3 {
+        let options = Options::default().workload_profile(omq_proto::WorkloadProfile::Throughput);
+        let mut send = IdentitySend::new(SocketType::Server, &options);
+        let (producer, mut consumer) = send_pipe(1);
+        send.connection_added(7, peer_handle(producer), Bytes::from_static(b"peer"), false);
 
-            let submitter = send.submitter();
-            let message = Message::single("body");
+        let submitter = send.submitter();
+        let message = Message::single("body").with_routing_id(8);
+        submitter.try_send_server(message.clone()).unwrap();
+
+        assert!(matches!(
+            submitter.try_send_server(message.clone()),
+            Err(TrySendError::Full(returned)) if returned == message
+        ));
+        let wait = submitter.wait_peer_send_progress(7);
+        tokio::pin!(wait);
+        assert!(wait.as_mut().now_or_never().is_none());
+
+        let _replacement = match action {
+            0 => {
+                assert_eq!(consumer.drain_into(&mut Vec::new(), 1, usize::MAX), 1);
+                None
+            }
+            1 => {
+                drop(consumer);
+                None
+            }
+            _ => {
+                send.connection_removed(7);
+                let (producer, consumer) = send_pipe(1);
+                send.connection_added(
+                    7,
+                    peer_handle(producer),
+                    Bytes::from_static(b"replacement"),
+                    false,
+                );
+
+                Some(consumer)
+            }
+        };
+
+        tokio::time::timeout(Duration::from_secs(1), wait)
+            .await
+            .unwrap();
+        assert!(
             submitter
-                .try_send_rep(7, &RepEnvelope::new(), message.clone())
-                .unwrap();
+                .wait_peer_send_progress(7)
+                .now_or_never()
+                .is_some()
+        );
+    }
+}
 
-            assert!(matches!(
-                submitter.try_send_rep(7, &RepEnvelope::new(), message),
-                Err(TrySendError::Full(returned)) if returned == Message::single("body")
-            ));
-            let wait = submitter.wait_peer_send_progress(7);
-            tokio::pin!(wait);
-            assert!(wait.as_mut().now_or_never().is_none());
+/// The payload of a lost reply can belong to code that sends on the socket.
+#[test]
+fn a_reply_beyond_the_hwm_is_dropped_outside_the_routing_lock() {
+    struct Reenter(
+        super::Submitter,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    );
 
-            let _replacement = match action {
-                0 => {
-                    assert_eq!(consumer.drain_into(&mut Vec::new(), 1, usize::MAX), 1);
-                    None
-                }
-                1 => {
-                    drop(consumer);
-                    None
-                }
-                _ => {
-                    send.connection_removed(7);
-                    let (producer, consumer) = send_pipe(1);
-                    send.connection_added(
-                        7,
-                        peer_handle(producer),
-                        Bytes::from_static(b"replacement"),
-                        false,
-                    );
-
-                    Some(consumer)
-                }
-            };
-
-            tokio::time::timeout(Duration::from_secs(1), wait)
-                .await
-                .unwrap();
-            assert!(
-                submitter
-                    .wait_peer_send_progress(7)
-                    .now_or_never()
-                    .is_some()
-            );
+    impl AsRef<[u8]> for Reenter {
+        fn as_ref(&self) -> &[u8] {
+            &[7; 100]
         }
     }
+
+    impl Drop for Reenter {
+        fn drop(&mut self) {
+            let _ = self
+                .0
+                .send_rep(7, &RepEnvelope::new(), Message::single("x"));
+            self.1.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    let options = Options::default().workload_profile(omq_proto::WorkloadProfile::Throughput);
+    let mut send = IdentitySend::new(SocketType::Rep, &options);
+    let (producer, mut consumer) = send_pipe(1);
+    send.connection_added(7, peer_handle(producer), Bytes::from_static(b"peer"), false);
+
+    let submitter = send.submitter();
+    let envelope = RepEnvelope::new();
+    submitter
+        .send_rep(7, &envelope, Message::single("first"))
+        .unwrap();
+
+    let dropped = std::sync::Arc::default();
+    let owner = Reenter(submitter.clone(), std::sync::Arc::clone(&dropped));
+    let lost = Message::single(Bytes::from_owner(owner));
+    submitter.send_rep(7, &envelope, lost).unwrap();
+    assert!(dropped.load(std::sync::atomic::Ordering::Relaxed));
+
+    let mut queued = Vec::new();
+    assert_eq!(consumer.drain_into(&mut queued, 8, usize::MAX), 1);
+    assert_eq!(queued[0], Message::multipart(["", "first"]));
 }
 
 #[test]
@@ -398,8 +438,10 @@ fn latency_peer_keeps_fanring_admission() {
 
 #[test]
 fn try_send_reports_full_and_preserves_routing_frame() {
-    let options = Options::default().workload_profile(omq_proto::WorkloadProfile::Throughput);
-    let mut send = IdentitySend::new(SocketType::Rep, &options);
+    let options = Options::default()
+        .workload_profile(omq_proto::WorkloadProfile::Throughput)
+        .router_mandatory(true);
+    let mut send = IdentitySend::new(SocketType::Router, &options);
     let submitter = send.submitter();
 
     let (pipe_tx, _pipe_rx) = send_pipe(1);

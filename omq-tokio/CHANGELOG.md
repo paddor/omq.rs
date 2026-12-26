@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A REP drops a reply when `send_hwm` replies already wait for that client, as in
+  libzmq. It waited instead, so a client that sent many requests and read no
+  replies kept all others waiting. A client with at most `send_hwm` unanswered
+  requests loses nothing. `send`, `try_send`, and `wait_send_ready` of a REP
+  that has a request to answer never wait. As its queues hold `send_hwm` replies
+  now, a REP takes more memory for each client.
+
 ### Fixed
 
 - Two ROUTER or two PEER sockets that connect to each other stay connected.
@@ -262,6 +271,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   up to its HWM.
 - A closed PUB, XPUB or RADIO frees the messages that it could not deliver. Some
   stayed in memory until the last handle of the socket was dropped.
+- A ROUTER without `router_mandatory` queues `send_hwm` messages for an inproc
+  peer also when that peer has a small `recv_hwm`, or when `send_hwm` is above
+  2048. Messages that the peer had already received still took up places, so the
+  ROUTER dropped some too early.
 
 ## [0.45.0] - 2026-12-24
 

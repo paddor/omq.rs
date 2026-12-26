@@ -86,7 +86,7 @@ fn attach_yring_recv_bypass(
                 }
 
                 let cap = socket.options.recv_queue_capacity();
-                PeerLifecycle::new(socket).yring_sink(peer_id, cap, true)
+                PeerLifecycle::new(socket).yring_sink(peer_id, cap, None)
             })
     };
 

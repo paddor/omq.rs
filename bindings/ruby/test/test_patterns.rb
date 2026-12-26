@@ -91,39 +91,25 @@ class PatternsTest < Minitest::Spec
       assert_equal ["route", "", "reply"], dealer.recv
     end
 
-    it "retries a full REP reply without losing its envelope" do
-      count = 32
-      body = "reply" * 26_000
-      rep = socket(:rep, recv_timeout: 5, send_timeout: 5, send_hwm: 1, sndbuf: 65_536)
+    it "drops the replies for a client that does not read them" do
+      rep = socket(:rep, recv_timeout: 5, send_timeout: 0.5, send_hwm: 1, sndbuf: 65_536)
       endpoint = tcp_endpoint(rep)
-      dealer = socket(:dealer, recv_timeout: 5, recv_hwm: 1, rcvbuf: 65_536)
-      dealer.connect(endpoint).wait_for_peer(timeout: 2)
-      count.times { |index| dealer.send(index.to_s, "", "request") }
-
-      accepted = 0
-      count.times do
+      idle = socket(:dealer, recv_timeout: 5, recv_hwm: 1, rcvbuf: 65_536)
+      idle.connect(endpoint).wait_for_peer(timeout: 2)
+      32.times { |index| idle.send(index.to_s, "", "request") }
+      32.times do
         assert_equal ["request"], rep.recv
-        break unless rep.try_send(body)
+        rep << "reply" * 26_000
+      end
 
-        accepted += 1
-      end
-      assert_operator accepted, :<, count, "REP never reached backpressure"
+      client = socket(:req, recv_timeout: 5)
+      client.connect(endpoint)
+      client << "ping"
+      assert_equal ["ping"], rep.recv
+      rep << "pong"
 
-      receiver = Thread.new do
-        count.times do |index|
-          assert_equal [index.to_s, "", body], dealer.recv
-        end
-      end
-      rep.send(body)
-      (count - accepted - 1).times do
-        assert_equal ["request"], rep.recv
-        rep.send(body)
-      end
-      assert receiver.join(10), "replies did not drain"
-      receiver.value
-    ensure
-      receiver&.kill
-      receiver&.join
+      assert_equal ["pong"], client.recv
+      assert_equal ["0", ""], idle.recv.first(2)
     end
 
     it "discards REQ replies from an unselected ROUTER" do

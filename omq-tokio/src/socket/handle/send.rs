@@ -1,5 +1,4 @@
 use super::{Socket, TrySendError};
-use crate::routing::RepEnvelope;
 use crate::socket::actor::SocketCommand;
 use bytes::Bytes;
 use futures::channel::oneshot;
@@ -121,7 +120,9 @@ impl Socket {
     ///
     /// This applies the socket's routing and mute policy. Lossy fan-out
     /// (`PUB`, `XPUB`, `RADIO`) drops at full internal lanes or subscriber
-    /// queues and returns success. Other sends wait for outbound admission;
+    /// queues and returns success. `REP`, and `ROUTER` without
+    /// `router_mandatory`, drop a message for a peer that has `send_hwm`
+    /// messages waiting. Other sends wait for outbound admission;
     /// none wait for bytes to reach the peer or the kernel.
     ///
     /// Native round-robin sockets (`PUSH`, `DEALER`, `REQ`, `CLIENT`,
@@ -158,27 +159,8 @@ impl Socket {
 
                 result
             }
-            SocketType::Rep => {
-                let request = self.inner.rep_current.lock().expect("rep identity").take();
-                let Some(request) = request else {
-                    return Err(rep_send_without_request());
-                };
-
-                // Canceling the send must keep the request answerable.
-                let mut claim = RepSendClaim {
-                    current: &self.inner.rep_current,
-                    request: Some(request),
-                };
-                let (peer_id, envelope) = claim.request.as_ref().expect("claimed request");
-                let result = self
-                    .inner
-                    .send_submitter
-                    .send_rep_to_peer(*peer_id, envelope, msg)
-                    .await;
-                claim.request = None;
-
-                result
-            }
+            // A reply never waits for its client.
+            SocketType::Rep => crate::routing::unsent(self.try_send(msg)).map(drop),
             SocketType::Server => self.send_submitter.send_server(msg).await,
             SocketType::XSub => self.send_xsub_raw_command(&msg).await,
             _ => {
@@ -272,21 +254,12 @@ impl Socket {
                 }
             }
             SocketType::Rep => {
-                let mut current = self.inner.rep_current.lock().expect("rep identity");
-                let Some((peer_id, envelope)) = current.take() else {
+                let request = self.inner.rep_current.lock().expect("rep identity").take();
+                let Some((peer_id, envelope)) = request else {
                     return Err(TrySendError::Error(rep_send_without_request()));
                 };
 
-                let result = self
-                    .inner
-                    .send_submitter
-                    .send_rep_try_to_peer(peer_id, &envelope, msg);
-
-                if matches!(&result, Err(TrySendError::Full(_))) {
-                    *current = Some((peer_id, envelope));
-                }
-
-                result
+                self.send_submitter.send_rep(peer_id, &envelope, msg)
             }
             SocketType::Server => self.send_submitter.try_send_server(msg),
             SocketType::XSub => self.try_send_xsub_raw_command(msg),
@@ -394,17 +367,7 @@ impl Socket {
             SocketType::Req => {
                 !self.inner.shared.req_awaiting_reply.is_set() && self.send_submitter.send_ready()
             }
-            SocketType::Rep => {
-                let peer = self
-                    .inner
-                    .rep_current
-                    .lock()
-                    .expect("rep identity")
-                    .as_ref()
-                    .map(|(peer_id, _)| *peer_id);
-
-                peer.is_some_and(|peer_id| self.send_submitter.rep_send_ready(peer_id))
-            }
+            SocketType::Rep => self.has_request(),
             SocketType::XSub => {
                 let commands = &self.inner.cmd_tx;
                 commands.is_closed()
@@ -431,17 +394,8 @@ impl Socket {
                 }
             },
             SocketType::Rep => {
-                let peer = self
-                    .inner
-                    .rep_current
-                    .lock()
-                    .expect("rep identity")
-                    .as_ref()
-                    .map(|(peer_id, _)| *peer_id);
-
-                match peer {
-                    Some(peer_id) => self.send_submitter.wait_rep_send_ready(peer_id).await,
-                    None => std::future::pending().await,
+                if !self.has_request() {
+                    std::future::pending::<()>().await;
                 }
             }
             SocketType::XSub => {
@@ -461,13 +415,8 @@ impl Socket {
         }
 
         let routed_peer = match self.inner.socket_type {
-            SocketType::Rep => self
-                .inner
-                .rep_current
-                .lock()
-                .expect("rep identity")
-                .as_ref()
-                .map(|(peer_id, _)| *peer_id),
+            // A reply is sent or lost at once.
+            SocketType::Rep => return,
             SocketType::Server => msg
                 .routing_id()
                 .and_then(|id| id.checked_sub(1))
@@ -481,6 +430,15 @@ impl Socket {
         }
 
         self.send_submitter.wait_send_progress(msg).await;
+    }
+
+    /// Whether a REP holds a request that it has not answered.
+    fn has_request(&self) -> bool {
+        self.inner
+            .rep_current
+            .lock()
+            .expect("rep identity")
+            .is_some()
     }
 
     async fn send_xsub_raw_command(&self, msg: &Message) -> Result<()> {
@@ -710,23 +668,6 @@ impl Drop for ReqSendClaim<'_> {
     fn drop(&mut self) {
         if !self.sent {
             self.awaiting_reply.clear();
-        }
-    }
-}
-
-/// Restores an unanswered REP request when its send is canceled.
-struct RepSendClaim<'a> {
-    current: &'a Mutex<Option<(u64, RepEnvelope)>>,
-    request: Option<(u64, RepEnvelope)>,
-}
-
-impl Drop for RepSendClaim<'_> {
-    fn drop(&mut self) {
-        if let Some(request) = self.request.take() {
-            self.current
-                .lock()
-                .expect("rep identity")
-                .get_or_insert(request);
         }
     }
 }

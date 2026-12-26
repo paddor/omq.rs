@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `ZMQ_REP` drops a reply when `ZMQ_SNDHWM` replies already wait for that client,
+  as in libzmq. `zmq_send` waited instead, or failed with `EAGAIN`, so a client
+  that read no replies kept all others waiting.
+
 ### Fixed
 
 - `ZMQ_PAIR` and `ZMQ_CHANNEL` return the messages of successive connections in

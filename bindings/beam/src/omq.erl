@@ -872,36 +872,60 @@ merge_poll_ready(Entries) ->
 proxy_loop(Frontend, Backend, Capture) ->
     case poll([{Frontend, pollin()}, {Backend, pollin()}], infinity) of
         {ok, Ready} ->
-            case lists:member({Frontend, pollin()}, Ready) of
-                true -> proxy_forward(Frontend, Backend, Capture);
-                false -> ok
-            end,
-            case lists:member({Backend, pollin()}, Ready) of
-                true -> proxy_forward(Backend, Frontend, Capture);
-                false -> ok
-            end,
-            proxy_loop(Frontend, Backend, Capture);
+            case proxy_forward_ready(Frontend, Backend, Capture, Ready) of
+                ok -> proxy_loop(Frontend, Backend, Capture);
+                Ended -> proxy_ended(Ended)
+            end;
         {error, closed, _} ->
             ok;
         Error ->
             Error
     end.
 
+proxy_ended({error, closed, _}) -> ok;
+proxy_ended(Error) -> Error.
+
+proxy_forward_ready(Frontend, Backend, Capture, Ready) ->
+    case proxy_direction(Frontend, Backend, Capture, Ready) of
+        ok -> proxy_direction(Backend, Frontend, Capture, Ready);
+        Error -> Error
+    end.
+
+%% A message that was received and cannot be sent on is lost, so the proxy ends
+%% with the error, like zmq_proxy.
+proxy_direction(In, Out, Capture, Ready) ->
+    case lists:member({In, pollin()}, Ready) of
+        true -> proxy_forward(In, Out, Capture);
+        false -> ok
+    end.
+
 proxy_forward(In, Out, Capture) ->
     case recv_multipart(In, 0) of
         {ok, Parts} when is_list(Parts) ->
             proxy_capture(Capture, Parts, []),
-            send_multipart(Out, Parts);
+            proxy_send(Out, Parts, []);
         {ok, #{parts := Parts, routing_id := RoutingId}} ->
             Opts = [{routing_id, RoutingId}],
             proxy_capture(Capture, Parts, Opts),
-            send_multipart(Out, Parts, Opts);
+            proxy_send(Out, Parts, Opts);
         {error, would_block, _} ->
             ok;
         {error, closed, _} ->
             ok;
         Error ->
             Error
+    end.
+
+%% What an XPUB receives goes nowhere if the other side is a SUB.
+proxy_send(Out, Parts, Opts) ->
+    case send_multipart(Out, Parts, Opts) of
+        {error, protocol, _} = Error ->
+            case socket_type(Out) of
+                {ok, Type} when Type =:= sub; Type =:= pull; Type =:= dish; Type =:= gather -> ok;
+                _ -> Error
+            end;
+        Result ->
+            Result
     end.
 
 proxy_capture(undefined, _Parts, _Opts) ->
@@ -914,17 +938,14 @@ proxy_steerable_loop(Frontend, Backend, Capture, Control, State) ->
     Entries = [{Control, pollin()} | proxy_data_poll_entries(Frontend, Backend, State)],
     case poll(Entries, infinity) of
         {ok, Ready} ->
-            case lists:member({Control, pollin()}, Ready) of
-                true ->
-                    case proxy_control_state(Control, State) of
-                        terminate -> ok;
-                        NextState ->
-                            proxy_steerable_forward(Frontend, Backend, Capture, Ready, NextState),
-                            proxy_steerable_loop(Frontend, Backend, Capture, Control, NextState)
-                    end;
-                false ->
-                    proxy_steerable_forward(Frontend, Backend, Capture, Ready, State),
-                    proxy_steerable_loop(Frontend, Backend, Capture, Control, State)
+            NextState = case lists:member({Control, pollin()}, Ready) of
+                true -> proxy_control_state(Control, State);
+                false -> State
+            end,
+            case proxy_steerable_forward(Frontend, Backend, Capture, Ready, NextState) of
+                ok -> proxy_steerable_loop(Frontend, Backend, Capture, Control, NextState);
+                terminate -> ok;
+                Ended -> proxy_ended(Ended)
             end;
         {error, closed, _} ->
             ok;
@@ -948,17 +969,12 @@ proxy_control_state(Control, State) ->
         _Error -> State
     end.
 
+proxy_steerable_forward(Frontend, Backend, Capture, Ready, active) ->
+    proxy_forward_ready(Frontend, Backend, Capture, Ready);
 proxy_steerable_forward(_Frontend, _Backend, _Capture, _Ready, paused) ->
     ok;
-proxy_steerable_forward(Frontend, Backend, Capture, Ready, active) ->
-    case lists:member({Frontend, pollin()}, Ready) of
-        true -> proxy_forward(Frontend, Backend, Capture);
-        false -> ok
-    end,
-    case lists:member({Backend, pollin()}, Ready) of
-        true -> proxy_forward(Backend, Frontend, Capture);
-        false -> ok
-    end.
+proxy_steerable_forward(_Frontend, _Backend, _Capture, _Ready, terminate) ->
+    terminate.
 
 %% @doc Return POLLIN constant.
 pollin() -> 1.

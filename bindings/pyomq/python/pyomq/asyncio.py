@@ -236,12 +236,28 @@ class _FdWaits(_Waits):
         os.close(self._fds.pop(loop))
 
 
+class _Watch:
+    """The done callbacks of a ``_RecvFuture``, and the task that waits for them."""
+
+    __slots__ = ("calls", "loop", "task")
+
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        self.loop = loop
+        self.calls: list[tuple[Callable[[Any], object], ContextVars | None]] = []
+        self.task: asyncio.Task[None] | None = None
+
+    def end(self) -> None:
+        # The task may be the caller, and then it ends by itself.
+        if self.task is not None and self.task is not asyncio.current_task(self.loop):
+            self.task.cancel()
+
+
 class _RecvFuture[T]:
     """Supports both ``await fut`` (event-loop) and ``fut.result()`` (blocking).
 
     Takes a message, or sends its own, only when asked: by the task that
-    awaits it, by ``done()`` or by ``result()``. Raises ``Again`` once the
-    ``deadline`` is over.
+    awaits it, by ``done()``, by ``result()``, or while it has done callbacks,
+    as in ``asyncio.wait()``. Raises ``Again`` once the ``deadline`` is over.
     """
 
     __slots__ = (
@@ -252,8 +268,11 @@ class _RecvFuture[T]:
         "_result",
         "_try_fn",
         "_waits",
+        "_watch",
     )
 
+    _awaited: asyncio.AbstractEventLoop | None
+    _watch: _Watch | None
     _try_fn: Callable[[], Any]
     _waits: Any
     _deadline: float | None
@@ -273,15 +292,28 @@ class _RecvFuture[T]:
         self._result = _MISSING
         self._exception = None
         self._cleanup = cleanup
-        self._awaited = False
+        self._awaited = None
+        self._watch = None
 
     def _finish(self) -> None:
-        cleanup, self._cleanup = self._cleanup, None
-        if cleanup is not None:
+        if self._cleanup is not None:
+            cleanup, self._cleanup = self._cleanup, None
             cleanup()
+        # Whoever got the result, the others wait for it too.
+        if self._awaited is not None:
+            loop, self._awaited = self._awaited, None
+            self._waits.wake_one(loop, self)
+        if self._watch is not None:
+            watch, self._watch = self._watch, None
+            for fn, context in watch.calls:
+                watch.loop.call_soon(fn, self, context=context)
+            watch.end()
 
     def __del__(self) -> None:
         self._finish()
+
+    def _settled(self) -> bool:
+        return self._result is not _MISSING or self._exception is not None
 
     def done(self) -> bool:
         if self._result is not _MISSING or self._exception is not None:
@@ -330,38 +362,112 @@ class _RecvFuture[T]:
 
     def __await__(self) -> Generator[Any, None, T]:
         if not self.done():
-            if self._awaited:
+            if self._awaited is not None:
                 raise RuntimeError("another task awaits this already")
             loop = asyncio.get_running_loop()
-            timer = None
-            if self._deadline is not None:
-                left = max(self._deadline - time.monotonic(), 0)
-                timer = loop.call_later(left, self._expire, loop)
-            self._awaited = True
+            timer = self._start_timer(loop, self)
+            self._awaited = loop
             try:
-                yield from self._wait(loop)
+                yield from self._wait(loop, self)
             except BaseException as exc:
                 self._exception = exc
+                self._awaited = None
+                self._finish()
                 raise
             finally:
                 if timer is not None:
                     timer.cancel()
                 self._waits.leave(loop, self)
-                self._finish()
         return self._outcome()
 
-    def _expire(self, loop: asyncio.AbstractEventLoop) -> None:
+    def _start_timer(
+        self, loop: asyncio.AbstractEventLoop, waiter: object
+    ) -> asyncio.TimerHandle | None:
+        if self._deadline is None:
+            return None
+        left = max(self._deadline - time.monotonic(), 0)
+        return loop.call_later(left, self._expire, loop, waiter)
+
+    def _expire(self, loop: asyncio.AbstractEventLoop, waiter: object) -> None:
         # The clock of the loop can be ahead.
         self._deadline = 0.0
-        self._waits.wake_one(loop, self)
+        self._waits.wake_one(loop, waiter)
 
-    def _wait(self, loop: asyncio.AbstractEventLoop) -> Generator[Any, None, None]:
+    def _wait(
+        self, loop: asyncio.AbstractEventLoop, waiter: object
+    ) -> Generator[Any, None, None]:
         fd = self._waits.watch(loop)
         # A wake may have come before the descriptor was armed.
         found = self.done()
         while not found:
-            yield from self._waits.wait(loop, self)
+            yield from self._waits.wait(loop, waiter)
             found = _retry_after_wake(fd, self._done_or_none, self._waits.more)
+
+    # ``asyncio.wait()`` needs the rest. It does not await what it is given.
+
+    def add_done_callback(
+        self, fn: Callable[[Any], object], *, context: ContextVars | None = None
+    ) -> None:
+        loop = asyncio.get_running_loop()
+        if self._settled():
+            loop.call_soon(fn, self, context=context)
+            return
+        if self._watch is not None:
+            self._watch.calls.append((fn, context))
+            return
+        watch = self._watch = _Watch(loop)
+        watch.calls.append((fn, context))
+        # An eager task may be done at once.
+        watch.task = loop.create_task(self._watch_until_done(loop, watch))
+
+    def remove_done_callback(self, fn: Callable[[Any], object]) -> int:
+        watch = self._watch
+        if watch is None:
+            return 0
+        calls = [call for call in watch.calls if call[0] != fn]
+        removed = len(watch.calls) - len(calls)
+        watch.calls = calls
+        if not calls:
+            # Nobody would get the message any more.
+            self._watch = None
+            watch.end()
+        return removed
+
+    async def _watch_until_done(
+        self, loop: asyncio.AbstractEventLoop, watch: _Watch
+    ) -> None:
+        if self.done():
+            return
+        timer = self._start_timer(loop, watch)
+        try:
+            await types.coroutine(self._wait)(loop, watch)
+        except BaseException as e:
+            if self._watch is watch:
+                self._exception = e
+                self._finish()
+            if not isinstance(e, Exception):
+                raise
+        finally:
+            if timer is not None:
+                timer.cancel()
+            self._waits.leave(loop, watch)
+
+    def cancel(self, msg: Any = None) -> bool:
+        if self._settled():
+            return False
+        self._exception = asyncio.CancelledError(*(() if msg is None else (msg,)))
+        self._finish()
+        return True
+
+    def cancelled(self) -> bool:
+        return isinstance(self._exception, asyncio.CancelledError)
+
+    def exception(self) -> BaseException | None:
+        if not self.done():
+            raise asyncio.InvalidStateError("Exception is not set.")
+        if isinstance(self._exception, asyncio.CancelledError):
+            raise self._exception
+        return self._exception
 
 
 class _WindowsFuture[T](_RecvFuture[T]):
@@ -385,10 +491,12 @@ class _WindowsFuture[T](_RecvFuture[T]):
             raise asyncio.InvalidStateError("Result is not set.")
         return self._outcome()
 
-    def _wait(self, loop: asyncio.AbstractEventLoop) -> Generator[Any, None, None]:
+    def _wait(
+        self, loop: asyncio.AbstractEventLoop, waiter: object
+    ) -> Generator[Any, None, None]:
         self._arm()
         while not self.done():
-            yield from self._waits.wait(loop, self)
+            yield from self._waits.wait(loop, waiter)
 
 
 class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):

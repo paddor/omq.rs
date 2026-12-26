@@ -8,9 +8,9 @@ use std::mem::size_of;
 use std::time::Duration;
 
 use omq_zmq::{
-    zmq_bind, zmq_close, zmq_connect, zmq_ctx_new, zmq_ctx_term, zmq_getsockopt, zmq_msg_close,
-    zmq_msg_data, zmq_msg_init, zmq_msg_recv, zmq_msg_send, zmq_msg_size, zmq_proxy_steerable,
-    zmq_recv, zmq_send, zmq_setsockopt, zmq_socket,
+    zmq_bind, zmq_close, zmq_connect, zmq_ctx_new, zmq_ctx_shutdown, zmq_ctx_term, zmq_errno,
+    zmq_getsockopt, zmq_msg_close, zmq_msg_data, zmq_msg_init, zmq_msg_recv, zmq_msg_send,
+    zmq_msg_size, zmq_proxy, zmq_proxy_steerable, zmq_recv, zmq_send, zmq_setsockopt, zmq_socket,
 };
 
 const ZMQ_PAIR: i32 = 0;
@@ -29,6 +29,8 @@ const ZMQ_SNDHWM: i32 = 23;
 const ZMQ_RCVHWM: i32 = 24;
 const ZMQ_RCVTIMEO: i32 = 27;
 const ZMQ_SNDTIMEO: i32 = 28;
+
+const ETERM: i32 = 156_384_765;
 
 const ZMQ_MSG_WORDS: usize = 64 / size_of::<usize>();
 
@@ -68,6 +70,26 @@ struct ProxyArgs {
 
 // SAFETY: ZMQ sockets are thread-safe when used by one thread at a time.
 unsafe impl Send for ProxyArgs {}
+
+/// Run `zmq_proxy` in a thread that returns its result and errno.
+fn spawn_plain_proxy(
+    fe: *mut c_void,
+    be: *mut c_void,
+    cap: *mut c_void,
+) -> std::thread::JoinHandle<(i32, i32)> {
+    let args = ProxyArgs {
+        fe,
+        be,
+        cap,
+        ctrl: std::ptr::null_mut(),
+    };
+
+    std::thread::spawn(move || {
+        let a = args;
+        let rc = zmq_proxy(a.fe, a.be, a.cap);
+        (rc, zmq_errno())
+    })
+}
 
 struct SocketArg(*mut c_void);
 
@@ -461,6 +483,101 @@ fn proxy_capture_gets_copy() {
     zmq_close(be);
     zmq_close(cap);
     zmq_close(ctrl_a);
+    zmq_ctx_term(ctx);
+}
+
+/// The capture peer connects late and reads slowly, yet misses nothing.
+#[test]
+fn proxy_capture_waits_for_its_peer() {
+    const MESSAGES: u32 = 3000;
+
+    let ctx = zmq_ctx_new();
+    let fe = zmq_socket(ctx, ZMQ_PULL);
+    let be = zmq_socket(ctx, ZMQ_PUSH);
+    let cap = zmq_socket(ctx, ZMQ_PUSH);
+    let src = zmq_socket(ctx, ZMQ_PUSH);
+    let dst = zmq_socket(ctx, ZMQ_PULL);
+    let cap_dst = zmq_socket(ctx, ZMQ_PULL);
+
+    helpers::set_int_opt(cap, ZMQ_SNDHWM, 10);
+    helpers::set_int_opt(cap_dst, ZMQ_RCVHWM, 10);
+    helpers::set_int_opt(src, ZMQ_SNDTIMEO, 10_000);
+    helpers::set_int_opt(dst, ZMQ_RCVTIMEO, 10_000);
+    helpers::set_int_opt(cap_dst, ZMQ_RCVTIMEO, 10_000);
+
+    let addr_fe = helpers::bind_random_tcp(fe);
+    let addr_be = helpers::bind_random_tcp(be);
+    let addr_cap = helpers::bind_random_tcp(cap);
+    zmq_connect(src, addr_fe.as_ptr());
+    zmq_connect(dst, addr_be.as_ptr());
+
+    let proxy = spawn_plain_proxy(fe, be, cap);
+
+    let receive = |socket, expected: u32| {
+        let mut buf = [0u8; 4];
+        let rc = zmq_recv(socket, buf.as_mut_ptr().cast(), buf.len(), 0);
+        assert_eq!((rc, u32::from_ne_bytes(buf)), (4, expected));
+    };
+    let send = |n: u32| {
+        assert_eq!(zmq_send(src, n.to_ne_bytes().as_ptr().cast(), 4, 0), 4);
+    };
+
+    send(0);
+    receive(dst, 0);
+    zmq_connect(cap_dst, addr_cap.as_ptr());
+    receive(cap_dst, 0);
+
+    let reader = SocketArg(cap_dst);
+    let reader = std::thread::spawn(move || {
+        let reader = reader;
+        std::thread::sleep(Duration::from_millis(100));
+        for n in 1..=MESSAGES {
+            receive(reader.0, n);
+        }
+    });
+    for n in 1..=MESSAGES {
+        send(n);
+        receive(dst, n);
+    }
+
+    reader.join().unwrap();
+    zmq_ctx_shutdown(ctx);
+    assert_eq!(proxy.join().unwrap(), (-1, ETERM));
+
+    for socket in [src, dst, cap_dst, fe, be, cap] {
+        zmq_close(socket);
+    }
+    zmq_ctx_term(ctx);
+}
+
+#[test]
+fn a_proxy_that_waits_for_its_capture_ends_with_the_context() {
+    let ctx = zmq_ctx_new();
+    let fe = zmq_socket(ctx, ZMQ_PULL);
+    let be = zmq_socket(ctx, ZMQ_PUSH);
+    let cap = zmq_socket(ctx, ZMQ_PUSH);
+    let src = zmq_socket(ctx, ZMQ_PUSH);
+    let dst = zmq_socket(ctx, ZMQ_PULL);
+    helpers::set_int_opt(dst, ZMQ_RCVTIMEO, 5000);
+
+    let addr_fe = helpers::bind_random_tcp(fe);
+    let addr_be = helpers::bind_random_tcp(be);
+    zmq_connect(src, addr_fe.as_ptr());
+    zmq_connect(dst, addr_be.as_ptr());
+    let proxy = spawn_plain_proxy(fe, be, cap);
+
+    assert_eq!(zmq_send(src, b"x".as_ptr().cast(), 1, 0), 1);
+    let mut buf = [0u8; 1];
+    assert_eq!(zmq_recv(dst, buf.as_mut_ptr().cast(), 1, 0), 1);
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!proxy.is_finished());
+
+    zmq_ctx_shutdown(ctx);
+    assert_eq!(proxy.join().unwrap(), (-1, ETERM));
+
+    for socket in [src, dst, fe, be, cap] {
+        zmq_close(socket);
+    }
     zmq_ctx_term(ctx);
 }
 

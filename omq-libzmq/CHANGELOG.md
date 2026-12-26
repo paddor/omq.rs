@@ -99,6 +99,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in libzmq. The old monitor went on until the socket was closed.
 - `zmq_socket_monitor` no longer fixes the options of the socket. Those set after
   it and before the first `zmq_connect` or `zmq_bind` apply, as in libzmq.
+- `zmq_getsockopt` fails with `ETERM` after `zmq_ctx_shutdown` or
+  `zmq_ctx_term`, as in libzmq. `ZMQ_EVENTS` read as 0 while `ZMQ_FD` stayed
+  readable, so an event loop used a whole core and never closed its socket, and
+  `zmq_ctx_term` waited for ever.
 
 ## [0.19.0] - 2026-12-24
 

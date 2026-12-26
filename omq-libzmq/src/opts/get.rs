@@ -51,6 +51,10 @@ pub extern "C" fn zmq_getsockopt(
 ) -> c_int {
     // SAFETY: C callers pass null or a pointer from this API.
     let sock_arc = c_try!(unsafe { crate::handle::socket(sock) });
+    // An event loop on `ZMQ_FD` learns of the shutdown here.
+    if sock_arc.ctx.is_effectively_terminated() {
+        return crate::error::fail(crate::error::ETERM);
+    }
     c_try!(get_option(sock_arc, option, OptOut::new(optval, optvallen)));
 
     0

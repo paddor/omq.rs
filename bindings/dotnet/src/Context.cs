@@ -100,11 +100,27 @@ public sealed class Context : IDisposable
 
     internal sealed class SafeContext : SafeHandleZeroOrMinusOneIsInvalid
     {
+        private volatile bool disposed;
+
         public SafeContext(IntPtr value) : base(true) => SetHandle(value);
+        protected override void Dispose(bool disposing)
+        {
+            disposed = disposing;
+            base.Dispose(disposing);
+        }
         protected override bool ReleaseHandle()
         {
+            IntPtr context = handle;
+            if (disposed) return Terminate(context);
+            // The program dropped the context. Its sockets may linger for ever,
+            // and the finalizer thread has others to finalize.
+            new Thread(() => Terminate(context)) { IsBackground = true, Name = "OMQ context end" }.Start();
+            return true;
+        }
+        private static bool Terminate(IntPtr context)
+        {
             int result;
-            do result = Native.zmq_ctx_term(handle);
+            do result = Native.zmq_ctx_term(context);
             while (Errors.Interrupted(result));
             return result == 0;
         }

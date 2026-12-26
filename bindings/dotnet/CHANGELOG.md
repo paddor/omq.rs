@@ -35,6 +35,9 @@
   the newer one alone. It ended that one too.
 - `MonitorEventType` has `HandshakeFailedProtocol` and `HandshakeFailedAuth`. The
   monitor reported them as the numbers 8192 and 16384 without a name.
+- A `Context` that is not disposed no longer keeps the finalizer thread from the
+  other objects of the process while its sockets have messages for a peer that does
+  not come. Such a context ends in a background thread.
 
 ## [0.3.6] - 2026-11-28
 

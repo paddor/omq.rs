@@ -159,7 +159,7 @@ impl SocketInner {
     /// child. The `pthread_atfork` child handler increments `FORK_GEN`;
     /// we detect the mismatch here and re-materialize.
     pub fn materialize(&self) -> PyResult<()> {
-        if self.closed.load(Ordering::Relaxed) || self.ctx.is_terminated() {
+        if self.is_closed() {
             return Err(map_err(omq_proto::error::Error::Closed));
         }
         let fork_gen = FORK_GEN.load(Ordering::Relaxed);
@@ -323,7 +323,7 @@ impl SocketInner {
     }
 
     pub fn materialize_blocking(&self) -> PyResult<()> {
-        if self.closed.load(Ordering::Relaxed) || self.ctx.is_terminated() {
+        if self.is_closed() {
             return Err(map_err(omq_proto::error::Error::Closed));
         }
         let fork_gen = FORK_GEN.load(Ordering::Relaxed);
@@ -380,7 +380,7 @@ impl SocketInner {
         py: Python<'_>,
         allowlist: Option<omq_proto::IpAllowlist>,
     ) -> PyResult<()> {
-        if self.closed.load(Ordering::Relaxed) || self.ctx.is_terminated() {
+        if self.is_closed() {
             return Err(map_err(PError::Closed));
         }
 
@@ -422,11 +422,13 @@ impl SocketInner {
             .clone_shared())
     }
 
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed) || self.ctx.is_terminated()
+    }
+
     /// Whether an open socket has no backend yet, so nothing can be queued.
     pub fn is_unbuilt(&self) -> bool {
-        self.blocking_materialized.read().is_none()
-            && !self.closed.load(Ordering::Relaxed)
-            && !self.ctx.is_terminated()
+        self.blocking_materialized.read().is_none() && !self.is_closed()
     }
 
     /// The state behind `FD`, once the option was read. A forked child has
@@ -442,7 +444,7 @@ impl SocketInner {
     pub fn open_blocking_fd(&self) -> PyResult<(Arc<SocketFd>, bool)> {
         // Keeps another thread from building the socket meanwhile.
         let slot = self.blocking_materialized.write();
-        if self.closed.load(Ordering::Relaxed) || self.ctx.is_terminated() {
+        if self.is_closed() {
             return Err(map_err(PError::Closed));
         }
         if let Some(fd) = self.blocking_fd() {
@@ -467,9 +469,7 @@ impl SocketInner {
     /// Whether a change can wait for the first use: this process has not built
     /// the backend whose fork generation is `built`.
     pub(crate) fn unused(&self, built: Option<u32>) -> bool {
-        built != Some(FORK_GEN.load(Ordering::Relaxed))
-            && !self.closed.load(Ordering::Relaxed)
-            && !self.ctx.is_terminated()
+        built != Some(FORK_GEN.load(Ordering::Relaxed)) && !self.is_closed()
     }
 
     /// Return the Arc<Socket> after materializing. Used by dispatch.

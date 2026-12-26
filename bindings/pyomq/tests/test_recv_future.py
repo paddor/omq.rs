@@ -3,7 +3,6 @@
 import asyncio
 import concurrent.futures
 import os
-import select
 import sys
 import threading
 import time
@@ -19,31 +18,10 @@ async def _await(value):
     return await value
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Unix fd readiness path only")
-@pytest.mark.parametrize("fails", [False, True])
-def test_completed_future_releases_fd_while_retained(fails):
-    read_fd, write_fd = os.pipe()
-
-    def receive():
-        if fails:
-            raise RuntimeError("closed")
-        return b"received"
-
-    pending = zmq_async._RecvFuture(receive, read_fd, zmq_async._Waits())
-    try:
-        assert pending.done()
-        with pytest.raises(OSError):
-            os.fstat(read_fd)
-        if fails:
-            with pytest.raises(RuntimeError, match="closed"):
-                pending.result()
-        else:
-            assert pending.result() == b"received"
-    finally:
-        os.close(write_fd)
-        if pending._fd >= 0:
-            os.close(pending._fd)
-            pending._fd = -1
+def watched_loops(sock):
+    """The event loops that hold a descriptor of the socket."""
+    waits: Any = sock._recv_waits
+    return list(waits._fds)
 
 
 def test_untracked_receives_do_not_allocate_closure_cells():
@@ -214,10 +192,10 @@ def test_send_result_sees_space_freed_before_it_waits(tcp_endpoint, monkeypatch)
         accepted = 0
         arm = push._send_with_backpressure
 
-        def drain_then_arm(pending):
+        def drain_then_arm(*args):
             for _ in range(accepted):
                 assert receiver.recv() == b"fill"
-            return arm(pending)
+            return arm(*args)
 
         monkeypatch.setattr(push, "_send_with_backpressure", drain_then_arm)
         while not isinstance(sent := push.send(b"fill"), zmq_async._RecvFuture):
@@ -284,9 +262,10 @@ def test_close_wakes_every_pending_result(tcp_endpoint, monkeypatch, direction):
             first, second = sock.recv(), sock.recv()
         else:
             first, second = _blocked_send(sock)[0], sock.send(b"fill")
-        pending: Any = first
         # A wake with nothing left: another waiter took the item.
-        os.write(pending._fd, (1).to_bytes(8, sys.byteorder))
+        fd = getattr(sock._sock, f"_{direction}_fd")()
+        os.write(fd, (1).to_bytes(8, sys.byteorder))
+        os.close(fd)
 
         def close_then_read(fd, size):
             sock.close(linger=0)
@@ -311,62 +290,56 @@ def test_close_wakes_every_pending_result(tcp_endpoint, monkeypatch, direction):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Unix fd readiness path only")
-@pytest.mark.asyncio
-async def test_canceled_read_preserves_message_and_reused_fd(tcp_endpoint, monkeypatch):
-    ctx = zmq_async.Context()
-    push = ctx.socket(pyomq.PUSH)
-    pull = ctx.socket(pyomq.PULL)
-    try:
+async def test_tasks_share_one_descriptor_until_the_socket_closes(tcp_endpoint):
+    """A descriptor for each task made every message wake all of them."""
+    loop = asyncio.get_running_loop()
+    readers = []
+
+    def add_reader(fd, *callback):
+        readers.append(fd)
+        type(loop).add_reader(loop, fd, *callback)
+
+    with zmq_async.Context() as ctx:
+        push, pull = ctx.socket(pyomq.PUSH), ctx.socket(pyomq.PULL)
         pull.bind(tcp_endpoint)
-        ep = pull.last_endpoint
-        push.connect(ep)
+        push.connect(pull.last_endpoint)
+        loop.add_reader = add_reader  # ty: ignore[invalid-assignment]
+        try:
+            for _ in range(3):
+                tasks = [asyncio.create_task(_await(pull.recv())) for _ in range(10)]
+                await asyncio.sleep(0)
+                for number in range(10):
+                    await push.send(b"%d" % number)
+                received = await asyncio.wait_for(asyncio.gather(*tasks), 20)
+                assert received == [b"%d" % number for number in range(10)]
+        finally:
+            del loop.add_reader
+        assert len(readers) == 1
 
-        pending: Any = pull.recv_multipart()
-        old_fd = pending._fd
-        pending_task = asyncio.create_task(_await(pending))
-        await asyncio.sleep(0)
-
-        push.send_multipart([b"raced"])
-        ready, _, _ = select.select([old_fd], [], [], 5.0)
-        assert ready
-
-        replacement: list[Any] = []
-        recovered = []
-        replacement_created = asyncio.Event()
-        real_os = zmq_async.os
-        os_proxy = types.ModuleType("os")
-        os_proxy.__dict__.update(vars(real_os))
-
-        def close_and_reuse(fd: int) -> None:
-            os.close(fd)
-            if fd == old_fd and not replacement:
-                recovered.append(pull._sock._try_recv_multipart())
-                replacement_waiter: Any = pull.recv_multipart()
-                if replacement_waiter._fd != old_fd:
-                    os.dup2(replacement_waiter._fd, old_fd)
-                    os.close(replacement_waiter._fd)
-                    replacement_waiter._fd = old_fd
-                replacement.append(replacement_waiter)
-                replacement_created.set()
-
-        os_proxy.__dict__["close"] = close_and_reuse
-        monkeypatch.setattr(zmq_async, "os", os_proxy)
-
-        asyncio.get_running_loop().call_soon(pending_task.cancel)
-        await replacement_created.wait()
-        assert recovered == [[b"raced"]]
-        assert replacement[0]._fd == old_fd
-
-        replacement_task = asyncio.create_task(_await(replacement[0]))
-        await asyncio.sleep(0)
-        push.send_multipart([b"replacement"])
-        assert await asyncio.wait_for(replacement_task, timeout=5.0) == [b"replacement"]
-
-        with pytest.raises(asyncio.CancelledError):
-            await pending_task
-    finally:
-        push.close()
         pull.close()
+        async with asyncio.timeout(20):
+            while watched_loops(pull):
+                await asyncio.sleep(0.001)
+        with pytest.raises(OSError):
+            os.fstat(readers[0])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix fd readiness path only")
+def test_a_new_event_loop_replaces_a_closed_one(tcp_endpoint):
+    async def exchange(number):
+        receive = asyncio.create_task(_await(pull.recv()))
+        await asyncio.sleep(0)
+        await push.send(b"%d" % number)
+        assert await asyncio.wait_for(receive, 20) == b"%d" % number
+        # Not the descriptor of the loop before.
+        assert watched_loops(pull) == [asyncio.get_running_loop()]
+
+    with zmq_async.Context() as ctx:
+        push, pull = ctx.socket(pyomq.PUSH), ctx.socket(pyomq.PULL)
+        pull.bind(tcp_endpoint)
+        push.connect(pull.last_endpoint)
+        for number in range(3):
+            asyncio.run(exchange(number))
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows callback path only")

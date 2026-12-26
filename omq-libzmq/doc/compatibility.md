@@ -36,7 +36,9 @@ performance, or support for every draft/platform feature.
   and `ZMQ_EVENT_PIPES_STATS` are not implemented.
 - `zmq_socket_monitor_pipes_stats()` and `zmq_socket_get_peer_state()` return
   `ENOTSUP`.
-- `zmq_sendiov()` and `zmq_recviov()` return `ENOTSUP`.
+- `zmq_recviov()` returns `ENOTSUP`. `zmq_sendiov()` with `ZMQ_SNDMORE` sends all
+  buffers as one message or none of them; libzmq can leave a part of the message
+  staged.
 - `zmq_ppoll()` delegates to `zmq_poll()` only when `sigmask` is null. A
   non-null signal mask returns `ENOTSUP`.
 - `zmq_msg_get()` with `ZMQ_SRCFD` returns -1 with `EINVAL`.

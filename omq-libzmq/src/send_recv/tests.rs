@@ -158,7 +158,7 @@ fn direct_inproc_req_rep_progresses_while_io_runtime_is_paused() {
 }
 
 #[test]
-fn iovec_apis_are_link_compatible_stubs() {
+fn iovec_receive_is_a_link_compatible_stub() {
     let ctx = crate::zmq_ctx_new();
     let push = crate::zmq_socket(ctx, ZMQ_PUSH);
     assert!(!push.is_null());
@@ -168,9 +168,6 @@ fn iovec_apis_are_link_compatible_stubs() {
         iov_base: (&raw mut byte).cast(),
         iov_len: 1,
     };
-    assert_eq!(zmq_sendiov(push, &raw mut iov, 1, 0), -1);
-    assert_eq!(crate::zmq_errno(), ZMQ_ENOTSUP);
-
     let mut count = 1usize;
     assert_eq!(zmq_recviov(push, &raw mut iov, &raw mut count, 0), -1);
     assert_eq!(crate::zmq_errno(), ZMQ_ENOTSUP);

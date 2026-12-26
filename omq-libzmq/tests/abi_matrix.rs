@@ -320,7 +320,7 @@ const FUNCTION_MATRIX: &[FunctionEntry] = &[
     },
     FunctionEntry {
         name: "zmq_sendiov",
-        status: FunctionStatus::Unsupported,
+        status: FunctionStatus::Implemented,
     },
     FunctionEntry {
         name: "zmq_sendmsg",

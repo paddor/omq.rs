@@ -115,6 +115,14 @@ impl AnyListener {
         }
     }
 
+    #[cfg(feature = "quic")]
+    pub(super) fn quic_sockets(&self) -> Option<crate::transport::quic::ListenerSockets> {
+        match self {
+            Self::Quic(listener) => Some(listener.sockets()),
+            _ => None,
+        }
+    }
+
     /// Bound the accepted inproc peers that are not ready. Other transports
     /// count theirs during setup.
     pub(super) fn limit_pending_inproc(&mut self, limit: usize) {

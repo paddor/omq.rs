@@ -32,6 +32,7 @@ mod web;
 
 use carrier::{Carrier, RecvHalf, SendHalf};
 use listener_group::ListenerGroup;
+pub(crate) use listener_group::ListenerSockets;
 pub(crate) use liveness::LivenessConfig;
 pub(crate) use stream::{QuicRecvHalf, QuicSendHalf, QuicStream};
 use udp::UdpEndpoint;
@@ -413,6 +414,11 @@ impl QuicListener {
         &self.local
     }
 
+    /// The sockets to wait for once this listener is dropped.
+    pub(crate) fn sockets(&self) -> ListenerSockets {
+        ListenerGroup::sockets(&self.endpoints)
+    }
+
     pub(crate) fn set_monitor_endpoint(&mut self, endpoint: Endpoint) {
         self.queue.set_monitor_endpoint(endpoint);
     }
@@ -624,6 +630,7 @@ pub(crate) async fn bind(
         return QuicListener::new(group, generation, setup, policy);
     }
 
+    ListenerGroup::wait_for_port(addr.port()).await;
     let sockets = listener_sockets(addr, setup.io_pool.thread_count())?;
     let count = sockets.len();
     let mut endpoints = Vec::with_capacity(count);

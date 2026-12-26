@@ -735,6 +735,31 @@ fn listener_binds_one_endpoint_per_io_thread_on_linux() {
     });
 }
 
+/// Quinn's tasks close the UDP sockets on other threads, some time after the
+/// listener is gone.
+#[test]
+fn a_port_can_be_bound_as_soon_as_its_listener_is_dropped() {
+    let context =
+        crate::context::Context::with_config(crate::context::ContextConfig { io_threads: 3 });
+    let pool = context.io_pool_handle_for_test();
+    let test_runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    test_runtime.block_on(async {
+        let options = self_signed_options();
+        let mut endpoint = "quic://127.0.0.1:0".parse().unwrap();
+
+        for _ in 0..50 {
+            let listener = bind(&endpoint, accept_setup(&pool), &options)
+                .await
+                .unwrap();
+            endpoint = listener.local_endpoint().clone();
+        }
+    });
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn skewed_initials_still_balance_connection_work_and_transfer_data() {

@@ -121,11 +121,9 @@ impl SocketDriver {
         );
 
         let ret = resolved.clone();
-        self.endpoints.udp_listeners.push(EndpointTask {
-            endpoint: resolved,
-            cancel,
-            task,
-        });
+        self.endpoints
+            .udp_listeners
+            .push(EndpointTask::new(resolved, cancel, task));
 
         Ok(ret)
     }
@@ -198,11 +196,7 @@ impl SocketDriver {
         });
 
         self.endpoints.udp_dialers.push(UdpDialerEntry {
-            task: EndpointTask {
-                endpoint: original,
-                cancel,
-                task,
-            },
+            task: EndpointTask::new(original, cancel, task),
             inbox,
             peer_id,
             _wire_route: self.link.shared.wire_routes.hold(),

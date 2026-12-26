@@ -116,9 +116,22 @@ struct EndpointTask {
     endpoint: Endpoint,
     cancel: CancellationToken,
     task: JoinHandle<()>,
+    /// The sockets of a QUIC listener outlive its task.
+    #[cfg(feature = "quic")]
+    quic_sockets: Option<crate::transport::quic::ListenerSockets>,
 }
 
 impl EndpointTask {
+    fn new(endpoint: Endpoint, cancel: CancellationToken, task: JoinHandle<()>) -> Self {
+        Self {
+            endpoint,
+            cancel,
+            task,
+            #[cfg(feature = "quic")]
+            quic_sockets: None,
+        }
+    }
+
     /// Stop the task without waiting for its end.
     fn halt(&self) {
         self.cancel.cancel();
@@ -128,7 +141,15 @@ impl EndpointTask {
     /// Stop the task and wait until it has released its socket.
     async fn stop(&mut self) {
         self.halt();
-        let _ = tokio::time::timeout(PEER_TASK_JOIN_TIMEOUT, &mut self.task).await;
+        let _ = tokio::time::timeout(PEER_TASK_JOIN_TIMEOUT, self.ended()).await;
+    }
+
+    async fn ended(&mut self) {
+        let _ = (&mut self.task).await;
+        #[cfg(feature = "quic")]
+        if let Some(sockets) = &self.quic_sockets {
+            sockets.released().await;
+        }
     }
 }
 

@@ -99,6 +99,81 @@ static async Task FailedAsyncSendHasTheErrorOfSend()
     }
 }
 
+static async Task AsyncSendsKeepTheOrderOfTheCalls()
+{
+    const int Count = 2000;
+    using var context = new Context();
+    using var push = context.CreateSocket(SocketType.Push, new SocketOptions { Linger = 0, SendHwm = 2 });
+    using var pull = context.CreateSocket(SocketType.Pull, new SocketOptions { Linger = 0, ReceiveHwm = 2, ReceiveTimeout = TimeSpan.FromSeconds(5) });
+    string endpoint = push.Bind("tcp://127.0.0.1:0");
+    var sends = new Task[Count];
+    using var cancel = new CancellationTokenSource();
+    for (int i = 0; i < Count; i++)
+    {
+        byte[] data = BitConverter.GetBytes(i);
+        // Both overloads, and one that gives up while others wait before it.
+        sends[i] = i == 10 ? push.SendAsync(data, cancel.Token)
+            : i % 2 == 0 ? push.SendAsync(data) : push.SendAsync(new Message([data]));
+    }
+    cancel.Cancel();
+    try { await sends[10].WaitAsync(TimeSpan.FromSeconds(5)); Check(false, "the canceled send succeeded"); }
+    catch (OperationCanceledException) { }
+    pull.Connect(endpoint);
+    for (int i = 0; i < Count; i++)
+    {
+        if (i == 10) continue;
+        int got = BitConverter.ToInt32(pull.Receive().Parts[0]);
+        Check(got == i, $"message {got} came in place of {i}");
+        if (i % 100 == 99) await sends[i].WaitAsync(TimeSpan.FromSeconds(5));
+    }
+}
+
+static async Task WaitingSendsKeepTheirFrames()
+{
+    foreach (bool begunFirst in new[] { true, false })
+    {
+        using var context = new Context();
+        using var push = context.CreateSocket(SocketType.Push, new SocketOptions { Linger = 0, SendHwm = 1 });
+        using var pull = context.CreateSocket(SocketType.Pull, new SocketOptions { Linger = 0, ReceiveHwm = 1, ReceiveTimeout = TimeSpan.FromSeconds(5) });
+        push.Bind("inproc://dotnet-begun-message");
+        pull.Connect("inproc://dotnet-begun-message");
+        int filled = 0;
+        while (push.TrySend("fill"u8)) filled++;
+        if (begunFirst) push.SendText("a", more: true);
+        Task[] sends = [push.SendAsync("b"u8.ToArray()), push.SendAsync(new Message(["c"u8.ToArray()]))];
+        if (!begunFirst) push.SendText("a", more: true);
+        for (int i = 0; i < filled; i++) pull.Receive();
+        var got = new List<string>();
+        for (int i = 0; i < 2; i++) got.Add(string.Join(",", pull.Receive().Parts.Select(System.Text.Encoding.UTF8.GetString)));
+        await Task.WhenAll(sends).WaitAsync(TimeSpan.FromSeconds(5));
+        push.SendText("d");
+        got.Add(string.Join(",", pull.Receive().Parts.Select(System.Text.Encoding.UTF8.GetString)));
+        string expected = begunFirst ? "a,b c d" : "b c a,d";
+        Check(string.Join(" ", got) == expected, $"got the messages {string.Join(" ", got)}, not {expected}");
+    }
+}
+
+static async Task FullPeerDoesNotHoldUpOthers()
+{
+    using var context = new Context();
+    using var router = context.CreateSocket(SocketType.Router, new SocketOptions { Linger = 0, SendHwm = 1, RouterMandatory = true, ReceiveTimeout = TimeSpan.FromSeconds(5) });
+    router.Bind("inproc://dotnet-full-peer");
+    Socket[] dealers = [.. new[] { "full", "free" }.Select(name =>
+    {
+        Socket dealer = context.CreateSocket(SocketType.Dealer, new SocketOptions { Linger = 0, ReceiveHwm = 1, Identity = System.Text.Encoding.UTF8.GetBytes(name), ReceiveTimeout = TimeSpan.FromSeconds(5) });
+        dealer.Connect("inproc://dotnet-full-peer");
+        dealer.SendText("hello");
+        router.Receive();
+        return dealer;
+    })];
+    static Message To(string name) => new([System.Text.Encoding.UTF8.GetBytes(name), new byte[] { 1 }]);
+    var waiting = new List<Task>();
+    while (waiting.Count < 10000 && waiting.All(send => send.IsCompleted)) waiting.Add(router.TrySend(To("full")) ? Task.CompletedTask : router.SendAsync(To("full")));
+    await router.SendAsync(To("free")).WaitAsync(TimeSpan.FromSeconds(5));
+    Check(dealers[1].Receive().Parts[0][0] == 1, "the free peer got something else");
+    foreach (Socket dealer in dealers) dealer.Dispose();
+}
+
 static void FailedMultipartSendLeavesNoFrames()
 {
     // An XPUB that must not drop reports a full subscriber after it has
@@ -377,6 +452,9 @@ await AsyncSendUnderHwmIsBounded();
 await CanceledSendTellsWhetherItWasSent();
 await SendBeforeTheFirstConnectWaitsForAPeer();
 await FailedAsyncSendHasTheErrorOfSend();
+await AsyncSendsKeepTheOrderOfTheCalls();
+await WaitingSendsKeepTheirFrames();
+await FullPeerDoesNotHoldUpOthers();
 FailedMultipartSendLeavesNoFrames();
 SignalsDoNotFailBlockingCalls();
 await ShutdownAndCancellationBoundPoll();

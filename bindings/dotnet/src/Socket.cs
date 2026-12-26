@@ -16,11 +16,16 @@ public sealed class Socket : IDisposable
     public SocketType Type { get; }
     /// Gets whether the native socket has been closed.
     public bool Closed => handle is null;
+    internal SendOrder SendOrder { get; }
+    private volatile bool messageBegun;
+    /// Whether the socket holds first frames, sent with <c>more</c>, of a
+    /// message that the next send continues.
+    internal bool MessageBegun => messageBegun;
     internal long LockOrder { get; } = Interlocked.Increment(ref nextLockOrder);
     /// Gets the native pollable file descriptor.
     public int FileDescriptor => GetInt32(SocketOption.FileDescriptor);
 
-    internal Socket(Context owner, SocketType type, Context.SafeSocket handle) { this.owner = owner; Type = type; this.handle = handle; }
+    internal Socket(Context owner, SocketType type, Context.SafeSocket handle) { this.owner = owner; Type = type; SendOrder = new(type); this.handle = handle; }
     private IntPtr Require() => handle?.DangerousGetHandle() is { } ptr && ptr != IntPtr.Zero ? ptr : throw new OmqClosedException();
     internal NativeLease AcquireNativeHandle()
     {
@@ -186,7 +191,9 @@ public sealed class Socket : IDisposable
     [DllImport("omq_zmq", CallingConvention = CallingConvention.Cdecl, EntryPoint = "zmq_leave")] private static extern int NativeLeaveImpl(IntPtr s, IntPtr e);
 
     /// Sends one frame, optionally marking it as multipart and/or non-blocking.
-    public void Send(ReadOnlySpan<byte> data, bool more = false, bool dontWait = false)
+    public void Send(ReadOnlySpan<byte> data, bool more = false, bool dontWait = false) =>
+        Errors.Check("send", SendFrame(data, more, dontWait));
+    private int SendFrame(ReadOnlySpan<byte> data, bool more, bool dontWait)
     {
         lock (gate)
         {
@@ -197,7 +204,8 @@ public sealed class Socket : IDisposable
                     int result;
                     do result = Native.zmq_send(Require(), (IntPtr)p, (nuint)data.Length, Flags(more, dontWait));
                     while (Errors.Interrupted(result));
-                    Errors.Check("send", result);
+                    if (result >= 0) messageBegun = more;
+                    return result;
                 }
             }
         }
@@ -205,19 +213,24 @@ public sealed class Socket : IDisposable
     /// Sends a UTF-8 frame.
     public void SendText(string text, bool more = false, bool dontWait = false) => Send(Encoding.UTF8.GetBytes(text), more, dontWait);
     /// Sends all frames in a message, or none when it throws.
-    public void Send(Message message, bool dontWait = false)
+    public void Send(Message message, bool dontWait = false) =>
+        Errors.Check("send", SendMessage(message, dontWait));
+    private int SendMessage(Message message, bool dontWait)
     {
         lock (gate)
         {
-            if (message.PartCount == 1) SendPart(message.Parts[0], dontWait, message.RoutingId);
-            else SendParts(message.Parts, dontWait);
+            int result = message.PartCount == 1
+                ? SendPart(message.Parts[0], dontWait, message.RoutingId)
+                : SendParts(message.Parts, dontWait);
+            if (result >= 0) messageBegun = false;
+            return result;
         }
     }
     /// Sends copied multipart frames.
     public void SendMultipart(IEnumerable<ReadOnlyMemory<byte>> parts, bool dontWait = false) => Send(new Message(parts), dontWait);
     /// Sends copied multipart byte arrays.
     public void SendMultipart(params byte[][] parts) => Send(new Message(parts.Select(x => (ReadOnlyMemory<byte>)x)), false);
-    private void SendPart(byte[] data, bool dontWait, uint routingId)
+    private int SendPart(byte[] data, bool dontWait, uint routingId)
     {
         Native.Message msg = new();
         Errors.Check("msg_init_size", Native.zmq_msg_init_size(ref msg, (nuint)data.Length));
@@ -229,17 +242,18 @@ public sealed class Socket : IDisposable
             int result;
             do result = Native.zmq_msg_send(ref msg, Require(), Flags(more: false, dontWait));
             while (Errors.Interrupted(result));
-            Errors.Check("msg_send", result);
-            sent = true;
+            sent = result >= 0;
+            return result;
         }
         finally
         {
+            // Does not change the errno.
             if (!sent) Native.zmq_msg_close(ref msg);
         }
     }
     /// One native call, so that a message that fails leaves no frames behind
     /// for the next one.
-    private void SendParts(IReadOnlyList<byte[]> parts, bool dontWait)
+    private int SendParts(IReadOnlyList<byte[]> parts, bool dontWait)
     {
         var buffers = new Native.Buffer[parts.Count];
         var pins = new GCHandle[parts.Count];
@@ -257,7 +271,7 @@ public sealed class Socket : IDisposable
                     int result;
                     do result = Native.zmq_sendiov(Require(), (IntPtr)p, (nuint)buffers.Length, Flags(more: true, dontWait));
                     while (Errors.Interrupted(result));
-                    Errors.Check("send", result);
+                    return result;
                 }
             }
         }
@@ -332,17 +346,11 @@ public sealed class Socket : IDisposable
         return poller.Wait(timeout);
     }
     /// Attempts a non-blocking frame send.
-    public bool TrySend(ReadOnlySpan<byte> data)
-    {
-        try { Send(data, dontWait: true); return true; }
-        catch (OmqAgainException) { return false; }
-    }
+    public bool TrySend(ReadOnlySpan<byte> data) =>
+        !Errors.WouldBlock("send", SendFrame(data, more: false, dontWait: true));
     /// Attempts a non-blocking message send.
-    public bool TrySend(Message message)
-    {
-        try { Send(message, dontWait: true); return true; }
-        catch (OmqAgainException) { return false; }
-    }
+    public bool TrySend(Message message) =>
+        !Errors.WouldBlock("send", SendMessage(message, dontWait: true));
     /// Receives all frames as byte arrays.
     public IReadOnlyList<byte[]> ReceiveMultipart(bool dontWait = false) => Receive(dontWait).Parts;
     /// Attempts a non-blocking message receive.

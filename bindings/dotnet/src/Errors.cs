@@ -24,6 +24,14 @@ internal static class Errors
     /// own, so the caller has nothing to do with it and repeats the call.
     internal static bool Interrupted(int result) => result < 0 && Native.zmq_errno() == 4;
 
+    /// Whether a non-blocking call would have to wait; throws for other errors.
+    internal static bool WouldBlock(string operation, int result)
+    {
+        if (result < 0 && Native.zmq_errno() is (11 or 156384715)) return true;
+        Check(operation, result);
+        return false;
+    }
+
     internal static void Check(string operation, int result)
     {
         if (result >= 0) return;

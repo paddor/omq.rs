@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `SendAsync(Message)` costs about as much as `SendAsync` of one frame when the
+  socket has room. It always went through a task of the native library.
+
 ### Fixed
 
 - Canceling `SendAsync` throws only when the message was not sent. When it was
@@ -21,6 +26,11 @@
 - A `Context` and its sockets that are not disposed no longer keep the process from
   exiting. The finalizer thread could wait for ever for the sockets that it had
   yet to close, and nothing else was finalized after that.
+- `SendAsync` sends in the order of the calls. Calls that were not awaited in
+  between overtook each other when the socket was full or not connected yet, or
+  with `Message` at any time.
+- `SendAsync` after `Send` with `more: true` ends that message also when it has to
+  wait. It went out alone, and the first frames came in front of the next message.
 
 ## [0.3.6] - 2026-11-28
 

@@ -245,15 +245,19 @@ fn an_unfinished_handshake_does_not_change_the_order() {
         let mut silent = Vec::new();
 
         for connection in 0..CONNECTIONS {
+            let mut ended = 0;
             if connection < CONNECTIONS / 2 {
                 silent.push(std::net::TcpStream::connect(address).unwrap());
                 receiver.wait_for(ZMQ_EVENT_ACCEPTED);
             } else {
-                silent.clear();
+                ended = silent.drain(..).count();
             }
 
             let first = connection * EACH;
             receiver.connect_and_leave(ZMQ_PAIR, first..first + EACH);
+            for _ in 0..ended {
+                receiver.wait_for(ZMQ_EVENT_DISCONNECTED);
+            }
         }
 
         assert_eq!(receiver.receive(expected.len()), expected, "ZAP: {zap}");

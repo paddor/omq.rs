@@ -256,6 +256,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ZMQ_HEARTBEAT_TTL` is cut to tenths of a second and refuses values above
   6553599 with `EINVAL`, as documented by libzmq. Such a value was accepted, and
   `zmq_bind` or `zmq_connect` then failed.
+- Monitor events have the order and values of libzmq. `ZMQ_EVENT_DISCONNECTED`
+  follows a failed handshake, so programs that count connections no longer have
+  too many. A client that the server refused gets
+  `ZMQ_EVENT_HANDSHAKE_FAILED_AUTH` with the status, and a timeout or a closed
+  connection is `ZMQ_EVENT_HANDSHAKE_FAILED_NO_DETAIL` with the errno; all were
+  `ZMQ_EVENT_HANDSHAKE_FAILED_PROTOCOL` with the value 0. A failed dial is
+  `ZMQ_EVENT_CONNECT_DELAYED`, `ZMQ_EVENT_CLOSED` and `ZMQ_EVENT_CONNECT_RETRIED`,
+  a lost connection only the last. A connection that the socket itself ends is
+  not reported as disconnected.
 - `ZMQ_SNDBUF` and `ZMQ_RCVBUF` read back as -1 while they are not set, as in
   libzmq, not 0.
 - A peer that leaves in the middle of a message no longer fails the last frame of

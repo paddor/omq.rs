@@ -15,11 +15,12 @@ use omq_zmq::{
 const ZMQ_PUSH: i32 = 8;
 const ZMQ_PULL: i32 = 7;
 const ZMQ_PAIR: i32 = 0;
+const ZMQ_LINGER: i32 = 17;
+const ZMQ_RECONNECT_IVL: i32 = 18;
 
 const ZMQ_EVENT_LISTENING: u16 = 0x0008;
 const ZMQ_EVENT_ACCEPTED: u16 = 0x0020;
 
-#[allow(dead_code)]
 const ZMQ_EVENT_CONNECTED: u16 = 0x0001;
 
 const ZMQ_EVENT_HANDSHAKE_SUCCEEDED: u16 = 0x1000;
@@ -303,5 +304,121 @@ fn a_monitor_publishes_over_inproc_only() {
     assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
 
     zmq_close(pull);
+    zmq_ctx_term(ctx);
+}
+
+fn next_events<const N: usize>(mon: *mut c_void) -> [u16; N] {
+    std::array::from_fn(|_| recv_monitor_event(mon).expect("another event").0)
+}
+
+fn monitored(ctx: *mut c_void, sock: *mut c_void, name: &str) -> *mut c_void {
+    let address = CString::new(format!("inproc://{name}")).unwrap();
+    assert_eq!(zmq_socket_monitor(sock, address.as_ptr(), ZMQ_EVENT_ALL), 0);
+    let mon = zmq_socket(ctx, ZMQ_PAIR);
+    assert_eq!(zmq_connect(mon, address.as_ptr()), 0);
+    // Windows takes 2 seconds to find out that a port refuses.
+    helpers::set_rcvtimeo(mon, 10_000);
+    mon
+}
+
+/// `CONNECT_DELAYED` says that a dial waits, CLOSED that it failed, and
+/// `CONNECT_RETRIED` how long the next one waits. A lost connection has no
+/// failed dial.
+#[test]
+fn a_dialing_socket_reports_the_events_of_libzmq_in_order() {
+    const DELAYED: u16 = 0x0002;
+    const RETRIED: u16 = 0x0004;
+    const CLOSED: u16 = 0x0080;
+    const DISCONNECTED: u16 = 0x0200;
+    const STOPPED: u16 = 0x0400;
+
+    let ctx = zmq_ctx_new();
+    let push = zmq_socket(ctx, ZMQ_PUSH);
+    let mon = monitored(ctx, push, "dialing");
+    helpers::set_int_opt(push, ZMQ_RECONNECT_IVL, 60_000);
+    let pull = zmq_socket(ctx, ZMQ_PULL);
+    let address = helpers::bind_random_tcp(pull);
+    let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let refusing = CString::new(format!("tcp://{}", unused.local_addr().unwrap())).unwrap();
+    drop(unused);
+
+    assert_eq!(zmq_connect(push, refusing.as_ptr()), 0);
+    assert_eq!(next_events(mon), [DELAYED, CLOSED, RETRIED]);
+    assert_eq!(zmq_connect(push, address.as_ptr()), 0);
+    assert_eq!(
+        next_events(mon),
+        [DELAYED, ZMQ_EVENT_CONNECTED, ZMQ_EVENT_HANDSHAKE_SUCCEEDED]
+    );
+    zmq_close(pull);
+    assert_eq!(next_events(mon), [DISCONNECTED, RETRIED]);
+
+    helpers::set_int_opt(push, ZMQ_LINGER, 0);
+    zmq_close(push);
+    while next_events(mon) != [STOPPED] {}
+    zmq_close(mon);
+    zmq_ctx_term(ctx);
+}
+
+/// A program that dials once learns only from the monitor that it failed.
+#[test]
+fn a_dial_without_reconnects_reports_its_failure() {
+    let ctx = zmq_ctx_new();
+    let push = zmq_socket(ctx, ZMQ_PUSH);
+    let mon = monitored(ctx, push, "dial-once");
+    helpers::set_int_opt(push, ZMQ_RECONNECT_IVL, -1);
+    let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let refusing = CString::new(format!("tcp://{}", unused.local_addr().unwrap())).unwrap();
+    drop(unused);
+
+    assert_eq!(zmq_connect(push, refusing.as_ptr()), 0);
+    assert_eq!(next_events(mon), [0x0002, 0x0080]);
+
+    zmq_close(push);
+    zmq_close(mon);
+    zmq_ctx_term(ctx);
+}
+
+#[test]
+fn a_connection_that_its_socket_ends_is_not_reported_as_disconnected() {
+    let ctx = zmq_ctx_new();
+    let pull = zmq_socket(ctx, ZMQ_PULL);
+    let address = helpers::bind_random_tcp(pull);
+    let push = zmq_socket(ctx, ZMQ_PUSH);
+    let mon = monitored(ctx, push, "own-close");
+    assert_eq!(zmq_connect(push, address.as_ptr()), 0);
+    assert_eq!(
+        next_events(mon),
+        [0x0002, ZMQ_EVENT_CONNECTED, ZMQ_EVENT_HANDSHAKE_SUCCEEDED]
+    );
+
+    zmq_close(push);
+    assert_eq!(next_events(mon), [0x0400]);
+
+    zmq_close(pull);
+    zmq_close(mon);
+    zmq_ctx_term(ctx);
+}
+
+/// Else a program that counts connections by their events has too many.
+#[test]
+fn a_connection_that_ends_in_its_handshake_is_reported_as_disconnected() {
+    const DISCONNECTED: u16 = 0x0200;
+    const FAILED_NO_DETAIL: u16 = 0x0800;
+
+    let ctx = zmq_ctx_new();
+    let pull = zmq_socket(ctx, ZMQ_PULL);
+    let mon = monitored(ctx, pull, "cut-handshake");
+    let address = helpers::bind_random_tcp(pull);
+    let address = address.to_str().unwrap().strip_prefix("tcp://").unwrap();
+
+    assert_eq!(next_events(mon), [ZMQ_EVENT_LISTENING]);
+    drop(std::net::TcpStream::connect(address).unwrap());
+    assert_eq!(
+        next_events(mon),
+        [ZMQ_EVENT_ACCEPTED, FAILED_NO_DETAIL, DISCONNECTED]
+    );
+
+    zmq_close(pull);
+    zmq_close(mon);
     zmq_ctx_term(ctx);
 }

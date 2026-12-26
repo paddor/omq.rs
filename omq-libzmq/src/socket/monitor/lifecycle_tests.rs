@@ -23,22 +23,65 @@ fn lifecycle_errors_keep_their_errno_and_endpoint_in_monitor_frames() {
             0x0040,
         ),
     ] {
-        let (id, value, address) = monitor_event_to_zmq(&event).unwrap();
-        assert_eq!(id, expected);
-        assert_eq!(value, libc::EADDRINUSE);
-        assert_eq!(address, endpoint.to_string());
-        let frame = monitor_frame(id, value, &address);
+        assert_eq!(
+            Translator::default().translate(&event),
+            [((expected, libc::EADDRINUSE), endpoint.to_string())]
+        );
+        let frame = monitor_frame(expected, libc::EADDRINUSE, &endpoint.to_string());
         assert_eq!(
             &frame.part_bytes(0).unwrap()[2..],
             &libc::EADDRINUSE.to_le_bytes()
         );
     }
     assert_eq!(
-        monitor_event_to_zmq(&omq_tokio::MonitorEvent::EndpointClosed {
+        Translator::default().translate(&omq_tokio::MonitorEvent::EndpointClosed {
             endpoint: endpoint.clone()
         }),
-        Some((0x0080, 0, endpoint.to_string()))
+        [((0x0080, 0), endpoint.to_string())]
     );
+}
+
+/// A STREAM connection has no handshake that ends. Afterwards nothing is left
+/// of it, or a monitor would grow with each connection.
+#[test]
+fn an_ended_connection_without_a_handshake_is_forgotten() {
+    use omq_tokio::proto::command::PeerProperties;
+    let endpoint: omq_tokio::Endpoint = "tcp://127.0.0.1:1234".parse().unwrap();
+    let peer_ident = omq_tokio::PeerIdent::Socket("127.0.0.1:2345".parse().unwrap());
+    let peer = omq_tokio::PeerInfo {
+        authentication: std::sync::Arc::default(),
+        diagnostics: omq_tokio::PeerDiagnostics {
+            endpoint: endpoint.to_string(),
+            local_address: None,
+            remote_address: None,
+        },
+        connection_id: 7,
+        peer_address: None,
+        peer_identity: None,
+        peer_properties: std::sync::Arc::new(PeerProperties::default()),
+        zmtp_version: (0, 0),
+    };
+
+    let mut translator = Translator::default();
+    translator.translate(&omq_tokio::MonitorEvent::Accepted {
+        endpoint: endpoint.clone(),
+        peer_ident: peer_ident.clone(),
+        connection_id: 7,
+    });
+    translator.translate(&omq_tokio::MonitorEvent::Disconnected {
+        endpoint: endpoint.clone(),
+        peer,
+        reason: omq_tokio::DisconnectReason::PeerClosed,
+    });
+
+    // Refused before it became a connection, so nothing disconnects.
+    let refused = translator.translate(&omq_tokio::MonitorEvent::HandshakeFailed {
+        endpoint,
+        peer_ident,
+        auth_status: None,
+        reason: "socket pending-handshake limit reached".into(),
+    });
+    assert_eq!(refused.len(), 1, "{refused:?}");
 }
 
 #[test]
@@ -47,18 +90,18 @@ fn connect_retry_monitor_values_preserve_delay_and_saturate() {
         (std::time::Duration::from_millis(17), 17),
         (std::time::Duration::MAX, i32::MAX),
     ] {
-        let endpoint: omq_tokio::Endpoint = "inproc://retry-monitor".parse().unwrap();
-        let events: Vec<_> = monitor_events_to_zmq(&omq_tokio::MonitorEvent::ConnectDelayed {
+        let endpoint: omq_tokio::Endpoint = "tcp://127.0.0.1:1234".parse().unwrap();
+        let events = Translator::default().translate(&omq_tokio::MonitorEvent::ConnectDelayed {
             endpoint: endpoint.clone(),
             retry_in: duration,
             attempt: 1,
-        })
-        .collect();
+        });
         assert_eq!(
             events,
-            vec![
-                (0x0002, 0, endpoint.to_string()),
-                (0x0004, expected, endpoint.to_string())
+            [
+                ((0x0002, crate::error::EINPROGRESS), endpoint.to_string()),
+                ((0x0080, 0), endpoint.to_string()),
+                ((0x0004, expected), endpoint.to_string())
             ]
         );
     }
@@ -74,7 +117,7 @@ fn non_io_bind_errors_keep_the_c_error_code() {
         Error::WouldBlock,
     ] {
         assert_eq!(
-            monitor_failure_errno(&(&error).into()),
+            translate::failure_errno(&(&error).into()),
             crate::error::map_omq_err(&error)
         );
     }
@@ -91,7 +134,7 @@ async fn lagged_bridge_forwards_the_next_retained_event() {
     let last = socket.bind("inproc://lag-last").await.unwrap();
     let event = tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        next_monitor_event(&mut stream),
+        next_monitor_event(&mut stream, &mut Translator::default()),
     )
     .await
     .unwrap();

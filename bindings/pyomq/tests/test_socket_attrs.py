@@ -1,6 +1,7 @@
 """Socket attribute-style option access (pyzmq compat)."""
 
 import pyomq as zmq
+import pyomq.asyncio as zmq_asyncio
 import pytest
 
 
@@ -114,3 +115,20 @@ def test_private_attrs_work():
     finally:
         sock.close()
         ctx.term()
+
+
+@pytest.mark.parametrize("module", [zmq, zmq_asyncio], ids=["sync", "asyncio"])
+def test_context_attributes_are_defaults_for_new_sockets(module):
+    with module.Context() as ctx:
+        before = ctx.socket(zmq.PULL)
+        ctx.linger = 5
+        ctx.setsockopt(zmq.RCVHWM, 7)
+        ctx.subscribe = b""  # fits a SUB only
+        push = ctx.socket(zmq.PUSH)
+        assert (push.linger, push.rcvhwm) == (5, 7)
+        assert (ctx.linger, ctx.getsockopt(zmq.RCVHWM)) == (5, 7)
+        assert before.rcvhwm != 7
+        with pytest.raises(AttributeError):
+            print(ctx.sndhwm)
+        with pytest.raises(AttributeError):
+            print(ctx.no_option)

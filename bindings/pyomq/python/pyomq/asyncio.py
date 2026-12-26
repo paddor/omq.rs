@@ -27,7 +27,6 @@ import sys
 import threading
 import time
 import types
-import weakref
 from collections.abc import Callable, Generator, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -48,7 +47,6 @@ from . import (
     _copy_received_into,
     _deadline,
     _native,
-    _next_ctx_id,
     _retry_after_wake,
     _wait_readable,
     error,
@@ -987,11 +985,7 @@ class Context(_SyncContext[Socket]):
         else:
             self._ctx = _native.AsyncContext(io_threads)
             self._is_shadow = False
-        self._closed = False
-        self._sockets = weakref.WeakSet()
-        self._ctx_id = (
-            _shadow_ctx._ctx_id if _shadow_ctx is not None else next(_next_ctx_id)
-        )
+        self._init_state(_shadow_ctx)
 
     def _new_socket(self, socket_type, socket_class):
         native = cast(_native.AsyncContext, self._ctx).socket(socket_type)
@@ -1012,9 +1006,7 @@ class Context(_SyncContext[Socket]):
         obj = object.__new__(cls)
         obj._ctx = _native.AsyncContext.from_share_key(key)
         obj._is_shadow = True
-        obj._closed = False
-        obj._sockets = weakref.WeakSet()
-        obj._ctx_id = next(_next_ctx_id)
+        obj._init_state()
         return obj
 
 

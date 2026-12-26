@@ -30,6 +30,8 @@ final class NativeFuture<T> extends CompletableFuture<T> {
     private final Object lock = new Object();
     /** Whether only OMQ.java itself waits for this future, without callbacks. */
     private final boolean internal;
+    /** Kept from being collected until this future is completed. */
+    private Object open;
     /** Completed with the task's result, or once this future is completed from elsewhere. */
     private final CompletableFuture<Void> ready = new CompletableFuture<>();
     private int waiting;
@@ -38,18 +40,22 @@ final class NativeFuture<T> extends CompletableFuture<T> {
     private long result;
     private boolean finished;
 
-    private NativeFuture(boolean internal) {
+    private NativeFuture(boolean internal, Object open) {
         this.internal = internal;
+        this.open = open;
     }
 
-    /** A future for the application. */
-    static <T> NativeFuture<T> create() {
-        return new NativeFuture<>(false);
+    /**
+     * A future for the application. The native task refers to it, and it refers to {@code socket}.
+     * So the socket of a waiting call is not collected and closed.
+     */
+    static <T> NativeFuture<T> create(Socket socket) {
+        return new NativeFuture<>(false, socket);
     }
 
     /** A future that the calling method waits for. */
     static <T> NativeFuture<T> internal() {
-        return new NativeFuture<>(true);
+        return new NativeFuture<>(true, null);
     }
 
     private static Thread newThread(Runnable work) {
@@ -243,6 +249,7 @@ final class NativeFuture<T> extends CompletableFuture<T> {
     /** Returns false if the task has finished and its result completes this future. */
     private boolean giveUp() {
         synchronized (lock) {
+            open = null;
             if (task != 0) {
                 finished = !Native.asyncTaskCancel(task);
                 task = 0;

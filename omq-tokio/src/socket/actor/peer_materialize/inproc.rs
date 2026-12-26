@@ -306,7 +306,8 @@ fn inproc_send_path(
 
     if let Some((port, ring_hwm)) = outbound {
         // This side can be ready before the peer opens its port.
-        if socket.routing.send_strategy.loses_early_sends() {
+        let welcomes = socket.options.libzmq.welcome_message.is_some();
+        if welcomes || socket.routing.send_strategy.loses_early_sends() {
             port.hold_early(ring_hwm);
         }
 

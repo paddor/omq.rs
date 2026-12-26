@@ -413,8 +413,9 @@ struct Routing {
     joined_groups: JoinedGroups,
     /// Which XPUB subscription notifications reach the application.
     xpub_reports: xpub_reports::XpubReports,
-    /// Where XSUB queues messages for its publishers.
-    upstream: crate::engine::data_inbox::SenderLanes,
+    /// Where the actor queues its own messages: those of XSUB for its
+    /// publishers, and those of a publisher for one subscriber.
+    peer_lanes: crate::engine::data_inbox::SenderLanes,
 }
 
 /// Runtime resources and receive sinks the actor hands to its peers.
@@ -503,7 +504,7 @@ impl SocketDriver {
                 subscriptions: std::collections::BTreeMap::new(),
                 joined_groups: new_joined_groups(),
                 xpub_reports,
-                upstream: crate::engine::data_inbox::SenderLanes::default(),
+                peer_lanes: crate::engine::data_inbox::SenderLanes::default(),
             },
             resources,
             #[cfg(feature = "dart")]
@@ -690,6 +691,10 @@ impl SocketDriver {
             }
             SocketCommand::SetIpAllowlist { allowlist, ack } => {
                 let _ = ack.send(self.set_ip_allowlist(allowlist));
+            }
+            SocketCommand::SetLibzmqOptions { options, ack } => {
+                self.options.libzmq = *options;
+                let _ = ack.send(());
             }
             SocketCommand::Subscribe { prefix, ack } => {
                 self.change_topics(Command::Subscribe(prefix), ack);

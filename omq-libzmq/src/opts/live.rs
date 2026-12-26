@@ -13,7 +13,24 @@ use omq_tokio::options::LibzmqOptions;
 use super::codes::*;
 use super::overlay;
 use super::raw::OptIn;
-use crate::socket::OmqSocket;
+use crate::socket::{OmqSocket, run_on_socket};
+
+/// Change an option for the backend socket, or for the one to come.
+fn change(sock: &Arc<OmqSocket>, change: impl FnOnce(&mut LibzmqOptions)) -> Result<bool, c_int> {
+    let options = {
+        let mut overlay = overlay(sock)?;
+        change(&mut overlay.libzmq);
+        overlay.libzmq.clone()
+    };
+
+    if let Some(inner) = sock.inner.get() {
+        run_on_socket(sock, inner, |s| async move {
+            s.set_libzmq_options(options).await
+        })?;
+    }
+
+    Ok(true)
+}
 
 /// Change an option that each bind and connect takes for its connections.
 fn change_upcoming(
@@ -28,6 +45,21 @@ fn change_upcoming(
 fn message(optval: OptIn) -> Result<Option<Bytes>, c_int> {
     let bytes = optval.bytes()?;
     Ok((!bytes.is_empty()).then(|| Bytes::from(bytes)))
+}
+
+/// How a publisher treats its subscribers.
+pub(super) fn set_publisher_option(
+    sock: &Arc<OmqSocket>,
+    option: c_int,
+    optval: OptIn,
+) -> Result<bool, c_int> {
+    match option {
+        ZMQ_XPUB_WELCOME_MSG => {
+            let welcome = message(optval)?;
+            change(sock, |options| options.welcome_message = welcome)
+        }
+        _ => Ok(false),
+    }
 }
 
 /// What a socket says to a new peer and hears of a lost one.

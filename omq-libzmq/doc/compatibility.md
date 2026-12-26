@@ -153,7 +153,7 @@ These options are accepted without an error and have no effect:
 
 - Routing and subscriptions: `ZMQ_CONNECT_ROUTING_ID`, `ZMQ_ROUTER_RAW`,
   `ZMQ_ROUTER_NOTIFY`, `ZMQ_INVERT_MATCHING`, `ZMQ_XPUB_MANUAL`,
-  `ZMQ_XPUB_MANUAL_LAST_VALUE`, `ZMQ_XPUB_WELCOME_MSG`,
+  `ZMQ_XPUB_MANUAL_LAST_VALUE`,
   `ZMQ_ONLY_FIRST_SUBSCRIBE`, `ZMQ_XSUB_VERBOSE_UNSUBSCRIBE`,
   `ZMQ_STREAM_NOTIFY` (always on).
 - Connection metadata: `ZMQ_METADATA`.
@@ -167,6 +167,12 @@ A program that depends on the first group does not work with OMQ.
 
 `ZMQ_TOPICS_COUNT` of a PUB or XPUB goes down when a subscriber is lost. libzmq
 goes on counting the topics of that peer.
+
+A SUB of OMQ does not filter what it receives; the publisher does. A publisher
+sends `ZMQ_XPUB_WELCOME_MSG` to a SUB with its first subscription that matches it,
+also when that comes long after the connection. From a libzmq publisher a SUB gets
+it without a subscription. A publisher that connects sends it again after each
+reconnect, which libzmq does only with `ZMQ_IMMEDIATE`.
 
 The hiccup and the disconnect message arrive behind the messages of the lost
 connection. If the receive queue is full, a lost connection is dialed again only

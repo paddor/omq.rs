@@ -178,9 +178,6 @@ pub(super) const EMPTY_STRING: &[c_int] = &[
     ZMQ_SOCKS_PASSWORD,
 ];
 
-/// Unsupported binary options; read as zero bytes.
-pub(super) const EMPTY_BYTES: &[c_int] = &[ZMQ_XPUB_WELCOME_MSG];
-
 /// Readable state that cannot be set.
 pub(super) const READ_ONLY: &[c_int] = &[
     ZMQ_THREAD_SAFE,
@@ -197,7 +194,7 @@ pub(super) const READ_ONLY: &[c_int] = &[
 /// option (the lists above plus `ZMQ_MULTICAST_MAXTPDU` and `ZMQ_USE_FD`).
 pub(super) fn is_ignored_on_set(option: c_int) -> bool {
     matches!(option, ZMQ_MULTICAST_MAXTPDU | ZMQ_USE_FD)
-        || [ONE_I32, ZERO_I32, ZERO_I64, EMPTY_STRING, EMPTY_BYTES]
+        || [ONE_I32, ZERO_I32, ZERO_I64, EMPTY_STRING]
             .iter()
             .any(|codes| codes.contains(&option))
 }

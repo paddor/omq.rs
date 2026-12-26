@@ -599,7 +599,6 @@ fn get_fixed_option(sock: &Arc<OmqSocket>, option: c_int, out: OptOut) -> Result
         _ if ZERO_I32.contains(&option) => out.i32(0),
         _ if ZERO_I64.contains(&option) => out.i64(0),
         _ if EMPTY_STRING.contains(&option) => out.string(b""),
-        _ if EMPTY_BYTES.contains(&option) => out.bytes(b""),
         _ => return Ok(false),
     }?;
 

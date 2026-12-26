@@ -562,3 +562,43 @@ func TestRunDirectSendNeedsNoReceiverForEarlierMessage(t *testing.T) {
 		}
 	}
 }
+
+func TestRunRecvIntoTakesMessagesLargerThanItsRing(t *testing.T) {
+	ctx := openTestContext(t)
+	defer closeContext(t, ctx)
+	pull := newTestSocket(t, ctx, Pull)
+	defer closeSocket(t, pull)
+	push := newTestSocket(t, ctx, Push)
+	defer closeSocket(t, push)
+	endpoint, err := pull.Bind("inproc://go-run-large-recv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := push.Connect(endpoint); err != nil {
+		t.Fatal(err)
+	}
+
+	// The ring holds 4 MiB: two of 3 MiB don't fit at once, one of 5 MiB never.
+	sizes := []int{3 << 20, 3 << 20, 0, 5 << 20, 10}
+	for i, size := range sizes {
+		if err := push.SendTimeout(Bytes(bytes.Repeat([]byte{byte(i)}, size)), time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = pull.Run(context.Background(), func(bound *BoundSocket) error {
+		buf := make([]byte, 5<<20)
+		for i, size := range sizes {
+			n, err := bound.RecvIntoTimeout(buf, 5*time.Second)
+			if err != nil {
+				return fmt.Errorf("message %d: %w", i, err)
+			}
+			if n != size || bytes.Count(buf[:n], []byte{byte(i)}) != n {
+				return fmt.Errorf("message %d has %d bytes, want %d of %d", i, n, size, i)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

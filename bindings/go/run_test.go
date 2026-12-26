@@ -602,3 +602,101 @@ func TestRunRecvIntoTakesMessagesLargerThanItsRing(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Recv and Run read messages ahead. Neither may keep them from the other.
+func TestRunAndRecvShareTheirReadAhead(t *testing.T) {
+	ctx := openTestContext(t)
+	defer closeContext(t, ctx)
+	pull := newTestSocket(t, ctx, Pull)
+	defer closeSocket(t, pull)
+	push := newTestSocket(t, ctx, Push)
+	defer closeSocket(t, push)
+	endpoint, err := pull.Bind("inproc://go-run-read-ahead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := push.Connect(endpoint); err != nil {
+		t.Fatal(err)
+	}
+	const rounds = 100
+	for i := range 2 * rounds {
+		if err := push.SendTimeout(String(fmt.Sprint(i)), time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	next := 0
+	check := func(body string) error {
+		if body != fmt.Sprint(next) {
+			return fmt.Errorf("received %q, want %d", body, next)
+		}
+		next++
+		return nil
+	}
+	for range rounds {
+		msg, err := pull.RecvTimeout(5 * time.Second)
+		if err != nil {
+			t.Fatalf("Recv after %d messages: %v", next, err)
+		}
+		if err := check(msg.String()); err != nil {
+			t.Fatal(err)
+		}
+		err = pull.Run(context.Background(), func(bound *BoundSocket) error {
+			buf := make([]byte, 16)
+			n, err := bound.RecvIntoTimeout(buf, 5*time.Second)
+			if err != nil {
+				return fmt.Errorf("receive after %d messages: %w", next, err)
+			}
+			return check(string(buf[:n]))
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestRunLeavesUnreadMessagesToWaitingReceiveAny(t *testing.T) {
+	ctx := openTestContext(t)
+	defer closeContext(t, ctx)
+	pull := newTestSocket(t, ctx, Pull)
+	defer closeSocket(t, pull)
+	push := newTestSocket(t, ctx, Push)
+	defer closeSocket(t, push)
+	endpoint, err := pull.Bind("inproc://go-run-unread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := push.Connect(endpoint); err != nil {
+		t.Fatal(err)
+	}
+	unread := Multipart([]byte("three"), nil, []byte("parts"))
+	for _, msg := range []Message{String("read"), unread, String("last")} {
+		if err := push.SendTimeout(msg, time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	received := make(chan Message, 1)
+	err = pull.Run(context.Background(), func(bound *BoundSocket) error {
+		if _, err := bound.RecvIntoTimeout(make([]byte, 16), 5*time.Second); err != nil {
+			return err
+		}
+		go func() {
+			event, err := ReceiveAnyTimeout(5*time.Second, pull)
+			if err != nil {
+				t.Error("ReceiveAny:", err)
+			}
+			received <- event.Message
+		}()
+		// It waits by then. The test passes too if it does not.
+		time.Sleep(20 * time.Millisecond)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg := <-received; !msg.Equal(unread) {
+		t.Fatalf("ReceiveAny got %q, want %q", msg.Parts(), unread.Parts())
+	}
+	assertRecvString(t, pull, "last")
+}

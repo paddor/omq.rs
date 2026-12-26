@@ -23,7 +23,8 @@ type recvRingDesc struct {
 	partCount  uint64
 	flags      uint64
 	payloadEnd uint64
-	_          [2]uint64
+	routingID  uint64
+	_          uint64
 }
 
 type recvRing struct {
@@ -115,7 +116,7 @@ func (r *recvRing) fillIfEmpty() error {
 		return nil
 	}
 	r.releaseConsumed()
-	if err := recvRingFillNative(r.handle, 0, recvRingFillBatch); err != nil {
+	if err := recvRingFillNative(r.handle, recvRingFillBatch); err != nil {
 		return err
 	}
 	r.cachedTail = r.tailAcquire()

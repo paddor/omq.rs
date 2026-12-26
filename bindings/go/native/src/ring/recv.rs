@@ -1,21 +1,25 @@
 //! Native recv ring storage and entry points.
 //!
 //! NOTE: `bindings/java/native/src/ring/recv.rs` duplicates this
-//! ring logic. Apply every change or fix to both.
+//! ring logic. Apply every change or fix to both. Only this ring puts messages
+//! back: the Java one lives as long as its socket.
 
 use super::RING_BATCH;
 use crate::cancel::OmqGoCancel;
 use crate::error::{CANCELED, CLOSED, CONFIG};
 use crate::ffi::{OmqGoRecvRingMemory, OmqGoStatus};
-use crate::ring::codec::{encode_message, encoded_message_len, write_message_encoded};
+use crate::ring::codec::{
+    decode_message, encode_message, encoded_message_len, write_message_encoded,
+};
 use crate::socket::OmqGoSocket;
-use crate::socket::recv::recv_many_into;
+use crate::socket::read_ahead::ReadAhead;
 use crate::stats::{RECV_RINGS_CREATED, RECV_RINGS_FREED, bump};
 use omq_tokio::blocking::Socket as BlockingSocket;
 use omq_tokio::{Error, Message};
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ptr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[repr(C, align(128))]
@@ -46,17 +50,18 @@ struct RecvRingDesc {
     part_count: u64,
     flags: u64,
     payload_end: u64,
-    _reserved0: u64,
-    _reserved1: u64,
+    routing_id: u64,
+    _reserved: u64,
 }
 
 struct RecvExternalBlock {
     cursor: usize,
-    _bytes: Box<[u8]>,
+    bytes: Box<[u8]>,
 }
 
 pub struct OmqGoRecvRing {
     socket: BlockingSocket,
+    read_ahead: Arc<ReadAhead>,
     control: Box<RecvRingControl>,
     desc: Box<[RecvRingDesc]>,
     payload: Box<[u8]>,
@@ -76,11 +81,17 @@ const RECV_RING_FLAG_MULTIPART: u64 = 1;
 const RECV_RING_FLAG_EXTERNAL: u64 = 2;
 
 impl OmqGoRecvRing {
-    fn new(socket: BlockingSocket, desc_capacity: usize, payload_capacity: usize) -> Self {
+    fn new(
+        socket: BlockingSocket,
+        read_ahead: Arc<ReadAhead>,
+        desc_capacity: usize,
+        payload_capacity: usize,
+    ) -> Self {
         let desc_capacity = desc_capacity.max(1).next_power_of_two();
         let payload_capacity = payload_capacity.max(1).next_power_of_two();
         Self {
             socket,
+            read_ahead,
             control: Box::new(RecvRingControl::new()),
             desc: vec![RecvRingDesc::default(); desc_capacity].into_boxed_slice(),
             payload: vec![0; payload_capacity].into_boxed_slice(),
@@ -186,16 +197,13 @@ impl OmqGoRecvRing {
                 part_count: part_count as u64,
                 flags,
                 payload_end: payload_end as u64,
-                _reserved0: 0,
-                _reserved1: 0,
+                routing_id: u64::from(message.routing_id().unwrap_or(0)),
+                _reserved: 0,
             };
         } else {
             let bytes = encode_message(message).into_boxed_slice();
             let addr = bytes.as_ptr() as u64;
-            self.external.push_back(RecvExternalBlock {
-                cursor,
-                _bytes: bytes,
-            });
+            self.external.push_back(RecvExternalBlock { cursor, bytes });
             self.desc[index] = RecvRingDesc {
                 payload: addr,
                 payload_len: encoded_len as u64,
@@ -203,8 +211,8 @@ impl OmqGoRecvRing {
                 part_count: part_count as u64,
                 flags: flags | RECV_RING_FLAG_EXTERNAL,
                 payload_end: self.payload_cursor as u64,
-                _reserved0: 0,
-                _reserved1: 0,
+                routing_id: u64::from(message.routing_id().unwrap_or(0)),
+                _reserved: 0,
             };
         }
 
@@ -222,7 +230,7 @@ impl OmqGoRecvRing {
 
     fn fill_with<F>(&mut self, max_messages: usize, receive: F) -> Result<Option<usize>, Error>
     where
-        F: FnOnce(&BlockingSocket, usize, &mut Vec<Message>) -> Result<Option<usize>, Error>,
+        F: FnOnce(&Self, usize, &mut Vec<Message>) -> Result<Option<usize>, Error>,
     {
         if max_messages == 0 {
             return Err(Error::Config(
@@ -237,8 +245,10 @@ impl OmqGoRecvRing {
 
         let desc_space = self.desc.len() - self.cursor.wrapping_sub(self.cached_head);
         let batch_max = max_messages.min(desc_space).min(RING_BATCH);
-        self.scratch.clear();
-        if receive(&self.socket, batch_max, &mut self.scratch)?.is_none() {
+        let mut batch = std::mem::take(&mut self.scratch);
+        let received = receive(self, batch_max, &mut batch);
+        self.scratch = batch;
+        if received?.is_none() {
             return Ok(None);
         }
 
@@ -261,6 +271,31 @@ impl OmqGoRecvRing {
         }
         batch.clear();
         self.scratch = batch;
+    }
+
+    fn message_at(&self, cursor: usize) -> Message {
+        let desc = self.desc[cursor & self.desc_mask];
+        let encoded = if desc.flags & RECV_RING_FLAG_EXTERNAL != 0 {
+            let block = self.external.iter().find(|block| block.cursor == cursor);
+            &block.expect("external block of an unread message").bytes
+        } else {
+            &self.payload[desc.payload as usize..][..desc.payload_len as usize]
+        };
+        let message = decode_message(encoded, desc.part_count as usize);
+        match u32::try_from(desc.routing_id) {
+            Ok(0) | Err(_) => message,
+            Ok(routing_id) => message.with_routing_id(routing_id),
+        }
+    }
+}
+
+impl Drop for OmqGoRecvRing {
+    /// Leaves the messages the consumer has not read to later receives.
+    fn drop(&mut self) {
+        let head = self.control.head.load(Ordering::Acquire);
+        let unread = self.cursor.wrapping_sub(head);
+        self.read_ahead
+            .put_back((0..unread).map(|offset| self.message_at(head.wrapping_add(offset))));
     }
 }
 
@@ -290,7 +325,12 @@ pub extern "C" fn omq_go_recv_ring_create(
     let socket = unsafe { &*socket };
     match socket.materialize() {
         Ok(native) => {
-            let ring = OmqGoRecvRing::new(native, desc_capacity, payload_capacity);
+            let ring = OmqGoRecvRing::new(
+                native,
+                Arc::clone(&socket.read_ahead),
+                desc_capacity,
+                payload_capacity,
+            );
             unsafe {
                 *out = Box::into_raw(Box::new(ring));
             }
@@ -321,15 +361,14 @@ pub extern "C" fn omq_go_recv_ring_memory(
 #[unsafe(no_mangle)]
 pub extern "C" fn omq_go_recv_ring_fill(
     ring: *mut OmqGoRecvRing,
-    timeout_millis: i64,
     max_messages: usize,
 ) -> OmqGoStatus {
     if ring.is_null() {
         return OmqGoStatus::err(CLOSED, "receive ring closed");
     }
     let ring = unsafe { &mut *ring };
-    match ring.fill_with(max_messages, |socket, max, out| {
-        recv_many_into(socket, max, timeout_millis, out).map(Some)
+    match ring.fill_with(max_messages, |ring, max, out| {
+        ring.read_ahead.next_many(&ring.socket, max, out).map(Some)
     }) {
         Ok(_) => OmqGoStatus::ok(),
         Err(error) => OmqGoStatus::from_error(error),
@@ -350,8 +389,12 @@ pub extern "C" fn omq_go_recv_ring_fill_cancelable(
     }
     let ring = unsafe { &mut *ring };
     let cancel = unsafe { &*cancel };
-    match ring.fill_with(max_messages, |socket, max, out| {
-        socket.recv_many_registered_cancelable_into(max, cancel.token(), out)
+    match ring.fill_with(max_messages, |ring, max, out| {
+        let Some(_waiting) = ring.read_ahead.next_many_or_wait(&ring.socket, max, out)? else {
+            return Ok(Some(out.len()));
+        };
+        ring.socket
+            .recv_many_registered_cancelable_into(max, cancel.token(), out)
     }) {
         Ok(Some(_)) => OmqGoStatus::ok(),
         Ok(None) => OmqGoStatus::err(CANCELED, "operation canceled"),

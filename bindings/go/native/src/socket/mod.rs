@@ -14,7 +14,7 @@ use omq_tokio::blocking::Socket as BlockingSocket;
 use omq_tokio::{Context, Error, Options, SocketType};
 use std::ffi::c_char;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 pub struct OmqGoSocket {
@@ -23,7 +23,7 @@ pub struct OmqGoSocket {
     options: Mutex<Options>,
     socket: OnceLock<BlockingSocket>,
     materialize_lock: Mutex<()>,
-    pub(crate) read_ahead: ReadAhead,
+    pub(crate) read_ahead: Arc<ReadAhead>,
     closed: AtomicBool,
 }
 
@@ -116,7 +116,7 @@ pub extern "C" fn omq_go_socket_new(
             options: Mutex::new(Options::default()),
             socket: OnceLock::new(),
             materialize_lock: Mutex::new(()),
-            read_ahead: ReadAhead::default(),
+            read_ahead: Arc::default(),
             closed: AtomicBool::new(false),
         }));
     }

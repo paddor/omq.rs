@@ -590,10 +590,9 @@ func recvRingCreateNative(socket *nativeSocket, descCapacity, payloadCapacity in
 	}, nil
 }
 
-func recvRingFillNative(ring *nativeRecvRing, timeoutMillis int64, maxMessages int) error {
+func recvRingFillNative(ring *nativeRecvRing, maxMessages int) error {
 	return statusErr(C.omq_go_recv_ring_fill(
 		(*C.OmqGoRecvRing)(ring),
-		C.int64_t(timeoutMillis),
 		C.size_t(maxMessages),
 	))
 }
@@ -606,6 +605,8 @@ func recvRingFillCancelableNative(ring *nativeRecvRing, cancel *nativeCancel, ma
 	))
 }
 
+// recvRingCloseNative frees the ring. Messages that are still in it stay with
+// the socket.
 func recvRingCloseNative(ring *nativeRecvRing) {
 	C.omq_go_recv_ring_close((*C.OmqGoRecvRing)(ring))
 }

@@ -23,8 +23,10 @@ use omq_tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+mod closes;
 mod send_order;
 
+use closes::Closes;
 use send_order::WaitingSends;
 
 #[napi_derive::module_init]
@@ -42,6 +44,8 @@ fn init_async_runtime() {
 struct ContextState {
     ctx: RwLock<Option<OmqContext>>,
     sockets: Mutex<Vec<Weak<SocketState>>>,
+    /// Closes of collected sockets.
+    closes: Arc<Closes>,
     closed: AtomicBool,
     owns_runtime: bool,
     share_key: u128,
@@ -64,6 +68,7 @@ impl ContextState {
         for socket in sockets.into_iter().filter_map(|socket| socket.upgrade()) {
             let _ = socket.close_socket();
         }
+        self.closes.wait();
     }
 }
 
@@ -94,6 +99,32 @@ impl SocketState {
         {
             socket.close().map_err(map_omq_error)?;
         }
+        Ok(())
+    }
+
+    /// Close without waiting. The socket still sends what is left, for as
+    /// long as it lingers.
+    fn close_in_background(&self) -> Result<()> {
+        let Some(in_environment) = closes::begin_in_environment() else {
+            return self.close_socket();
+        };
+        self.cancel_all_recvs()?;
+        if self.closed.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let Some(socket) = self.take_socket()? else {
+            return Ok(());
+        };
+
+        let in_context = self.context_closes.begin();
+        let context = self.context.clone();
+        let runtime = context.handle().clone();
+        runtime.spawn(async move {
+            let _ = socket.into_async().close().await;
+            drop((in_context, in_environment));
+            // Its runtime runs this task, so it has to stay until here.
+            drop(context);
+        });
         Ok(())
     }
 
@@ -156,6 +187,8 @@ struct SocketState {
     waiting_sends: Arc<WaitingSends>,
     recv_cancels: Mutex<HashMap<u32, CancellationToken>>,
     closed: AtomicBool,
+    context: OmqContext,
+    context_closes: Arc<Closes>,
 }
 
 #[derive(Debug)]
@@ -256,22 +289,24 @@ pub struct NativeRoutedMessage {
 #[napi]
 impl NativeContext {
     #[napi(constructor)]
-    pub fn new(options: Option<NativeContextOptions>) -> Self {
+    pub fn new(env: Env, options: Option<NativeContextOptions>) -> Result<Self> {
+        closes::watch_environment(&env)?;
         let io_threads = options
             .and_then(|options| options.io_threads)
             .unwrap_or(1)
             .max(1) as usize;
         let ctx = OmqContext::with_config(ContextConfig { io_threads });
         let share_key = ctx.share_key();
-        Self {
+        Ok(Self {
             inner: Arc::new(ContextState {
                 ctx: RwLock::new(Some(ctx)),
                 sockets: Mutex::new(Vec::new()),
+                closes: Arc::default(),
                 closed: AtomicBool::new(false),
                 owns_runtime: true,
                 share_key,
             }),
-        }
+        })
     }
 
     #[napi]
@@ -303,6 +338,8 @@ impl NativeContext {
             waiting_sends: Arc::default(),
             recv_cancels: Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
+            context: ctx.clone(),
+            context_closes: Arc::clone(&self.inner.closes),
         });
         self.inner.register_socket(&inner)?;
         Ok(NativeSocket { inner })
@@ -806,7 +843,8 @@ pub fn curve_public(secret_key: String) -> Result<String> {
 }
 
 #[napi(js_name = "nativeContextFromShareKey")]
-pub fn native_context_from_share_key(share_key: String) -> Result<NativeContext> {
+pub fn native_context_from_share_key(env: Env, share_key: String) -> Result<NativeContext> {
+    closes::watch_environment(&env)?;
     let share_key = u128::from_str_radix(&share_key, 16)
         .map_err(|_| napi_error("invalid native context share key"))?;
     let ctx = OmqContext::from_share_key(share_key)
@@ -816,6 +854,7 @@ pub fn native_context_from_share_key(share_key: String) -> Result<NativeContext>
             share_key: ctx.share_key(),
             ctx: RwLock::new(Some(ctx)),
             sockets: Mutex::new(Vec::new()),
+            closes: Arc::default(),
             closed: AtomicBool::new(false),
             owns_runtime: false,
         }),
@@ -824,7 +863,7 @@ pub fn native_context_from_share_key(share_key: String) -> Result<NativeContext>
 
 impl Drop for NativeSocket {
     fn drop(&mut self) {
-        let _ = self.inner.close_socket();
+        let _ = self.inner.close_in_background();
     }
 }
 

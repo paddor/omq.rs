@@ -79,10 +79,12 @@ impl SocketDriver {
         match cmd {
             Command::Subscribe(prefix) => {
                 self.welcome_subscriber(peer_id, &prefix);
-                let applied = self
-                    .routing
-                    .send_strategy
-                    .peer_subscribe(peer_id, prefix.clone());
+                let applied = if self.options.libzmq.xpub_manual {
+                    None
+                } else {
+                    let routes = &self.routing.send_strategy;
+                    routes.peer_subscribe(peer_id, prefix.clone())
+                };
                 self.count_subscription_after(applied);
                 self.link.monitor.publish(MonitorEvent::SubscribeReceived {
                     connection_id: peer_id,
@@ -90,7 +92,9 @@ impl SocketDriver {
                 });
             }
             Command::Cancel(prefix) => {
-                self.routing.send_strategy.peer_cancel(peer_id, &prefix);
+                if !self.options.libzmq.xpub_manual {
+                    self.routing.send_strategy.peer_cancel(peer_id, &prefix);
+                }
                 self.link
                     .monitor
                     .publish(MonitorEvent::UnsubscribeReceived {
@@ -118,6 +122,17 @@ impl SocketDriver {
             }
             _ => {}
         }
+    }
+
+    /// In the manual mode of an XPUB, a notification names its peer, which the
+    /// application then subscribes. None if the peer is gone.
+    pub(super) fn name_subscriber(&self, peer_id: Option<u64>, notification: Message) -> Message {
+        if !self.options.libzmq.xpub_manual {
+            return notification;
+        }
+
+        let peer = peer_id.and_then(super::peer_materialize::server_routing_id);
+        notification.with_routing_id(peer.unwrap_or(0))
     }
 
     /// Welcome a new peer, or do so later. An XSUB takes every message. A SUB
@@ -177,16 +192,19 @@ impl SocketDriver {
     /// Handle a subscribe/cancel sent as a single-frame message with a
     /// 0x01/0x00 prefix (ZMTP 3.0 style, accepted from any peer). It is
     /// registered and reported like the SUBSCRIBE/CANCEL command. Returns
-    /// true if the message was consumed: always on PUB, on XPUB unless
-    /// it is to be reported.
-    pub(super) fn handle_legacy_subscribe(&mut self, peer_id: u64, msg: &Message) -> bool {
+    /// any other message, and on XPUB one that is to be reported.
+    pub(super) fn handle_legacy_subscribe(
+        &mut self,
+        peer_id: u64,
+        msg: Message,
+    ) -> Option<Message> {
         if !matches!(self.socket_type, SocketType::Pub | SocketType::XPub) || msg.len() != 1 {
-            return false;
+            return Some(msg);
         }
 
         let body = msg.part_bytes(0).unwrap_or_default();
         let Some(&tag) = body.first() else {
-            return false;
+            return Some(msg);
         };
 
         let prefix = body.slice(1..);
@@ -194,12 +212,10 @@ impl SocketDriver {
             0x01 => {
                 // A rejected subscription is consumed, so XPUB never sees it.
                 if !self.admits_subscription(peer_id, &prefix) {
-                    return true;
+                    return None;
                 }
 
-                self.handle_peer_command(peer_id, Command::Subscribe(prefix.clone()));
-                self.socket_type != SocketType::XPub
-                    || !self.routing.xpub_reports.subscribe(peer_id, &prefix)
+                self.handle_peer_command(peer_id, Command::Subscribe(prefix));
             }
             0x00 => {
                 if let Some(ledger) = self
@@ -209,12 +225,14 @@ impl SocketDriver {
                 {
                     ledger.remove(&prefix);
                 }
-                self.handle_peer_command(peer_id, Command::Cancel(prefix.clone()));
-                self.socket_type != SocketType::XPub
-                    || !self.routing.xpub_reports.cancel(peer_id, &prefix)
+                self.handle_peer_command(peer_id, Command::Cancel(prefix));
             }
-            _ => false,
+            _ => return Some(msg),
         }
+
+        let reported = self.socket_type == SocketType::XPub
+            && self.routing.xpub_reports.report(peer_id, &body);
+        reported.then(|| self.name_subscriber(Some(peer_id), msg))
     }
 
     /// Peer SUBSCRIBE handling for one connection. Admission applies to PUB

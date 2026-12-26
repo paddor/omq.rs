@@ -15,8 +15,10 @@ use rustc_hash::FxHashMap;
 use omq_proto::TrySendError;
 use omq_proto::error::{Error, Result};
 use omq_proto::message::Message;
+use omq_proto::options::LibzmqOptions;
 
 use super::filter::{self, FanOutMode, PeerFilterState};
+use super::manual::Manual;
 use super::submit::yield_interval;
 use crate::engine::drop_later::{DropLater, discard};
 use crate::engine::send_pipe::SendPreparation;
@@ -34,6 +36,7 @@ pub(crate) struct ConflatingFanOut {
 #[derive(Debug)]
 struct Peers {
     mode: FanOutMode,
+    manual: Manual,
     table: FxHashMap<u64, Peer>,
     closed: bool,
     /// Publications so far, to pace the sending task.
@@ -64,22 +67,27 @@ impl Peers {
             return Err(Error::Closed);
         }
 
-        let mode = self.mode;
+        let for_one = self.manual.next_mode(self.mode);
+        let mode = for_one.unwrap_or(self.mode);
         let group = filter::prepare(mode, msg)?;
         let topic = filter::first_frame_slice(msg);
 
         // Refuse before any peer gets the message.
         #[cfg(feature = "dart")]
-        for peer in self.table.values() {
-            if filter::peer_matches(mode, &peer.filter, topic, group) {
+        for (peer_id, peer) in &self.table {
+            if filter::peer_matches(mode, (*peer_id, &peer.filter), topic, group) {
                 peer.pipe.validate_dart(msg)?;
             }
         }
 
-        for peer in self.table.values() {
-            if filter::peer_matches(mode, &peer.filter, topic, group) {
+        for (peer_id, peer) in &self.table {
+            if filter::peer_matches(mode, (*peer_id, &peer.filter), topic, group) {
                 peer.replace(msg.clone());
             }
+        }
+
+        if for_one.is_some() {
+            self.manual.published();
         }
 
         self.published = self.published.wrapping_add(1);
@@ -89,10 +97,11 @@ impl Peers {
 }
 
 impl ConflatingFanOut {
-    pub(crate) fn new(mode: FanOutMode) -> Self {
+    pub(crate) fn new(mode: FanOutMode, options: &LibzmqOptions) -> Self {
         Self {
             peers: Arc::new(Mutex::new(Peers {
                 mode,
+                manual: Manual::new(options),
                 table: FxHashMap::default(),
                 closed: false,
                 published: 0,
@@ -103,6 +112,29 @@ impl ConflatingFanOut {
     /// Publish what follows to the peers without a matching subscription.
     pub(crate) fn set_inverted(&self, inverted: bool) {
         self.peers.lock().mode = FanOutMode::by_subscription(inverted);
+    }
+
+    /// Take the options for the manual mode of an XPUB.
+    pub(crate) fn set_manual(&self, options: &LibzmqOptions) {
+        self.peers.lock().manual.set(options);
+    }
+
+    /// The application received a notification of `peer`, or of one that is
+    /// gone.
+    pub(crate) fn note_subscriber(&self, peer: Option<u64>) {
+        let mut peers = self.peers.lock();
+        let peer = peer.filter(|peer_id| peers.table.contains_key(peer_id));
+        peers.manual.note_peer(peer);
+    }
+
+    /// Subscribe the peer of the last notification to `prefix`, or cancel that.
+    pub(crate) fn change_subscriber(&self, prefix: &[u8], subscribe: bool) {
+        let peer = self.peers.lock().manual.peer();
+        match peer {
+            Some(peer_id) if subscribe => self.peer_subscribe(peer_id, prefix),
+            Some(peer_id) => self.peer_cancel(peer_id, prefix),
+            None => {}
+        }
     }
 
     fn publish(&self, msg: &Message) -> Result<bool> {
@@ -166,7 +198,11 @@ impl ConflatingFanOut {
     }
 
     pub(crate) fn connection_removed(&self, peer_id: u64) {
-        let removed = self.peers.lock().table.remove(&peer_id);
+        let removed = {
+            let mut peers = self.peers.lock();
+            peers.manual.forget(peer_id);
+            peers.table.remove(&peer_id)
+        };
         drop(removed);
     }
 

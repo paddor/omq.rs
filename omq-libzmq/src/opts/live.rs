@@ -4,6 +4,7 @@ use std::ffi::c_int;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use omq_tokio::SocketType;
 use omq_tokio::options::LibzmqOptions;
 
 #[allow(
@@ -90,8 +91,41 @@ pub(super) fn set_publisher_option(
             let invert = optval.i32()? != 0;
             change(sock, |options| options.invert_matching = invert)
         }
+        ZMQ_XPUB_MANUAL => {
+            let manual = optval.i32()? != 0;
+            change(sock, |options| options.xpub_manual = manual)
+        }
+        ZMQ_XPUB_MANUAL_LAST_VALUE => {
+            let manual = optval.i32()? != 0;
+            change(sock, |options| {
+                options.xpub_manual = manual;
+                options.xpub_last_value = manual;
+            })
+        }
         _ => Ok(false),
     }
+}
+
+/// Subscribe the peer whose notification an XPUB in manual mode received last,
+/// or cancel that. `false` for the sockets that subscribe themselves.
+pub(super) fn change_subscriber(
+    sock: &OmqSocket,
+    prefix: &[u8],
+    subscribe: bool,
+) -> Result<bool, c_int> {
+    if !matches!(sock.socket_type, SocketType::Pub | SocketType::XPub) {
+        return Ok(false);
+    }
+    if !overlay(sock)?.libzmq.xpub_manual {
+        return Err(libc::EINVAL);
+    }
+
+    // Before the first bind or connect, there is no peer.
+    if let Some(inner) = sock.inner.get() {
+        inner.change_subscriber(prefix, subscribe);
+    }
+
+    Ok(true)
 }
 
 /// What a socket says to a new peer and hears of a lost one.

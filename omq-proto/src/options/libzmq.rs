@@ -17,6 +17,12 @@ pub struct LibzmqOptions {
     /// `ZMQ_INVERT_MATCHING`: publish to the peers without a matching
     /// subscription.
     pub invert_matching: bool,
+    /// `ZMQ_XPUB_MANUAL`: subscriptions only reach the application of a PUB or
+    /// XPUB, which then subscribes the peer itself.
+    pub xpub_manual: bool,
+    /// `ZMQ_XPUB_MANUAL_LAST_VALUE`: in that mode, what is published behind a
+    /// notification goes only to its peer.
+    pub xpub_last_value: bool,
     /// `ZMQ_CONNECT_ROUTING_ID`: how a ROUTER or STREAM names the peer of its
     /// next connect.
     pub connect_routing_id: Option<Bytes>,

@@ -70,6 +70,11 @@ enum LaneControl {
         peer_id: u64,
         prefix: Bytes,
     },
+    /// Subscribe or cancel behind the first `after` publications.
+    ChangeSubscription {
+        change: SubscriptionChange,
+        after: u64,
+    },
     Join {
         peer_id: u64,
         group: Bytes,
@@ -80,6 +85,13 @@ enum LaneControl {
     },
     MutePolicy(FanOutMutePolicy),
     Shutdown,
+}
+
+#[derive(Debug)]
+struct SubscriptionChange {
+    peer_id: u64,
+    prefix: Bytes,
+    subscribe: bool,
 }
 
 #[derive(Debug)]
@@ -129,7 +141,7 @@ struct LaneWorker {
     data_rx: yring::Consumer<Message>,
     /// Publications taken from `data_rx` so far.
     received: u64,
-    upcoming: Vec<Upcoming>,
+    upcoming: VecDeque<Upcoming>,
     ctrl: Arc<ControlQueue<LaneControl>>,
     ctrl_batch: VecDeque<LaneControl>,
     data_signal: Arc<DataSignal>,
@@ -203,7 +215,7 @@ impl LaneWorker {
             shm_pool,
             data_rx,
             received: 0,
-            upcoming: Vec::new(),
+            upcoming: VecDeque::new(),
             ctrl: Arc::new(ControlQueue::new()),
             ctrl_batch: VecDeque::new(),
             data_signal: Arc::new(DataSignal::new()),
@@ -407,10 +419,7 @@ impl LaneWorker {
             } => self.add_peer(add, codec_group, after),
             LaneControl::RemovePeer { peer_id } => self.remove_peer(peer_id),
             LaneControl::SetMode { mode, after } => {
-                self.upcoming.push(Upcoming {
-                    after,
-                    change: Change::Mode(mode),
-                });
+                self.add_change(after, Change::Mode(mode));
             }
             LaneControl::Subscribe {
                 peer_id,
@@ -425,6 +434,9 @@ impl LaneWorker {
             }
             LaneControl::Cancel { peer_id, prefix } => {
                 self.update_filter(peer_id, |filter| _ = filter.cancel(&prefix));
+            }
+            LaneControl::ChangeSubscription { change, after } => {
+                self.add_change(after, Change::Subscription(change));
             }
             LaneControl::Join { peer_id, group } => {
                 self.update_filter(peer_id, |filter| filter.join(group));
@@ -465,15 +477,15 @@ impl LaneWorker {
         group.peers += 1;
 
         let peer = LanePeer::new(add.slot, add.any_groups, codec_group);
-        self.upcoming.push(Upcoming {
-            after,
-            change: Change::Peer(add.peer_id, Box::new(peer)),
-        });
-        self.apply_changes(|upcoming| upcoming.after == 0);
+        self.add_change(after, Change::Peer(add.peer_id, Box::new(peer)));
+        self.turn_over(0);
     }
 
     fn remove_peer(&mut self, peer_id: u64) {
-        self.apply_changes(|upcoming| upcoming.joining(peer_id));
+        if !self.peers.contains_key(&peer_id) {
+            self.admit_early(peer_id);
+        }
+
         let Some(peer) = self.peers.remove(&peer_id) else {
             return;
         };
@@ -531,7 +543,7 @@ impl LaneWorker {
                 && (all_subscribe_all
                     || filter::peer_matches(
                         self.mode,
-                        &peer.filter,
+                        (peer_id, &peer.filter),
                         msg.part_slice(0).unwrap_or_default(),
                         matches!(self.mode, FanOutMode::Group)
                             .then(|| msg.part_slice(0).unwrap_or_default()),

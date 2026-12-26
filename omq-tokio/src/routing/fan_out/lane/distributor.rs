@@ -18,7 +18,7 @@ use omq_proto::options::Options;
 use super::super::MutePolicy;
 use super::super::codec_group::MAX_CODEC_GROUPS;
 use super::super::filter::FanOutMode;
-use super::{LaneAdmission, LaneControl, LanePeerAdd, LaneWorker};
+use super::{LaneAdmission, LaneControl, LanePeerAdd, LaneWorker, SubscriptionChange};
 
 pub(super) struct LaneEndpoint {
     pub(super) ctrl: Arc<ControlQueue<LaneControl>>,
@@ -284,6 +284,23 @@ impl FanOutLanes {
             let after = self.published(lane);
             self.send_to_lane(lane, LaneControl::SetMode { mode, after });
         }
+    }
+
+    /// Subscribe a peer, or cancel that, for what is published from now on.
+    pub(in crate::routing::fan_out) fn change_subscription(
+        &self,
+        lane: usize,
+        peer_id: u64,
+        prefix: Bytes,
+        subscribe: bool,
+    ) {
+        let after = self.published(self.normalize_lane(lane));
+        let change = SubscriptionChange {
+            peer_id,
+            prefix,
+            subscribe,
+        };
+        self.send_to_lane(lane, LaneControl::ChangeSubscription { change, after });
     }
 
     /// How much was published to the lane so far.

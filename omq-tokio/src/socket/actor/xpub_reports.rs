@@ -12,7 +12,8 @@ use crate::socket::late_options::LateOptions;
 /// how many peers hold each. Like libzmq, only a prefix's first
 /// subscribe and last cancel among the peers are reported, unless
 /// `xpub_verbose` (every subscribe) or `xpub_verboser` (every subscribe and
-/// cancel) is set.
+/// cancel) is set. In the manual mode of the C library, the application gets
+/// every one of them.
 ///
 /// The actor consults it when it stages a notification, so the reports
 /// keep the order the application sees them in, across peers.
@@ -20,6 +21,7 @@ use crate::socket::late_options::LateOptions;
 pub(super) struct XpubReports {
     verbose: bool,
     verboser: bool,
+    manual: bool,
     late: Arc<LateOptions>,
     /// Peers holding each prefix.
     holders: HashMap<Bytes, usize>,
@@ -48,17 +50,24 @@ impl XpubReports {
         Self {
             verbose: options.xpub_verbose,
             verboser: options.xpub_verboser,
+            manual: options.libzmq.xpub_manual,
             late,
             ..Self::default()
         }
     }
 
-    fn verbose(&self) -> bool {
-        self.verboser() || self.late.xpub_verbose.get().unwrap_or(self.verbose)
+    pub(super) fn set_manual(&mut self, manual: bool) {
+        self.manual = manual;
     }
 
-    fn verboser(&self) -> bool {
-        self.late.xpub_verboser.get().unwrap_or(self.verboser)
+    fn reports_every_subscribe(&self) -> bool {
+        let verbose = self.late.xpub_verbose.get().unwrap_or(self.verbose);
+        verbose || self.reports_every_cancel()
+    }
+
+    fn reports_every_cancel(&self) -> bool {
+        let verboser = self.late.xpub_verboser.get().unwrap_or(self.verboser);
+        verboser || self.manual
     }
 
     /// Whether to report a notification XPUB built for a SUBSCRIBE or
@@ -74,7 +83,7 @@ impl XpubReports {
     /// Notes a subscribe. True if it is to be reported: the first peer
     /// holds `prefix` now, or `xpub_verbose`.
     pub(super) fn subscribe(&mut self, peer_id: u64, prefix: &[u8]) -> bool {
-        let verbose = self.verbose();
+        let verbose = self.reports_every_subscribe();
         let held = self.peers.entry(peer_id).or_default();
         if held.prefixes.contains(prefix) {
             return verbose;
@@ -92,7 +101,7 @@ impl XpubReports {
     /// Notes a cancel. True if it is to be reported: no peer holds
     /// `prefix` any more, or `xpub_verboser`.
     pub(super) fn cancel(&mut self, peer_id: u64, prefix: &[u8]) -> bool {
-        self.release(peer_id, prefix) || self.verboser()
+        self.release(peer_id, prefix) || self.reports_every_cancel()
     }
 
     /// Releases one prefix `peer_id` held when it went away. Returns it,
@@ -111,7 +120,7 @@ impl XpubReports {
         };
 
         let last = self.forget_holder(&prefix);
-        Some((prefix, last || self.verboser()))
+        Some((prefix, last || self.reports_every_cancel()))
     }
 
     /// Keeps a removed peer until its prefixes are reported, if it still

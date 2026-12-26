@@ -98,19 +98,17 @@ impl HeldLanes {
     /// Subscribe to `prefix`, or join the group with that name.
     fn select(&self, lane: usize, peer_id: u64, prefix: &Bytes) {
         match self.mode {
-            FanOutMode::SubscriptionPrefix | FanOutMode::InvertedPrefix => {
+            FanOutMode::Group => self.lanes.send_join(lane, peer_id, prefix.clone()),
+            _ => {
                 drop(self.lanes.send_subscribe(lane, peer_id, prefix.clone()));
             }
-            FanOutMode::Group => self.lanes.send_join(lane, peer_id, prefix.clone()),
         }
     }
 
     fn deselect(&self, lane: usize, peer_id: u64, prefix: &Bytes) {
         match self.mode {
-            FanOutMode::SubscriptionPrefix | FanOutMode::InvertedPrefix => {
-                self.lanes.send_cancel(lane, peer_id, prefix.clone());
-            }
             FanOutMode::Group => self.lanes.send_leave(lane, peer_id, prefix.clone()),
+            _ => self.lanes.send_cancel(lane, peer_id, prefix.clone()),
         }
     }
 
@@ -459,5 +457,66 @@ fn an_inverted_mode_starts_with_the_next_publication() {
         assert_eq!(numbers(&subscribed), expected, "{prefix:?} {mute_policy:?}");
         let expected = Vec::from_iter(3..7);
         assert_eq!(numbers(&other), expected, "{prefix:?} {mute_policy:?}");
+    }
+}
+
+/// The same for a publisher that changes the subscriptions of a peer itself,
+/// also for one that joins only behind the publications that are left.
+#[test]
+fn a_changed_subscription_starts_with_the_next_publication() {
+    for mute_policy in POLICIES {
+        let [changed, stays, joins] = slots();
+        let mode = FanOutMode::SubscriptionPrefix;
+        let mut lanes = HeldLanes::new(1, mode, mute_policy);
+        for slot in [&changed, &stays] {
+            lanes.add(0, slot);
+        }
+        lanes.select(0, stays.peer_id, &TOPIC);
+        lanes.publish(3);
+        lanes.add(0, &joins);
+        for slot in [&changed, &joins] {
+            lanes
+                .lanes
+                .change_subscription(0, slot.peer_id, TOPIC, true);
+        }
+        lanes.publish(4);
+        lanes
+            .lanes
+            .change_subscription(0, changed.peer_id, TOPIC, false);
+        lanes.publish(2);
+        lanes.run();
+
+        assert_eq!(numbers(&changed), Vec::from_iter(3..7), "{mute_policy:?}");
+        assert_eq!(numbers(&stays), Vec::from_iter(0..9), "{mute_policy:?}");
+        assert_eq!(numbers(&joins), Vec::from_iter(3..9), "{mute_policy:?}");
+    }
+}
+
+/// Two publications for one peer or, inverted, for all but this one. Then for
+/// all again.
+#[test]
+fn publications_for_one_peer_leave_the_others_out() {
+    for (inverted, one_gets, other_gets) in [
+        (false, vec![0, 1, 2], vec![0]),
+        (true, vec![0], vec![0, 1, 2]),
+    ] {
+        let [one, _, other] = slots();
+        let mode = FanOutMode::SubscriptionPrefix;
+        let mut lanes = HeldLanes::new(1, mode, FanOutMutePolicy::DropNewest);
+        for slot in [&one, &other] {
+            lanes.add(0, slot);
+            lanes.select(0, slot.peer_id, &TOPIC);
+        }
+        lanes.publish(1);
+        let only = FanOutMode::by_subscription(inverted).only(one.peer_id);
+        lanes.lanes.set_mode(only);
+        lanes.publish(2);
+        lanes.lanes.set_mode(mode);
+        lanes.publish(1);
+        lanes.run();
+
+        let and_the_last = |numbers: Vec<u32>| [numbers, vec![3]].concat();
+        assert_eq!(numbers(&one), and_the_last(one_gets), "{inverted}");
+        assert_eq!(numbers(&other), and_the_last(other_gets), "{inverted}");
     }
 }

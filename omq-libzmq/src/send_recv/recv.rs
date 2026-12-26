@@ -504,8 +504,8 @@ pub(super) fn try_pop_dual(
 /// through it costs more than this check.
 #[inline]
 fn admits_on_receive(sock: &OmqSocket) -> bool {
-    use omq_tokio::SocketType;
-    matches!(sock.socket_type, SocketType::Req | SocketType::Rep)
+    use omq_tokio::SocketType::{Rep, Req, XPub};
+    matches!(sock.socket_type, Req | Rep | XPub)
 }
 
 fn prepare_external_recv(

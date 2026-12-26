@@ -17,6 +17,7 @@ mod ip_allowlist;
 mod iroh;
 #[cfg(feature = "iroh")]
 pub use iroh::{IrohDiscovery, IrohOptions, IrohRelayMode};
+mod libzmq;
 mod queue;
 mod receive;
 #[cfg(any(feature = "plain", feature = "curve"))]
@@ -38,6 +39,8 @@ pub use accept_filter::{AcceptFilter, AcceptedPeer};
 pub use compression::CompressionOptions;
 pub use connection::ReconnectPolicy;
 pub use ip_allowlist::IpAllowlist;
+#[doc(hidden)]
+pub use libzmq::LibzmqOptions;
 pub use queue::{OnMute, queue_capacity};
 pub use receive::MessageRateLimit;
 pub use tcp::KeepAlive;
@@ -112,7 +115,8 @@ pub enum RouterHandover {
 
 // Keep `Options` flat. It is the public option set that users, bindings and
 // omq-libzmq set field by field. Do not group fields into sub-structs, even
-// though it exceeds the ~12-field guideline in AGENTS.md.
+// though it exceeds the ~12-field guideline in AGENTS.md. `libzmq` is not part
+// of that set.
 #[derive(Clone, Debug)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Options {
@@ -604,6 +608,9 @@ pub struct Options {
     /// Bounded datagram transport settings. Requires the `dart` feature.
     #[cfg(feature = "dart")]
     pub dart: DartOptions,
+
+    #[doc(hidden)]
+    pub libzmq: LibzmqOptions,
 }
 
 /// Backward-compatible alias. [`MechanismSetup`] is the canonical type.
@@ -683,6 +690,7 @@ impl Default for Options {
             wss_tls: WssTls::default(),
             #[cfg(feature = "ws")]
             ws: WsOptions::default(),
+            libzmq: LibzmqOptions::default(),
         }
     }
 }

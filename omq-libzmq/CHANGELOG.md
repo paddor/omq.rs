@@ -57,6 +57,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ZMQ_CONFLATE`, `OMQ_ON_MUTE`, and `OMQ_WORKLOAD_PROFILE` fail with `EBUSY` when
   they change after the first bind, connect, send, or receive. They had no effect
   there, without an error, so a slow receiver still got all old messages.
+- `ZMQ_HELLO_MSG`, `ZMQ_DISCONNECT_MSG` and `ZMQ_HICCUP_MSG` work as in libzmq,
+  over all transports. They were accepted, but no message was ever sent or
+  received. They are for the endpoints that a program binds or connects later.
 - `ZMQ_TOPICS_COUNT` returns the number of distinct topics that a SUB or XSUB
   subscribed to, or that the subscribers of a PUB or XPUB did. It always read 0.
   Other sockets fail with `EINVAL`, as in libzmq.

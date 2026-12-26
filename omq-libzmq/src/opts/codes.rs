@@ -179,12 +179,7 @@ pub(super) const EMPTY_STRING: &[c_int] = &[
 ];
 
 /// Unsupported binary options; read as zero bytes.
-pub(super) const EMPTY_BYTES: &[c_int] = &[
-    ZMQ_XPUB_WELCOME_MSG,
-    ZMQ_HELLO_MSG,
-    ZMQ_DISCONNECT_MSG,
-    ZMQ_HICCUP_MSG,
-];
+pub(super) const EMPTY_BYTES: &[c_int] = &[ZMQ_XPUB_WELCOME_MSG];
 
 /// Readable state that cannot be set.
 pub(super) const READ_ONLY: &[c_int] = &[

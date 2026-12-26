@@ -2,6 +2,7 @@
 
 use super::recv_bypass::{FaninProducer, fanin_recv_sink, wrap_routed_sink};
 use super::{PeerChannels, PeerEntry, PeerSetup, can_bypass_actor_recv, make_send_pipe};
+use crate::engine::connection_messages::ConnectionMessages;
 use crate::engine::send_pipe::SendPipeProducerHandle;
 use crate::engine::{RecvSink, SendPipeLease};
 use crate::socket::actor::inproc_driver::{
@@ -105,6 +106,7 @@ struct InprocDriverEnds {
     max_message_size: Option<usize>,
     recv_sink: Option<RecvSink>,
     send_pipe_rx: SendPipeLease,
+    messages: ConnectionMessages,
     probe_router: bool,
     outbound: Option<crate::transport::inproc::InprocSender>,
     partner_port: Option<Arc<crate::transport::inproc::InprocPort>>,
@@ -119,6 +121,8 @@ fn register_inproc_peer(
     conn: &mut InprocConn,
     mut peer: PeerSetup,
 ) -> InprocDriverEnds {
+    let dialed = peer.side.is_connect();
+    let messages = ConnectionMessages::for_inproc(socket.socket_type, &peer.options, dialed);
     let probe_router =
         super::probes_router(socket.socket_type, &socket.link.shared.late_options, &peer);
     let partner_port = conn.outbound.clone();
@@ -127,10 +131,12 @@ fn register_inproc_peer(
         .options
         .send_queue_capacity()
         .saturating_add(conn.peer_recv_hwm);
+    // This task has to send these ahead of the messages of the handle.
+    let relays = probe_router || messages.hello.is_some();
+    let outbound = conn.outbound.take().filter(|_| !relays);
     let (send_pipe, send_pipe_rx, outbound) = inproc_send_path(
         socket,
-        probe_router,
-        conn.outbound.take().map(|port| (port, ring_hwm)),
+        outbound.map(|port| (port, ring_hwm)),
         peer.send_pipe_rx.take().unwrap_or_default(),
         &peer.options,
     );
@@ -176,6 +182,7 @@ fn register_inproc_peer(
         max_message_size: source.max_message_size,
         recv_sink,
         send_pipe_rx,
+        messages,
         probe_router,
         partner_port,
         outbound,
@@ -233,6 +240,7 @@ fn spawn_inproc_driver(
             ends.partner_port,
             ends.probe_router,
         ),
+        messages: ends.messages,
         outside: RelayOutside {
             peer_control: socket.mail.peer_control_tx.clone(),
             peer_props,
@@ -281,7 +289,6 @@ fn admit_inproc_peer(
 /// the size of the ring behind it.
 fn inproc_send_path(
     socket: &SocketDriver,
-    probe_router: bool,
     outbound: Option<(Arc<crate::transport::inproc::InprocPort>, usize)>,
     route_queue: SendPipeLease,
     options: &omq_proto::Options,
@@ -294,9 +301,7 @@ fn inproc_send_path(
     // and this socket's send strategy support it. The connect-side pipe,
     // if any, becomes that route's backlog.
     let outbound = outbound.filter(|_| {
-        !socket.options.conflate
-            && !probe_router
-            && socket.routing.send_strategy.supports_inproc_direct()
+        !socket.options.conflate && socket.routing.send_strategy.supports_inproc_direct()
     });
 
     if let Some((port, ring_hwm)) = outbound {

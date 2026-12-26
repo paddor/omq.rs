@@ -11,7 +11,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use omq_tokio::MechanismSetup;
 use omq_tokio::options::{
-    DEFAULT_BACKLOG, KeepAlive, MAX_QUEUE_CAPACITY, OnMute, ReconnectPolicy, WorkloadProfile,
+    DEFAULT_BACKLOG, KeepAlive, LibzmqOptions, MAX_QUEUE_CAPACITY, OnMute, ReconnectPolicy,
+    WorkloadProfile,
 };
 
 use crate::socket::DEFAULT_HWM;
@@ -23,6 +24,7 @@ mod access;
 mod check;
 mod codes;
 mod get;
+mod live;
 mod pubsub;
 mod raw;
 mod set;
@@ -90,6 +92,7 @@ pub(crate) struct SocketOverlay {
     pub limits: PeerLimitsOverlay,
     pub ws: WsOverlay,
     pub wss: WssOverlay,
+    pub libzmq: LibzmqOptions,
     #[cfg(feature = "quic")]
     pub quic: QuicOverlay,
 }
@@ -404,6 +407,7 @@ impl Default for SocketOverlay {
             limits: PeerLimitsOverlay::default(),
             ws: WsOverlay::default(),
             wss: WssOverlay::default(),
+            libzmq: LibzmqOptions::default(),
             #[cfg(feature = "quic")]
             quic: QuicOverlay::default(),
         }
@@ -529,6 +533,7 @@ impl SocketOverlay {
             reconnect_stop_handshake_failed: (self.reconnect.stop & 2) != 0,
             ws: self.ws.options(),
             wss_tls: self.wss.tls(),
+            libzmq: self.libzmq.clone(),
             #[cfg(feature = "quic")]
             quic: self.quic.options(),
             ..Default::default()

@@ -7,6 +7,7 @@ use super::{
 use crate::engine::{
     actor_output::{DataSender, PeerOutput},
     compression_pool::CompressionPool,
+    connection_messages::ConnectionMessages,
     peer_completion::CompletionProgress,
     peer_events::SubscriptionGate,
     rate_limit::SharedIpRateLimiter,
@@ -108,6 +109,7 @@ where
             peer_id,
             cancel,
             config,
+            messages: ConnectionMessages::default(),
             completion: CompletionProgress::default(),
             peer_control: None,
             subscriptions: SubscriptionGate::default(),
@@ -136,6 +138,11 @@ where
     ) -> Self {
         self.subscriptions = subscriptions;
         self.peer_control = Some(control);
+        self
+    }
+
+    pub(crate) fn with_messages(mut self, messages: ConnectionMessages) -> Self {
+        self.messages = messages;
         self
     }
 

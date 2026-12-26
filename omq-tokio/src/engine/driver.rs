@@ -27,6 +27,7 @@ use omq_proto::proto::{Command, Connection, Event};
 
 use super::actor_output::PeerOutput;
 use super::compression_pool::CompressionPool;
+use super::connection_messages::ConnectionMessages;
 use super::peer_completion::CompletionProgress;
 use super::rate_limit::SharedIpRateLimiter;
 use super::send_pipe::{SendPipeLease, SendPipeProducerHandle};
@@ -244,6 +245,7 @@ where
     peer_id: u64,
     cancel: CancellationToken,
     config: PeerDriverConfig,
+    messages: ConnectionMessages,
     setup_deadline: Option<Instant>,
     setup_cancel: Option<CancellationToken>,
     /// Direct recv channel. When set, inbound `Event::Message` frames are

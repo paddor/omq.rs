@@ -503,7 +503,11 @@ impl SpscAwareRecv {
     }
 
     /// One drain attempt. `None` means nothing is ready yet.
-    #[inline]
+    #[expect(
+        clippy::inline_always,
+        reason = "Measured scalar receives, a compiler may split them up"
+    )]
+    #[inline(always)]
     fn try_deliver(&self, woken: bool) -> Option<Result<Message>> {
         match self.try_drain() {
             DrainResult::Message(msg) => Some(Ok(self.delivered(msg, woken))),

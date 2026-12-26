@@ -144,6 +144,7 @@ pub(super) struct FallbackPublication<'a> {
 impl FallbackPublication<'_> {
     /// Deliver to every target without waiting. Wire peers share one frame
     /// unless a peer needs its own encoding.
+    #[inline]
     pub(super) fn dispatch(&self, deactivate: &mut impl FnMut(&PeerOutbound)) {
         // For the owner of a replaced payload, which may publish as well.
         let _later = DropLater::begin();
@@ -152,6 +153,11 @@ impl FallbackPublication<'_> {
             return;
         }
 
+        self.encode_shared(deactivate);
+    }
+
+    #[inline(never)]
+    fn encode_shared(&self, deactivate: &mut impl FnMut(&PeerOutbound)) {
         thread_local! {
             static ENCODER: RefCell<FanOutEncoder> = RefCell::new(FanOutEncoder::new());
         }

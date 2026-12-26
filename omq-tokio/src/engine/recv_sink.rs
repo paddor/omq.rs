@@ -228,6 +228,11 @@ impl YringSink {
     }
 }
 
+#[cold]
+fn refused_by_closed(sink: &mut crate::socket::fanin::Sink) -> core::result::Result<(), Refused> {
+    Err(Refused::Closed(sink.take_pending()))
+}
+
 impl RecvSink {
     #[cfg(target_os = "linux")]
     pub(super) fn batch_sink(&mut self) -> Option<&mut crate::socket::fanin::Sink> {
@@ -422,7 +427,7 @@ impl RecvSink {
                 };
 
                 if !alive {
-                    return Err(Refused::Closed(sink.take_pending()));
+                    return refused_by_closed(sink);
                 }
 
                 alive

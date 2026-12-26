@@ -597,6 +597,7 @@ impl SocketDriver {
 
     /// Stage a message of a peer that may be removed already. `properties`
     /// go with it to an authenticated receive queue, which needs them.
+    #[inline]
     pub(super) fn stage_receive_from(
         &mut self,
         peer_id: u64,
@@ -619,20 +620,30 @@ impl SocketDriver {
         self.retry_pending_receive();
     }
 
+    #[cold]
+    fn replace_latest(&self, pending: super::PendingReceive) {
+        let Some(latest) = &self.link.spsc.conflate_slot else {
+            return;
+        };
+
+        let peer = self.peers.get(&pending.peer_id);
+        let lane = peer.map_or(Lane::Accepted(pending.peer_id), |peer| peer.origin.lane);
+        let message = LatestMessage {
+            message: pending.message,
+            properties: pending.properties,
+            connection: pending.peer_id,
+        };
+        latest.send_latest(lane, message);
+    }
+
+    #[inline]
     pub(super) fn retry_pending_receive(&mut self) {
         let Some(mut pending) = self.pending_receive.take() else {
             return;
         };
 
-        if let Some(latest) = &self.link.spsc.conflate_slot {
-            let peer = self.peers.get(&pending.peer_id);
-            let lane = peer.map_or(Lane::Accepted(pending.peer_id), |peer| peer.origin.lane);
-            let message = LatestMessage {
-                message: pending.message,
-                properties: pending.properties,
-                connection: pending.peer_id,
-            };
-            latest.send_latest(lane, message);
+        if self.link.spsc.conflate_slot.is_some() {
+            self.replace_latest(pending);
             return;
         }
 

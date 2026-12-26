@@ -688,16 +688,20 @@ fn check_pre_send_frame_count(t: SocketType, msg: &Message) -> Result<()> {
         SocketType::Client | SocketType::Scatter | SocketType::Gather | SocketType::Channel
             if msg.len() != 1 =>
         {
-            Err(Error::Protocol(format!(
-                "{t:?} socket requires single-part messages (got {})",
-                msg.len()
-            )))
+            Err(wrong_frame_count(t, msg.len()))
         }
-        SocketType::Stream if msg.len() != 2 => Err(Error::Protocol(
-            "STREAM socket requires [routing_id, body] (2 parts)".into(),
-        )),
+        SocketType::Stream if msg.len() != 2 => Err(wrong_frame_count(t, msg.len())),
         _ => Ok(()),
     }
+}
+
+#[cold]
+fn wrong_frame_count(t: SocketType, frames: usize) -> Error {
+    Error::Protocol(if t == SocketType::Stream {
+        "STREAM socket requires [routing_id, body] (2 parts)".into()
+    } else {
+        format!("{t:?} socket requires single-part messages (got {frames})")
+    })
 }
 
 #[cfg(test)]

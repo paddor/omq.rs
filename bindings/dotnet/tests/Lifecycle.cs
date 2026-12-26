@@ -290,6 +290,18 @@ static async Task MonitorStopWakesReceive()
     catch (OperationCanceledException) { }
 }
 
+static async Task OldMonitorLeavesTheNewOne()
+{
+    using var context = new Context();
+    using var pull = context.CreateSocket(SocketType.Pull, new SocketOptions { Linger = 0 });
+    var old = pull.Monitor();
+    using var monitor = pull.Monitor();
+    old.Dispose();
+    pull.Bind("tcp://127.0.0.1:0");
+    MonitorEvent first = await monitor.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    Check(first.Type == MonitorEventType.Listening, $"the new monitor got {first.Type}");
+}
+
 static void MonitorOutlivesItsContext()
 {
     foreach (bool dispose in new[] { false, true })
@@ -460,6 +472,7 @@ SignalsDoNotFailBlockingCalls();
 await ShutdownAndCancellationBoundPoll();
 await ShutdownCompletesPendingSend();
 await MonitorStopWakesReceive();
+await OldMonitorLeavesTheNewOne();
 MonitorOutlivesItsContext();
 await DisposeWakesPendingReceive();
 await IdleReceivesDoNoWork();

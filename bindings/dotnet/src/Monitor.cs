@@ -27,7 +27,7 @@ public sealed class Monitor : IDisposable
     {
         this.source = source;
         string endpoint = $"inproc://omq-dotnet-monitor-{Guid.NewGuid():N}";
-        source.EnableMonitor(endpoint, events);
+        source.EnableMonitor(this, endpoint, events);
         reader = context.CreateSocket(SocketType.Pair, new SocketOptions { Linger = 0 });
         reader.Connect(endpoint);
     }
@@ -69,7 +69,7 @@ public sealed class Monitor : IDisposable
         if (stopped) return;
         stopped = true;
         stopping.Cancel();
-        try { source.DisableMonitor(); }
+        try { source.DisableMonitor(this); }
         catch (OmqClosedException) { }
         // The end of the context ended the monitor too.
         catch (OmqException error) when (error.Errno == Errors.Terminated) { }

@@ -416,13 +416,26 @@ public sealed class Socket : IDisposable
         return created;
     }
 
-    internal void EnableMonitor(string endpoint, int events)
+    /// A socket has one monitor: a new one takes the place of the last.
+    private Monitor? monitor;
+    internal void EnableMonitor(Monitor monitor, string endpoint, int events)
     {
-        lock (gate) { IntPtr text = Marshal.StringToCoTaskMemUTF8(endpoint); try { Errors.Check("socket_monitor", Native.zmq_socket_monitor(Require(), text, events)); } finally { Marshal.FreeCoTaskMem(text); } }
+        lock (gate)
+        {
+            IntPtr text = Marshal.StringToCoTaskMemUTF8(endpoint);
+            try { Errors.Check("socket_monitor", Native.zmq_socket_monitor(Require(), text, events)); }
+            finally { Marshal.FreeCoTaskMem(text); }
+            this.monitor = monitor;
+        }
     }
-    internal void DisableMonitor()
+    internal void DisableMonitor(Monitor monitor)
     {
-        lock (gate) { Errors.Check("socket_monitor_stop", Native.zmq_socket_monitor(Require(), IntPtr.Zero, 0)); }
+        lock (gate)
+        {
+            if (this.monitor != monitor) return;
+            this.monitor = null;
+            Errors.Check("socket_monitor_stop", Native.zmq_socket_monitor(Require(), IntPtr.Zero, 0));
+        }
     }
 
     private sealed class Utf8 : IDisposable { public IntPtr Pointer { get; } public Utf8(string value) => Pointer = Marshal.StringToCoTaskMemUTF8(value); public void Dispose() => Marshal.FreeCoTaskMem(Pointer); }

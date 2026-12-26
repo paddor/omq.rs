@@ -168,3 +168,18 @@ fn received_group_is_cut_at_a_nul_byte() {
     assert_eq!(group_of(&message), c"wire");
     assert_eq!(zmq_msg_close(&raw mut message), 0);
 }
+
+/// Like libzmq, a receive reports `INT_MAX` for it. Failing instead would lose
+/// the message, which has left the queue by then.
+#[test]
+fn a_message_beyond_int_max_is_stored_whole() {
+    let size = c_int::MAX as usize + 2;
+    // Zeroed pages that nothing touches take no memory.
+    let message = omq_tokio::Message::single(vec![0; size]);
+    let mut stored = OmqMsgRepr::zeroed();
+
+    let len = store_message_frame(&mut stored, &message, 0, false).unwrap();
+    assert_eq!(len, c_int::MAX);
+    assert_eq!(zmq_msg_size(&raw const stored), size);
+    assert_eq!(zmq_msg_close(&raw mut stored), 0);
+}

@@ -116,6 +116,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reaches another client after a broker has started again.
 - `ZMQ_ROUTING_ID` takes every identity of at most 255 bytes. One of nine bytes
   with a leading zero byte failed with `EINVAL`.
+- Messages of 2 GiB and more can be sent and received. A send failed with
+  `EMSGSIZE`, and so did a receive, which lost the message. As in libzmq, the
+  calls return `INT_MAX` for them; `zmq_msg_size` has the length.
 
 ## [0.19.0] - 2026-12-24
 

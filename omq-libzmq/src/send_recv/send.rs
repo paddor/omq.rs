@@ -9,9 +9,7 @@ use std::time::Instant;
 use bytes::Bytes;
 use omq_tokio::proto::Command;
 
-use super::{
-    SendCall, ZmqIovec, checked_c_int_len, ensure_libzmq_send_route, fd_edge, send_zap_bytes,
-};
+use super::{SendCall, ZmqIovec, c_int_len, ensure_libzmq_send_route, fd_edge, send_zap_bytes};
 #[cfg(unix)]
 use super::{arm_progress_wake, arm_send_wake, park_for_send, send_deadline};
 use crate::error::{ETERM, c_try, fail, map_omq_err};
@@ -23,9 +21,7 @@ use crate::socket::{OmqSocket, materialized, run_on_socket};
 /// frames go through `Bytes::copy_from_slice`.
 pub(crate) fn send_bytes(sock: &Arc<OmqSocket>, data: &[u8], flags: c_int) -> c_int {
     let len = data.len();
-    let Ok(ret_len) = checked_c_int_len(len) else {
-        return fail(libc::EMSGSIZE);
-    };
+    let ret_len = c_int_len(len);
 
     let max = sock
         .ctx

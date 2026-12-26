@@ -462,8 +462,12 @@ fn spawn_materialized(
     let (recv_prod, recv_cons) = omq_tokio::engine::queue_ring(opts.recv_queue_capacity());
     let recv_space = Arc::new(tokio::sync::Notify::new());
     let (monitor_events, monitor_rx) = flume::bounded(64);
-    let routing = (opts.router_mandatory || socket_type == omq_tokio::SocketType::Peer)
-        .then(|| Arc::new(AtomicBool::new(false)));
+    let direct = opts.router_mandatory
+        || matches!(
+            socket_type,
+            omq_tokio::SocketType::Peer | omq_tokio::SocketType::Req
+        );
+    let routing = direct.then(|| Arc::new(AtomicBool::new(false)));
 
     let pumps = runtime::PumpChannels {
         send_cons,
@@ -1269,8 +1273,24 @@ fn can_send(socket_type: omq_tokio::SocketType) -> bool {
     socket_type == omq_tokio::SocketType::XSub || send_category(socket_type) != SendCategory::None
 }
 
-/// Send without the queue, to learn whether there is a way to the peer. Only a
-/// message that has to wait for room goes through the queue.
+/// Whether a message waits for room on a socket that [`send_routed`] serves.
+fn rust_socket_send_queued_impl(rb_self: &RustSocket) -> bool {
+    let mat_guard = rb_self.materialized.read().unwrap();
+    live(mat_guard.as_ref())
+        .and_then(|mat| mat.routing.as_ref())
+        .is_some_and(|waits| waits.load(Ordering::Acquire))
+}
+
+unsafe extern "C" fn rust_socket_send_queued(rb_self: VALUE) -> VALUE {
+    rb::wrap(|| {
+        let rb_self = unsafe { rust_socket_ref(rb_self)? };
+        Ok(rb::bool_value(rust_socket_send_queued_impl(rb_self)))
+    })
+}
+
+/// Send without the queue, to learn whether there is a way to the peer, or
+/// whether a request is still open. Only a message that has to wait for room goes
+/// through the queue.
 fn send_routed(mat: &Materialized, waits: &AtomicBool, msg: omq_tokio::Message) -> RbResult<VALUE> {
     let mut prod = mat.send_prod.lock().unwrap();
     if waits.load(Ordering::Acquire) {
@@ -1437,6 +1457,7 @@ fn register_io_methods(class: VALUE) -> RbResult<()> {
             c"enqueue_send_routed",
             rust_socket_enqueue_send_routed,
         )?;
+        rb::define_method_0(class, c"send_queued?", rust_socket_send_queued)?;
         rb::define_method_0(class, c"try_recv", rust_socket_try_recv)?;
         rb::define_method_0(class, c"try_recv_routed", rust_socket_try_recv_routed)?;
         rb::define_method_0(class, c"try_recv_batch", rust_socket_try_recv_batch)?;

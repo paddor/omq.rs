@@ -26,6 +26,52 @@ class FiberSchedulerTest < Minitest::Spec
       end.wait
     end
 
+    # As when a name server takes its time to answer.
+    it "yields to another fiber while binding and connecting" do
+      Async do |task|
+        pair = socket(:pair)
+        pair.monitor
+        native = pair.instance_variable_get(:@native)
+        looked_up = Queue.new
+        answers = []
+        %i[bind connect].each do |call|
+          native.define_singleton_method(call) do |endpoint|
+            answers << Fiber.blocking { looked_up.pop(timeout: 2) }
+            super(endpoint)
+          end
+          opening = task.async { pair.public_send(call, "inproc://ruby-beside-fibers-#{call}") }
+          looked_up << call
+          opening.wait
+        end
+
+        assert_equal %i[bind connect], answers
+        assert_raises(ArgumentError) { pair.connect("nowhere") }
+      end.wait
+    end
+
+    it "ends the receives of other fibers on close" do
+      Async do |task|
+        pull = socket(:pull)
+        pull.bind("inproc://ruby-close-fibers")
+        receivers = 2.times.map do
+          task.async do
+            Async::Task.current.with_timeout(2) { pull.recv }
+          rescue IOError, Async::TimeoutError => error
+            error
+          end
+        end
+        # The native socket is gone before the scheduler polls again.
+        pull.define_singleton_method(:wait_for_close) do |fd|
+          Fiber.blocking { sleep 0.05 }
+          super(fd)
+        end
+
+        pull.close
+
+        assert_equal ["socket closed"] * 2, receivers.map { |receiver| receiver.wait.message }
+      end.wait
+    end
+
     # A close lingers until the peer has read everything and closed its side.
     # A peer running as a fiber on the same thread can only do that while the
     # close yields to it.

@@ -21,9 +21,13 @@ Ruby caller
   -> connection tasks and transport I/O
 ```
 
-The extension owns one process-local Tokio runtime. `OMQ::Rust.io_threads=`
-sets worker count before sockets materialize. After fork, runtime lookup is
-pid-aware and creates a fresh runtime for the child process.
+The extension owns one process-local set of IO threads. `OMQ::Rust.io_threads=`
+sets their count before sockets materialize. Each runs a Tokio runtime of its
+own. With several, one more thread controls the sockets. A common multi-threaded
+runtime would not do: its idle workers wait in a table of the whole process, which
+makes forked children crash. After fork, runtime lookup is pid-aware and starts
+fresh IO threads for the child process, with their own `inproc://` names. Sockets
+that the parent has used are closed in the child.
 
 Sockets materialize lazily on first I/O, bind, connect, wait, monitor, or fd
 request. Options and CURVE authenticators must be configured before
@@ -45,7 +49,9 @@ materialization.
 
 Ruby sends are converted to native `Message` values and queued through an
 async SPSC ring. A Rust send pump drains that ring and calls `Socket::send` on
-the OMQ runtime.
+the OMQ runtime, where an error reaches nobody. REQ, REP, PEER, and ROUTER with
+`router_mandatory` call `Socket::try_send` from Ruby instead, so that `send` can
+raise. Except for REP, the ring then holds the one message that waits for room.
 
 Receives use a Rust producer / Ruby consumer SPSC ring. A Rust receive pump
 awaits `Socket::recv`, fills the ring, opportunistically drains more messages
@@ -58,9 +64,13 @@ Ruby string pointers after conversion.
 
 ## Scheduler Integration
 
-Blocking waits release the GVL while waiting for runtime jobs. Receive and send
-readiness use pipe fds, so MRI fiber schedulers can suspend only the current
-fiber. Without a scheduler, waits block the calling Ruby thread.
+Blocking waits release the GVL while waiting for runtime jobs. With a scheduler,
+`bind` and `connect`, which may look up a name, wait in a thread of their own.
+Receive and send readiness use pipe fds, so MRI fiber schedulers can suspend only
+the current fiber. Without a scheduler, waits block the calling Ruby thread. A
+signal wakes one of several waiters, and each one passes it on when it leaves.
+The pipes stay open until the last waiter has left, even if the socket closes
+meanwhile.
 
 TruffleRuby currently lacks Ruby's `Fiber.scheduler` API, so concurrent waits
 there should use threads.

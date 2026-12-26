@@ -121,6 +121,7 @@ fn init() -> RbResult<()> {
     }
 
     socket::register(native)?;
+    runtime::watch_forks();
 
     Ok(())
 }

@@ -19,6 +19,9 @@ module OMQ
     SINGLE_FRAME_TYPES = %i[client server scatter gather channel].freeze
 
     # @api private
+    SEND_ONLY_TYPES = %i[push pub radio scatter].freeze
+
+    # @api private
     SOCKET_OPTIONS = %w[
       workload_profile
       send_hwm
@@ -191,7 +194,8 @@ module OMQ
       end
     end
 
-    # Enumerable stream of socket lifecycle events.
+    # Enumerable stream of socket lifecycle events. A +:lagged+ event stands for
+    # +:count+ events that were lost because nobody read them in time.
     class Monitor
       include Enumerable
 
@@ -341,7 +345,7 @@ module OMQ
       # @return [String] resolved endpoint, including assigned ephemeral port
       def bind(endpoint)
         ensure_materialized
-        @native.bind(String(endpoint))
+        beside_fibers { @native.bind(String(endpoint)) }
       end
 
       # Connects socket to an endpoint.
@@ -350,7 +354,7 @@ module OMQ
       # @return [Socket] self
       def connect(endpoint)
         ensure_materialized
-        @native.connect(String(endpoint))
+        beside_fibers { @native.connect(String(endpoint)) }
         self
       end
 
@@ -453,16 +457,13 @@ module OMQ
         validate_send_parts!(parts)
         validate_pattern_state_before_send!
 
-        loop do
-          result = enqueue(parts)
-          if result == :ok
-            sent!
-            return self
+        unless enqueue(parts) == :ok
+          wait_until(:send_waiting, @send_io, @send_timeout, "send timed out") do
+            enqueue(parts) == :ok
           end
-
-          wait_for(@send_io, @send_timeout, "send timed out")
-          raise IOError, "socket closed" if closed?
         end
+        sent!
+        self
       end
       # Sends message using {#send}.
       # @see #send
@@ -490,17 +491,9 @@ module OMQ
       # @return [Array<String, Integer>] message frames; SERVER prepends routing ID
       # @raise [IO::TimeoutError] if receive timeout expires
       # @raise [IOError] if socket closes
+      # @raise [RuntimeError] if this type of socket only sends
       def recv
-        ensure_materialized
-        message = try_recv
-        return message if message
-
-        loop do
-          wait_for(@recv_io, @recv_timeout, "receive timed out")
-          message = try_recv
-          return message if message
-          raise IOError, "socket closed" if closed?
-        end
+        try_recv || wait_for_message
       end
       # Receives next message using {#recv}.
       # @see #recv
@@ -521,7 +514,7 @@ module OMQ
         message
       end
 
-      # Waits for receive notification.
+      # Waits for receive notification, unless a message is there already.
       #
       # Notification may represent a message, close, or explicit {#wake_recv}.
       #
@@ -530,7 +523,11 @@ module OMQ
       # @raise [IO::TimeoutError] if timeout expires
       def wait_readable(timeout: @recv_timeout)
         ensure_materialized
-        wait_for(@recv_io, timeout, "receive timed out")
+        as_waiter(:recv_waiting) do
+          raise IOError, "socket closed" if closed?
+
+          wait_for(@recv_io, timeout, "receive timed out") unless @native.readable?
+        end
         true
       end
 
@@ -614,9 +611,10 @@ module OMQ
         return self if @peer_connected
 
         ensure_materialized
-        wait_for_native_fd(@native.peer_connected_fd, timeout, "peer connection timed out")
-        raise IOError, "socket closed" if closed?
-
+        @peer_io ||= signal_io(@native.peer_connected_fd)
+        wait_until(:peer_waiting, @peer_io, timeout, "peer connection timed out") do
+          @native.peer_connected?
+        end
         @peer_connected = true
         self
       end
@@ -632,9 +630,10 @@ module OMQ
         return self if @subscriber_joined
 
         ensure_materialized
-        wait_for_native_fd(@native.subscriber_joined_fd, timeout, "subscriber timed out")
-        raise IOError, "socket closed" if closed?
-
+        @subscriber_io ||= signal_io(@native.subscriber_joined_fd)
+        wait_until(:subscriber_waiting, @subscriber_io, timeout, "subscriber timed out") do
+          @native.subscriber_joined?
+        end
         @subscriber_joined = true
         self
       end
@@ -666,20 +665,14 @@ module OMQ
         return if closed?
 
         ensure_materialized
-        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout if timeout
-
-        loop do
-          return if closed?
-
-          fd = @native.monitor_fd
-          event = @native.try_recv_monitor
-          return event if event
-
-          remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC) if deadline
-          raise IO::TimeoutError, "monitor receive timed out" if remaining && remaining <= 0
-
-          wait_for_native_fd(fd, remaining, "monitor receive timed out")
+        @monitor_io ||= signal_io(@native.monitor_fd)
+        wait_until(:monitor_waiting, @monitor_io, timeout, "monitor receive timed out") do
+          # Asks for a signal. An event that comes after this poll gives one.
+          @native.monitor_fd
+          @native.try_recv_monitor
         end
+      rescue IOError
+        raise unless closed?
       end
 
       # Attempts to receive monitor event without blocking.
@@ -707,13 +700,12 @@ module OMQ
 
           fd = @native.close_start(linger)
           wait_for_close(fd) if fd
-          close_wrapper(@recv_io)
-          close_wrapper(@send_io)
         end
         nil
       end
 
-      # Reports whether socket is closed.
+      # Reports whether socket is closed. In a forked child, sockets that the
+      # parent has used are closed.
       #
       # @return [Boolean]
       def closed?
@@ -730,10 +722,22 @@ module OMQ
           raise IOError, "socket closed" if closed?
 
           @native.materialize
-          @recv_io = IO.for_fd(@native.recv_fd, autoclose: false)
-          @send_io = IO.for_fd(@native.send_fd, autoclose: false)
+          @recv_io = signal_io(@native.recv_fd)
+          @send_io = signal_io(@native.send_fd)
           @materialized = true
         end
+      end
+
+      # Runs a native call that takes as long as the lookup of a name. A fiber
+      # scheduler gets on with the other fibers meanwhile.
+      def beside_fibers(&call)
+        return call.call unless Fiber.respond_to?(:current_scheduler) && Fiber.current_scheduler
+
+        thread = Thread.new do
+          Thread.current.report_on_exception = false
+          call.call
+        end
+        thread.value
       end
 
       def normalize_parts(message, more)
@@ -766,15 +770,20 @@ module OMQ
           end
         elsif SINGLE_FRAME_TYPES.include?(@socket_type) && parts.length != 1
           raise ArgumentError, "#{@socket_type.upcase} sockets require one message frame"
-        elsif @socket_type == :radio && parts.length != 2
-          raise ArgumentError, "RADIO send requires [group, body]"
+        elsif @socket_type == :radio
+          raise ArgumentError, "RADIO send requires [group, body]" if parts.length != 2
+          raise ArgumentError, "a RADIO group has at most 255 bytes" if parts[0].to_s.bytesize > 255
         elsif @socket_type == :stream && parts.length != 2
           raise ArgumentError, "STREAM send requires [routing_id, body]"
+        elsif parts.empty?
+          raise ArgumentError, "message needs at least one frame"
         end
       end
 
       def validate_pattern_state_before_send!
-        if @socket_type == :req && @request_waiting
+        # A request that was sent is left to the native socket, which knows
+        # whether its server is still there.
+        if @socket_type == :req && @request_waiting && @native.send_queued?
           raise RuntimeError, "REQ must receive before sending again"
         end
         if @socket_type == :rep && !@reply_ready
@@ -801,29 +810,67 @@ module OMQ
         end
       end
 
-      def wait_for(io, timeout, message)
-        ready = io.wait_readable(timeout)
-        raise IO::TimeoutError, message unless ready
-
-        drain(io)
+      # Wraps a descriptor of the native socket. The wrapper is never closed:
+      # Ruby would raise in all threads that wait on that descriptor number,
+      # which may belong to another file by then.
+      def signal_io(fd)
+        IO.for_fd(fd, autoclose: false)
       rescue Errno::EBADF
-        raise IOError, "socket closed" if closed?
+        raise unless closed?
 
-        raise
+        raise IOError, "socket closed"
       end
 
-      def wait_for_native_fd(fd, timeout, message)
-        io = IO.for_fd(fd, autoclose: false)
-        wait_for(io, timeout, message)
-      ensure
-        close_wrapper(io)
+      # Counts the caller among those that wait for a signal. One signal wakes
+      # one of the threads and fibers that wait, so each passes it on when it
+      # leaves. The descriptors stay open until all have left.
+      def as_waiter(waiting)
+        signal_due = @native.public_send(waiting, true)
+        begin
+          yield signal_due
+        ensure
+          @native.public_send(waiting, false)
+        end
+      end
+
+      def wait_for_message
+        if SEND_ONLY_TYPES.include?(@socket_type)
+          raise RuntimeError, "#{@socket_type.upcase} sockets cannot receive"
+        end
+
+        wait_until(:recv_waiting, @recv_io, @recv_timeout, "receive timed out") { try_recv }
+      end
+
+      # Waits for signals until the block returns a value.
+      def wait_until(waiting, io, timeout, message)
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout if timeout
+        as_waiter(waiting) do |signal_due|
+          loop do
+            if signal_due
+              remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC) if deadline
+              raise IO::TimeoutError, message if remaining && remaining <= 0
+
+              wait_for(io, remaining, message)
+            end
+            raise IOError, "socket closed" if closed?
+
+            result = yield
+            return result if result
+
+            signal_due = true
+          end
+        end
+      end
+
+      def wait_for(io, timeout, message)
+        raise IO::TimeoutError, message unless io.wait_readable(timeout)
+
+        drain(io)
       end
 
       def wait_for_close(fd)
-        io = IO.for_fd(fd, autoclose: false)
+        io = signal_io(fd)
         io.wait_readable until @native.close_done?
-      ensure
-        close_wrapper(io)
       end
 
       def drain(io)
@@ -831,11 +878,6 @@ module OMQ
           result = io.read_nonblock(256, exception: false)
           break if result == :wait_readable || result.nil? || result.empty?
         end
-      end
-
-      def close_wrapper(io)
-        io.close if io && !io.closed?
-      rescue IOError, SystemCallError
       end
     end
 

@@ -18,6 +18,40 @@ class PatternsTest < Minitest::Spec
       assert_equal ["two", "three"], pull.recv
     end
 
+    it "keeps only the latest message with conflate" do
+      %w[tcp://127.0.0.1:0 inproc://conflate-latest].each do |address|
+        pull = socket(:pull, conflate: true, recv_timeout: 2)
+        endpoint = pull.bind(address)
+        push = socket(:push)
+        push.connect(endpoint).wait_for_peer(timeout: 2)
+
+        100.times do |number|
+          push << number.to_s
+          # Each message arrives on its own.
+          sleep 0.001
+        end
+        sleep 0.2
+
+        received = [pull.recv.first]
+        received << pull.recv.first until received.last == "99"
+        assert_operator received.size, :<, 5, "#{address} kept #{received}"
+      end
+    end
+
+    it "keeps the latest message of each peer with conflate" do
+      pull = socket(:pull, conflate: true, recv_timeout: 2)
+      endpoint = tcp_endpoint(pull)
+      pushes = 3.times.map { socket(:push) }
+      pushes.each { |push| push.connect(endpoint).wait_for_peer(timeout: 2) }
+      pushes.each_with_index do |push, index|
+        3.times { |number| push << "#{index}:#{number}" }
+      end
+
+      waiting = %w[0:2 1:2 2:2]
+      waiting.delete(pull.recv.first) until waiting.empty?
+      assert_nil pull.try_recv
+    end
+
     it "runs REQ/REP" do
       rep = socket(:rep, recv_timeout: 2)
       endpoint = tcp_endpoint(rep)
@@ -37,6 +71,27 @@ class PatternsTest < Minitest::Spec
       assert req.try_send("first")
       assert_raises(RuntimeError) { req.try_send("second") }
       assert_raises(RuntimeError) { rep.try_send("early") }
+    end
+
+    it "asks another server on REQ after its server has left" do
+      first, second = 2.times.map { socket(:rep, recv_timeout: 5) }
+      req = socket(:req, recv_timeout: 5)
+      endpoint = tcp_endpoint(first)
+      req.connect(endpoint) << "question"
+      assert_equal ["question"], first.recv
+      assert_raises(RuntimeError) { req << "too early" }
+
+      first.close
+      req.disconnect(endpoint).connect(tcp_endpoint(second))
+      Timeout.timeout(5) do
+        req << "again"
+      rescue RuntimeError
+        sleep 0.01
+        retry
+      end
+      assert_equal ["again"], second.recv
+      second << "answer"
+      assert_equal ["answer"], req.recv
     end
 
     it "keeps an unanswered request's route when REP prefetches" do
@@ -269,16 +324,157 @@ class PatternsTest < Minitest::Spec
       end
     end
 
-    it "rearms send readiness with a low HWM" do
-      pull = socket(:pull, recv_timeout: 2, recv_hwm: 2)
+    [1, 2].each do |hwm|
+      it "rearms send readiness with a HWM of #{hwm}" do
+        pull = socket(:pull, recv_timeout: 2, recv_hwm: hwm)
+        endpoint = tcp_endpoint(pull)
+        push = socket(:push, send_timeout: 2, send_hwm: hwm)
+        push.connect(endpoint).wait_for_peer(timeout: 2)
+
+        sender = Thread.new { 2_000.times { push << "message" } }
+        2_000.times { assert_equal ["message"], pull.recv }
+
+        assert sender.join(2), "sender did not finish"
+      end
+    end
+
+    # Both threads find nothing, but the second one starts to wait only after
+    # the first one has taken the signal.
+    it "wakes every thread that waits to receive" do
+      pull = socket(:pull, recv_timeout: 2)
       endpoint = tcp_endpoint(pull)
-      push = socket(:push, send_timeout: 2, send_hwm: 2)
+      push = socket(:push)
       push.connect(endpoint).wait_for_peer(timeout: 2)
+      first, second = waiting_threads(pull) { pull.recv }
 
-      sender = Thread.new { 2_000.times { push << "message" } }
-      2_000.times { assert_equal ["message"], pull.recv }
+      push << "0" << "1"
+      # Lets both signals arrive. Too short a wait only hides a lost one.
+      sleep 0.1
 
-      assert sender.join(2), "sender did not finish"
+      assert_equal [["0"], ["1"]], [first.call, second.call]
+    end
+
+    it "wakes every thread that waits to send" do
+      push = socket(:push, send_timeout: 1, send_hwm: 1)
+      endpoint = tcp_endpoint(push)
+      queued = 0
+      assert_raises(IO::TimeoutError) { loop { push << "queued"; queued += 1 } }
+      first, second = waiting_threads(push) { push << "late" }
+
+      pull = socket(:pull, recv_timeout: 2)
+      pull.connect(endpoint)
+      queued.times { assert_equal ["queued"], pull.recv }
+
+      first.call
+      second.call
+      2.times { assert_equal ["late"], pull.recv }
+    end
+
+    it "leaves the signal of a message to a thread that receives it" do
+      pull = socket(:pull, recv_timeout: 2)
+      endpoint = tcp_endpoint(pull)
+      push = socket(:push)
+      push.connect(endpoint).wait_for_peer(timeout: 2)
+      calls = Queue.new << -> { pull.wait_readable } << -> { pull.recv }
+      first, second = waiting_threads(pull) { calls.pop.call }
+
+      push << "message"
+
+      assert_equal true, first.call
+      assert_equal ["message"], second.call
+    end
+
+    it "wakes every thread that waits for a peer" do
+      push = socket(:push)
+      endpoint = tcp_endpoint(push)
+      first, second = waiting_threads(push) { push.wait_for_peer(timeout: 2) }
+
+      socket(:pull).connect(endpoint)
+
+      assert_equal [push, push], [first.call, second.call]
+    end
+
+    it "waits for a raw peer on STREAM" do
+      accepting, connecting = 2.times.map { socket(:stream) }
+      connecting.connect(tcp_endpoint(accepting))
+
+      [accepting, connecting].each { |stream| stream.wait_for_peer(timeout: 5) }
+    end
+
+    it "wakes every thread that waits for a subscriber" do
+      pub = socket(:pub)
+      endpoint = tcp_endpoint(pub)
+      first, second = waiting_threads(pub) { pub.wait_for_subscriber(timeout: 2) }
+
+      socket(:sub).subscribe.connect(endpoint)
+
+      assert_equal [pub, pub], [first.call, second.call]
+    end
+
+    it "raises for a message that a mandatory ROUTER cannot route" do
+      router = socket(:router, router_mandatory: true)
+      dealer = socket(:dealer, identity: "known", recv_timeout: 5)
+      dealer.connect(tcp_endpoint(router)).wait_for_peer(timeout: 2)
+      router.wait_for_peer(timeout: 2)
+
+      error = assert_raises(RuntimeError) { router << %w[unknown message] }
+      assert_equal "no route to peer", error.message
+      assert_raises(RuntimeError) { router.try_send("unknown", "message") }
+
+      router << %w[known message]
+      assert_equal ["message"], dealer.recv
+    end
+
+    it "keeps the messages of a mandatory ROUTER that wait for room" do
+      router = socket(:router, router_mandatory: true, send_hwm: 1, send_timeout: 5, sndbuf: 65_536)
+      dealer = socket(:dealer, identity: "slow", recv_hwm: 1, recv_timeout: 5, rcvbuf: 65_536)
+      dealer.connect(tcp_endpoint(router)).wait_for_peer(timeout: 2)
+      router.wait_for_peer(timeout: 2)
+
+      sent = 0
+      sent += 1 while router.try_send("slow", format("%0100000d", sent))
+      sender = Thread.new { 50.times { |number| router.send("slow", (sent + number).to_s) } }
+
+      assert_equal (0...sent + 50).to_a, Array.new(sent + 50) { dealer.recv.first.to_i }
+      assert sender.join(5)
+    end
+
+    it "raises for a message that is too large for a PEER" do
+      peers = %w[left right].map { |name| socket(:peer, identity: name, recv_timeout: 5) }
+      peers.last.connect(tcp_endpoint(peers.first))
+      peers.each { |peer| peer.wait_for_peer(timeout: 2) }
+
+      error = assert_raises(RuntimeError) { peers.first.send("right", "x" * 17_000_000) }
+      assert_match(/exceeds/, error.message)
+
+      peers.first.send("right", "small")
+      assert_equal "small", peers.last.recv.last
+    end
+
+    it "raises for a send or a receive that the pattern does not have" do
+      %i[pull sub dish gather].each do |type|
+        assert_raises(RuntimeError, type.to_s) { socket(type) << "message" }
+      end
+      %i[push pub radio scatter].each do |type|
+        error = assert_raises(RuntimeError, type.to_s) { socket(type, recv_timeout: 0.2).recv }
+        assert_match(/cannot receive/, error.message)
+      end
+    end
+
+    it "raises for a RADIO group that is too long" do
+      radio = socket(:radio)
+
+      error = assert_raises(ArgumentError) { radio.publish("g" * 256, "message") }
+      assert_match(/255 bytes/, error.message)
+      assert_raises(ArgumentError) { radio.try_send("\u00fc" * 128, "message") }
+      radio.publish("g" * 255, "message")
+    end
+
+    it "raises for a message without frames" do
+      req = socket(:req)
+
+      assert_raises(ArgumentError) { req << [] }
+      assert req.try_send("question")
     end
 
     it "times out a receive" do

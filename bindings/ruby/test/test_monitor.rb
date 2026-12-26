@@ -16,6 +16,25 @@ class MonitorTest < Minitest::Spec
       end
     end
 
+    it "reports events that were lost since nobody read them" do
+      pull = socket(:pull)
+      monitor = pull.monitor
+      count = 0
+      listen = ->(times) { times.times { pull.bind("inproc://ruby-monitor-#{count += 1}") } }
+
+      listen.call(300)
+      reported = 0
+      until reported == 300
+        event = monitor.recv(timeout: 2)
+        reported += event.fetch(:count, 1)
+        lost = event[:count] if event[:event] == :lagged
+      end
+      assert_operator lost, :>, 0
+
+      listen.call(1)
+      assert_equal "inproc://ruby-monitor-301", monitor.recv(timeout: 2)[:endpoint]
+    end
+
     it "wakes a receiver for an event published after an empty poll" do
       published = false
       event = { event: :listening }
@@ -54,6 +73,17 @@ class MonitorTest < Minitest::Spec
       end
     end
 
+    it "wakes every thread that waits for an event" do
+      pull = socket(:pull)
+      first, second = waiting_threads(pull) { pull.monitor.recv(timeout: 2) }
+
+      endpoints = 2.times.map { tcp_endpoint(pull) }
+      # Lets both signals arrive. Too short a wait only hides a lost one.
+      sleep 0.1
+
+      assert_equal endpoints, [first.call, second.call].map { |event| event[:endpoint] }
+    end
+
     private
 
     # Publication and pipe signaling are separate operations in the native pump.
@@ -67,6 +97,7 @@ class MonitorTest < Minitest::Spec
       armed = false
       native = Object.new
       native.define_singleton_method(:closed?) { false }
+      native.define_singleton_method(:monitor_waiting) { |_waiting| false }
       native.define_singleton_method(:monitor_fd) do
         armed = true
         on_arm&.call(events, writer)

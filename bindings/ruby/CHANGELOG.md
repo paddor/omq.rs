@@ -2,6 +2,77 @@
 
 ## [Unreleased]
 
+### Changed
+
+- REP drops a reply when `send_hwm` replies already wait for that client, as in
+  libzmq. `send` waited instead, so a client that read no replies kept all
+  others waiting.
+- `send`, `bind`, `connect`, and `subscribe` on a closed socket raise `IOError`
+  like `recv`. They raised `RuntimeError` ("socket not materialized").
+
+### Fixed
+
+- A blocking send on a socket with a send HWM of 1 or 2 could wait forever
+  although its queue had space again.
+- When several threads or fibers waited in `send` or `recv` on one socket, one
+  of them could sleep forever although there was space or a message.
+- Closing a socket could raise `IOError` ("stream closed in another thread") in
+  threads that waited on other files, sockets included, and in a `close` that
+  ran at the same time.
+- A fiber in `recv` or `send` could sleep forever after another fiber closed the
+  socket.
+- When several threads waited in `wait_for_peer`, `wait_for_subscriber`, or for a
+  monitor event, only one of them went on. The others raised `IOError` or slept
+  on. `wait_readable` could take the signal of a thread in `recv`.
+- `wait_for_peer` never returned on a STREAM socket. On other sockets, and in
+  `wait_for_subscriber`, a peer with hundreds of subscriptions could go unnoticed
+  on a busy computer.
+- A monitor reports events that got lost, because the program did not read them in
+  time, as `{event: :lagged, count: 236}`. They were gone without a word.
+- In a forked child, the sockets that the parent has used are closed. `send` lost
+  its message there, `recv` and `close` hung, and `inproc://` names of the parent
+  were taken. When such a child exited, `wait_for_peer` and `wait_for_subscriber`
+  of the parent returned although nobody was there.
+- A forked child could crash or hang when it opened a socket, if
+  `OMQ::Rust.io_threads` was greater than 1.
+- An authenticator that was set before a fork is asked in the child, too. Its
+  clients waited forever.
+- `connect` and `bind` end on `Timeout.timeout`, `Thread#kill`, and Ctrl-C while
+  they look up a name. They went on until the name server answered or the lookup
+  failed, which can take ten seconds and more.
+- With a fiber scheduler, `connect` and `bind` let the other fibers run while they
+  look up a name. All of them stood still until the name server answered.
+- `send` raises when it cannot send. These messages were lost without a word:
+  - to an unknown peer with `router_mandatory: true`
+  - over 16 MiB on a PEER socket without `max_message_size`
+  - to a RADIO group with a name over 255 bytes
+  - without any frame. A REQ socket also waited for the reply.
+  - on PULL, SUB, DISH, and GATHER sockets
+- `recv` raises on PUSH, PUB, RADIO, and SCATTER sockets, and does not wait
+  forever.
+- A REQ socket can send again once the server that had its request is gone. It
+  raised "REQ must receive before sending again" from then on.
+- `wait_readable` returns at once while messages wait. It could wait for the next
+  one, if several had come at the same time.
+- Opening a socket without enough file descriptors raises `Errno::EMFILE`, and
+  works later. It raised `native Rust panic`, and from then on no socket could be
+  opened or this one not even closed.
+- `conflate: true` on a socket type without it raises `ArgumentError`, not
+  `native Rust panic` at the first `bind` or `connect`.
+- `close(linger: Float::INFINITY)` gave up after 30 seconds and dropped what was
+  queued. A finite linger could take twice its time. A closing socket did not
+  take messages meanwhile, so it waited in vain for a peer that had to send its
+  own messages first.
+- A process that ended while a CURVE or PLAIN authenticator ran hung forever.
+- `close` waits only for the authenticator call that runs. It let the socket ask
+  for all clients that waited, and ignored a `Timeout.timeout` or a `Thread#kill`
+  meanwhile.
+- A very large `send_hwm` or `recv_hwm`, such as 1,000,000,000, ended the process,
+  because the socket reserved memory for all messages. With a HWM of zero, which
+  means no limit, `try_send` could report a full queue.
+- `conflate: true` on a receiving socket keeps only the last message of each
+  peer. The socket kept all of them, up to its HWM, unless they arrived together.
+
 ## [0.3.9] - 2026-12-06
 
 ### Added

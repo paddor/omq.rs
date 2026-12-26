@@ -65,6 +65,12 @@ GATHER, CHANNEL, and PEER.
 Published gems include PLAIN, CURVE, LZ4, zstd, and WebSocket support. Check
 features with `OMQ::Rust.has(:curve)`.
 
+## Closing
+
+`close` drops the messages that are still queued, unless the socket lingers. Give
+it time with `OMQ.rs(:push, linger: 5)` or `push.close(linger: 5)`, in seconds. A
+program that ends without `close` loses them either way.
+
 ## CURVE
 
 Keys use the standard 40-byte Z85 representation.
@@ -110,7 +116,8 @@ options.
 `socket.monitor` returns an Enumerable monitor. `#recv(timeout:)` blocks for
 the next event; `#recv_nowait` returns an event Hash or `nil`. Event hashes
 contain `:event` and event-specific fields such as `:endpoint`,
-`:connection_id`, and `:peer_identity`.
+`:connection_id`, and `:peer_identity`. A `:lagged` event stands for `:count`
+events that got lost because the program did not read them in time.
 
 ## Fiber Schedulers
 

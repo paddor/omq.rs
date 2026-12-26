@@ -45,7 +45,7 @@ public final class OMQ {
     /** Receives the next message from any distinct supplied socket on the native runtime. */
     public static CompletableFuture<ReceiveEvent> receiveAny(Socket... sockets) {
         Socket[] copy = checkedSockets(sockets);
-        NativeFuture<ReceiveEvent> future = NativeFuture.create();
+        NativeFuture<ReceiveEvent> future = NativeFuture.create(null);
         try {
             long task = withReceiveAnySetupLocked(copy, () -> {
                 for (Socket socket : copy) {
@@ -76,7 +76,7 @@ public final class OMQ {
         Objects.requireNonNull(timeout, "timeout");
         Socket[] copy = checkedSockets(sockets);
         long timeoutMillis = Socket.millis(timeout);
-        NativeFuture<Optional<ReceiveEvent>> future = NativeFuture.create();
+        NativeFuture<Optional<ReceiveEvent>> future = NativeFuture.create(null);
         try {
             long task = withReceiveAnySetupLocked(copy, () -> {
                 for (Socket socket : copy) {

@@ -58,6 +58,9 @@
   messages. Such a send now parks like a blocking receive.
 - A timed send after `Socket.send(byte[])` on PUSH and SCATTER took up to
   twice its timeout.
+- `receiveAsync`, `recvFromAsync` and `sendAsync` failed with a
+  `ClosedException` while they waited if the garbage collector found that
+  nothing else referred to their `Socket`. A waiting call now keeps it open.
 
 ## [0.6.6] - 2026-12-06
 

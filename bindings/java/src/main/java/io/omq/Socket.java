@@ -343,7 +343,7 @@ public final class Socket implements AutoCloseable {
         operationLock.lock();
         try {
             Objects.requireNonNull(message, "message");
-            return startSend(message, FOREVER, NativeFuture.create());
+            return startSend(message, FOREVER, NativeFuture.create(this));
         } finally {
             operationLock.unlock();
         }
@@ -461,13 +461,13 @@ public final class Socket implements AutoCloseable {
 
     /** Receives a body and sender asynchronously; cancellation aborts the native receive. */
     public CompletableFuture<ReceivedMessage> recvFromAsync() {
-        return recvFromAsync(FOREVER, NativeFuture.create());
+        return recvFromAsync(FOREVER, NativeFuture.create(this));
     }
 
     /** Receives a body and sender asynchronously before the timeout. */
     public CompletableFuture<ReceivedMessage> recvFromAsync(Duration timeout) {
         Objects.requireNonNull(timeout, "timeout");
-        return recvFromAsync(millis(timeout), NativeFuture.create());
+        return recvFromAsync(millis(timeout), NativeFuture.create(this));
     }
 
     private CompletableFuture<ReceivedMessage> recvFromAsync(
@@ -675,7 +675,7 @@ public final class Socket implements AutoCloseable {
     public CompletableFuture<Message> receiveAsync() {
         operationLock.lock();
         try {
-            NativeFuture<Message> future = NativeFuture.create();
+            NativeFuture<Message> future = NativeFuture.create(this);
             try {
                 Optional<Message> cached = tryReceiveCachedMessage();
                 if (cached.isPresent()) {
@@ -699,7 +699,7 @@ public final class Socket implements AutoCloseable {
         operationLock.lock();
         try {
             Objects.requireNonNull(timeout, "timeout");
-            NativeFuture<Message> future = NativeFuture.create();
+            NativeFuture<Message> future = NativeFuture.create(this);
             long timeoutMillis = millis(timeout);
             try {
                 Optional<Message> cached = tryReceiveCachedMessage();

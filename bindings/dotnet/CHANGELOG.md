@@ -38,6 +38,9 @@
 - A `Context` that is not disposed no longer keeps the finalizer thread from the
   other objects of the process while its sockets have messages for a peer that does
   not come. Such a context ends in a background thread.
+- On macOS, `TrySend` and `TryReceive` return `false` when they would have to wait,
+  and `SendAsync` and `ReceiveAsync` wait. All of them threw an `OmqException` with
+  errno 35, because only the EAGAIN of Linux was known.
 
 ## [0.3.6] - 2026-11-28
 

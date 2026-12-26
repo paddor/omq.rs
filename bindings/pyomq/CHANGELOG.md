@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `asyncio.wait_for(sock.send(msg), 0)` returns if the message was sent. It raised
+  `TimeoutError`, so a program that tried again sent the message twice. The same
+  held for a task around the send that was canceled at once.
 - `recv_into()` checks its buffer before it takes a message. A read-only buffer
   or one with gaps cost a message. It raises `BufferError` for both, as in pyzmq,
   and `ValueError` for an `nbytes` that is negative or beyond the buffer.

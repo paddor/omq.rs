@@ -614,3 +614,36 @@ async fn local_authentication_monitor_preserves_each_failure_status() {
     .await
     .unwrap();
 }
+
+/// Authenticators and monitors see the IP address of a peer, whichever side
+/// has dialed, and also if the endpoint has a host name.
+#[tokio::test]
+async fn a_server_that_dials_knows_the_address_of_its_peer() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = seen.clone();
+    let server = Socket::new(
+        SocketType::Pull,
+        Options::default().plain_server(move |peer| {
+            observed.lock().unwrap().push(peer.peer_address.clone());
+            accept_alice(peer)
+        }),
+    );
+    let client = Socket::new(
+        SocketType::Push,
+        Options::default().plain_client("alice", "secret"),
+    );
+    let endpoint: Endpoint = "tcp://127.0.0.1:0".parse().unwrap();
+    let endpoint = client.bind(endpoint).await.unwrap().to_string();
+    let port: u16 = endpoint.rsplit_once(':').unwrap().1.parse().unwrap();
+    let endpoint: Endpoint = format!("tcp://localhost:{port}").parse().unwrap();
+    server.connect(endpoint).await.unwrap();
+
+    client.send(Message::single("hello")).await.unwrap();
+    let received = tokio::time::timeout(Duration::from_secs(5), server.recv()).await;
+    assert_eq!(received.unwrap().unwrap(), Message::single("hello"));
+
+    assert_eq!(*seen.lock().unwrap(), [Some("127.0.0.1".to_owned())]);
+    let connections = server.connections().await.unwrap();
+    let info = connections[0].peer_info.as_ref().unwrap();
+    assert_eq!(info.peer_address, Some(([127, 0, 0, 1], port).into()));
+}

@@ -222,7 +222,14 @@ fn configure_zap_authentication(
             without_handler,
         };
 
-        zap.authorize(&query, timeout)
+        let mut result = zap.authorize(&query, timeout);
+        // For `zmq_msg_gets`. A peer cannot claim this property itself.
+        let address = query.address.parse::<std::net::IpAddr>();
+        result.metadata.push((
+            "Peer-Address".into(),
+            address.map_or(Bytes::new(), |address| address.to_string().into()),
+        ));
+        result
     });
 
     let setup = std::mem::replace(&mut opts.mechanism, omq_tokio::MechanismSetup::Null);

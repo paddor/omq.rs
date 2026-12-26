@@ -42,6 +42,12 @@ performance, or support for every draft/platform feature.
   gets `EINVAL` from `zmq_bind()` and `zmq_connect()` there; libzmq ignores these
   options over inproc. Use another socket for it.
 
+## Message Metadata
+
+`zmq_msg_gets()` knows the properties of a peer only on sockets that use ZAP. On
+others it returns an empty string for `Socket-Type`, `Identity`, `Routing-Id`
+and `Peer-Address`, not the value.
+
 ## Option Behavior
 
 Socket options fall into three groups:

@@ -458,7 +458,7 @@ fn get_routing_option(
     Ok(true)
 }
 
-/// XPUB behavior.
+/// XPUB behavior and the number of topics.
 fn get_pubsub_option(sock_arc: &Arc<OmqSocket>, option: c_int, out: OptOut) -> Result<bool, c_int> {
     match option {
         ZMQ_XPUB_VERBOSE => {
@@ -467,6 +467,7 @@ fn get_pubsub_option(sock_arc: &Arc<OmqSocket>, option: c_int, out: OptOut) -> R
         }
         ZMQ_XPUB_VERBOSER => out.i32(i32::from(overlay(sock_arc)?.xpub_verboser)),
         ZMQ_XPUB_NODROP => out.i32(i32::from(overlay(sock_arc)?.xpub_nodrop)),
+        ZMQ_TOPICS_COUNT => out.i32(super::pubsub::topics_count(sock_arc)?),
         _ => return Ok(false),
     }?;
 
@@ -595,7 +596,6 @@ fn get_fixed_option(sock: &Arc<OmqSocket>, option: c_int, out: OptOut) -> Result
         ZMQ_USE_FD => out.i32(-1),
         _ if ONE_I32.contains(&option) => out.i32(1),
         ZMQ_THREAD_SAFE => out.i32(i32::from(sock.shared.is_some())),
-        ZMQ_TOPICS_COUNT => out.i32(0),
         _ if ZERO_I32.contains(&option) => out.i32(0),
         _ if ZERO_I64.contains(&option) => out.i64(0),
         _ if EMPTY_STRING.contains(&option) => out.string(b""),

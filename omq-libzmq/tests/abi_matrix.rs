@@ -786,7 +786,7 @@ const SOCKET_OPTION_MATRIX: &[SocketOptionEntry] = &[
     opt(
         "ZMQ_TOPICS_COUNT",
         SetStatus::AcceptedNoop,
-        GetStatus::CompatDefault,
+        GetStatus::State,
     ),
     opt("ZMQ_TOS", SetStatus::AcceptedNoop, GetStatus::CompatDefault),
     opt("ZMQ_TYPE", SetStatus::AcceptedNoop, GetStatus::State),
@@ -1124,7 +1124,7 @@ fn option_status_counts_are_stable() {
     }
 
     assert_eq!(counts.get("RoundTrip/RoundTrip"), Some(&48));
-    assert_eq!(counts.get("AcceptedNoop/CompatDefault"), Some(&52));
-    assert_eq!(counts.get("AcceptedNoop/State"), Some(&7));
+    assert_eq!(counts.get("AcceptedNoop/CompatDefault"), Some(&51));
+    assert_eq!(counts.get("AcceptedNoop/State"), Some(&8));
     assert_eq!(counts.get("Command/WriteOnly"), Some(&2));
 }

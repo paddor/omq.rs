@@ -445,6 +445,21 @@ impl SocketDriver {
         Ok(self.send_protocol_to_ready_peers(&cmd))
     }
 
+    /// The distinct prefixes of this SUB or XSUB, or of all peers of this PUB
+    /// or XPUB.
+    pub(super) fn topics_count(&self) -> usize {
+        if supports_subscribe(self.socket_type) {
+            return self.routing.subscriptions.len();
+        }
+
+        let strategy = &self.routing.send_strategy;
+        let prefixes = self
+            .peers
+            .keys()
+            .flat_map(|peer_id| strategy.peer_subscriptions(*peer_id));
+        prefixes.collect::<rustc_hash::FxHashSet<_>>().len()
+    }
+
     /// Queue `cmd` for every data-plane-ready peer without waiting. Inproc
     /// peers settle it: a ready one after a mark sent behind it, one that is
     /// not ready yet after the replay of its handshake.

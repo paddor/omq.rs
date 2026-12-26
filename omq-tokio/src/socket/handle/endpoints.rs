@@ -120,6 +120,15 @@ impl Socket {
             .await
     }
 
+    /// Number of distinct prefixes that a SUB or XSUB subscribed to, or that
+    /// the peers of a PUB or XPUB did. Zero on other sockets. The C API's
+    /// `ZMQ_TOPICS_COUNT`.
+    #[doc(hidden)]
+    pub async fn topics_count(&self) -> Result<usize> {
+        self.request(|ack| SocketCommand::QueryTopicsCount { ack })
+            .await
+    }
+
     /// Whether the endpoints of later `connect` calls take sends only while
     /// they are connected, not while they are still dialed. Not for inproc
     /// names, whose sends always wait for the bind. The C API's

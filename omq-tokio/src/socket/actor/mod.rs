@@ -671,6 +671,7 @@ impl SocketDriver {
         more
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm per command")]
     async fn handle_command(&mut self, cmd: SocketCommand) {
         match cmd {
             SocketCommand::Bind {
@@ -724,6 +725,9 @@ impl SocketDriver {
             }
             SocketCommand::QueryStreamRoutingId { ack } => {
                 let _ = ack.send(self.last_stream_routing_id.clone());
+            }
+            SocketCommand::QueryTopicsCount { ack } => {
+                let _ = ack.send(self.topics_count());
             }
             SocketCommand::Close { ack, linger } => {
                 self.begin_close(ack, linger.resolve(self.options.linger));

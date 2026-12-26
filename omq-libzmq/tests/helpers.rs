@@ -71,6 +71,14 @@ pub(crate) fn get_int_opt(sock: *mut c_void, opt: i32) -> Result<i32, i32> {
     }
 }
 
+/// Sets a socket option that takes bytes. Fails with the errno.
+pub(crate) fn set_bytes_opt(sock: *mut c_void, opt: i32, value: &[u8]) -> Result<(), i32> {
+    match zmq_setsockopt(sock, opt, value.as_ptr().cast(), value.len()) {
+        0 => Ok(()),
+        _ => Err(omq_zmq::zmq_errno()),
+    }
+}
+
 /// Sets both `ZMQ_RCVTIMEO` and `ZMQ_SNDTIMEO` to `ms`.
 pub(crate) fn set_timeouts(sock: *mut c_void, ms: i32) {
     set_int_opt(sock, ZMQ_RCVTIMEO, ms);

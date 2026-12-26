@@ -19,6 +19,12 @@
   dies, the messages still go out.
 - `close/1` follows the `linger` option, which was ignored. It can be set until
   the close, and is still 0 by default.
+- `poll/2` and `select/4` without a timeout, `proxy/2,3` and
+  `proxy_steerable/4` end when one of their sockets is closed. They waited for
+  ever.
+- `proxy/2,3` and `proxy_steerable/4` return the error when a message cannot be
+  sent on, such as a timeout by `sndtimeo`, as `zmq_proxy` does. They dropped
+  the message and went on.
 
 ## [0.4.4] - 2026-12-06
 

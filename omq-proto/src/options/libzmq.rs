@@ -33,6 +33,9 @@ pub struct LibzmqOptions {
     /// `ZMQ_CONNECT_ROUTING_ID`: how a ROUTER or STREAM names the peer of its
     /// next connect.
     pub connect_routing_id: Option<Bytes>,
+    /// `ZMQ_STREAM_NOTIFY` is 0: a STREAM receives no empty messages when a peer
+    /// connects or closes.
+    pub stream_without_notify: bool,
     /// `ZMQ_ROUTER_NOTIFY`: 1 to receive an empty message from each peer that
     /// connects over a wire, 2 from each one that is lost, 3 for both.
     pub router_notify: i32,

@@ -46,6 +46,8 @@ pub(crate) struct RawPeer<'a> {
     pub(crate) send_pipe: Option<SendPipeConsumer>,
     /// Closed once the socket receives no more.
     pub(crate) socket: Arc<SharedRecvPipe>,
+    /// Report the start and the end of the connection by an empty message.
+    pub(crate) notify: bool,
 }
 
 pub(crate) fn spawn_on<T: DriverStream + Send + 'static>(
@@ -64,13 +66,18 @@ pub(crate) fn spawn_on<T: DriverStream + Send + 'static>(
         pool,
         send_pipe,
         socket,
+        notify,
     } = peer;
 
     let (inbox_tx, inbox_rx) = control_inbox::channel(64);
     let (data_inbox_tx, data_inbox_rx) = data_inbox::channel(capacity);
     let child_cancel = cancel.child_token();
     let handle_cancel = child_cancel.clone();
-    let mut completion = completion.with_stream_disconnect();
+    let mut completion = if notify {
+        completion.with_stream_disconnect()
+    } else {
+        completion
+    };
     let network = io_pool.network_on(assignment.index());
 
     let link = RawLink {
@@ -81,6 +88,7 @@ pub(crate) fn spawn_on<T: DriverStream + Send + 'static>(
         peer_out,
         peer_id,
         socket,
+        notify,
     };
 
     let task = io_pool.spawn_leased(assignment, async move {
@@ -120,6 +128,7 @@ fn spawn<T: DriverStream + Send + 'static>(
         pool: None,
         send_pipe,
         socket: tests::open_socket(),
+        notify: true,
     };
 
     spawn_on(stream, peer, &io, io.reserve_thread(), Ok)
@@ -134,6 +143,7 @@ struct RawLink {
     peer_out: PeerOutput,
     peer_id: u64,
     socket: Arc<SharedRecvPipe>,
+    notify: bool,
 }
 
 /// Outbound bytes not yet fully written.
@@ -159,7 +169,7 @@ struct Linger {
 /// writer closing before the reader and both before the actor endpoints.
 struct RawDriver<R, W> {
     /// Inbound bytes waiting for actor mailbox space. Starts as the empty
-    /// connect notification.
+    /// connect notification, if there is one.
     pending_event: Option<Message>,
     pending: Option<PendingWrite>,
     /// The peer has got some output.
@@ -182,7 +192,7 @@ impl<R, W> RawDriver<R, W> {
     {
         let (reader, writer) = stream.split(false);
         Self {
-            pending_event: Some(Message::single(Bytes::new())),
+            pending_event: link.notify.then(|| Message::single(Bytes::new())),
             pending: None,
             wrote: false,
             linger: None,

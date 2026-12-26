@@ -14,6 +14,8 @@ const ZMQ_ROUTER_MANDATORY: i32 = 33;
 const ZMQ_PROBE_ROUTER: i32 = 51;
 const ZMQ_CONNECT_ROUTING_ID: i32 = 61;
 const ZMQ_RECONNECT_IVL: i32 = 18;
+const ZMQ_RCVTIMEO: i32 = 27;
+const ZMQ_STREAM_NOTIFY: i32 = 73;
 const ZMQ_EVENT_HANDSHAKE_FAILED: i32 = 0x0800 | 0x2000 | 0x4000;
 
 #[test]
@@ -147,4 +149,39 @@ fn only_sockets_with_named_peers_take_a_name() {
     let dealer = sockets.open(ZMQ_DEALER);
     let refused = set_bytes_opt(dealer, ZMQ_CONNECT_ROUTING_ID, b"a");
     assert_eq!(refused, Err(libc::EINVAL));
+}
+
+#[test]
+fn a_quiet_stream_receives_only_data() {
+    const ZMQ_EVENT_DISCONNECTED: i32 = 0x0200;
+
+    let mut sockets = Sockets::new();
+    let bound = sockets.open(ZMQ_STREAM);
+    set_int_opt(bound, ZMQ_STREAM_NOTIFY, 0);
+    let endpoint = bind(bound, "tcp://127.0.0.1:0");
+    // For later endpoints only.
+    set_int_opt(bound, ZMQ_STREAM_NOTIFY, 1);
+    let loud_endpoint = bind(bound, "tcp://127.0.0.1:0");
+    let monitor = sockets.monitor(bound, ZMQ_EVENT_DISCONNECTED);
+
+    let stream = sockets.open(ZMQ_STREAM);
+    set_int_opt(stream, ZMQ_STREAM_NOTIFY, 0);
+    set_bytes_opt(stream, ZMQ_CONNECT_ROUTING_ID, b"chosen").unwrap();
+    connect(stream, &endpoint);
+    send(stream, &["chosen", "hi"]);
+    let received = recv_bytes(bound);
+    assert_eq!(received[1], b"hi");
+    send(bound, &[&received[0][..], b"ok"]);
+    assert_eq!(recv(stream).unwrap(), ["chosen", "ok"]);
+    sockets.close(stream);
+    recv(monitor).unwrap();
+
+    let loud = sockets.open(ZMQ_STREAM);
+    connect(loud, &loud_endpoint);
+    let received = recv_bytes(bound);
+    assert_eq!(received[1], b"");
+    sockets.close(loud);
+    assert_eq!(recv_bytes(bound), received);
+    set_int_opt(bound, ZMQ_RCVTIMEO, 20);
+    assert_eq!(recv(bound), Err(libc::EAGAIN));
 }

@@ -61,6 +61,10 @@ pub(super) fn set_peer_routing_option(
             let id = message(optval)?.ok_or(libc::EINVAL)?;
             change_upcoming(sock, |options| options.connect_routing_id = Some(id))
         }
+        ZMQ_STREAM_NOTIFY => {
+            let quiet = optval.i32()? == 0;
+            change_upcoming(sock, |options| options.stream_without_notify = quiet)
+        }
         ZMQ_ROUTER_NOTIFY => {
             let notify = optval.i32()?;
             change_upcoming(sock, |options| options.router_notify = notify)

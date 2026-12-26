@@ -151,8 +151,7 @@ options, so each endpoint can have its own mechanism. These differ:
 
 These options are accepted without an error and have no effect:
 
-- Routing and subscriptions: `ZMQ_ROUTER_RAW`, `ZMQ_ONLY_FIRST_SUBSCRIBE`,
-  `ZMQ_STREAM_NOTIFY` (always on).
+- Routing and subscriptions: `ZMQ_ROUTER_RAW`, `ZMQ_ONLY_FIRST_SUBSCRIBE`.
 - Connection metadata: `ZMQ_METADATA`.
 - Network and scheduling: `ZMQ_AFFINITY`, `ZMQ_TOS`, `ZMQ_PRIORITY`,
   `ZMQ_USE_FD`, `ZMQ_BUSY_POLL`, `ZMQ_IN_BATCH_SIZE`, `ZMQ_OUT_BATCH_SIZE`,

@@ -28,7 +28,7 @@ use crate::interrupt;
 use crate::notify::ReadinessSignal;
 use crate::options;
 use crate::outbound::{self, Outbound, SendArgs};
-use crate::poll;
+use crate::poll::{self, PollSet};
 use crate::runtime::ContextInner;
 use crate::slot::{Slot, detached};
 use crate::topics::Topics;
@@ -91,7 +91,6 @@ pub(crate) fn register_atfork() {
 /// State that exists once the underlying omq Socket is materialized.
 /// Held inside `Mutex<Option<...>>` so close() can drop it from `&self`.
 pub(crate) struct Materialized {
-    pub id: u64,
     pub(crate) fork_gen: u32,
     pub socket: Arc<omq_tokio::Socket>,
     pub send_queue: Arc<crate::send::SendQueue>,
@@ -108,15 +107,22 @@ pub(crate) struct Materialized {
 }
 
 pub(crate) struct BlockingMaterialized {
-    pub id: u64,
     pub(crate) fork_gen: u32,
     pub socket: omq_tokio::blocking::Socket,
+}
+
+impl Materialized {
+    /// Whether this process built it. A forked child cannot use it.
+    pub(crate) fn is_current(&self) -> bool {
+        self.fork_gen == fork_gen()
+    }
 }
 
 /// Shared state for sync (`Socket`) and async (`AsyncSocket`) wrappers.
 /// Both pyclasses hold an `Arc<SocketInner>` and route I/O through the
 /// helpers below.
 pub(crate) struct SocketInner {
+    pub id: u64,
     pub ctx: Arc<ContextInner>,
     pub socket_type: omq_tokio::SocketType,
     pub overlay: Mutex<options::Overlay>,
@@ -142,6 +148,7 @@ impl SocketInner {
     pub fn new(ctx: Arc<ContextInner>, socket_type: omq_tokio::SocketType) -> Arc<Self> {
         let overlay = options::Overlay::from_options(&options::socket_defaults(socket_type));
         Arc::new(Self {
+            id: crate::runtime::next_id(),
             ctx,
             socket_type,
             overlay: Mutex::new(overlay),
@@ -240,8 +247,7 @@ impl SocketInner {
             ready: recv_ready.clone(),
             space: recv_space.clone(),
         };
-        let (id, socket, send_pump, recv_pump) =
-            self.ctx.materialize(socket_type, opts, send, recv)?;
+        let (socket, send_pump, recv_pump) = self.ctx.materialize(socket_type, opts, send, recv)?;
         let latest = socket.latest_receiver(signal_latest);
         let topics = self.topics.lock().unwrap().clone();
         let replayed = if topics.is_empty() {
@@ -250,7 +256,6 @@ impl SocketInner {
             detached(|| self.ctx.with_socket(&socket, |s| topics.replay(s)))
         };
         *slot = Some(Materialized {
-            id,
             fork_gen,
             socket,
             send_queue,
@@ -321,15 +326,20 @@ impl SocketInner {
         Ok(None)
     }
 
-    pub fn ensure_id(&self) -> PyResult<u64> {
+    /// The blocking socket if there is something to poll: it is built, or a
+    /// forked child has to build it again. A poll that looked and did not wait
+    /// would otherwise fix the options before the first bind or connect.
+    pub(crate) fn blocking_socket_in_use(&self) -> Option<omq_tokio::blocking::Socket> {
         let fork_gen = fork_gen();
-        if let Some(m) = self.blocking_materialized.read().as_ref()
-            && m.fork_gen == fork_gen
+        if let Some(built) = self.blocking_materialized.read().as_ref()
+            && built.fork_gen == fork_gen
         {
-            return Ok(m.id);
+            return Some(built.socket.clone_shared());
         }
-        self.materialize()?;
-        Ok(self.materialized.read().as_ref().unwrap().id)
+        if self.endpoints.lock().unwrap().is_empty() {
+            return None;
+        }
+        self.ensure_blocking_socket().ok()
     }
 
     pub fn materialize_blocking(&self) -> PyResult<()> {
@@ -355,7 +365,7 @@ impl SocketInner {
             std::mem::forget(stale);
         }
         let opts = self.overlay.lock().unwrap().to_options()?;
-        let (id, socket) = self.ctx.materialize_blocking(self.socket_type, opts)?;
+        let socket = self.ctx.materialize_blocking(self.socket_type, opts)?;
         if let Some(fd) = self.blocking_fd() {
             fd.attach(&socket);
         }
@@ -374,11 +384,7 @@ impl SocketInner {
             Ok(())
         })
         .map_err(map_err)?;
-        *slot = Some(BlockingMaterialized {
-            id,
-            fork_gen,
-            socket,
-        });
+        *slot = Some(BlockingMaterialized { fork_gen, socket });
         Ok(())
     }
 
@@ -471,11 +477,6 @@ impl SocketInner {
         Ok((fd, built.is_some()))
     }
 
-    pub fn ensure_blocking_id(&self) -> PyResult<u64> {
-        self.materialize_blocking()?;
-        Ok(self.blocking_materialized.read().as_ref().unwrap().id)
-    }
-
     /// Whether a change can wait for the first use: this process has not built
     /// the backend whose fork generation is `built`.
     pub(crate) fn unused(&self, built: Option<u32>) -> bool {
@@ -549,9 +550,12 @@ impl SocketInner {
         if poll::send_ready(self) {
             return Ok(());
         }
-        let pollout = [(0, self.clone())];
+        let set = PollSet {
+            pollin: vec![],
+            pollout: vec![self.clone()],
+        };
         interrupt::wait(py, Some(timeout), |timeout| {
-            match poll::wait_ready(&[], &pollout, timeout, None) {
+            match poll::wait_ready(&set, timeout, None) {
                 Ok(ready) if ready.is_empty() => None,
                 ready => Some(ready),
             }
@@ -949,8 +953,8 @@ impl Socket {
 
 #[pymethods]
 impl Socket {
-    fn socket_id(&self) -> PyResult<u64> {
-        self.inner.ensure_blocking_id()
+    fn socket_id(&self) -> u64 {
+        self.inner.id
     }
 
     fn bind(&self, py: Python<'_>, endpoint: &str) -> PyResult<String> {

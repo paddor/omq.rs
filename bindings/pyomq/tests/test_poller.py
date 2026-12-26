@@ -1,10 +1,12 @@
 """Poller tests."""
 
+import inspect
 import queue
 import threading
 import time
 
 import pyomq as zmq
+import pyomq.asyncio as zmq_asyncio
 import pytest
 
 
@@ -335,3 +337,40 @@ def test_select_watches_a_socket_in_both_lists():
         b.connect("inproc://both-lists")
         b.send(b"x")
         assert zmq.select([a], [a], [], 10) == ([a], [a], [])
+
+
+async def look(poller):
+    ready = poller.poll(0)
+    return await ready if inspect.isawaitable(ready) else ready
+
+
+@pytest.mark.parametrize("module", [zmq, zmq_asyncio], ids=["sync", "asyncio"])
+async def test_options_set_after_a_look_still_count(module, tcp_endpoint):
+    with module.Context() as ctx, zmq.Context() as peer_ctx:
+        router = peer_ctx.socket(zmq.ROUTER)
+        router.rcvtimeo = 10_000
+        router.bind(tcp_endpoint)
+        dealer = ctx.socket(zmq.DEALER)
+        poller = module.Poller()
+        poller.register(dealer)
+        assert await look(poller) == []
+        assert dealer.getsockopt(zmq.EVENTS) == 0
+        dealer.identity = b"me"
+        dealer.connect(router.last_endpoint)
+        dealer.send(b"hello")
+        assert router.recv_multipart() == [b"me", b"hello"]
+
+
+@pytest.mark.parametrize("module", [zmq, zmq_asyncio], ids=["sync", "asyncio"])
+async def test_a_poller_forgets_closed_sockets(module):
+    with module.Context() as ctx:
+        poller = module.Poller()
+        socks = [ctx.socket(zmq.PULL) for _ in range(2)]
+        for sock in socks:
+            poller.register(sock)
+        socks[0].close()
+        with pytest.raises(zmq.ContextTerminated):
+            await look(poller)
+        poller.unregister(socks[0])
+        assert await look(poller) == []
+        assert poller.sockets == [(socks[1], zmq.POLLIN)]

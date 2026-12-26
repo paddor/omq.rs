@@ -91,7 +91,7 @@ impl SocketFd {
         let events = poll::events(inner);
         if events & POLLOUT == 0
             && can_send(inner.socket_type)
-            && let Ok(socket) = inner.ensure_blocking_socket()
+            && let Some(socket) = inner.blocking_socket_in_use()
         {
             self.arm_send(&socket);
         }

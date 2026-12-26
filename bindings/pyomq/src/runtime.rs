@@ -52,7 +52,7 @@ pub(crate) fn global_recv_signal() -> Arc<ReadinessSignal> {
 }
 
 /// Allocate the next socket id. Strictly monotonic; never recycled.
-fn next_id() -> u64 {
+pub(crate) fn next_id() -> u64 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed)
 }
 
@@ -175,13 +175,12 @@ impl ContextInner {
         &self,
         socket_type: omq_tokio::SocketType,
         options: omq_tokio::Options,
-    ) -> PyResult<(u64, omq_tokio::blocking::Socket)> {
+    ) -> PyResult<omq_tokio::blocking::Socket> {
         let ctx = self.runtime_context()?;
         let handle = ctx.handle().clone();
         let (otx, orx) = flume::bounded(1);
         handle.spawn(async move {
-            let id = next_id();
-            let _ = otx.send((id, ctx.blocking_socket_for_libzmq(socket_type, options)));
+            let _ = otx.send(ctx.blocking_socket_for_libzmq(socket_type, options));
         });
         // The runtime drops the reply if the context ends meanwhile.
         detached(|| orx.recv()).map_err(|_| crate::error::map_err(PError::Closed))
@@ -218,19 +217,13 @@ impl ContextInner {
         options: omq_tokio::Options,
         send: SendPlumbing,
         recv: RecvPlumbing,
-    ) -> PyResult<(
-        u64,
-        Arc<InnerSocket>,
-        JoinHandle<()>,
-        Option<JoinHandle<()>>,
-    )> {
+    ) -> PyResult<(Arc<InnerSocket>, JoinHandle<()>, Option<JoinHandle<()>>)> {
         let ctx = self.runtime_context()?;
         let handle = ctx.handle().clone();
         let (otx, orx) = flume::bounded(1);
         let recv_all_signal = global_recv_signal();
 
         handle.spawn(async move {
-            let id = next_id();
             let sock = Arc::new(ctx.socket_for_libzmq(socket_type, options, recv.sink_config));
 
             let send_pump = tokio::spawn(run_send_pump(
@@ -251,7 +244,7 @@ impl ContextInner {
                 ))
             });
 
-            let _ = otx.send((id, sock, send_pump, recv_pump));
+            let _ = otx.send((sock, send_pump, recv_pump));
         });
 
         // The runtime drops the reply if the context ends meanwhile.

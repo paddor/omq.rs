@@ -10,6 +10,10 @@
 - `SendAsync(Message)` before the first `Bind` or `Connect` waits for a peer, and
   a send that fails has the error of `Send`, such as the one for a ROUTER without
   that peer. All of them failed as if the context had been closed (ETERM).
+- A multipart `Send` or `TrySend` that fails leaves nothing behind. Its first
+  frames came in front of the next message, for example after an XPUB with
+  `XPubNoDrop` was full, or when a later frame was larger than the
+  `MaxMessageSize` of the context. An empty `Message` throws; it was ignored.
 
 ## [0.3.6] - 2026-11-28
 

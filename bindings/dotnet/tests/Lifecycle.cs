@@ -121,6 +121,50 @@ static void FailedMultipartSendLeavesNoFrames()
     Check(next.PartCount == 1 && next.ToString() == "next", $"a message starts with frames of a failed one: {next}");
 }
 
+[System.Runtime.InteropServices.DllImport("libc")] static extern IntPtr pthread_self();
+[System.Runtime.InteropServices.DllImport("libc")] static extern int pthread_kill(IntPtr thread, int signal);
+
+static void SignalsDoNotFailBlockingCalls()
+{
+    if (OperatingSystem.IsWindows()) return;
+    // .NET handles signals itself, on any thread, such as SIGCHLD when a child exits.
+    using var handler = System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGWINCH, _ => { });
+    using var context = new Context();
+    using var pull = context.CreateSocket(SocketType.Pull, new SocketOptions { Linger = 0 });
+    using var push = context.CreateSocket(SocketType.Push, new SocketOptions { Linger = 0 });
+    pull.Bind("inproc://dotnet-signals");
+    push.Connect("inproc://dotnet-signals");
+    using var idle = context.CreateSocket(SocketType.Push, new SocketOptions { Linger = 0 });
+    idle.Bind("inproc://dotnet-signals-idle");
+    using var late = context.CreateSocket(SocketType.Pull, new SocketOptions { Linger = 0, ReceiveTimeout = TimeSpan.FromSeconds(5) });
+
+    void Interrupt(string name, Action call, Action release)
+    {
+        const int SIGWINCH = 28;
+        IntPtr id = default;
+        Exception? failure = null;
+        using var started = new ManualResetEventSlim();
+        var thread = new Thread(() =>
+        {
+            id = pthread_self();
+            started.Set();
+            try { call(); } catch (Exception error) { failure = error; }
+        }) { IsBackground = true };
+        thread.Start();
+        started.Wait();
+        for (int i = 0; i < 10 && !thread.Join(5); i++) pthread_kill(id, SIGWINCH);
+        release();
+        Check(thread.Join(5000), $"{name} did not return");
+        Check(failure is null, $"{name} failed on a signal: {failure?.Message}");
+    }
+
+    Interrupt("Receive", () => pull.ReceiveText(), () => push.SendText("one"));
+    Interrupt("ReceiveInto", () => pull.ReceiveInto(new byte[8]), () => push.SendText("two"));
+    Interrupt("Poll", () => Check(pull.Poll(TimeSpan.FromSeconds(5)).Count == 1, "poll mismatch"), () => push.SendText("three"));
+    Interrupt("Send", () => idle.Send(new Message([new byte[] { 1 }, new byte[] { 2 }])), () => late.Connect("inproc://dotnet-signals-idle"));
+    Check(late.Receive().PartCount == 2, "interrupted send mismatch");
+}
+
 static async Task ShutdownAndCancellationBoundPoll()
 {
     using var context = new Context();
@@ -303,6 +347,7 @@ await CanceledSendTellsWhetherItWasSent();
 await SendBeforeTheFirstConnectWaitsForAPeer();
 await FailedAsyncSendHasTheErrorOfSend();
 FailedMultipartSendLeavesNoFrames();
+SignalsDoNotFailBlockingCalls();
 await ShutdownAndCancellationBoundPoll();
 await ShutdownCompletesPendingSend();
 await MonitorStopWakesReceive();

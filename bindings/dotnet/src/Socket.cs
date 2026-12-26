@@ -193,7 +193,12 @@ public sealed class Socket : IDisposable
             unsafe
             {
                 fixed (byte* p = data)
-                    Errors.Check("send", Native.zmq_send(Require(), (IntPtr)p, (nuint)data.Length, Flags(more, dontWait)));
+                {
+                    int result;
+                    do result = Native.zmq_send(Require(), (IntPtr)p, (nuint)data.Length, Flags(more, dontWait));
+                    while (Errors.Interrupted(result));
+                    Errors.Check("send", result);
+                }
             }
         }
     }
@@ -221,7 +226,10 @@ public sealed class Socket : IDisposable
         {
             Marshal.Copy(data, 0, Native.zmq_msg_data(ref msg), data.Length);
             if (routingId != 0) Errors.Check("msg_set_routing_id", Native.zmq_msg_set_routing_id(ref msg, routingId));
-            Errors.Check("msg_send", Native.zmq_msg_send(ref msg, Require(), Flags(more: false, dontWait)));
+            int result;
+            do result = Native.zmq_msg_send(ref msg, Require(), Flags(more: false, dontWait));
+            while (Errors.Interrupted(result));
+            Errors.Check("msg_send", result);
             sent = true;
         }
         finally
@@ -245,7 +253,12 @@ public sealed class Socket : IDisposable
             unsafe
             {
                 fixed (Native.Buffer* p = buffers)
-                    Errors.Check("send", Native.zmq_sendiov(Require(), (IntPtr)p, (nuint)buffers.Length, Flags(more: true, dontWait)));
+                {
+                    int result;
+                    do result = Native.zmq_sendiov(Require(), (IntPtr)p, (nuint)buffers.Length, Flags(more: true, dontWait));
+                    while (Errors.Interrupted(result));
+                    Errors.Check("send", result);
+                }
             }
         }
         finally
@@ -271,7 +284,10 @@ public sealed class Socket : IDisposable
                     Errors.Check("msg_init", Native.zmq_msg_init(ref msg));
                     try
                     {
-                        Errors.Check("msg_recv", Native.zmq_msg_recv(ref msg, Require(), dontWait && parts.Count == 0 ? 1 : 0));
+                        int result;
+                        do result = Native.zmq_msg_recv(ref msg, Require(), dontWait && parts.Count == 0 ? 1 : 0);
+                        while (Errors.Interrupted(result));
+                        Errors.Check("msg_recv", result);
                         int size = checked((int)Native.zmq_msg_size(ref msg));
                         byte[] data = new byte[size];
                         if (size != 0) Marshal.Copy(Native.zmq_msg_data(ref msg), data, 0, size);
@@ -338,7 +354,20 @@ public sealed class Socket : IDisposable
     /// Receives one frame into a caller-provided buffer and returns the number of bytes copied.
     public int ReceiveInto(Span<byte> buffer, bool dontWait = false)
     {
-        lock (gate) { unsafe { fixed (byte* p = buffer) { int n = Native.zmq_recv(Require(), (IntPtr)p, (nuint)buffer.Length, dontWait ? 1 : 0); Errors.Check("recv", n); return Math.Min(n, buffer.Length); } } }
+        lock (gate)
+        {
+            unsafe
+            {
+                fixed (byte* p = buffer)
+                {
+                    int size;
+                    do size = Native.zmq_recv(Require(), (IntPtr)p, (nuint)buffer.Length, dontWait ? 1 : 0);
+                    while (Errors.Interrupted(size));
+                    Errors.Check("recv", size);
+                    return Math.Min(size, buffer.Length);
+                }
+            }
+        }
     }
     private static int Flags(bool more, bool dontWait) => (more ? 2 : 0) | (dontWait ? 1 : 0);
 

@@ -36,7 +36,20 @@ public sealed class Poller : IDisposable
         for (int i = 0; i < items.Length; i++)
             items[i] = new Native.PollItem { Socket = leases[snapshot[i].Socket], FileDescriptor = -1, Events = (short)snapshot[i].Events };
         int milliseconds = checked((int)Math.Clamp(timeout.TotalMilliseconds, -1, int.MaxValue));
-        unsafe { fixed (Native.PollItem* p = items) Errors.Check("poll", Native.zmq_poll((IntPtr)p, items.Length, milliseconds)); }
+        long start = Environment.TickCount64;
+        int result;
+        unsafe
+        {
+            fixed (Native.PollItem* p = items)
+            {
+                int left = milliseconds;
+                while (Errors.Interrupted(result = Native.zmq_poll((IntPtr)p, items.Length, left)))
+                {
+                    if (milliseconds > 0) left = (int)Math.Max(0, milliseconds - (Environment.TickCount64 - start));
+                }
+            }
+        }
+        Errors.Check("poll", result);
         var ready = new List<PollResult>();
         for (int i = 0; i < items.Length; i++)
         {

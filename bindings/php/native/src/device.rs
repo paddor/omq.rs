@@ -119,6 +119,16 @@ pub struct ZmqDevice {
     capture: Option<Arc<SocketShared>>,
     idle: RefCell<Callback>,
     timer: RefCell<Callback>,
+    /// What a signal kept the last `run()` from sending.
+    held: RefCell<Option<Forward>>,
+}
+
+/// A whole message on its way through the device.
+#[derive(Debug)]
+struct Forward {
+    parts: Vec<Msg>,
+    captured: bool,
+    to: Arc<SocketShared>,
 }
 
 #[php_impl]
@@ -134,6 +144,7 @@ impl ZmqDevice {
             capture: capture.map(|socket| Arc::clone(&socket.shared)),
             idle: RefCell::default(),
             timer: RefCell::default(),
+            held: RefCell::default(),
         }
     }
 
@@ -176,6 +187,11 @@ impl ZmqDevice {
     /// Forward until a callback returns `false`.
     #[php(name = "run")]
     pub fn run(&self) -> PhpResult<()> {
+        let held = self.held.take();
+        if let Some(message) = held {
+            self.send(message)?;
+        }
+
         let mut last_message = Instant::now();
         let mut last_timer = Instant::now();
         loop {
@@ -253,7 +269,7 @@ impl ZmqDevice {
     }
 
     /// Move one whole message from `from` to `to`, copying it to the capture.
-    fn forward(&self, from: &SocketShared, to: &SocketShared) -> PhpResult<()> {
+    fn forward(&self, from: &SocketShared, to: &Arc<SocketShared>) -> PhpResult<()> {
         // Take all of it before a send can fail. Parts left behind would look
         // like the next message.
         let mut parts = Vec::with_capacity(2);
@@ -274,20 +290,44 @@ impl ZmqDevice {
             }
         }
 
-        if let Some(capture) = &self.capture {
-            let copies = parts.iter_mut().map(|part| {
+        self.send(Forward {
+            parts,
+            captured: false,
+            to: Arc::clone(to),
+        })
+    }
+
+    fn send(&self, mut message: Forward) -> PhpResult<()> {
+        let Err(errno) = self.try_send(&mut message) else {
+            return Ok(());
+        };
+
+        // A program that handles signals calls `run()` again after it.
+        if errno == libc::EINTR {
+            self.held.replace(Some(message));
+        }
+
+        Err(exception(Class::Device, "Failed to send message", errno))
+    }
+
+    fn try_send(&self, message: &mut Forward) -> Result<(), c_int> {
+        if let Some(capture) = &self.capture
+            && !message.captured
+        {
+            let copies = message.parts.iter_mut().map(|part| {
                 let mut copy = Msg::new();
                 omq_zmq::zmq_msg_copy(copy.as_mut_ptr(), part.as_mut_ptr());
                 copy
             });
             send_message(&mut copies.collect::<Vec<_>>(), capture)?;
+            message.captured = true;
         }
 
-        send_message(&mut parts, to)
+        send_message(&mut message.parts, &message.to)
     }
 }
 
-fn send_message(parts: &mut [Msg], to: &SocketShared) -> PhpResult<()> {
+fn send_message(parts: &mut [Msg], to: &SocketShared) -> Result<(), c_int> {
     // One part keeps its routing ID or group.
     let rc = if let [part] = parts {
         omq_zmq::zmq_msg_send(part.as_mut_ptr(), to.as_ptr(), 0)
@@ -299,11 +339,7 @@ fn send_message(parts: &mut [Msg], to: &SocketShared) -> PhpResult<()> {
         send_whole(to.as_ptr(), &mut buffers, 0)
     };
     if rc < 0 {
-        return Err(exception(
-            Class::Device,
-            "Failed to send message",
-            last_errno(),
-        ));
+        return Err(last_errno());
     }
 
     Ok(())

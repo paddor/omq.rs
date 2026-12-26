@@ -7,12 +7,11 @@ use crate::convert::{
 };
 use crate::error::{CLOSED, CONFIG, status_from_result};
 use crate::ffi::OmqGoStatus;
-use crate::socket::recv::RECV_BATCH;
+use crate::socket::read_ahead::ReadAhead;
 use crate::stats::{SOCKETS_CREATED, SOCKETS_FREED, bump};
 use bytes::Bytes;
 use omq_tokio::blocking::Socket as BlockingSocket;
-use omq_tokio::{Context, Error, Message, Options, SocketType};
-use std::collections::VecDeque;
+use omq_tokio::{Context, Error, Options, SocketType};
 use std::ffi::c_char;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -24,8 +23,7 @@ pub struct OmqGoSocket {
     options: Mutex<Options>,
     socket: OnceLock<BlockingSocket>,
     materialize_lock: Mutex<()>,
-    recv_cache: Mutex<VecDeque<Message>>,
-    recv_scratch: Mutex<Vec<Message>>,
+    pub(crate) read_ahead: ReadAhead,
     closed: AtomicBool,
 }
 
@@ -118,8 +116,7 @@ pub extern "C" fn omq_go_socket_new(
             options: Mutex::new(Options::default()),
             socket: OnceLock::new(),
             materialize_lock: Mutex::new(()),
-            recv_cache: Mutex::new(VecDeque::new()),
-            recv_scratch: Mutex::new(Vec::with_capacity(RECV_BATCH)),
+            read_ahead: ReadAhead::default(),
             closed: AtomicBool::new(false),
         }));
     }
@@ -376,5 +373,6 @@ pub extern "C" fn omq_go_socket_free(socket: *mut OmqGoSocket) {
 }
 
 pub(crate) mod options;
+pub(crate) mod read_ahead;
 pub(crate) mod recv;
 pub(crate) mod send;

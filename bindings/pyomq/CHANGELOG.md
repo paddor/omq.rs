@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ZMQStream.close()` closes the socket, as in pyzmq. It left the socket open and
+  its endpoint bound.
 - `ZMQStream.send()` and `send_multipart()` no longer block the event loop when
   the queue of the socket is full. The message goes out once there is space, and
   the callback of `on_send()` runs then, as in pyzmq. `sending()` and

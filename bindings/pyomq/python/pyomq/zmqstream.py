@@ -278,11 +278,16 @@ class ZMQStream:
             pass
 
     def close(self, linger: int | None = None) -> None:
-        """Close the stream and unregister from IOLoop."""
+        """Close the stream and its socket.
+
+        Messages that found the socket's queue full are lost.
+        """
         if self._closed:
             return
         self._closed = True
         self._stop_watching()
+        self._unsent.clear()
+        self.socket.close(linger)
 
     def setsockopt(self, opt: int, value: int | bytes) -> None:
         """Set a socket option."""

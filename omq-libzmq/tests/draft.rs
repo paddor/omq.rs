@@ -30,11 +30,6 @@ const ZMQ_TYPE: i32 = 16;
 const ZMQ_IDENTITY: i32 = 5;
 const ZMQ_ROUTER_MANDATORY: i32 = 33;
 const ZMQ_ZAP_DOMAIN: i32 = 55;
-// POSIX defines this code, so `zmq.h` keeps the system value there.
-#[cfg(unix)]
-const ZMQ_ENOTSUP: i32 = libc::ENOTSUP;
-#[cfg(not(unix))]
-const ZMQ_ENOTSUP: i32 = 156_384_713;
 
 const ZMQ_MSG_WORDS: usize = 64 / size_of::<usize>();
 
@@ -115,9 +110,9 @@ fn peer_connect_peer_stubs_return_enotsup() {
 
     let addr = CString::new("inproc://peer-connect-peer-stub").unwrap();
     assert_eq!(zmq_connect_peer(peer, addr.as_ptr()), 0);
-    assert_eq!(omq_zmq::zmq_errno(), ZMQ_ENOTSUP);
+    assert_eq!(omq_zmq::zmq_errno(), libc::ENOTSUP);
     assert_eq!(zmq_disconnect_peer(peer, 1), -1);
-    assert_eq!(omq_zmq::zmq_errno(), ZMQ_ENOTSUP);
+    assert_eq!(omq_zmq::zmq_errno(), libc::ENOTSUP);
 
     zmq_close(peer);
     zmq_ctx_term(ctx);
@@ -244,7 +239,7 @@ fn server_disconnect_peer_by_routing_id() {
     assert_eq!(zmq_disconnect_peer(server, 0), -1);
     assert_eq!(omq_zmq::zmq_errno(), libc::EHOSTUNREACH);
     assert_eq!(zmq_disconnect_peer(client, 1), -1);
-    assert_eq!(omq_zmq::zmq_errno(), ZMQ_ENOTSUP);
+    assert_eq!(omq_zmq::zmq_errno(), libc::ENOTSUP);
 
     let second = server_routing_id(server, client);
     assert_ne!(second, first);
@@ -634,8 +629,11 @@ fn join_and_leave_refuse_what_changes_nothing() {
         }
         assert_eq!(result(zmq_join(dish, too_long.as_ptr())), refused);
         assert_eq!(result(zmq_leave(dish, too_long.as_ptr())), refused);
-        assert_eq!(result(zmq_join(radio, group.as_ptr())), (-1, ZMQ_ENOTSUP));
-        assert_eq!(result(zmq_leave(radio, group.as_ptr())), (-1, ZMQ_ENOTSUP));
+        assert_eq!(result(zmq_join(radio, group.as_ptr())), (-1, libc::ENOTSUP));
+        assert_eq!(
+            result(zmq_leave(radio, group.as_ptr())),
+            (-1, libc::ENOTSUP)
+        );
     }
 
     assert_eq!(zmq_join(dish, group.as_ptr()), 0);

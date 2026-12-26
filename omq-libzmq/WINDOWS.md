@@ -34,6 +34,11 @@ or `< > : " | ? *`, and must not be a reserved Windows device name. Unix
 filesystem paths and Linux abstract endpoints do not apply on Windows. Use
 `inproc://` instead when both sockets belong to one process.
 
+`zmq_bind` gives `ipc://*` a name of its own, which `ZMQ_LAST_ENDPOINT` tells. A
+pipe keeps its name as long as one of its connections. So a bind to the name of
+a closed socket fails with `EADDRINUSE` while that socket still sends what it has
+accepted.
+
 ## Polling
 
 OMQ sockets use manual-reset Windows events internally. Poll sets may contain

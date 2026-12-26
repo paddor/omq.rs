@@ -456,7 +456,8 @@ fn bind_named_pipe_windows(endpoint: &Endpoint, name: &str) -> Result<IpcListene
     // name, connecting clients would reach it instead of us.
     let server = pipe_options()
         .first_pipe_instance(true)
-        .create(&pipe_path)?;
+        .create(&pipe_path)
+        .map_err(|error| pipe_in_use(error, name))?;
 
     Ok(IpcListener {
         inner: Some(server),
@@ -464,6 +465,18 @@ fn bind_named_pipe_windows(endpoint: &Endpoint, name: &str) -> Result<IpcListene
         pipe_path,
         name: name.to_string(),
     })
+}
+
+/// Windows denies access to a pipe that must be new and is not.
+#[cfg(target_os = "windows")]
+fn pipe_in_use(error: std::io::Error, name: &str) -> std::io::Error {
+    use std::io::ErrorKind;
+
+    if error.kind() == ErrorKind::PermissionDenied {
+        std::io::Error::new(ErrorKind::AddrInUse, format!("pipe {name} is in use"))
+    } else {
+        error
+    }
 }
 
 #[cfg(target_os = "windows")]

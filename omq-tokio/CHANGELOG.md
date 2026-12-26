@@ -42,6 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On Windows, `close()` returns once every `ipc://` peer has read everything. It
   took the whole linger time, or 10 seconds with unlimited linger, unless the
   peer closed too: a named pipe did not tell the peer that no more would come.
+- On Windows, a `bind()` to an `ipc://` name in use fails with `AddrInUse`, as on
+  the other systems. It failed with `PermissionDenied`.
 - A STREAM connection that the application closes with an empty message stays
   closed, as in libzmq. A `connect()` dialed again at once, so the peer got a new
   connection for each one that was closed. The closing socket also no longer

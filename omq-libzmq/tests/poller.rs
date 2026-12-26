@@ -19,11 +19,8 @@ const ZMQ_PUSH: i32 = 8;
 const ZMQ_PULL: i32 = 7;
 const ZMQ_POLLIN: i16 = 1;
 
-// POSIX defines this code, so `zmq.h` keeps the system value there.
-#[cfg(unix)]
+// `<errno.h>` defines this code on every system, so `zmq.h` keeps its value.
 const ZMQ_ENOTSOCK: i32 = libc::ENOTSOCK;
-#[cfg(not(unix))]
-const ZMQ_ENOTSOCK: i32 = 156_384_721;
 const ZMQ_ETERM: i32 = 156_384_765;
 
 #[cfg(unix)]

@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A program that sends buffers with `copy=False` and ends without
+  `Context.term()` no longer hangs at exit.
 - A `ZMQStream` whose messages come as fast as its callback takes them lets the
   event loop run after 10 ms. Timers and other sockets waited until it was empty.
 - `asyncio.wait()` takes receives and waiting sends of `pyomq.asyncio`, which also

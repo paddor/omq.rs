@@ -1,5 +1,7 @@
 //! Bytes <-> Message conversion. Hot path; avoid copies.
 
+use std::mem::ManuallyDrop;
+
 use bytes::Bytes;
 use omq_proto::message::{Message, Payload};
 use pyo3::buffer::PyUntypedBuffer;
@@ -58,9 +60,18 @@ impl AsRef<[u8]> for PyBytesOwner {
 /// - `copy=False` callers are responsible for not mutating the backing
 ///   object until the send completes, matching PyZMQ's zero-copy contract.
 struct PyBufferOwner {
-    _buffer: PyUntypedBuffer,
+    buffer: ManuallyDrop<PyUntypedBuffer>,
     ptr: *const u8,
     len: usize,
+}
+
+impl Drop for PyBufferOwner {
+    /// Mostly on a thread of the runtime. Releasing the buffer runs Python code
+    /// of the exporter. Once Python ends, nobody needs the buffer any more.
+    fn drop(&mut self) {
+        // SAFETY: nothing uses the buffer after this.
+        crate::callback::call(|_| unsafe { ManuallyDrop::drop(&mut self.buffer) });
+    }
 }
 
 unsafe impl Send for PyBufferOwner {}
@@ -96,7 +107,7 @@ pub fn bytes_from_pyany(b: &Bound<'_, PyAny>, copy: bool) -> PyResult<Bytes> {
         return Ok(Bytes::from_owner(PyBufferOwner {
             ptr: buffer.buf_ptr().cast(),
             len: buffer.len_bytes(),
-            _buffer: buffer,
+            buffer: ManuallyDrop::new(buffer),
         }));
     }
     // The export pins the allocation. The critical section also prevents a

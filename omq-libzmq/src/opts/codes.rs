@@ -169,7 +169,6 @@ pub(super) const ZERO_I64: &[c_int] = &[
 /// Unsupported string options; read as an empty C string.
 pub(super) const EMPTY_STRING: &[c_int] = &[
     ZMQ_SOCKS_PROXY,
-    ZMQ_CONNECT_ROUTING_ID,
     ZMQ_GSSAPI_PRINCIPAL,
     ZMQ_GSSAPI_SERVICE_PRINCIPAL,
     ZMQ_METADATA,

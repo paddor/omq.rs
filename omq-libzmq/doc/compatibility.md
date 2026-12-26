@@ -151,10 +151,8 @@ options, so each endpoint can have its own mechanism. These differ:
 
 These options are accepted without an error and have no effect:
 
-- Routing and subscriptions: `ZMQ_CONNECT_ROUTING_ID`, `ZMQ_ROUTER_RAW`,
-  `ZMQ_ROUTER_NOTIFY`, `ZMQ_XPUB_MANUAL`,
-  `ZMQ_XPUB_MANUAL_LAST_VALUE`,
-  `ZMQ_ONLY_FIRST_SUBSCRIBE`, `ZMQ_XSUB_VERBOSE_UNSUBSCRIBE`,
+- Routing and subscriptions: `ZMQ_ROUTER_RAW`, `ZMQ_ROUTER_NOTIFY`,
+  `ZMQ_XPUB_MANUAL`, `ZMQ_XPUB_MANUAL_LAST_VALUE`, `ZMQ_ONLY_FIRST_SUBSCRIBE`, `ZMQ_XSUB_VERBOSE_UNSUBSCRIBE`,
   `ZMQ_STREAM_NOTIFY` (always on).
 - Connection metadata: `ZMQ_METADATA`.
 - Network and scheduling: `ZMQ_AFFINITY`, `ZMQ_TOS`, `ZMQ_PRIORITY`,
@@ -175,6 +173,10 @@ its first subscription that matches it, also when that comes long after the
 connection. From a libzmq publisher a SUB gets it without a subscription. A
 publisher that connects sends it again after each reconnect, which libzmq does
 only with `ZMQ_IMMEDIATE`.
+
+`zmq_connect()` fails with `EINVAL` if another peer has the ID of
+`ZMQ_CONNECT_ROUTING_ID`, where libzmq aborts the process. No other peer can take
+that ID later. The ID also counts with `ZMQ_IMMEDIATE`; libzmq ignores it then.
 
 The hiccup and the disconnect message arrive behind the messages of the lost
 connection. If the receive queue is full, a lost connection is dialed again only

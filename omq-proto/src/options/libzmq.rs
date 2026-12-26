@@ -17,4 +17,7 @@ pub struct LibzmqOptions {
     /// `ZMQ_INVERT_MATCHING`: publish to the peers without a matching
     /// subscription.
     pub invert_matching: bool,
+    /// `ZMQ_CONNECT_ROUTING_ID`: how a ROUTER or STREAM names the peer of its
+    /// next connect.
+    pub connect_routing_id: Option<Bytes>,
 }

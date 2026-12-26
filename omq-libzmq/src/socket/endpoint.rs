@@ -345,6 +345,7 @@ pub extern "C" fn zmq_connect(sock_ptr: *mut c_void, addr: *const libc::c_char) 
             unresolved_name(&addr_str, errno, libc::EINVAL)
         })
     );
+    c_try!(crate::opts::connected(&sock));
 
     if queues_at_once {
         // Relaxed: `connect_count` publishes it.

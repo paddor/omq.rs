@@ -1,3 +1,4 @@
+use bytes::Bytes;
 use omq_proto::Options;
 use std::sync::Arc;
 
@@ -103,6 +104,7 @@ impl SocketDriver {
         } else if let Err(e) = self
             .validate_setup_options(&endpoint, &options)
             .and_then(|()| Self::validate_dial_settings(&endpoint, &options))
+            .and_then(|()| self.check_connect_identity(&options))
         {
             let _ = ack.send(Err(e));
         } else if resolves_first {
@@ -663,6 +665,35 @@ impl SocketDriver {
 }
 
 impl SocketDriver {
+    /// The routing identity that a connect route has before it has a peer, so
+    /// that callers can address the peer before it connects. STREAM always
+    /// gives one, ROUTER only what the application chose.
+    pub(super) fn connect_identity(&self, route_id: u64, options: &Options) -> Option<Bytes> {
+        let chosen = options.libzmq.connect_routing_id.clone();
+        match self.socket_type {
+            SocketType::Router => chosen,
+            SocketType::Stream => Some(chosen.unwrap_or_else(|| self.generated_identity(route_id))),
+            _ => None,
+        }
+    }
+
+    /// The application must not choose an identity that another peer or connect
+    /// route has.
+    fn check_connect_identity(&self, options: &Options) -> Result<()> {
+        let chosen = options.libzmq.connect_routing_id.as_ref();
+        let holder =
+            chosen.and_then(|identity| self.routing.send_strategy.peer_for_identity(identity));
+        let used = holder.is_some_and(|id| {
+            let peer = self.peers.get(&id);
+            peer.is_none_or(|peer| !peer.progress.ended())
+        });
+        if used {
+            return Err(Error::Config("routing identity already in use".into()));
+        }
+
+        Ok(())
+    }
+
     fn dial_setup(
         &self,
         endpoint: &Endpoint,
@@ -688,17 +719,23 @@ impl SocketDriver {
         options: &Options,
         held: bool,
     ) -> Option<ConnectPipe> {
-        // STREAM assigns the routing id at connect() so callers can query and
-        // address the peer before it connects.
-        if self.socket_type == SocketType::Stream {
-            let identity = self.generated_identity(route_id);
-            self.last_stream_routing_id = Some(identity.clone());
-            let rx = self.routing.send_strategy.make_stream_connect_pipe(
-                route_id,
-                identity,
-                options.send_queue_capacity(),
+        if let Some(identity) = self.connect_identity(route_id, options) {
+            if self.socket_type == SocketType::Stream && options.libzmq.connect_routing_id.is_none()
+            {
+                self.last_stream_routing_id = Some(identity.clone());
+            }
+
+            let (tx, rx) = queue.map_or_else(
+                || crate::engine::send_pipe(options.send_queue_capacity()),
+                CarriedQueue::into_ends,
             );
-            // Sends to it wait for the connection anyway.
+            // Sends to a STREAM peer wait for it anyway.
+            if held && self.socket_type == SocketType::Router {
+                return Some(ConnectPipe { rx, held: Some(tx) });
+            }
+
+            let routes = &mut self.routing.send_strategy;
+            routes.insert_named_pipe(route_id, identity, tx);
             return Some(ConnectPipe { rx, held: None });
         }
 

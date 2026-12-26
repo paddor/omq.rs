@@ -7,7 +7,7 @@ use super::access::set_access_option;
     reason = "option code table; the lint skips test builds"
 )]
 use super::codes::*;
-use super::live::{set_connection_message, set_publisher_option};
+use super::live::{set_connect_routing_id, set_connection_message, set_publisher_option};
 #[cfg(feature = "quic")]
 use super::quic;
 use super::raw::OptIn;
@@ -25,7 +25,7 @@ use std::ffi::c_int;
 use std::sync::Arc;
 use std::time::Duration;
 
-const SET_OPTIONS: [SetOption; 19] = [
+const SET_OPTIONS: [SetOption; 20] = [
     set_queue_option,
     set_message_option,
     set_peer_limit_option,
@@ -38,6 +38,7 @@ const SET_OPTIONS: [SetOption; 19] = [
     set_routing_option,
     set_pubsub_option,
     set_publisher_option,
+    set_connect_routing_id,
     set_connection_message,
     set_plain_server_option,
     set_plain_client_option,

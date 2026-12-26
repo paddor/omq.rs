@@ -461,7 +461,9 @@ impl SendStrategy {
             Self::Exclusive(s) => return s.connection_added(route_id, &handle),
             Self::FanOut(s) => s.connection_added(peer_id, handle, io_thread, lane_start),
             Self::Conflate(s) => s.connection_added(peer_id, &handle, false),
-            Self::Identity(s) => s.connection_added(peer_id, handle, peer_identity, is_inproc),
+            Self::Identity(s) => {
+                return s.connection_added(peer_id, handle, peer_identity, is_inproc);
+            }
         }
 
         None
@@ -499,7 +501,7 @@ impl SendStrategy {
             Self::Exclusive(s) => return s.take_connect_pipe(route_id, redials),
             Self::FanOut(s) => s.connection_removed(peer_id),
             Self::Conflate(s) => s.connection_removed(peer_id),
-            Self::Identity(s) => s.connection_removed(peer_id),
+            Self::Identity(s) => return s.connection_removed(peer_id),
         }
 
         None
@@ -516,7 +518,8 @@ impl SendStrategy {
             Self::RoundRobin(s) => s.take_connect_pipe(route_id),
             Self::Latency(s) => s.take_connect_pipe(route_id),
             Self::Exclusive(s) => s.take_connect_pipe(route_id, redials),
-            Self::None | Self::FanOut(_) | Self::Conflate(_) | Self::Identity(_) => None,
+            Self::Identity(s) => s.take_connect_pipe(route_id),
+            Self::None | Self::FanOut(_) | Self::Conflate(_) => None,
         }
     }
 
@@ -541,23 +544,25 @@ impl SendStrategy {
         match self {
             Self::RoundRobin(s) => s.connection_removed(route_id),
             Self::Latency(s) => s.connection_removed(route_id),
-            Self::Identity(s) => s.connection_removed(route_id),
+            Self::Identity(s) => drop(s.connection_removed(route_id)),
             Self::Exclusive(s) => s.connection_removed(route_id),
             Self::None | Self::FanOut(_) | Self::Conflate(_) => {}
         }
     }
 
-    pub(crate) fn make_stream_connect_pipe(
+    /// Route sends to `identity` into the pipe of a connect route. Only for
+    /// ROUTER and STREAM.
+    pub(crate) fn insert_named_pipe(
         &mut self,
         route_id: u64,
         identity: Bytes,
-        capacity: usize,
-    ) -> SendPipeConsumer {
+        tx: SendPipeProducer,
+    ) {
         let Self::Identity(strategy) = self else {
-            unreachable!("STREAM identity routing")
+            unreachable!("identity routing")
         };
 
-        strategy.make_stream_connect_pipe(route_id, identity, capacity)
+        strategy.insert_connect_pipe(route_id, identity, tx);
     }
 
     pub(crate) fn peer_for_identity(&self, identity: &Bytes) -> Option<u64> {

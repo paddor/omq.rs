@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Options set on a `Context`, such as `ctx.linger = 0` or `ctx.setsockopt()`, are
+  the defaults of the sockets that it creates from then on, as in pyzmq. The
+  attributes had no effect, and the method did not exist.
 - `close()` returns at once, as in pyzmq, and the socket sends its messages in the
   background for up to `LINGER`. `Context.term()` waits for that. A `close()` with
   `LINGER` set blocked for that time while its peer took nothing, which hung a

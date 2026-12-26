@@ -9,7 +9,8 @@ public enum MonitorEventType : ushort
     Listening = 0x0008, BindFailed = 0x0010, Accepted = 0x0020,
     AcceptFailed = 0x0040, Closed = 0x0080, CloseFailed = 0x0100,
     Disconnected = 0x0200, MonitorStopped = 0x0400,
-    HandshakeFailed = 0x0800, HandshakeSucceeded = 0x1000
+    HandshakeFailed = 0x0800, HandshakeSucceeded = 0x1000,
+    HandshakeFailedProtocol = 0x2000, HandshakeFailedAuth = 0x4000
 }
 
 /// One decoded socket-monitor event.

@@ -1121,29 +1121,33 @@ class Socket(_BaseSocket[_native.Socket, "Context[Socket]"], metaclass=_SocketMe
 # ── Shadow socket (sync recv bridge over async handle) ──────────────
 
 
-def _retry_after_wake[T](fd: int, try_fn: Callable[[], T | None]) -> T | None:
+def _retry_after_wake[T](
+    fd: int, try_fn: Callable[[], T | None], more: Callable[[], bool] | None = None
+) -> T | None:
     """Retry once the readiness fd of an async socket turned readable.
 
     All waiters on one socket share this wake, and one wake can stand for
     several messages or free slots. Leave the fd readable while there is
-    something to take, so the other waiters look too.
+    something to take, so the other waiters look too. ``more`` tells whether
+    there is after a success. Without it, there may be.
     """
     result = try_fn()
-    if result is not None:
+    if result is not None and (more is None or more()):
         return result
     try:
         os.read(fd, 8)
     except OSError:
         pass
-    # The read can also remove a wake that came after the retry above, or the
+    # The read can also remove a wake that came after the look above, or the
     # only one that close() sends. Put it back, also when the retry raises.
-    nothing_left = False
+    left = True
     try:
-        result = try_fn()
-        nothing_left = result is None
+        if result is None:
+            result = try_fn()
+        left = result is not None and (more is None or more())
         return result
     finally:
-        if not nothing_left:
+        if left:
             try:
                 os.write(fd, b"\x01\x00\x00\x00\x00\x00\x00\x00")
             except OSError:

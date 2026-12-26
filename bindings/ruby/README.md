@@ -65,6 +65,12 @@ GATHER, CHANNEL, and PEER.
 Published gems include PLAIN, CURVE, LZ4, zstd, and WebSocket support. Check
 features with `OMQ::Rust.has(:curve)`.
 
+## Closing
+
+`close` drops the messages that are still queued, unless the socket lingers. Give
+it time with `OMQ.rs(:push, linger: 5)` or `push.close(linger: 5)`, in seconds. A
+program that ends without `close` loses them either way.
+
 ## CURVE
 
 Keys use the standard 40-byte Z85 representation.

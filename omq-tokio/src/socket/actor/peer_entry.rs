@@ -100,6 +100,8 @@ pub(super) struct PeerHandshake {
     /// the ZMTP handshake and by accepted inproc peers of a PEER, which may
     /// have to wait. Raw STREAM and DART have no ZMTP handshake.
     pub(super) admission: Option<PendingHandshake>,
+    /// The socket refused the peer, and has reported that.
+    pub(super) refused: bool,
     /// Set on `HandshakeSucceeded` (the peer's READY property or server-
     /// generated default). Stays empty if the peer sent no identity.
     pub(super) identity: bytes::Bytes,

@@ -123,9 +123,10 @@ pub enum MonitorEvent {
         /// One-based retry attempt count.
         attempt: u32,
     },
-    /// Automatic connection attempts stopped after a fatal refusal or a configured handshake stop,
-    /// because the endpoint leads back to the socket itself, or because the application closed the
-    /// connection with an empty STREAM message.
+    /// No further connection attempt follows: after a fatal refusal, a failure at which the
+    /// options stop or that `ReconnectPolicy::Disabled` does not repeat, because the endpoint
+    /// leads back to the socket itself, or because the application closed the connection with an
+    /// empty STREAM message.
     /// After a failed handshake, a preceding `HandshakeFailed` event retains the human-readable reason.
     ConnectStopped {
         /// Endpoint whose automatic connection attempts stopped.

@@ -253,6 +253,13 @@ impl SocketDriver {
                         reason: reason.clone(),
                     });
                 }
+                // The driver says the same when the closing socket ends it.
+                DisconnectReason::PeerClosed
+                    if !peer.handshake.refused && !self.close.peers_requested =>
+                {
+                    let reason = "peer closed the connection during the handshake";
+                    monitor.publish(peer.handshake_failed(reason));
+                }
                 _ => {}
             }
         }

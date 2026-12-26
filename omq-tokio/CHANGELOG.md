@@ -344,6 +344,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   soon as it is bound. They tried again after the reconnect delay, or never with
   `ReconnectPolicy::Disabled`. As no attempt fails now, a monitor gets no
   `ConnectDelayed` events meanwhile.
+- A monitor reports `HandshakeFailed` when a peer closes the connection during
+  the handshake. After `Accepted` or `Connected`, nothing told of its end.
+- A monitor reports `ConnectStopped` also when a dial fails that
+  `ReconnectPolicy::Disabled` or `reconnect_stop_conn_refused` does not repeat.
+  Nothing said that such a connect had failed.
+- `Disconnected` has the reason `LocalClose` when the close of the socket ended
+  the connection. It was `PeerClosed`.
 
 ## [0.45.0] - 2026-12-24
 

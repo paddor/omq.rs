@@ -137,6 +137,13 @@ impl<'a> PeerLifecycle<'a> {
     }
 
     fn publish_disconnect(&self, peer: Option<&PeerEntry>, reason: DisconnectReason) {
+        // A closing socket asked this peer to end.
+        let reason = match reason {
+            DisconnectReason::PeerClosed if self.driver.close.peers_requested => {
+                DisconnectReason::LocalClose
+            }
+            reason => reason,
+        };
         if let Some(peer) = peer
             && let Some(ref info) = peer.handshake.info
         {

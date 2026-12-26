@@ -201,7 +201,7 @@ down and reconnects.
 | HANDSHAKE_FAILED_PROTOCOL | `HandshakeFailed` (unified) | **~** no separate code |
 | HANDSHAKE_FAILED_AUTH | `HandshakeFailed` with `auth_status` | **=** |
 | none | `PeerCommand` (ERROR + unknown cmds) | **=** omq-only |
-| none | `ConnectStopped` (redial stopped after a fatal handshake refusal) | **=** omq-only |
+| none | `ConnectStopped` (no further dial: a fatal handshake refusal, a configured stop, or no reconnects) | **=** omq-only |
 
 ---
 

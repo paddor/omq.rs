@@ -80,12 +80,15 @@ impl DialTask {
         match result {
             Ok(()) | Err(Canceled::Token) => {}
             Err(cause) => {
-                if let Canceled::StoppedHandshakeFailed(reason) = cause {
-                    self.monitor.publish(MonitorEvent::ConnectStopped {
-                        endpoint: self.endpoint.clone(),
-                        reason: omq_proto::monitor::DisconnectReason::Error(reason),
-                    });
-                }
+                let reason = match cause {
+                    Canceled::StoppedHandshakeFailed(reason) => reason,
+                    Canceled::StoppedConnRefused => "connection refused".into(),
+                    Canceled::PolicyDisabled | Canceled::Token => "no reconnects".into(),
+                };
+                self.monitor.publish(MonitorEvent::ConnectStopped {
+                    endpoint: self.endpoint.clone(),
+                    reason: omq_proto::monitor::DisconnectReason::Error(reason),
+                });
                 self.give_up().await;
             }
         }

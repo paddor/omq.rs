@@ -57,6 +57,52 @@ async fn refused_inproc_peer_reports_handshake_failed() {
     assert_eq!(reason, "socket peer limit reached");
 }
 
+/// `Accepted` reported the connection, so its end is reported, too.
+#[tokio::test]
+async fn a_peer_that_leaves_in_the_handshake_reports_handshake_failed() {
+    let pull = Socket::new(SocketType::Pull, Options::default());
+    let mut monitor = pull.monitor();
+    let endpoint = pull.bind("tcp://127.0.0.1:0").await.unwrap();
+    let address = endpoint.to_string().replace("tcp://", "");
+    drop(tokio::net::TcpStream::connect(address).await.unwrap());
+
+    let failed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let MonitorEvent::HandshakeFailed { reason, .. } = monitor.recv().await.unwrap() {
+                break reason;
+            }
+        }
+    });
+    assert_eq!(
+        failed.await.expect("no HandshakeFailed"),
+        "peer closed the connection during the handshake"
+    );
+}
+
+/// The peer did nothing wrong when the socket closes before its handshake.
+#[tokio::test]
+async fn a_close_during_a_handshake_is_no_failed_handshake() {
+    let pull = Socket::new(SocketType::Pull, Options::default());
+    let mut monitor = pull.monitor();
+    let endpoint = pull.bind("tcp://127.0.0.1:0").await.unwrap();
+    let address = endpoint.to_string().replace("tcp://", "");
+    let _silent = tokio::net::TcpStream::connect(address).await.unwrap();
+
+    let mut events = Vec::new();
+    let all = tokio::time::timeout(Duration::from_secs(5), async {
+        while !matches!(events.last(), Some(MonitorEvent::Accepted { .. })) {
+            events.push(monitor.recv().await.unwrap());
+        }
+        pull.close().await.unwrap();
+        while let Ok(event) = monitor.recv().await {
+            events.push(event);
+        }
+    });
+    all.await.expect("the monitor does not end");
+    let failed = |event: &MonitorEvent| matches!(event, MonitorEvent::HandshakeFailed { .. });
+    assert!(!events.iter().any(failed), "{events:?}");
+}
+
 /// A monitor tells connections apart by their ID, also from a refused one.
 #[tokio::test]
 async fn a_connection_after_a_refused_inproc_peer_has_an_id_of_its_own() {
@@ -245,6 +291,29 @@ async fn monitor_full_lifecycle_on_pair() {
     }
 
     server.close().await.unwrap();
+}
+
+/// The peer closes last, but only because it was asked to.
+#[tokio::test]
+async fn a_connection_that_the_close_of_its_socket_ends_was_closed_locally() {
+    let pull = Socket::new(SocketType::Pull, Options::default());
+    let endpoint = pull.bind("tcp://127.0.0.1:0").await.unwrap();
+    let push = Socket::new(SocketType::Push, Options::default());
+    let mut monitor = push.monitor();
+    push.connect(endpoint).await.unwrap();
+    push.wait_connected(1, Duration::from_secs(5))
+        .await
+        .unwrap();
+
+    push.close().await.unwrap();
+    let reason = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let MonitorEvent::Disconnected { reason, .. } = monitor.recv().await.unwrap() {
+                break reason;
+            }
+        }
+    });
+    assert_eq!(reason.await.unwrap(), DisconnectReason::LocalClose);
 }
 
 #[tokio::test]

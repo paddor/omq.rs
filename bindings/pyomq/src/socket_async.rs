@@ -422,7 +422,7 @@ impl AsyncSocket {
     /// socket is closed.
     #[pyo3(name = "_recv_left")]
     fn recv_left(&self) -> bool {
-        self.inner.is_closed() || crate::runtime::recv_ready(&self.inner)
+        self.inner.is_closed() || crate::poll::recv_ready(&self.inner)
     }
 
     #[cfg(unix)]

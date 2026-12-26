@@ -28,7 +28,8 @@ use crate::interrupt;
 use crate::notify::ReadinessSignal;
 use crate::options;
 use crate::outbound::{self, Outbound, SendArgs};
-use crate::runtime::{self, ContextInner};
+use crate::poll;
+use crate::runtime::ContextInner;
 use crate::slot::{Slot, detached};
 use crate::topics::Topics;
 
@@ -545,15 +546,19 @@ impl SocketInner {
             return Ok(());
         };
         build(self)?;
-        if runtime::send_ready(self) {
+        if poll::send_ready(self) {
             return Ok(());
         }
         let pollout = [(0, self.clone())];
         interrupt::wait(py, Some(timeout), |timeout| {
-            let ready = runtime::wait_ready(&[], &pollout, timeout, None);
-            (!ready.is_empty()).then_some(())
+            match poll::wait_ready(&[], &pollout, timeout, None) {
+                Ok(ready) if ready.is_empty() => None,
+                ready => Some(ready),
+            }
         })?
-        .ok_or_else(timeout_err)
+        .ok_or_else(timeout_err)?
+        .map(drop)
+        .map_err(map_err)
     }
 
     /// Whether the next frame is the first one, on a socket type that can

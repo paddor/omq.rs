@@ -1,9 +1,11 @@
 """Poller tests."""
 
+import queue
 import threading
 import time
 
 import pyomq as zmq
+import pytest
 
 
 def test_poll_returns_ready(tcp_endpoint):
@@ -291,3 +293,36 @@ def test_socket_id_exposed():
     finally:
         sock.close()
         ctx.term()
+
+
+@pytest.mark.parametrize(
+    "end",
+    [lambda ctx, sock: ctx.term(), lambda ctx, sock: sock.close()],
+    ids=["term", "close"],
+)
+@pytest.mark.parametrize(
+    "wait",
+    [
+        lambda sock: sock.poll(),
+        lambda sock: sock.poll(flags=zmq.POLLOUT),
+        lambda sock: zmq.select([sock], [], []),
+    ],
+    ids=["input", "output", "select"],
+)
+def test_poll_ends_when_another_thread_closes_the_socket(wait, end):
+    ctx = zmq.Context()
+    sock = ctx.socket(zmq.PAIR)
+    sock.bind("tcp://127.0.0.1:0")
+    ended = queue.Queue()
+
+    def poll():
+        with pytest.raises(zmq.ZMQError):
+            wait(sock)
+        ended.put(True)
+
+    threading.Thread(target=poll, daemon=True).start()
+    with pytest.raises(queue.Empty):
+        ended.get(timeout=0.05)
+    end(ctx, sock)
+    assert ended.get(timeout=10)
+    ctx.term()

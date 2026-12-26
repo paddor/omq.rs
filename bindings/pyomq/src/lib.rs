@@ -15,6 +15,7 @@ mod notify;
 mod options;
 mod outbound;
 mod peer_info;
+mod poll;
 mod poll_cancel;
 mod recv;
 mod runtime;
@@ -31,6 +32,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use omq_proto::endpoint::Endpoint;
+use omq_proto::error::Error as PError;
 use pyo3::prelude::*;
 #[cfg(feature = "curve")]
 use pyo3::types::PyBytes;
@@ -127,10 +129,9 @@ fn wait_any(
         entries.push((id, s.0.clone()));
     }
     let ready = interrupt::wait(py, timeout_ms.map(Duration::from_millis), |timeout| {
-        let ready = runtime::wait_any(&entries, timeout);
-        (!ready.is_empty()).then_some(ready)
+        finished(poll::wait_any(&entries, timeout))
     })?;
-    Ok(ready.unwrap_or_default())
+    ready.unwrap_or(Ok(vec![])).map_err(error::map_err)
 }
 
 /// Wait until a socket in `pollin` can receive or one in `pollout` can send.
@@ -158,10 +159,19 @@ fn wait_ready(
     let cancel = cancel.map(Bound::get);
     let canceled = || cancel.is_some_and(poll_cancel::PollCancel::is_canceled);
     let ready = interrupt::wait(py, timeout_ms.map(Duration::from_millis), |timeout| {
-        let ready = runtime::wait_ready(&pollin, &pollout, timeout, cancel);
-        (!ready.is_empty() || canceled()).then_some(ready)
+        let ready = poll::wait_ready(&pollin, &pollout, timeout, cancel);
+        if canceled() {
+            Some(ready)
+        } else {
+            finished(ready)
+        }
     })?;
-    Ok(ready.unwrap_or_default())
+    ready.unwrap_or(Ok(vec![])).map_err(error::map_err)
+}
+
+/// `None` if a wait found nothing and can go on.
+fn finished<T>(ready: Result<Vec<T>, PError>) -> Option<Result<Vec<T>, PError>> {
+    (!ready.as_ref().is_ok_and(Vec::is_empty)).then_some(ready)
 }
 
 #[pyfunction]

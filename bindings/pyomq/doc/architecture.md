@@ -17,8 +17,7 @@ python/pyomq/
 src/
   lib.rs            module root: classes, constants, wait_any, proxy,
                     curve_keypair, has_feature
-  runtime.rs        tokio runtime on dedicated thread; materialize,
-                    wait_any, proxy
+  runtime.rs        tokio runtime on dedicated thread; materialize, proxy
   socket.rs         sync Socket + SocketInner + ReadinessSignal (platform
                     abstraction) + Monitor (connection event stream)
   socket_async.rs   AsyncSocket: native admission, fallback send, _try_recv,
@@ -32,6 +31,7 @@ src/
   context.rs        Context / AsyncContext (stateless factories)
   options.rs        setsockopt/getsockopt: Overlay cache, option dispatch
   fd.rs             FD and EVENTS options of synchronous sockets
+  poll.rs           readiness of sockets: poll(), EVENTS
   poll_cancel.rs    ends the readiness wait of an asyncio poll
   interrupt.rs      blocking waits that a signal can end
   linger.rs         closed sockets that still send

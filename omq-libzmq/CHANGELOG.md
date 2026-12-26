@@ -131,6 +131,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The ZAP handler gets the IP address of the peer when the CURVE or PLAIN server
   is the side that connects. The address was empty, so a handler that checks it
   refused every client.
+- `zmq_proxy` and `zmq_proxy_steerable` send every message to the capture
+  socket. They dropped the copy while a `ZMQ_PUSH`, `ZMQ_DEALER` or `ZMQ_PAIR`
+  had no peer yet or had reached `ZMQ_SNDHWM`. As in libzmq, the proxy now waits.
 - `ZMQ_HEARTBEAT_TTL` is cut to tenths of a second and refuses values above
   6553599 with `EINVAL`, as documented by libzmq. Such a value was accepted, and
   `zmq_bind` or `zmq_connect` then failed.

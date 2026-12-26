@@ -11,13 +11,16 @@
 //! signals the target's send eventfd. The proxy thread waits on that
 //! eventfd and its input eventfds together, so no direction or control
 //! waits behind another and nothing polls on a timer.
+//!
+//! The capture socket gets every message, as in libzmq: while it cannot take
+//! one, for example a PUSH without a peer, the whole proxy waits.
 
 use crate::consts;
 use crate::error::c_try;
 use crate::poll::{ZmqPollItem, invalid_fd, recv_ready};
 use crate::send_recv::{
-    SendMessageAttempt, SpawnedSend, map_send_err, spawn_send_message, try_recv_message,
-    try_send_message, zmq_recv,
+    SendMessageAttempt, SpawnedSend, map_send_err, send_message, spawn_send_message,
+    try_recv_message, try_send_message, zmq_recv,
 };
 use crate::socket::{OmqSocket, ensure_materialized};
 use std::ffi::c_void;
@@ -196,13 +199,7 @@ impl ProxyCtx {
 
         let finished = pending.take().expect("finished pending send");
         match finished.send.take_result().expect("finished send result") {
-            Ok(()) => {
-                if let Some(capture) = &self.capture {
-                    let _ = try_send_message(capture, finished.copy);
-                }
-
-                Ok(true)
-            }
+            Ok(()) => self.copy_to_capture(finished.copy).map(|()| true),
             Err(error) => Err(map_send_err(self.target(direction), &error)),
         }
     }
@@ -278,13 +275,24 @@ impl ProxyCtx {
         let copy = msg.clone();
         let attempt = try_send_message(self.target(direction), msg)?;
 
-        if matches!(attempt, SendMessageAttempt::Sent)
-            && let Some(capture) = &self.capture
-        {
-            let _ = try_send_message(capture, copy);
+        if matches!(attempt, SendMessageAttempt::Sent) {
+            self.copy_to_capture(copy)?;
         }
 
         Ok(attempt)
+    }
+
+    /// Waits until the capture socket has taken `copy`.
+    fn copy_to_capture(&self, copy: omq_tokio::Message) -> Result<(), libc::c_int> {
+        let Some(capture) = &self.capture else {
+            return Ok(());
+        };
+
+        if send_message(capture, copy, 0, 0) < 0 {
+            return Err(crate::error::zmq_errno());
+        }
+
+        Ok(())
     }
 
     fn try_recv(&self, direction: Direction) -> Result<Option<omq_tokio::Message>, libc::c_int> {

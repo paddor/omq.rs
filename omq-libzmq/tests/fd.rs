@@ -57,6 +57,30 @@ fn get_events(sock: *mut c_void) -> i32 {
     events
 }
 
+/// Context shutdown makes `ZMQ_FD` readable for good. An event loop then reads
+/// `ZMQ_EVENTS`, which has to say why, as in libzmq. Without an error the loop
+/// spins and never closes its socket, and `zmq_ctx_term` waits for that.
+#[test]
+fn events_report_eterm_after_context_shutdown() {
+    const ZMQ_ETERM: i32 = 156_384_765;
+    let ctx = zmq_ctx_new();
+    let pull = zmq_socket(ctx, ZMQ_PULL);
+    assert_eq!(zmq_bind(pull, c"inproc://fd-shutdown".as_ptr()), 0);
+    let fd = get_fd(pull);
+    assert_eq!(get_events(pull), 0);
+
+    assert_eq!(omq_zmq::zmq_ctx_shutdown(ctx), 0);
+    assert!(fd_readable(fd, 5000), "shutdown wakes the event loop");
+
+    let mut events = 0i32;
+    let mut size = size_of::<i32>();
+    let rc = zmq_getsockopt(pull, ZMQ_EVENTS, (&raw mut events).cast(), &raw mut size);
+    assert_eq!((rc, omq_zmq::zmq_errno()), (-1, ZMQ_ETERM));
+
+    zmq_close(pull);
+    assert_eq!(zmq_ctx_term(ctx), 0);
+}
+
 /// An event loop that got `EAGAIN` from a send waits on `ZMQ_FD` and then
 /// reads `ZMQ_EVENTS`. The descriptor must fire when the send can proceed.
 #[test]

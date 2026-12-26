@@ -764,6 +764,22 @@ fn poll_out(sock: *mut c_void, timeout_ms: i64) -> (i32, Duration) {
     (rc, started.elapsed())
 }
 
+/// An event loop that waits for `ZMQ_POLLOUT` before it sends must not wait for
+/// a bind or connect that comes later, or never.
+#[test]
+fn sockets_that_send_without_peers_are_writable_from_the_start() {
+    // PUB, ROUTER, XPUB, XSUB, STREAM, SERVER, RADIO and PEER.
+    let sends_without_peers = [1, 6, 9, 10, 11, 12, 14, 19];
+    let ctx = zmq_ctx_new();
+    for kind in (0..=20).filter(|&kind| kind != 18) {
+        let sock = zmq_socket(ctx, kind);
+        let writable = i32::from(sends_without_peers.contains(&kind));
+        assert_eq!(poll_out(sock, 0).0, writable, "type {kind}");
+        zmq_close(sock);
+    }
+    zmq_ctx_term(ctx);
+}
+
 #[test]
 fn pollout_waits_for_a_bound_peer() {
     let ctx = zmq_ctx_new();

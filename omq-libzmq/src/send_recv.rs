@@ -136,7 +136,7 @@ pub(crate) fn send_ready(sock: &OmqSocket) -> bool {
     }
 
     let Some(inner) = sock.inner.get() else {
-        return false;
+        return sends_without_peers(sock.socket_type);
     };
 
     if waits_for_ready_peer(sock) && inner.ready_peer_count() == 0 {
@@ -144,6 +144,16 @@ pub(crate) fn send_ready(sock: &OmqSocket) -> bool {
     }
 
     inner.send_ready()
+}
+
+/// Whether a send never waits for a peer. Then a socket is writable even before
+/// its first bind or connect, as in libzmq.
+fn sends_without_peers(socket_type: omq_tokio::SocketType) -> bool {
+    use omq_tokio::SocketType::{Peer, Pub, Radio, Router, Server, Stream, XPub, XSub};
+    matches!(
+        socket_type,
+        Pub | XPub | XSub | Router | Stream | Server | Radio | Peer
+    )
 }
 
 /// A one-shot wait that signals `sock`'s send eventfd once [`send_ready`]

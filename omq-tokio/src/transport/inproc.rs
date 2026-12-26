@@ -40,7 +40,7 @@ pub(crate) use relay::RelayControl;
 #[cfg(test)]
 pub(crate) use relay::relay_channel;
 pub use relay::{RelayReceiver, RelaySender};
-pub(crate) use settle::{ConnectSettle, InprocSettle, SettleWaiter};
+pub(crate) use settle::{ConnectSettle, InprocSettle, SettleGuard, SettleWaiter};
 
 /// What one socket tells its inproc peers at connect time.
 #[derive(Debug, Clone, Copy)]

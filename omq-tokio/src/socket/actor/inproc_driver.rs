@@ -3,7 +3,7 @@
 use super::{DisconnectReason, Message, ZmtpEvent, mpsc};
 use crate::engine::PeerEvent;
 use crate::engine::peer_events::SubscriptionGate;
-use crate::transport::inproc::{InprocSettle, RelayControl};
+use crate::transport::inproc::{RelayControl, SettleGuard};
 
 mod output;
 mod replaced;
@@ -16,7 +16,7 @@ pub(super) struct InprocDriverCtx {
     pub(super) completion: crate::engine::peer_completion::CompletionProgress,
     pub(super) peer_id: u64,
     pub(super) cancel: tokio_util::sync::CancellationToken,
-    pub(super) settle: InprocSettle,
+    pub(super) settle: SettleGuard,
     pub(super) max_message_size: Option<usize>,
     pub(super) receive: ReceiveRoutes,
     pub(super) send: SendRoutes,
@@ -168,24 +168,14 @@ impl Drop for InprocPortGuard {
     }
 }
 
-/// Frees both directions' settle waiters when the peer task ends,
-/// including by abort.
-struct SettleGuard(InprocSettle);
-
-impl Drop for SettleGuard {
-    fn drop(&mut self) {
-        self.0.close();
-    }
-}
-
 /// Synthesizes `HandshakeSucceeded` immediately (no greeting exchange),
 /// then forwards Messages and Commands between the `SocketDriver`'s
 /// inbox and the partner's channels until either side drops.
 pub(super) async fn inproc_peer_driver(channels: InprocChannels, mut ctx: InprocDriverCtx) {
-    let _settle = SettleGuard(ctx.settle.clone());
     let mut completion = std::mem::take(&mut ctx.completion);
     inproc_peer_driver_body(channels, ctx, &mut completion).await;
-    // Report completion only after every relay resource is dropped.
+    // Report completion only after every relay resource is dropped. This
+    // socket's `close()` can return then, and the partner has to know the end.
     let _ = completion.complete(DisconnectReason::PeerClosed);
 }
 
@@ -263,7 +253,7 @@ struct InprocRelay {
     cancel: tokio_util::sync::CancellationToken,
     peer_id: u64,
     subscriptions: SubscriptionGate,
-    settle: InprocSettle,
+    settle: SettleGuard,
     /// The partner's settle waiters go free: control waits for the
     /// application to read an XPUB notification.
     settle_stalled: bool,

@@ -717,14 +717,13 @@ impl SocketDriver {
     }
 
     /// A peer whose connection ended holds no place: it only waits for the
-    /// application to take its events.
+    /// application to take its events. The next peer also takes the place of an
+    /// inproc one that is leaving, but waits for its end, see
+    /// [`Self::handshake_waits`].
     pub(super) fn can_accept_ready_peer(&self) -> bool {
         max_peer_count(self.socket_type).is_none_or(|max| {
-            let live = self
-                .peers
-                .values()
-                .filter(|peer| peer.handshake.ready && !peer.progress.ended())
-                .count();
+            let peers = self.peers.values();
+            let live = peers.filter(|peer| peer.live() && !peer.leaving()).count();
             live < max
         })
     }

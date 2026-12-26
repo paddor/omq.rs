@@ -176,6 +176,18 @@ impl PeerEntry {
         Some(info.peer_properties.clone())
     }
 
+    /// Ready, and its connection has not ended.
+    pub(super) const fn live(&self) -> bool {
+        self.handshake.ready && !self.progress.ended()
+    }
+
+    /// The other end of this inproc connection is closing or gone.
+    pub(super) fn leaving(&self) -> bool {
+        self.inproc_settle
+            .as_ref()
+            .is_some_and(crate::transport::inproc::InprocSettle::is_closed)
+    }
+
     /// True while a byte-stream peer is inside its ZMTP handshake.
     pub(super) fn pending_handshake(&self) -> bool {
         self.handshake.admission.is_some()

@@ -16,11 +16,13 @@ use super::signal::StateSignal;
 
 mod authenticated_queue;
 mod config;
+mod peer_rings;
 pub use authenticated_queue::AuthenticatedRecvReceiver;
 pub(crate) use authenticated_queue::{
     Permit as AuthenticatedPermit, Sender as AuthenticatedSender,
 };
 pub use config::RecvSinkConfig;
+pub use peer_rings::PeerRings;
 
 pub(crate) async fn reserve_authenticated(
     sender: Option<&AuthenticatedSender>,
@@ -203,6 +205,24 @@ impl YringSink {
         } = self.producer.flush_and_check()
         {
             (self.signal)();
+        }
+    }
+
+    /// Deliver a message as soon as there is space for it. Drops the message
+    /// and returns false if nobody reads the ring any more.
+    pub async fn deliver(&mut self, mut message: Message) -> bool {
+        loop {
+            // Space that the application makes from here on ends the wait.
+            let seen = self.space.generation();
+            match self.producer.push(message) {
+                Ok(()) => {
+                    self.flush_and_signal();
+                    return true;
+                }
+                Err(_) if self.producer.is_consumer_dropped() => return false,
+                Err(returned) => message = returned,
+            }
+            self.space.changed_after(seen).await;
         }
     }
 

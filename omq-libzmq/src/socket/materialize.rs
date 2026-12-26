@@ -6,13 +6,15 @@ use std::sync::atomic::Ordering;
 
 use bytes::Bytes;
 use omq_tokio::AuthenticationStatus;
-use omq_tokio::engine::{AuthenticatedRecvReceiver, LatestReceiver, RingDrain, StateSignal};
+use omq_tokio::engine::{
+    AuthenticatedRecvReceiver, LatestReceiver, PeerRings, StateSignal, YringSink,
+};
 use omq_tokio::proto::PeerProperties;
 use tokio::sync::mpsc::error::TryRecvError;
 
 use super::OmqSocket;
 use crate::error::ETERM;
-use crate::notify::{NotifyHandle, PlatformNotifyHandle};
+use crate::notify::NotifyHandle;
 use crate::opts::{MechanismOverlay, SocketOverlay, ZapOverlay};
 
 /// Where a ZAP socket's messages wait, each with the properties of its peer.
@@ -48,92 +50,43 @@ impl AuthenticatedMessages {
     }
 }
 
-/// Dual yring consumers for the recv path.
+/// Where receives take messages from.
 #[derive(Debug)]
 pub(crate) struct RecvConsumers {
-    /// Filled directly by one peer's `ConnectionDriver`.
-    pub fast: yring::Consumer<omq_tokio::Message>,
-    /// Filled by the recv pump task (fallback for second+ peers). Stays empty
-    /// for `ZMQ_PAIR` and `ZMQ_CHANNEL`: their connections all get a ring of
-    /// their own, which takes the place of `fast` when its turn comes.
-    pub pump: yring::Consumer<omq_tokio::Message>,
-    fast_drain: RingDrain,
-    pump_drain: RingDrain,
-    prefer_pump: bool,
+    rings: PeerRings,
     /// With `ZMQ_CONFLATE`. No ring gets a message then.
     latest: Option<LatestReceiver>,
 }
 
 impl RecvConsumers {
-    pub(crate) fn new(
-        fast: yring::Consumer<omq_tokio::Message>,
-        pump: yring::Consumer<omq_tokio::Message>,
-    ) -> Self {
+    pub(crate) fn new(rings: PeerRings) -> Self {
         Self {
-            fast,
-            pump,
-            fast_drain: RingDrain::default(),
-            pump_drain: RingDrain::default(),
-            prefer_pump: false,
+            rings,
             latest: None,
         }
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.fast.is_empty()
-            && self.pump.is_empty()
-            && self.latest.as_ref().is_none_or(LatestReceiver::is_empty)
+    pub(crate) fn is_empty(&mut self) -> bool {
+        self.rings.is_empty() && self.latest.as_ref().is_none_or(LatestReceiver::is_empty)
     }
 
+    #[inline(never)]
     fn take_latest(&self) -> Option<omq_tokio::Message> {
         let (message, _) = self.latest.as_ref()?.try_recv()?;
         Some(message)
     }
 
-    /// Pop the next message, alternating sources while both have data.
-    ///
-    /// Consumed slots return to producers in LWM batches. The flag reports
-    /// that a producer waiting for space must be woken; an empty result has
-    /// already released every consumed slot.
-    #[expect(
-        clippy::len_zero,
-        reason = "is_empty registers waiters; this snapshot only selects the next source"
-    )]
+    /// Pop the next message. The flag reports that a producer waits for space
+    /// and must be woken.
+    #[inline]
     pub(crate) fn try_pop(&mut self) -> (Option<omq_tokio::Message>, bool) {
-        // This length snapshot selects the next source only. Failed pops
-        // still register both rings' empty waiters before the caller parks.
-        let mut wake = false;
-        if self.prefer_pump && self.pump.len() > 0 {
-            self.prefer_pump = false;
-            let (message, released) = self.pump_drain.pop(&mut self.pump);
-            if message.is_some() {
-                return (message, released);
-            }
-            wake = released;
-        }
-
-        let (message, released) = self.fast_drain.pop(&mut self.fast);
-        wake |= released;
-        if message.is_some() {
-            self.prefer_pump = true;
-            return (message, wake);
-        }
-
-        self.prefer_pump = false;
-        let (message, released) = self.pump_drain.pop(&mut self.pump);
-        (message.or_else(|| self.take_latest()), wake | released)
+        let (message, wake) = self.rings.try_pop();
+        (message.or_else(|| self.take_latest()), wake)
     }
 
-    /// Move on to the next ring once a departed peer's is empty. Rings that
-    /// stayed empty are skipped.
+    #[inline]
     pub(crate) fn refresh(&mut self, config: Option<&Arc<omq_tokio::engine::RecvSinkConfig>>) {
-        while self.fast.is_disconnected()
-            && let Some(config) = config
-            && let Some(consumer) = config.try_take_pending_consumer()
-        {
-            self.fast = consumer;
-            self.fast_drain = RingDrain::default();
-        }
+        self.rings.refresh(config);
     }
 }
 
@@ -348,7 +301,8 @@ fn materialize(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
     let socket_type = sock.socket_type;
 
     let (fast_prod, fast_cons) = omq_tokio::engine::queue_ring(recv_hwm);
-    let (pump_prod, pump_cons) = omq_tokio::engine::queue_ring(recv_hwm);
+    let rings = PeerRings::new(fast_cons, recv_signal(sock));
+    let pump = rings.open_ring(recv_hwm);
     // Other threads may poll the socket already.
     let _turn = sock.recv_turn();
     // `zmq_close` in another thread ends what it finds when it has the turn. If
@@ -356,14 +310,14 @@ fn materialize(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
     if let Some(errno) = sock.ended() {
         return Err(errno);
     }
-    // SAFETY: this thread has the receive turn.
-    *unsafe { sock.recv.consumers.get() } = Some(RecvConsumers::new(fast_cons, pump_cons));
-
     let recv_space = Arc::new(StateSignal::new());
     let _ = sock.recv.space.set(recv_space.clone());
 
-    let recv_sink_cfg = build_recv_sink(sock, recv_hwm, needs_zap, fast_prod, recv_space.clone());
+    let recv_sink_cfg = build_recv_sink(sock, recv_hwm, needs_zap, fast_prod, recv_space);
+    let recv_sink_cfg = Arc::new(recv_sink_cfg.with_peer_rings(&rings));
     let _ = sock.recv.sink_config.set(recv_sink_cfg.clone());
+    // SAFETY: this thread has the receive turn.
+    *unsafe { sock.recv.consumers.get() } = Some(RecvConsumers::new(rings));
 
     // Enter the tokio runtime context so that Socket::new (which calls
     // tokio::spawn internally for its driver task) and the recv pump
@@ -377,7 +331,7 @@ fn materialize(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
         if let Some(latest) = inner.latest_receiver(recv_signal(sock)) {
             receive_latest(sock, latest);
         } else {
-            let recv_pump = spawn_recv_pump(sock, &inner, pump_prod, recv_space);
+            let recv_pump = spawn_recv_pump(&inner, pump);
             let _ = sock.recv.pump.set(recv_pump);
         }
 
@@ -417,7 +371,7 @@ fn build_recv_sink(
     needs_zap: bool,
     fast_prod: yring::Producer<omq_tokio::Message>,
     recv_space: Arc<StateSignal>,
-) -> Arc<omq_tokio::engine::RecvSinkConfig> {
+) -> omq_tokio::engine::RecvSinkConfig {
     let signal_cb = recv_signal(sock);
     let recv_sink = if needs_zap {
         let (sink, receiver) = omq_tokio::engine::RecvSink::authenticated(cap, signal_cb.clone());
@@ -436,64 +390,25 @@ fn build_recv_sink(
         })
     };
 
-    Arc::new(omq_tokio::engine::RecvSinkConfig::new(
-        recv_sink, signal_cb, recv_space, cap,
-    ))
+    omq_tokio::engine::RecvSinkConfig::new(recv_sink, signal_cb, recv_space, cap)
 }
 
-/// Relay complete transport items into the pump yring. Request/reply
+/// Relay complete transport items into the pump ring. Request/reply
 /// validation and admission belong to the application receive path.
-/// Handles peers whose drivers push to the internal receive queues.
-/// For the single-peer case, the `async_channel` stays empty
-/// and this task idles. Must run inside the context runtime.
+/// Handles the messages that come through the socket's shared receive pipe,
+/// such as all of a ROUTER. For the other types, that stays empty and this
+/// task idles. Must run inside the context runtime.
 fn spawn_recv_pump(
-    sock: &Arc<OmqSocket>,
     inner: &Arc<omq_tokio::Socket>,
-    mut pump_prod: yring::Producer<omq_tokio::Message>,
-    recv_space: Arc<StateSignal>,
+    mut pump: YringSink,
 ) -> tokio::task::JoinHandle<()> {
     let s_recv = inner.clone();
-    let pump_notify = sock.notify.clone();
 
     tokio::spawn(async move {
         while let Ok(msg) = s_recv.recv_for_external_recv().await {
-            push_to_pump(&mut pump_prod, msg, &pump_notify, &recv_space).await;
-        }
-    })
-}
-
-async fn push_to_pump(
-    prod: &mut yring::Producer<omq_tokio::Message>,
-    msg: omq_tokio::Message,
-    notify: &PlatformNotifyHandle,
-    space: &StateSignal,
-) {
-    let mut m = msg;
-    loop {
-        match prod.push(m) {
-            Ok(()) => break,
-            Err(returned) => m = returned,
-        }
-
-        // Full: watch for space, then retry once so a pop between the two
-        // pushes cannot be missed.
-        let seen = space.generation();
-        let changed = space.changed_after(seen);
-        tokio::pin!(changed);
-
-        match prod.push(m) {
-            Ok(()) => break,
-            Err(returned) => {
-                m = returned;
-                changed.await;
+            if !pump.deliver(msg).await {
+                break;
             }
         }
-    }
-
-    if let yring::FlushResult::Flushed {
-        was_empty: true, ..
-    } = prod.flush_and_check()
-    {
-        notify.signal_recv();
-    }
+    })
 }

@@ -46,7 +46,7 @@ pub(crate) mod write_ownership;
 pub(crate) use driver::ActorPeerDriverHandle;
 pub use driver::{
     AuthenticatedRecvItem, ConnectionDriver, PeerDriverCommand, PeerDriverConfig, PeerDriverData,
-    PeerDriverHandle, PeerEvent, RecvSink, RecvSinkConfig, YringSink,
+    PeerDriverHandle, PeerEvent, PeerRings, RecvSink, RecvSinkConfig, YringSink,
 };
 pub use ring_drain::RingDrain;
 pub(crate) use send_pipe::{

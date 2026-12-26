@@ -51,7 +51,7 @@ pub use stream::{ChunkWrite, DriverStream, DriverWrite};
 pub(crate) use write::check_written;
 
 pub use super::recv_sink::{
-    AuthenticatedRecvItem, AuthenticatedRecvSink, RecvSink, RecvSinkConfig, RepRecvSink,
+    AuthenticatedRecvItem, AuthenticatedRecvSink, PeerRings, RecvSink, RecvSinkConfig, RepRecvSink,
     ServerRecvSink, YringSink,
 };
 

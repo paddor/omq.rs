@@ -37,8 +37,8 @@ fn receive_signal_retains_its_descriptor_after_socket_close() {
 #[test]
 fn full_recv_ring_returns_space_to_the_producer_in_one_lwm_batch() {
     let (mut fast_producer, fast) = yring::spsc(16);
-    let (_pump_producer, pump) = yring::spsc(16);
-    let mut consumers = RecvConsumers::new(fast, pump);
+    let rings = omq_tokio::engine::PeerRings::new(fast, Arc::new(|| {}));
+    let mut consumers = RecvConsumers::new(rings);
     for sequence in 0_u8..16 {
         fast_producer
             .push(omq_tokio::Message::from_slice(&[sequence]))

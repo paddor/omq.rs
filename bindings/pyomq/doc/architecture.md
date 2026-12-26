@@ -24,7 +24,7 @@ src/
   socket_async.rs   AsyncSocket: native admission, fallback send, _try_recv,
                     platform-specific recv wakeup integration
   send.rs           bounded fallback admission and in-flight FIFO barrier
-  recv.rs           fair direct/fallback receive drain and sink recycling
+  recv.rs           receive drain over the rings of all peers in turn
   notify.rs         ReadinessSignal: platform-agnostic public API
   notify/
     unix.rs         Unix signal backend: eventfd on Linux, pipe elsewhere
@@ -116,7 +116,7 @@ Materialization:
 2. Create yring producer/consumer pairs (capacities from SNDHWM/RCVHWM).
 3. Post job to the tokio thread: build the socket from the context's
    native `ContextCore`, spawn send and recv pump tasks.
-4. Store native socket, send admission queue, direct/fallback receive drain,
+4. Store native socket, send admission queue, receive rings of the peers,
    readiness signals, sink config, and task handles in `SocketInner`.
 5. On fork recovery, forget inherited runtime/task state before creating the
    child socket; inherited queue locks may belong to vanished threads.

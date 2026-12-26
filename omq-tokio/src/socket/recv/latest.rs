@@ -25,6 +25,16 @@ pub(crate) enum Lane {
     Datagrams(SocketAddr),
 }
 
+impl Lane {
+    /// The endpoint that this socket dialed, if it did.
+    pub(crate) fn dialed(self) -> Option<u64> {
+        match self {
+            Self::Dialed(route_id) => Some(route_id),
+            Self::Accepted(_) | Self::Datagrams(_) => None,
+        }
+    }
+}
+
 /// The latest message of one peer.
 #[derive(Debug)]
 pub(crate) struct LatestMessage {

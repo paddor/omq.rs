@@ -62,6 +62,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bind()` returns, as in pyzmq. A `send()` with `NOBLOCK` right after raised
   `Again`, a PUB sent its first messages to nobody, and with `RECONNECT_IVL` -1 no
   connection came at all.
+- When messages of several peers wait, sockets of `pyomq.asyncio` take one from
+  each peer in turn, as in libzmq. Every second receive took one of the peer
+  that had connected first.
 
 ## [0.32.0] - 2026-12-13
 

@@ -26,6 +26,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the same socket got messages twice or crashed the process, and blocking sends
   could hang. A `zmq_close` ends the calls of the other threads with `ENOTSOCK`,
   and a signal handler no longer ends a blocking send or receive with `EINTR`.
+- When messages of several peers wait, a socket takes one from each peer in turn,
+  as in libzmq. Every second receive took one of the peer that had connected
+  first. With five busy peers and small messages, receives are also 60 to 80%
+  faster. Only `ZMQ_ROUTER`, `ZMQ_DISH`, `ZMQ_XPUB` and `ZMQ_CLIENT` still take
+  messages from the network in the order in which they came.
+- Over inproc, a socket with several peers has a message as soon as `zmq_send`
+  returns, as with one peer. Only `ZMQ_ROUTER`, `ZMQ_DISH`, `ZMQ_XPUB` and sockets
+  with `ZMQ_CONFLATE` can still get it a moment later.
 
 ## [0.19.1] - 2026-12-26
 

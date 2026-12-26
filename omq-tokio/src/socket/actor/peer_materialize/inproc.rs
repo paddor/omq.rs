@@ -367,9 +367,7 @@ fn take_inproc_recv_sink(socket: &SocketDriver, source: InprocSource) -> Option<
         return None;
     }
 
-    socket
-        .resources
-        .recv_sink_config
-        .as_ref()
-        .and_then(|cfg| cfg.take_sink_for_inproc_peer(source.peer_id, source.peer_send_hwm))
+    socket.resources.recv_sink_config.as_ref().and_then(|cfg| {
+        cfg.take_sink_for_inproc_peer(source.peer_id, source.lane, source.peer_send_hwm)
+    })
 }

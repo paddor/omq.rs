@@ -1,35 +1,67 @@
 //! Direct receive queues that a binding drains itself.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use omq_proto::message::Message;
 
+use super::peer_rings::{Arrivals, Berth, PeerRings};
 use super::{RecvSink, YringSink};
 use crate::engine::signal::StateSignal;
+use crate::socket::recv::latest::Lane;
 
 /// Shared config for creating and recycling [`RecvSink::Yring`] instances.
 ///
 /// One peer at a time owns the direct sink, and only its end triggers the
-/// replacement. The others use the socket's own receive path meanwhile. A
-/// PAIR or CHANNEL socket gives each connection its own ring instead, and the
+/// replacement. The others get rings of [`PeerRings`] meanwhile, if the
+/// application reads those, or use the socket's own receive path. A PAIR or
+/// CHANNEL socket gives each connection its own ring instead, and the
 /// application adopts them one after the other.
 ///
-/// Rings that wait for the application keep their messages across churn.
+/// Rings that wait for the application keep their messages across churn. Those
+/// of an endpoint that the socket dialed are read in the order of the
+/// connections, so that a reconnect does not change the order of messages.
 pub struct RecvSinkConfig {
     slot: Mutex<SinkSlot>,
     pending: Mutex<PendingRings>,
     signal: Arc<dyn Fn() + Send + Sync>,
     space: Arc<StateSignal>,
     cap: usize,
+    others: Option<Arc<Arrivals>>,
 }
 
 #[derive(Debug)]
 struct SinkSlot {
     sink: Option<RecvSink>,
     owner_peer: Option<u64>,
+    /// The endpoint of the last owner, if the socket dialed it.
+    dialed: Option<u64>,
+    /// Where the other dialed endpoints have their rings.
+    berths: HashMap<u64, Arc<Berth>>,
     /// PAIR and CHANNEL: no peer shares a source with another one.
     one_peer: bool,
+}
+
+impl SinkSlot {
+    /// The berth in which an earlier connection to this endpoint has a ring.
+    fn berth(&mut self, dialed: Option<u64>) -> Option<Arc<Berth>> {
+        let dialed = dialed?;
+        if self.berths.get(&dialed)?.is_vacant() {
+            self.berths.remove(&dialed);
+        }
+        self.berths.get(&dialed).cloned()
+    }
+
+    fn keep_berth(&mut self, dialed: Option<u64>, berth: Option<Arc<Berth>>) {
+        let Some((dialed, berth)) = dialed.zip(berth) else {
+            return;
+        };
+
+        if self.berths.len() == self.berths.capacity() {
+            self.berths.retain(|_, berth| !berth.is_vacant());
+        }
+        self.berths.insert(dialed, berth);
+    }
 }
 
 /// Rings that the application has not adopted yet, in the order in which it
@@ -44,7 +76,7 @@ struct PendingRings {
 #[derive(Debug)]
 struct PendingRing {
     consumer: yring::Consumer<Message>,
-    /// The peer that owns the ring, on a one-peer socket.
+    /// The peer that owns the ring.
     peer_id: Option<u64>,
     stage: Stage,
 }
@@ -72,6 +104,14 @@ impl PendingRings {
     fn position(&self, peer_id: u64) -> Option<usize> {
         let owner = Some(peer_id);
         self.rings.iter().position(|ring| ring.peer_id == owner)
+    }
+
+    /// The last ring, if the application has not adopted it, is the one of the
+    /// peer that took the direct sink.
+    fn set_owner(&mut self, peer_id: Option<u64>) {
+        if let Some(ring) = self.rings.back_mut() {
+            ring.peer_id = peer_id;
+        }
     }
 
     fn take_next(&mut self) -> Option<yring::Consumer<Message>> {
@@ -132,13 +172,24 @@ impl RecvSinkConfig {
             slot: Mutex::new(SinkSlot {
                 sink: Some(initial_sink),
                 owner_peer: None,
+                dialed: None,
+                berths: HashMap::new(),
                 one_peer: false,
             }),
             pending: Mutex::default(),
             signal,
             space,
             cap,
+            others: None,
         }
+    }
+
+    /// Give each peer beside the owner of the direct sink a ring of `rings`,
+    /// whose direct ring is that of the initial sink.
+    #[must_use]
+    pub fn with_peer_rings(mut self, rings: &PeerRings) -> Self {
+        self.others = Some(rings.arrivals().clone());
+        self
     }
 
     /// Serve a PAIR or CHANNEL socket. The application gets every message of
@@ -165,6 +216,9 @@ impl RecvSinkConfig {
         }
 
         let mut pending = self.pending.lock().unwrap();
+        pending
+            .rings
+            .retain(|ring| !ring.consumer.is_disconnected());
         if !pending.rings.is_empty() {
             // Never discard a replacement ring before application adoption.
             // New peers can use the bounded fallback receive path meanwhile.
@@ -207,11 +261,17 @@ impl RecvSinkConfig {
 
     /// Take the current sink, or register a separate authenticated peer lane.
     pub fn take_sink(&self) -> Option<RecvSink> {
-        self.take_for_owner(None, self.cap)
+        self.take_for_owner(None, None, self.cap)
     }
 
     pub(crate) fn take_sink_for_peer(&self, peer_id: u64) -> Option<RecvSink> {
-        self.take_for_owner(Some(peer_id), self.cap)
+        self.take_for_owner(Some(peer_id), None, self.cap)
+    }
+
+    /// Take a sink for a connection whose messages come after those of the
+    /// earlier connections in its lane.
+    pub(crate) fn take_sink_in_lane(&self, peer_id: u64, lane: Lane) -> Option<RecvSink> {
+        self.take_for_owner(Some(peer_id), lane.dialed(), self.cap)
     }
 
     /// Take a sink for an inproc peer. Its queue is the whole pipe between
@@ -219,12 +279,19 @@ impl RecvSinkConfig {
     pub(crate) fn take_sink_for_inproc_peer(
         &self,
         peer_id: u64,
+        lane: Lane,
         peer_send_hwm: usize,
     ) -> Option<RecvSink> {
-        self.take_for_owner(Some(peer_id), self.cap.saturating_add(peer_send_hwm))
+        let capacity = self.cap.saturating_add(peer_send_hwm);
+        self.take_for_owner(Some(peer_id), lane.dialed(), capacity)
     }
 
-    fn take_for_owner(&self, peer_id: Option<u64>, capacity: usize) -> Option<RecvSink> {
+    fn take_for_owner(
+        &self,
+        peer_id: Option<u64>,
+        dialed: Option<u64>,
+        capacity: usize,
+    ) -> Option<RecvSink> {
         let mut slot = self.slot.lock().unwrap();
         if let Some(RecvSink::Authenticated(sink)) = slot.sink.as_ref() {
             let mut peer = sink.clone();
@@ -244,13 +311,58 @@ impl RecvSinkConfig {
             return Some(self.open_ring(peer_id, capacity));
         }
 
-        if slot.owner_peer.is_none() {
-            self.refill_unowned(&mut slot);
+        let berth = slot.berth(dialed);
+        if berth.is_none()
+            && slot.owner_peer.is_none()
+            && let Some(sink) = self.take_direct(&mut slot, dialed, capacity)
+        {
+            slot.owner_peer = peer_id;
+            self.pending.lock().unwrap().set_owner(peer_id);
+            return Some(sink);
         }
 
-        let sink = slot.sink.take()?;
-        slot.owner_peer = peer_id;
-        Some(self.resize_unused(sink, capacity))
+        // An inproc peer's `capacity` includes its send HWM. The consumed
+        // slots that the ring still holds must leave room for that.
+        let others = self.others.as_ref()?;
+        let (sink, berth) = others.open(berth, capacity, self.cap);
+        slot.keep_berth(dialed, Some(berth));
+        Some(RecvSink::Yring(sink))
+    }
+
+    /// Take the direct sink, which has no owner. Earlier owners can have left
+    /// messages in its ring and in pending ones.
+    fn take_direct(
+        &self,
+        slot: &mut SinkSlot,
+        dialed: Option<u64>,
+        capacity: usize,
+    ) -> Option<RecvSink> {
+        self.refill_unowned(slot);
+        let sink = if let Some(sink) = slot.sink.take() {
+            self.resize_unused(sink, capacity)
+        } else {
+            self.others.as_ref()?;
+            let (sink, consumer) = self.new_ring(capacity);
+            self.pending
+                .lock()
+                .unwrap()
+                .push(consumer, None, Stage::Ready);
+            sink
+        };
+
+        // After a reconnect the application goes through the rings in order.
+        let reconnected = dialed.is_some() && slot.dialed == dialed;
+        if !reconnected && let Some(others) = &self.others {
+            // Until the end of this, the application must not miss the rings.
+            let mut pending = self.pending.lock().unwrap();
+            let mut rings: Vec<_> = pending.rings.drain(..).map(|ring| ring.consumer).collect();
+            if let Some(ring) = rings.pop() {
+                let berth = others.replace_direct(rings, ring);
+                slot.keep_berth(slot.dialed, berth);
+            }
+        }
+        slot.dialed = dialed;
+        Some(sink)
     }
 
     /// A ring for one connection. The application adopts it only once the peer
@@ -285,6 +397,11 @@ impl RecvSinkConfig {
         }
 
         slot.owner_peer = None;
+        let mut pending = self.pending.lock().unwrap();
+        if let Some(index) = pending.position(peer_id) {
+            pending.rings[index].stage = Stage::Departed;
+        }
+        drop(pending);
         self.refill_unowned(&mut slot);
     }
 
@@ -297,6 +414,9 @@ impl RecvSinkConfig {
         let rings = std::mem::take(&mut pending.rings);
         drop(pending);
         drop(rings);
+        if let Some(others) = &self.others {
+            others.close();
+        }
         self.space.notify_changed();
     }
 
@@ -313,10 +433,28 @@ impl RecvSinkConfig {
     pub(crate) fn departed_queues(&self) -> usize {
         // Registration and receive take only the lane lock, never this slot lock.
         let slot = self.slot.lock().unwrap();
-        match slot.sink.as_ref() {
-            Some(RecvSink::Authenticated(sink)) => sink.registration.departed_lanes(),
-            _ => self.pending.lock().unwrap().departed(),
+        if let Some(RecvSink::Authenticated(sink)) = slot.sink.as_ref() {
+            return sink.registration.departed_lanes();
         }
+
+        let others = self.others.as_ref().map_or(0, |others| others.departed());
+        self.pending.lock().unwrap().departed() + others
+    }
+
+    /// How many of these queues are allowed beyond the limit for all sockets.
+    /// A binding takes the receive HWM of messages, also if each comes from
+    /// another peer.
+    pub(crate) fn departed_allowance(&self) -> usize {
+        let others = self.others.as_ref();
+        others.map_or(0, |others| others.departed().min(self.cap))
+    }
+
+    /// Whether messages of earlier connections to this dialed endpoint may
+    /// wait. The next connection to it has to come after them.
+    pub(crate) fn is_unread(&self, dialed: u64) -> bool {
+        let slot = self.slot.lock().unwrap();
+        let berth = slot.berths.get(&dialed);
+        slot.dialed == Some(dialed) || berth.is_some_and(|berth| !berth.is_vacant())
     }
 
     /// Take the next ring consumer, if one is pending. The application asks
@@ -325,7 +463,13 @@ impl RecvSinkConfig {
     /// that got `None` instead would sleep with messages in the ring.
     #[allow(private_interfaces)]
     pub fn try_take_pending_consumer(&self) -> Option<yring::Consumer<Message>> {
-        self.pending.lock().unwrap().take_next()
+        let mut pending = self.pending.lock().unwrap();
+        // The rings on their way to [`PeerRings`] come first.
+        let others = self.others.as_ref();
+        if others.is_some_and(|others| others.replaces_direct()) {
+            return None;
+        }
+        pending.take_next()
     }
 
     /// Wake drivers waiting for receive capacity.

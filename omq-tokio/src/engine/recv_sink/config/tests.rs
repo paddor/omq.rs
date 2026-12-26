@@ -49,7 +49,9 @@ fn inproc_ring_holds_both_hwms_and_reaches_the_consumer() {
 
     // The initial ring, then the replacement a departed peer leaves.
     for peer_id in 0..2 {
-        let mut sink = config.take_sink_for_inproc_peer(peer_id, 7).unwrap();
+        let mut sink = config
+            .take_sink_for_inproc_peer(peer_id, Lane::Accepted(peer_id), 7)
+            .unwrap();
         assert!(first.is_disconnected());
         assert_eq!(fill(&mut sink), 8);
         first = config.try_take_pending_consumer().unwrap();

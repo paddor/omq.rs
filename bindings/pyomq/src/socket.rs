@@ -169,7 +169,6 @@ impl SocketInner {
         }
         let opts = self.overlay.lock().unwrap().to_options()?;
         let recv_cap = opts.recv_queue_capacity();
-        let (recv_prod, pump_cons) = omq_tokio::engine::queue_ring(recv_cap);
         let (fast_prod, fast_cons) = omq_tokio::engine::queue_ring(recv_cap);
         let recv_ready = Arc::new(ReadinessSignal::new());
         let send_ready = Arc::new(ReadinessSignal::new());
@@ -194,9 +193,11 @@ impl SocketInner {
                 | omq_tokio::SocketType::Channel
         );
         let signal_latest = callback.clone();
+        let rings = omq_tokio::engine::PeerRings::new(fast_cons, callback.clone());
+        let pump = rings.open_ring(recv_cap);
         let recv_config = (latency || recv_cap >= 256).then(|| {
             let signal = callback.clone();
-            Arc::new(omq_tokio::engine::RecvSinkConfig::new(
+            let config = omq_tokio::engine::RecvSinkConfig::new(
                 omq_tokio::engine::RecvSink::Yring(omq_tokio::engine::YringSink {
                     producer: fast_prod,
                     signal: Box::new(move || signal()),
@@ -205,7 +206,8 @@ impl SocketInner {
                 callback,
                 recv_space.clone(),
                 recv_cap,
-            ))
+            );
+            Arc::new(config.with_peer_rings(&rings))
         });
         let socket_type = self.socket_type;
         let send = crate::runtime::SendPlumbing {
@@ -215,9 +217,8 @@ impl SocketInner {
         };
         let recv = crate::runtime::RecvPlumbing {
             sink_config: recv_config.clone(),
-            pump_prod: recv_prod,
+            pump,
             ready: recv_ready.clone(),
-            space: recv_space.clone(),
         };
         let (id, socket, send_pump, recv_pump) =
             self.ctx.materialize(socket_type, opts, send, recv)?;
@@ -228,9 +229,7 @@ impl SocketInner {
             socket,
             send_queue,
             send_pump,
-            recv_cons: Arc::new(Mutex::new(crate::recv::RecvConsumers::new(
-                fast_cons, pump_cons, latest,
-            ))),
+            recv_cons: Arc::new(Mutex::new(crate::recv::RecvConsumers::new(rings, latest))),
             recv_config,
             recv_wakeup,
             send_wakeup,
@@ -258,17 +257,17 @@ impl SocketInner {
                 if request_reply && state.send_queue.protocol_pending.load(Ordering::Acquire) {
                     return Ok(None);
                 }
-                let popped = {
+                let (popped, wake) = {
                     let mut consumers = state.recv_cons.lock().unwrap();
                     consumers.refresh(state.recv_config.as_ref());
                     consumers.try_pop()
                 };
-                if popped.as_ref().is_some_and(|(_, was_full)| *was_full) {
+                if wake {
                     state.recv_space.notify_changed();
                 }
                 (popped, request_reply.then(|| state.socket.clone()))
             };
-            let Some((message, _)) = popped else {
+            let Some(message) = popped else {
                 return Ok(None);
             };
             let Some(socket) = protocol_socket else {

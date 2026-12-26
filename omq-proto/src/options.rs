@@ -73,8 +73,8 @@ pub const DEFAULT_BACKLOG: u32 = 1024;
 /// Default per-socket monitor event queue capacity.
 pub const DEFAULT_MONITOR_CAPACITY: usize = 256;
 
-/// Largest message queue allocated for one HWM. Queues preallocate their
-/// capacity, so larger HWM values behave as this limit.
+/// Largest message queue for one HWM. Every queue has a bound, so larger HWM
+/// values behave as this limit.
 pub const MAX_QUEUE_CAPACITY: usize = 1 << 20;
 
 /// Policy for a new ROUTER connection claiming a live routing identity.

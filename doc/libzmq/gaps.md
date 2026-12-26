@@ -52,7 +52,7 @@ down and reconnects.
 |------|--------|--------|------|
 | Accept error classification | Per-platform acceptable errno lists; abort on unknown | Any accept error backs off 50 ms and retries | **~** less granular; no event |
 | EMFILE/ENFILE | In acceptable list (but TODO: no special handling) | Backoff and retry through generic accept error path | **=** |
-| Post-accept tune failure | Emit EVENT_ACCEPT_FAILED, skip engine | Accepted connection is dropped; accept loop retries | **~** no event |
+| Post-accept tune failure | Emit EVENT_ACCEPT_FAILED, skip engine | `AcceptFailed`, connection dropped; accept loop retries | **=** |
 | accept4(SOCK_CLOEXEC) | Used where available | Set by mio on accept | **=** |
 | SO_EXCLUSIVEADDRUSE (Windows) | Yes (not SO_REUSEADDR) | Not set, OS default | **X** |
 | SO_REUSEADDR (POSIX) | Explicit | Set before bind via socket2 | **=** |
@@ -160,6 +160,7 @@ down and reconnects.
 | Mechanism mismatch | EVENT + protocol_error | Error::HandshakeFailed | **=** |
 | CURVE nonce replay check | nonce <= previous -> INVALID_SEQUENCE | nonce <= previous -> `Error::Protocol` | **=** |
 | ZAP "300" silent disconnect | No ERROR sent to peer | Same | **=** |
+| Security options over inproc | Ignored | Bind and connect fail with `EINVAL`, also with only a ZAP domain | **~** stricter |
 
 ---
 
@@ -187,17 +188,17 @@ down and reconnects.
 | CONNECT_DELAYED | `ConnectDelayed` (with retry_in + attempt) | **=** better |
 | CONNECT_RETRIED | `ConnectDelayed` | **=** merged |
 | LISTENING | `Listening` | **=** |
-| BIND_FAILED | Not emitted (bind is sync, returns Result) | **~** |
+| BIND_FAILED | `BindFailed` | **=** |
 | ACCEPTED | `Accepted` | **=** |
-| ACCEPT_FAILED | Not emitted | **X** |
-| CLOSED | Not emitted | **X** |
+| ACCEPT_FAILED | `AcceptFailed` | **=** |
+| CLOSED | `EndpointClosed` | **=** |
 | CLOSE_FAILED | Not emitted | **X** |
 | DISCONNECTED | `Disconnected` (with reason enum) | **=** better |
 | MONITOR_STOPPED | `Closed` | **=** |
 | HANDSHAKE_FAILED_NO_DETAIL | `HandshakeFailed` (with reason string) | **=** better |
 | HANDSHAKE_SUCCEEDED | `HandshakeSucceeded` (with full PeerInfo) | **=** better |
 | HANDSHAKE_FAILED_PROTOCOL | `HandshakeFailed` (unified) | **~** no separate code |
-| HANDSHAKE_FAILED_AUTH | `HandshakeFailed` | **~** no separate code |
+| HANDSHAKE_FAILED_AUTH | `HandshakeFailed` with `auth_status` | **=** |
 | none | `PeerCommand` (ERROR + unknown cmds) | **=** omq-only |
 | none | `ConnectStopped` (redial stopped after a fatal handshake refusal) | **=** omq-only |
 
@@ -217,6 +218,13 @@ down and reconnects.
 
 ## Gaps Worth Considering
 
+### Subscriptions
+
+- **Queued messages after an unsubscribe:** libzmq filters a SUB again when the
+  application receives. OMQ filters at the publisher only, so messages of the
+  topic that are queued or on their way when `ZMQ_UNSUBSCRIBE` returns are still
+  received, up to the high-water marks. Skip them in the application.
+
 ### Platform-specific
 
 - **WSAENOBUFS transient handling (Windows):** libzmq returns 0 (retry)
@@ -228,11 +236,6 @@ down and reconnects.
   `TCP_USER_TIMEOUT` on Linux and Android only.
 - **SO_BUSY_POLL, SIO_LOOPBACK_FAST_PATH, TOS/priority:** Performance
   knobs. Low priority.
-
-### Resilience
-
-- **Accept failure observability:** Per-accept failures back off and
-  retry, but no `ACCEPT_FAILED` monitor event exposes them to users.
 
 ### Features
 

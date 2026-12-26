@@ -1,6 +1,6 @@
 use std::future::Future;
 use std::io;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -158,6 +158,10 @@ pub struct Materialized {
     /// A conflating socket keeps its messages itself, where newer ones replace
     /// them. The ring stays empty.
     pub latest: Option<LatestReceiver>,
+    /// On a socket that tells the program when it cannot route a message:
+    /// whether the send pump has one that waits for room. The others go
+    /// straight to the socket.
+    pub routing: Option<Arc<AtomicBool>>,
     pub signals: Arc<Signals>,
     pub recv_space: Arc<tokio::sync::Notify>,
 
@@ -362,6 +366,8 @@ pub struct PumpChannels {
     pub recv_prod: yring::Producer<omq_tokio::Message>,
     pub recv_space: Arc<tokio::sync::Notify>,
     pub monitor_events: flume::Sender<MonitorEventData>,
+    /// See [`Materialized::routing`].
+    pub routing: Option<Arc<AtomicBool>>,
     pub signals: Arc<Signals>,
 }
 
@@ -392,6 +398,7 @@ pub fn materialize(
         tokio::spawn(run_send_pump(
             sock.clone(),
             pumps.send_cons,
+            pumps.routing,
             signals.clone(),
         ))
     });
@@ -430,6 +437,7 @@ pub fn materialize(
 async fn run_send_pump(
     s: Arc<InnerSocket>,
     mut send_cons: yring::AsyncConsumer<omq_tokio::Message>,
+    routing: Option<Arc<AtomicBool>>,
     signals: Arc<Signals>,
 ) {
     let mut budget = omq_proto::flow::DrainBudget::new(256, 1024 * 1024);
@@ -440,6 +448,10 @@ async fn run_send_pump(
         send_cons.release();
         signals.send.notify();
         let _ = s.send(msg).await;
+        if let Some(waits) = &routing {
+            waits.store(false, Ordering::Release);
+            signals.send.notify();
+        }
         if !budget.account(byte_len) {
             budget.reset();
             tokio::task::yield_now().await;

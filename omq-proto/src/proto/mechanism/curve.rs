@@ -6,7 +6,7 @@
 //!
 //! `CurveClient` and `CurveServer` keep their secrets in the state-enum
 //! variants, so each secret is wiped once the handshake no longer needs
-//! it. Each key pair runs X25519 once; the resulting [`CurveBox`] is
+//! it. Each key pair runs X25519 once; the resulting `CurveBox` is
 //! reused for every box under that pair.
 //!
 //! Server ephemeral keys are sealed in the cookie the client echoes

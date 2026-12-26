@@ -122,6 +122,31 @@ async def test_the_owner_waits_for_the_sockets_of_a_shared_context(
     assert ends(term)
 
 
+async def test_the_owner_closes_the_sockets_of_its_shadows(new_context, pull, endpoint):
+    owner = new_context()
+    # Nobody holds the one in between.
+    shadow = pyomq.Context.shadow(new_context.shadow(owner))
+    push = push_to(shadow, endpoint)
+    await send(push, b"message")
+
+    term = threading.Thread(target=owner.term, daemon=True)
+    term.start()
+    pull.bind(endpoint)
+    assert pull.recv() == b"message"
+    assert ends(term)
+    assert push.closed
+    assert shadow.closed
+
+
+async def test_destroy_limits_the_linger_of_shadows(new_context, endpoint):
+    owner = new_context()
+    push = push_to(new_context.shadow(owner), endpoint, linger=-1)
+    await send(push, b"nobody comes")
+    term = threading.Thread(target=owner.destroy, args=(0,), daemon=True)
+    term.start()
+    assert ends(term)
+
+
 async def test_the_linger_time_limits_term(new_context, endpoint):
     ctx = new_context()
     push = push_to(ctx, endpoint, linger=100)

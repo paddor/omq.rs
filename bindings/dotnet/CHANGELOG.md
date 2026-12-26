@@ -7,6 +7,9 @@
 - Canceling `SendAsync` throws only when the message was not sent. When it was
   sent in the same moment, the call threw too, and a program that sent the
   message again sent it twice.
+- `SendAsync(Message)` before the first `Bind` or `Connect` waits for a peer, and
+  a send that fails has the error of `Send`, such as the one for a ROUTER without
+  that peer. All of them failed as if the context had been closed (ETERM).
 
 ## [0.3.6] - 2026-11-28
 

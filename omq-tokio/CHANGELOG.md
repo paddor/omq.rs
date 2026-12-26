@@ -301,6 +301,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `subscribe` or `connect` in one poll of the task, the next one never returned,
   and neither did a `send` that waited for space. Such calls still hold up the
   thread, so `await` the async API there where you can.
+- Blocking calls and `Context::shutdown` no longer panic on a thread whose
+  thread-local storage is gone, for example in an exit handler of a C program.
 - A ROUTER without `router_mandatory` queues `send_hwm` messages for an inproc
   peer also when that peer has a small `recv_hwm`, or when `send_hwm` is above
   2048. Messages that the peer had already received still took up places, so the

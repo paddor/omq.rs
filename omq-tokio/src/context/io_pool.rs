@@ -82,7 +82,7 @@ impl IoThreadPool {
     /// Whether the caller is the thread that runs submitted jobs. A job
     /// that waits for another job there waits for itself.
     pub(super) fn on_primary_thread(&self) -> bool {
-        thread::current().id() == self.primary_thread
+        OWNED_IO_THREAD.get() && thread::current().id() == self.primary_thread
     }
 
     pub(super) fn primary_handle(&self) -> &Handle {
@@ -140,11 +140,12 @@ impl IoThreadPool {
         } else {
             self.joins.lock().expect("joins poisoned")
         };
-        let current = thread::current().id();
+        // An exit handler of the application has no `thread::current`.
+        let worker = OWNED_IO_THREAD.get().then(|| thread::current().id());
         for slot in &mut *joins {
             if slot
                 .as_ref()
-                .is_some_and(|join| join.thread().id() != current)
+                .is_some_and(|join| Some(join.thread().id()) != worker)
                 && let Some(handle) = slot.take()
             {
                 let _ = handle.join();

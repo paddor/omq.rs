@@ -335,18 +335,18 @@ pub(crate) fn ensure_materialized(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
     // Enter the tokio runtime context so that Socket::new (which calls
     // tokio::spawn internally for its driver task) and the recv pump
     // spawn below are scheduled on the context's runtime.
-    let handle = ctx.handle().clone();
-    let _guard = handle.enter();
+    crate::blocking::enter(ctx.handle(), || {
+        let inner = Arc::new(ctx.socket_for_libzmq(socket_type, opts, Some(recv_sink_cfg)));
+        if let Some(latest) = inner.latest_receiver(recv_signal(sock)) {
+            receive_latest(sock, latest);
+        } else {
+            let recv_pump = spawn_recv_pump(sock, &inner, pump_prod, recv_space);
+            let _ = sock.recv.pump.set(recv_pump);
+        }
 
-    let inner = Arc::new(ctx.socket_for_libzmq(socket_type, opts, Some(recv_sink_cfg)));
-    if let Some(latest) = inner.latest_receiver(recv_signal(sock)) {
-        receive_latest(sock, latest);
-    } else {
-        let recv_pump = spawn_recv_pump(sock, &inner, pump_prod, recv_space);
-        let _ = sock.recv.pump.set(recv_pump);
-    }
+        let _ = sock.inner.set(inner);
+    });
 
-    let _ = sock.inner.set(inner);
     Ok(())
 }
 

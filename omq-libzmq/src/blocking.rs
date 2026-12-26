@@ -9,6 +9,8 @@ use std::ffi::c_int;
 use std::future::Future;
 use std::sync::Arc;
 
+use tokio::runtime::Handle;
+
 use crate::context::OmqContext;
 use crate::error::ETERM;
 
@@ -25,6 +27,25 @@ pub(crate) fn block_on<T>(ctx: &OmqContext, future: impl Future<Output = T>) -> 
     let handle = ctx.handle().ok_or(ETERM)?;
     let _entered = handle.enter();
     omq_tokio::engine::block_on(race_shutdown(ctx, future))
+}
+
+/// Do `work` with the runtime entered, for code that spawns tasks.
+///
+/// Tokio cannot be entered on a thread without thread-local storage. `exit()`
+/// destroys it before it runs the exit handlers of the application, where
+/// libzmq allows any call, so another thread does the work for them.
+pub(crate) fn enter<T: Send>(handle: &Handle, work: impl FnOnce() -> T + Send) -> T {
+    let entered = || {
+        let _guard = handle.enter();
+        work()
+    };
+
+    if !matches!(Handle::try_current(), Err(error) if error.is_thread_local_destroyed()) {
+        return entered();
+    }
+
+    std::thread::scope(|scope| scope.spawn(entered).join())
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 /// Run `future` on the context runtime and wait for its result.

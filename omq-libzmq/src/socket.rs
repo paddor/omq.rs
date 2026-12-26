@@ -315,11 +315,11 @@ pub extern "C" fn zmq_close(sock_ptr: *mut c_void) -> c_int {
         }));
     }
 
-    let _guard = handle.enter();
-
-    arc.notify.close();
-    arc.ctx.socket_closed();
-    drop(arc);
+    crate::blocking::enter(&handle, move || {
+        arc.notify.close();
+        arc.ctx.socket_closed();
+        drop(arc);
+    });
 
     0
 }

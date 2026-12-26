@@ -160,12 +160,17 @@ impl FallbackPublication<'_> {
             static ENCODER: RefCell<FanOutEncoder> = RefCell::new(FanOutEncoder::new());
         }
 
-        ENCODER.with(|cell| {
-            let encoder = &mut *cell.borrow_mut();
+        let mut encode = |encoder: &mut FanOutEncoder| {
             let frame = encoder.build(self.msg, fan_out_cost(self.targets.len()));
             self.push_frame(&frame, deactivate);
             encoder.clear();
-        });
+        };
+
+        let encoded = ENCODER.try_with(|cell| encode(&mut cell.borrow_mut()));
+        // An exit handler has no thread-local storage any more.
+        if encoded.is_err() {
+            encode(&mut FanOutEncoder::new());
+        }
     }
 
     /// Inproc rings and inboxes take the message itself, so a set without a

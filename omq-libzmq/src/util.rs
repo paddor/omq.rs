@@ -35,7 +35,9 @@ pub extern "C" fn zmq_has(capability: *const libc::c_char) -> c_int {
     // SAFETY: capability is non-null (checked above); caller guarantees valid C string.
     let cap = unsafe { CStr::from_ptr(capability) }.to_str().unwrap_or("");
     match cap {
-        "ipc" | "inproc" | "tcp" | "udp" | "zmtp3" | "curve" | "plain" => 1,
+        "ipc" | "inproc" | "tcp" | "udp" | "zmtp3" | "curve" | "plain" | "draft" => 1,
+        // libzmq has these two in upper case.
+        "WS" | "ws" | "WSS" | "wss" => 1,
         #[cfg(feature = "quic")]
         "quic" => 1,
         #[cfg(feature = "webtransport")]

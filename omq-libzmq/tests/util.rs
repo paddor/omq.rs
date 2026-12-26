@@ -33,6 +33,10 @@ fn has_capabilities() {
     assert_eq!(zmq_has(c"curve".as_ptr()), 1);
     assert_eq!(zmq_has(c"plain".as_ptr()), 1);
     assert_eq!(zmq_has(c"zmtp3".as_ptr()), 1);
+    assert_eq!(zmq_has(c"draft".as_ptr()), 1);
+    // As libzmq spells them.
+    assert_eq!(zmq_has(c"WS".as_ptr()), 1);
+    assert_eq!(zmq_has(c"WSS".as_ptr()), 1);
 
     assert_eq!(zmq_has(c"norm".as_ptr()), 0);
     assert_eq!(zmq_has(c"tipc".as_ptr()), 0);
@@ -47,10 +51,16 @@ fn strerror_returns_messages_for_system_and_zmq_errors() {
     let einval = zmq_strerror(libc::EINVAL);
     assert!(!einval.is_null());
 
-    let eterm = zmq_strerror(156_384_765);
-    assert!(!eterm.is_null());
-    let text = unsafe { std::ffi::CStr::from_ptr(eterm) };
-    assert_eq!(text.to_bytes(), b"Context was terminated");
+    for (errnum, expected) in [
+        (156_384_765, "Context was terminated"),
+        (156_384_766, "No thread available"),
+        (libc::EHOSTUNREACH, "Host unreachable"),
+    ] {
+        let text = zmq_strerror(errnum);
+        assert!(!text.is_null());
+        let text = unsafe { std::ffi::CStr::from_ptr(text) };
+        assert_eq!(text.to_str(), Ok(expected));
+    }
 }
 
 #[test]

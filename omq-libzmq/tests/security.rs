@@ -287,6 +287,7 @@ fn z85_invalid_inputs_set_einval() {
 
     let mut decoded = [0u8; 8];
     for invalid in [
+        c"".as_ptr(),
         c"0".as_ptr(),
         c"01234567".as_ptr(),
         c"#####".as_ptr(),

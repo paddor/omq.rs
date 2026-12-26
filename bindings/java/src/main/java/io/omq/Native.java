@@ -53,6 +53,8 @@ final class Native {
 
     static native void socketShutdown(long handle, long lingerMillis);
 
+    static native void socketsShutdown(long[] handles);
+
     static native void socketClose(long handle);
 
     static native String socketBind(long handle, String endpoint);

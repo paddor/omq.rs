@@ -99,9 +99,7 @@ public final class Context implements AutoCloseable {
     @Override
     public void close() {
         synchronized (state) {
-            for (Socket.State socket : sockets.toArray(Socket.State[]::new)) {
-                socket.close();
-            }
+            Socket.State.closeAll(sockets.toArray(Socket.State[]::new));
             cleanable.clean();
         }
     }

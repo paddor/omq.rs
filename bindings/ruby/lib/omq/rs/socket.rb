@@ -701,7 +701,8 @@ module OMQ
         nil
       end
 
-      # Reports whether socket is closed.
+      # Reports whether socket is closed. In a forked child, sockets that the
+      # parent has used are closed.
       #
       # @return [Boolean]
       def closed?

@@ -23,7 +23,8 @@ Ruby caller
 
 The extension owns one process-local Tokio runtime. `OMQ::Rust.io_threads=`
 sets worker count before sockets materialize. After fork, runtime lookup is
-pid-aware and creates a fresh runtime for the child process.
+pid-aware and creates a fresh runtime for the child process, with its own
+`inproc://` names. Sockets that the parent has used are closed in the child.
 
 Sockets materialize lazily on first I/O, bind, connect, wait, monitor, or fd
 request. Options and CURVE authenticators must be configured before

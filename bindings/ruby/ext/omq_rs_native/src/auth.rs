@@ -28,6 +28,7 @@ enum AuthRequest {
 }
 
 pub struct AuthWorker {
+    generation: u32,
     sender: flume::Sender<AuthRequest>,
     notify: Arc<PipeNotify>,
     callback: VALUE,
@@ -35,13 +36,28 @@ pub struct AuthWorker {
 }
 
 impl AuthWorker {
+    /// Whether the thread belongs to a parent process.
+    pub fn is_foreign(&self) -> bool {
+        self.generation != crate::runtime::generation()
+    }
+
     pub fn stop(self) {
+        if self.is_foreign() {
+            std::mem::forget(self);
+            return;
+        }
+
         let _ = self.sender.send(AuthRequest::Stop);
         self.notify.notify();
         let _ = rb::call_method_0(self.thread, c"join");
     }
 
     pub fn request_stop(self) {
+        if self.is_foreign() {
+            std::mem::forget(self);
+            return;
+        }
+
         let _ = self.sender.send(AuthRequest::Stop);
         self.notify.notify();
     }
@@ -216,6 +232,7 @@ pub fn callback(callback: VALUE) -> RbResult<(omq_proto::Authenticator, AuthWork
         result.recv().unwrap_or(false)
     });
     let worker = AuthWorker {
+        generation: crate::runtime::generation(),
         sender,
         notify,
         callback,

@@ -1,0 +1,101 @@
+package io.omq;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import java.nio.ByteBuffer;
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+/** What becomes of calls and messages when a socket or monitor closes. */
+final class CloseTest {
+    private static final Duration LONG = Duration.ofSeconds(60);
+
+    private record WaitingCall(SocketType type, Consumer<Socket> call) {
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void closeEndsWaitingCalls(boolean virtual) throws Exception {
+        Map<String, WaitingCall> calls = waitingCalls();
+        Map<String, CompletableFuture<String>> ends = new LinkedHashMap<>();
+        Map<String, AutoCloseable> open = new LinkedHashMap<>();
+        try (Context context = OMQ.context()) {
+            calls.forEach((name, waiting) -> {
+                Socket socket = context.socket(waiting.type());
+                open.put(name, socket);
+                ends.put(name, start(virtual, () -> waiting.call().accept(socket)));
+            });
+            Monitor monitor = context.socket(SocketType.PULL).monitor();
+            open.put("monitor", monitor);
+            ends.put("monitor", start(virtual, monitor::receive));
+
+            // Most calls wait by now. The others find the socket closed.
+            Thread.sleep(200);
+            Map<String, CompletableFuture<String>> closes = new LinkedHashMap<>();
+            open.forEach((name, closeable) -> closes.put(name, start(false, () -> close(closeable))));
+
+            for (String name : ends.keySet()) {
+                assertEquals("ClosedException", ends.get(name).get(10, TimeUnit.SECONDS), name);
+                assertEquals("returned", closes.get(name).get(10, TimeUnit.SECONDS), name);
+            }
+        }
+    }
+
+    private static Map<String, WaitingCall> waitingCalls() {
+        Map<String, WaitingCall> calls = new LinkedHashMap<>();
+        calls.put("receive", new WaitingCall(SocketType.PULL, Socket::receive));
+        calls.put("receive timed", new WaitingCall(SocketType.PULL, s -> s.receive(LONG)));
+        calls.put("receiveInto", new WaitingCall(
+                SocketType.PULL, s -> s.receiveInto(ByteBuffer.allocate(8))));
+        calls.put("recvFrom", new WaitingCall(SocketType.ROUTER, Socket::recvFrom));
+        calls.put("recvFrom timed", new WaitingCall(SocketType.ROUTER, s -> s.recvFrom(LONG)));
+        calls.put("send", new WaitingCall(SocketType.DEALER, s -> s.send("x")));
+        calls.put("send timed", new WaitingCall(SocketType.DEALER, s -> s.send("x", LONG)));
+        calls.put("send, full ring", new WaitingCall(SocketType.PUSH, s -> {
+            while (true) {
+                s.send(new byte[1024]);
+            }
+        }));
+        calls.put("send after ring", new WaitingCall(SocketType.PUSH, s -> {
+            s.send("x");
+            s.send(Message.text("y"));
+        }));
+        calls.put("waitConnected", new WaitingCall(SocketType.PUSH, s -> s.waitConnected(1, LONG)));
+        calls.put("waitSubscribed", new WaitingCall(SocketType.PUB, s -> s.waitSubscribed(1, LONG)));
+        return calls;
+    }
+
+    /** Runs {@code call} in a thread. The result tells how it ended. */
+    private static CompletableFuture<String> start(boolean virtual, Runnable call) {
+        CompletableFuture<String> end = new CompletableFuture<>();
+        Runnable body = () -> {
+            try {
+                call.run();
+                end.complete("returned");
+            } catch (Throwable error) {
+                end.complete(error.getClass().getSimpleName());
+            }
+        };
+        if (virtual) {
+            Thread.startVirtualThread(body);
+        } else {
+            Thread.ofPlatform().daemon().start(body);
+        }
+        return end;
+    }
+
+    private static void close(AutoCloseable closeable) {
+        try {
+            closeable.close();
+        } catch (Exception error) {
+            throw new IllegalStateException(error);
+        }
+    }
+}

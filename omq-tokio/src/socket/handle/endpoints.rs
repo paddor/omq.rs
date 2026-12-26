@@ -119,6 +119,8 @@ impl Socket {
 
     /// Queue a connect attempt to a URI string or typed endpoint.
     /// The background reconnect loop handles retries per `ReconnectPolicy`.
+    /// With a bound `inproc://` endpoint, both sockets can send to each other
+    /// when this returns.
     pub async fn connect(
         &self,
         endpoint: impl TryInto<Endpoint, Error: Into<Error>>,

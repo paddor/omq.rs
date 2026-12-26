@@ -3,7 +3,9 @@ use crate::socket::actor::completion::tests::{fixture_for, insert_peer};
 use crate::socket::actor::{InternalEvent, PeerHandshake, SocketType};
 use crate::socket::dispatch::AnyConn;
 use crate::socket::monitor::MonitorEvent;
-use crate::transport::inproc::{ConnectSettle, InprocConn, RecvConfig, bind, connect};
+use crate::transport::inproc::{
+    ConnectSettle, InprocConn, InprocSettle, RecvConfig, SettleWaiter, bind, connect,
+};
 use futures::StreamExt as _;
 
 /// The ID of the client that connects over a network. The first inproc client
@@ -86,4 +88,31 @@ async fn an_inproc_client_that_stays_keeps_the_next_one_out() {
     handle_next_control(&mut driver).await;
     next_client_shakes_hands(&mut driver).await;
     assert!(driver.peers[&NEXT].handle.cancel.is_cancelled());
+}
+
+/// The place of the older connection can stay taken for as long as its client
+/// lingers. A `connect` does not wait for that, of this socket or the other.
+#[tokio::test]
+async fn a_held_connection_does_not_hold_its_connect() {
+    let (mut driver, client) = pair_with_inproc_client("held-connect").await;
+    drop(client);
+    handle_next_control(&mut driver).await;
+
+    insert_peer(&mut driver, NEXT, PeerHandshake::default());
+    let (ours, theirs) = InprocSettle::pair();
+    let [mut connected, mut accepted] = [&ours, &theirs].map(|side| {
+        let (waiter, settled) = SettleWaiter::new();
+        assert!(side.outgoing.register(waiter));
+        settled
+    });
+    driver.peers.get_mut(&NEXT).unwrap().inproc_settle = Some(ours.clone());
+
+    let properties = PeerProperties::default().with_socket_type(SocketType::Pair);
+    driver
+        .handle_handshake_succeeded(NEXT, 1, Arc::new(properties))
+        .await;
+    assert!(!driver.peers[&NEXT].handshake.ready, "two peers at once");
+    let waiting = Err(tokio::sync::oneshot::error::TryRecvError::Empty);
+    assert_ne!(connected.try_recv(), waiting);
+    assert_ne!(accepted.try_recv(), waiting);
 }

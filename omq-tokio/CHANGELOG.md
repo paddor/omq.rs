@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Once a `connect()` to a bound `inproc://` endpoint returns, both sockets can
+  send to each other, as in libzmq. Until now only publishers and subscribers
+  waited for that. A ROUTER lost what it sent to the new peer right away, and
+  `try_send` of a bound PUSH, DEALER, PAIR, CHANNEL, SCATTER or SERVER failed.
 - An XSUB sends a message that is no subscription to every XPUB, as in libzmq.
   `send` failed with `Error::Protocol`, and a `Proxy` between an XPUB and an
   XSUB ended with that error when a subscriber sent such a message.

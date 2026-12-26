@@ -121,9 +121,8 @@ impl SocketDriver {
     }
 
     /// Dial `endpoint` and acknowledge the caller. On inproc, the caller
-    /// waits until the peer applied this connection's first subscriptions,
-    /// as libzmq's inproc connect does. That also has both sockets ready to
-    /// send at once, and so do sockets with its semantics.
+    /// waits until both sockets can send to each other and the peer applied
+    /// this connection's first subscriptions, as libzmq's inproc connect does.
     fn start_connect(
         &mut self,
         endpoint: Endpoint,
@@ -159,8 +158,9 @@ impl SocketDriver {
     }
 
     /// The side of an inproc publisher-subscriber pair that sends commands
-    /// settles the connect. Other connections wait with libzmq semantics only,
-    /// for both sides.
+    /// settles the connect, otherwise the connecting one. Its mark follows its
+    /// handshake, and the bound side reads it after its own. A bound PEER can
+    /// let clients wait, so a connecting PEER waits with libzmq semantics only.
     fn inproc_connect_settle(
         &self,
         endpoint: &Endpoint,
@@ -176,17 +176,12 @@ impl SocketDriver {
 
         let (waiter, settled) = SettleWaiter::new();
         let mut settle = ConnectSettle::default();
-        if super::sends_subscriptions(self.socket_type) {
-            settle.connector = Some(waiter);
-        } else if matches!(
-            self.socket_type,
-            SocketType::Pub | SocketType::XPub | SocketType::Radio
-        ) {
-            settle.listener = Some(waiter);
-        } else if self.libzmq_semantics() {
-            settle = ConnectSettle::both(waiter);
-        } else {
-            return (settle, None);
+        match self.socket_type {
+            SocketType::Pub | SocketType::XPub | SocketType::Radio => {
+                settle.listener = Some(waiter);
+            }
+            SocketType::Peer if !self.libzmq_semantics() => return (settle, None),
+            _ => settle.connector = Some(waiter),
         }
 
         (settle, Some(settled))

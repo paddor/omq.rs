@@ -1,9 +1,10 @@
 //! Inproc setup is visible to the next send, as in libzmq. Once `connect`
 //! to a bound endpoint, `subscribe`, `unsubscribe`, `join` or `leave`
 //! returns, the publishing socket has applied it, so a PUB, XPUB or RADIO
-//! send right after it reaches the subscriber. A ROUTER can send to a peer
-//! once `wait_connected` or its monitor reported it, also when the peer itself
-//! is not ready yet.
+//! send right after it reaches the subscriber, and other bound sockets can
+//! send to the peer that connected. A ROUTER can send to a peer once
+//! `wait_connected` or its monitor reported it, also when the peer itself is
+//! not ready yet.
 //!
 //! The async tests run on a spawned task of a `current_thread` runtime.
 //! Socket tasks queue behind it, so whatever setup is still in flight when
@@ -95,6 +96,53 @@ async fn pub_connect_to_a_bound_sub_returns_after_its_subscriptions_arrive() {
 
             publisher.try_send(Message::single("hello")).unwrap();
             assert_eq!(recv(&subscriber).await, b"hello", "round {round}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_bound_socket_can_send_once_the_connect_of_its_peer_returns() {
+    use SocketType::{Channel, Dealer, Gather, Pair, Pull, Push, Rep, Router, Scatter};
+
+    as_task(async {
+        for (bound_type, peer_type) in [
+            (Push, Pull),
+            (Dealer, Dealer),
+            (Dealer, Rep),
+            (Scatter, Gather),
+            (Pair, Pair),
+            (Channel, Channel),
+        ] {
+            for round in 0..ROUNDS {
+                let name = format!("settle-{bound_type:?}-{peer_type:?}-{round}");
+                let sender = bound(bound_type, &name).await;
+                let receiver = connected(peer_type, &name).await;
+                // A DEALER writes the envelope that REP expects.
+                let message = if peer_type == Rep {
+                    Message::multipart(["", "hello"])
+                } else {
+                    Message::single("hello")
+                };
+
+                sender
+                    .try_send(message)
+                    .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+                assert_eq!(recv(&receiver).await, b"hello", "{name}");
+            }
+        }
+
+        for round in 0..ROUNDS {
+            let name = format!("settle-router-{round}");
+            let router = bound(Router, &name).await;
+            let options = Options::default().identity("peer");
+            let dealer = Socket::new(Dealer, options);
+            dealer.connect(inproc(&name)).await.unwrap();
+
+            router
+                .try_send(Message::multipart(["peer", "hello"]))
+                .unwrap();
+            assert_eq!(recv(&dealer).await, b"hello", "{name}");
         }
     })
     .await;

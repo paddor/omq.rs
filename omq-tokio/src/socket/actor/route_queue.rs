@@ -5,7 +5,9 @@
 //! redial sends what is still queued. A connection lost before READY took
 //! nothing; one lost after READY loses only what it took out, as in libzmq.
 
-use super::{Endpoint, PeerEntry, SocketDriver, SocketType};
+use std::sync::atomic::Ordering;
+
+use super::{DialerEntry, Endpoint, PeerEntry, SocketDriver, SocketType};
 use crate::engine::{SendPipeConsumer, SendPipeHome, SendPipeLease, SendPipeProducer};
 
 /// The send queue of one connect route.
@@ -14,7 +16,8 @@ pub(super) struct RouteQueue {
     /// The read end while no connection holds it.
     home: SendPipeHome,
     /// The write end while it is out of routing: until the redial of a lost
-    /// connection, and while a direct inproc connection takes sends itself.
+    /// connection, while a direct inproc connection takes sends itself, and
+    /// while the route has no connection but needs one to take sends.
     parked: Option<SendPipeProducer>,
 }
 
@@ -99,6 +102,42 @@ impl SocketDriver {
 
         drop(tx);
         self.link.shared.req_awaiting_reply.route_removed(route_id);
+    }
+
+    /// The connect route if it takes sends only while it is connected.
+    fn route_without_early_sends(&mut self, route_id: u64) -> Option<&mut DialerEntry> {
+        if !self.link.shared.connections_only.load(Ordering::Relaxed) {
+            return None;
+        }
+
+        self.endpoints
+            .dialer_mut(route_id)
+            .filter(|dialer| !matches!(dialer.task.endpoint, Endpoint::Inproc { .. }))
+    }
+
+    /// Keep the queue of a new route out of routing if early sends have to wait
+    /// for [`Self::release_route_producer`].
+    pub(super) fn hold_route_producer(&mut self, route_id: u64) {
+        if self.route_without_early_sends(route_id).is_none() {
+            return;
+        }
+
+        let tx = self.routing.send_strategy.take_connect_pipe(route_id, true);
+        if let Some(dialer) = self.endpoints.dialer_mut(route_id) {
+            dialer.queue.parked = tx;
+        }
+    }
+
+    /// Route sends to a held queue, as the connection is ready.
+    pub(super) fn release_route_producer(&mut self, route_id: u64) {
+        let held = self
+            .route_without_early_sends(route_id)
+            .and_then(|dialer| dialer.queue.parked.take());
+        if let Some(tx) = held {
+            self.routing
+                .send_strategy
+                .redial_connect_pipe(route_id, route_id, tx);
+        }
     }
 
     /// Whether no accepted message waits in a send queue. A queue that a lost

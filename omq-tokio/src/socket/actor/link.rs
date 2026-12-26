@@ -2,7 +2,7 @@
 //! link, and the actor's environment.
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::Duration;
 
 use futures::channel::oneshot;
@@ -182,6 +182,8 @@ pub(crate) struct HandleShared {
     /// Live peers and UDP dialers with a driver, which make sends spend
     /// their bytes from the send budget.
     pub(crate) wire_routes: Arc<crate::socket::send_budget::WireRoutes>,
+    /// Set by [`Socket::queue_only_for_connections`](crate::Socket).
+    pub(crate) connections_only: Arc<AtomicBool>,
     /// What the last refused subscription change waits for.
     pub(crate) refused_topics: Arc<std::sync::Mutex<super::subscriptions::Backlog>>,
 }
@@ -193,6 +195,7 @@ impl HandleShared {
             subscribe_count: Arc::new(AtomicU64::new(0)),
             ready_peers: Arc::default(),
             wire_routes: Arc::default(),
+            connections_only: Arc::default(),
             refused_topics: Arc::default(),
         }
     }

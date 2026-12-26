@@ -212,6 +212,7 @@ pub extern "C" fn zmq_connect(sock_ptr: *mut c_void, addr: *const libc::c_char) 
         c_try!(compression_options_for_endpoint(&overlay, &endpoint))
     };
 
+    let is_inproc = matches!(endpoint, Endpoint::Inproc { .. });
     let inner = c_try!(materialized(sock));
     c_try!(run_on_socket(sock, inner, move |s| async move {
         if let Some(compression) = compression {
@@ -222,6 +223,11 @@ pub extern "C" fn zmq_connect(sock_ptr: *mut c_void, addr: *const libc::c_char) 
         }
     }));
 
+    if is_inproc {
+        // As in libzmq, `ZMQ_IMMEDIATE` has no effect on it.
+        // SAFETY: libzmq sockets are accessed by at most one application thread.
+        *unsafe { sock.send.queue_without_ready_peer.get() } = true;
+    }
     sock.endpoints.connect_count.fetch_add(1, Ordering::AcqRel);
     if let Ok(mut ep) = sock.endpoints.last.lock() {
         *ep = Some(addr_str);

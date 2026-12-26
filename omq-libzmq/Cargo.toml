@@ -103,6 +103,10 @@ name = "omq_libzmq_helpers"
 path = "tests/helpers.rs"
 
 [[test]]
+name = "omq_libzmq_immediate"
+path = "tests/immediate.rs"
+
+[[test]]
 name = "omq_libzmq_libzmq_dealer_router"
 path = "tests/libzmq_dealer_router.rs"
 

@@ -436,6 +436,7 @@ impl SocketDriver {
                 ready.io_thread,
             );
         } else {
+            self.release_route_producer(ready.route_id);
             let route = self.endpoints.dialer_mut(ready.route_id);
             let replaced = self.routing.send_strategy.connection_added(AddedPeer {
                 peer_id,

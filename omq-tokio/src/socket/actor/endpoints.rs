@@ -622,6 +622,7 @@ impl SocketDriver {
             contested,
             lane_start,
         });
+        self.hold_route_producer(route_id);
     }
 }
 

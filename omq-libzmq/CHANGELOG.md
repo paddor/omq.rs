@@ -211,6 +211,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `zmq_ctx_term` no longer waits for ever when a closed socket with unlimited linger
   still has messages for an inproc name that nobody has bound, or whose socket
   has closed. They are dropped, as in libzmq.
+- With `ZMQ_IMMEDIATE` 1, a socket with several endpoints sends only to those that
+  are connected, as in libzmq. As soon as one was, messages also went in turn to
+  the others, where they waited, for ever if the endpoint never came up. The
+  option now also works on `ZMQ_PAIR` and `ZMQ_CHANNEL`, and no longer keeps an
+  inproc socket from sending before the bind.
 - `ZMQ_HEARTBEAT_TTL` is cut to tenths of a second and refuses values above
   6553599 with `EINVAL`, as documented by libzmq. Such a value was accepted, and
   `zmq_bind` or `zmq_connect` then failed.

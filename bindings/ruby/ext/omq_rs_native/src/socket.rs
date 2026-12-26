@@ -97,8 +97,12 @@ unsafe extern "C" fn rust_socket_free(ptr: *mut c_void) {
         // GC calls this. Waiting would release the GVL mid-sweep and let
         // other Ruby threads allocate, so the close lingers on the IO
         // runtime instead.
-        if let Some(teardown) = take_for_close(&socket, false, CloseLinger::Configured) {
+        if let Some(teardown) = take_for_close(&socket, CloseLinger::Configured) {
             runtime::spawn_destroy_socket(io_threads(), teardown, || {});
+        }
+        #[cfg(any(feature = "curve", feature = "plain"))]
+        if let Some(worker) = socket.auth_worker.lock().unwrap().take() {
+            worker.request_stop();
         }
         drop(socket);
     }));
@@ -181,6 +185,15 @@ unsafe extern "C" fn rust_socket_set_options(rb_self: VALUE, hash: VALUE) -> VAL
     })
 }
 
+#[cfg(any(feature = "curve", feature = "plain"))]
+fn replace_auth_worker(
+    rb_self: &RustSocket,
+    worker: Option<crate::auth::AuthWorker>,
+) -> RbResult<()> {
+    let previous = std::mem::replace(&mut *rb_self.auth_worker.lock().unwrap(), worker);
+    previous.map_or(Ok(()), crate::auth::AuthWorker::stop)
+}
+
 #[cfg(feature = "curve")]
 fn set_curve_authenticator(
     rb_self: &RustSocket,
@@ -189,7 +202,7 @@ fn set_curve_authenticator(
 ) -> RbResult<()> {
     if rb_self.materialized.read().unwrap().is_some() {
         if let Some(worker) = worker.take() {
-            worker.stop();
+            worker.request_stop();
         }
         return Err(RubyErr::runtime(
             "CURVE authentication must be configured before bind or connect",
@@ -205,7 +218,7 @@ fn set_curve_authenticator(
     } else {
         drop(options_guard);
         if let Some(worker) = worker.take() {
-            worker.stop();
+            worker.request_stop();
         }
         return Err(RubyErr::runtime(
             "CURVE authentication requires a CURVE server socket",
@@ -213,12 +226,7 @@ fn set_curve_authenticator(
     }
     drop(options_guard);
 
-    let previous = rb_self.auth_worker.lock().unwrap().take();
-    if let Some(previous) = previous {
-        previous.stop();
-    }
-    *rb_self.auth_worker.lock().unwrap() = worker;
-    Ok(())
+    replace_auth_worker(rb_self, worker)
 }
 
 #[cfg(feature = "plain")]
@@ -229,7 +237,7 @@ fn set_plain_authenticator(
 ) -> RbResult<()> {
     if rb_self.materialized.read().unwrap().is_some() {
         if let Some(worker) = worker.take() {
-            worker.stop();
+            worker.request_stop();
         }
         return Err(RubyErr::runtime(
             "PLAIN authentication must be configured before bind or connect",
@@ -248,7 +256,7 @@ fn set_plain_authenticator(
     } else {
         drop(options_guard);
         if let Some(worker) = worker.take() {
-            worker.stop();
+            worker.request_stop();
         }
         return Err(RubyErr::runtime(
             "PLAIN authentication requires a PLAIN server socket",
@@ -256,13 +264,8 @@ fn set_plain_authenticator(
     }
     drop(options_guard);
 
-    let previous = rb_self.auth_worker.lock().unwrap().take();
-    if let Some(previous) = previous {
-        previous.stop();
-    }
-    *rb_self.auth_worker.lock().unwrap() = worker;
     rb_self.plain_auth_configured.store(true, Ordering::Release);
-    Ok(())
+    replace_auth_worker(rb_self, worker)
 }
 
 #[cfg(feature = "plain")]
@@ -1064,28 +1067,13 @@ fn disown(rb_self: &RustSocket) -> bool {
 
 /// Marks the socket closed and takes what closing it needs, waking every
 /// waiter.
-fn take_for_close(
-    rb_self: &RustSocket,
-    wait_for_auth_worker: bool,
-    linger: CloseLinger,
-) -> Option<runtime::Teardown> {
+fn take_for_close(rb_self: &RustSocket, linger: CloseLinger) -> Option<runtime::Teardown> {
     if disown(rb_self) {
         return None;
     }
 
     // Before the waiters wake, so that they see it.
     rb_self.closed.store(true, Ordering::Release);
-    #[cfg(any(feature = "curve", feature = "plain"))]
-    {
-        let worker = rb_self.auth_worker.lock().unwrap().take();
-        if let Some(worker) = worker {
-            if wait_for_auth_worker {
-                worker.stop();
-            } else {
-                worker.request_stop();
-            }
-        }
-    }
     let m = rb_self.materialized.write().unwrap().take()?;
     m.signals.wake_all();
     let mut signals = rb_self.signals.lock().unwrap();
@@ -1102,6 +1090,14 @@ fn take_for_close(
             CloseLinger::Override(linger) => linger,
         },
     })
+}
+
+fn stop_auth_worker(rb_self: &RustSocket) -> RbResult<()> {
+    #[cfg(any(feature = "curve", feature = "plain"))]
+    replace_auth_worker(rb_self, None)?;
+    #[cfg(not(any(feature = "curve", feature = "plain")))]
+    let _ = rb_self;
+    Ok(())
 }
 
 /// The linger one close uses.
@@ -1126,9 +1122,10 @@ fn close_linger(value: VALUE) -> RbResult<CloseLinger> {
 unsafe extern "C" fn rust_socket_close(rb_self: VALUE) -> VALUE {
     rb::wrap(|| {
         let rb_self = unsafe { rust_socket_ref(rb_self)? };
-        if let Some(teardown) = take_for_close(rb_self, true, CloseLinger::Configured) {
+        if let Some(teardown) = take_for_close(rb_self, CloseLinger::Configured) {
             runtime::destroy_socket(io_threads(), teardown);
         }
+        stop_auth_worker(rb_self)?;
         Ok(rb::qnil())
     })
 }
@@ -1138,9 +1135,10 @@ unsafe extern "C" fn rust_socket_close(rb_self: VALUE) -> VALUE {
 /// nothing to wait for. Ruby waits on the pipe through the fiber scheduler,
 /// so peers on the same thread keep running while the close lingers.
 /// `linger` overrides the configured linger for this close.
-fn rust_socket_close_start_impl(rb_self: &RustSocket, linger: CloseLinger) -> VALUE {
-    let Some(teardown) = take_for_close(rb_self, true, linger) else {
-        return rb::qnil();
+fn rust_socket_close_start_impl(rb_self: &RustSocket, linger: CloseLinger) -> RbResult<VALUE> {
+    let Some(teardown) = take_for_close(rb_self, linger) else {
+        stop_auth_worker(rb_self)?;
+        return Ok(rb::qnil());
     };
 
     let wait = Arc::new(CloseWait {
@@ -1153,14 +1151,16 @@ fn rust_socket_close_start_impl(rb_self: &RustSocket, linger: CloseLinger) -> VA
     let signal = CloseSignal(wait);
     runtime::spawn_destroy_socket(io_threads(), teardown, move || drop(signal));
 
-    rb::int_value(fd)
+    // An exception that ends this wait does not stop the close.
+    stop_auth_worker(rb_self)?;
+    Ok(rb::int_value(fd))
 }
 
 unsafe extern "C" fn rust_socket_close_start(rb_self: VALUE, linger: VALUE) -> VALUE {
     rb::wrap(|| {
         let rb_self = unsafe { rust_socket_ref(rb_self)? };
         let linger = close_linger(linger)?;
-        Ok(rust_socket_close_start_impl(rb_self, linger))
+        rust_socket_close_start_impl(rb_self, linger)
     })
 }
 

@@ -662,3 +662,30 @@ async fn an_inproc_bind_connects_the_sockets_that_wait() {
         assert_eq!(pull.recv().await.unwrap(), Message::single("hello"));
     }
 }
+
+// -- XSUB/XPUB ---------------------------------------------------------------
+
+/// What an XSUB sends before it has a publisher waits for one, up to the send
+/// HWM, and `close()` lingers for it.
+#[tokio::test]
+async fn messages_of_an_xsub_wait_for_the_publisher() {
+    let tcp = test_support::Unbound::tcp();
+    for unbound in [tcp, test_support::Unbound::inproc("waiting-messages")] {
+        let subscriber = Socket::new(SocketType::XSub, opts().send_hwm(2).linger_forever());
+        subscriber.connect(unbound.endpoint.clone()).await.unwrap();
+        subscriber.subscribe("topic").await.unwrap();
+        for body in ["one", "two", "dropped"] {
+            subscriber.send(Message::single(body)).await.unwrap();
+        }
+        let closing = tokio::spawn(subscriber.close());
+
+        let publisher = Socket::new(SocketType::XPub, Options::default().linger(Duration::ZERO));
+        unbound.bind(&publisher).await;
+        for expected in ["\x01topic", "one", "two", "\x00topic"] {
+            let received = tokio::time::timeout(TIMEOUT, publisher.recv()).await;
+            let received = received.expect(expected).unwrap();
+            assert_eq!(received, Message::single(expected));
+        }
+        closing.await.unwrap().unwrap();
+    }
+}

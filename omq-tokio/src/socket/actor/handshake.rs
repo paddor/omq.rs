@@ -298,6 +298,7 @@ impl SocketDriver {
 
         self.replay_state_to_peer(&ready.handle, ready.subs_replay)
             .await;
+        self.send_kept_upstream(peer_id, ready.route_id);
         self.settle_replay(peer_id).await;
     }
 

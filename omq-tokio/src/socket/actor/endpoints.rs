@@ -25,6 +25,8 @@ pub(super) struct DialStart {
     pub(super) first_route: Option<u64>,
     /// The queue of the route this dial loop replaces.
     pub(super) queue: Option<CarriedQueue>,
+    /// The messages that an XSUB keeps for the route.
+    pub(super) upstream: std::collections::VecDeque<crate::Message>,
     pub(super) contested: Option<ContestedIdentity>,
     /// The fan-out lane that served the route.
     pub(super) lane_start: Option<crate::routing::LaneStart>,
@@ -571,6 +573,7 @@ impl SocketDriver {
             first_delay,
             first_route,
             queue,
+            upstream,
             contested,
             lane_start,
         } = start;
@@ -618,6 +621,7 @@ impl SocketDriver {
             route_id,
             first_route: first_route.unwrap_or(route_id),
             queue: RouteQueue::new(send_pipe_rx),
+            upstream,
             failed_attempts,
             contested,
             lane_start,

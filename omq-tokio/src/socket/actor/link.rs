@@ -100,6 +100,8 @@ pub(crate) enum SocketCommand {
         change: omq_proto::proto::Command,
         ack: oneshot::Sender<Result<super::subscriptions::Backlog>>,
     },
+    /// XSUB: send a message that is no subscription to every publisher.
+    SendUpstream(omq_proto::Message),
     /// Tear down a previously-established listener for `endpoint`.
     Unbind {
         endpoint: Endpoint,

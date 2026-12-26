@@ -421,8 +421,10 @@ impl SocketDriver {
         let hwm = self.options.send_queue_capacity();
 
         // Lossy fan-out and ROUTER drop once the inbox is full. It must hold
-        // the send HWM to drop where libzmq does.
-        let data = if queues && self.routing.send_strategy.drops_when_full() {
+        // the send HWM to drop where libzmq does. So does XSUB, whose lane
+        // exists from its first message on.
+        let lossy = queues && self.routing.send_strategy.drops_when_full();
+        let data = if lossy || self.socket_type == SocketType::XSub {
             crate::engine::data_inbox::hwm_channel(hwm)
         } else {
             crate::engine::data_inbox::channel(PEER_INBOX_CAP.min(hwm))

@@ -31,11 +31,6 @@ pub(crate) fn send_bytes(sock: &Arc<OmqSocket>, data: &[u8], flags: c_int) -> c_
         return send_zap_bytes(sock, data, flags, ret_len);
     }
 
-    // XSUB: intercept subscription frames.
-    if sock.socket_type == omq_tokio::SocketType::XSub && !data.is_empty() {
-        return send_xsub_subscription(sock, data, SendCall::new(sock, ret_len, flags));
-    }
-
     let call = SendCall::new(sock, ret_len, flags);
 
     if sock.socket_type == omq_tokio::SocketType::Stream {
@@ -47,6 +42,13 @@ pub(crate) fn send_bytes(sock: &Arc<OmqSocket>, data: &[u8], flags: c_int) -> c_
     let accum = unsafe { sock.send.accum.get() };
     // SAFETY: libzmq sockets are accessed by at most one application thread.
     let retry = unsafe { sock.send.retry.get() };
+
+    if sock.socket_type == omq_tokio::SocketType::XSub
+        && accum.is_empty()
+        && matches!(data.first(), Some(0x00 | 0x01))
+    {
+        return send_xsub_subscription(sock, data, call);
+    }
 
     // The route is checked where a message starts. A later frame joins the
     // staged ones, and the final submit reports a missing peer: it keeps
@@ -136,14 +138,14 @@ fn sends_one_frame(socket_type: omq_tokio::SocketType) -> bool {
     )
 }
 
-/// XSUB data frames are subscription commands: a leading 0x01 subscribes,
-/// 0x00 unsubscribes, and any other first byte subscribes to the whole frame.
+/// A frame that starts an XSUB message with 0x01 subscribes, one with 0x00
+/// unsubscribes. All else is a message for the publishers.
 fn send_xsub_subscription(sock: &Arc<OmqSocket>, data: &[u8], call: SendCall) -> c_int {
-    let bytes = Bytes::copy_from_slice(data);
-    let change = match bytes[0] {
-        0x01 => Command::Subscribe(bytes.slice(1..)),
-        0x00 => Command::Cancel(bytes.slice(1..)),
-        _ => Command::Subscribe(bytes),
+    let prefix = Bytes::copy_from_slice(&data[1..]);
+    let change = if data[0] == 0x01 {
+        Command::Subscribe(prefix)
+    } else {
+        Command::Cancel(prefix)
     };
 
     c_try!(change_topics(sock, change, call.flags));

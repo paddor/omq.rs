@@ -21,7 +21,7 @@ use tokio::task::JoinHandle;
 
 use crate::conversions;
 use crate::dispatch;
-use crate::error::{map_err, timeout_err};
+use crate::error::{map_err, send_err, timeout_err};
 use crate::fd::{self, SocketFd};
 use crate::frame::Frame;
 use crate::interrupt;
@@ -1449,7 +1449,7 @@ fn wait_send(
         (!matches!(sent, Err(PError::Timeout))).then_some(sent)
     });
     match waited {
-        Ok(Some(sent)) => sent.map_err(|e| Unsent::from(map_err(e))),
+        Ok(Some(sent)) => sent.map_err(|e| Unsent::from(send_err(sock.socket_type(), e))),
         Ok(None) => Err(Unsent {
             error: timeout_err(),
             message: Some(msg),
@@ -1493,9 +1493,9 @@ impl Socket {
             omq_tokio::SocketType::Req | omq_tokio::SocketType::Rep
         ) && !self.inner.rxbuf.lock().unwrap().is_empty()
         {
-            return Err(Unsent::from(map_err(PError::Protocol(
-                "receive remaining multipart frames before sending".into(),
-            ))));
+            let error =
+                PError::Protocol("receive remaining multipart frames before sending".into());
+            return Err(Unsent::from(send_err(self.inner.socket_type, error)));
         }
         let no_block = flags & crate::constants::NOBLOCK != 0;
         let sock = self.inner.ensure_blocking_socket()?;
@@ -1503,7 +1503,7 @@ impl Socket {
         let result = match sock.try_send(msg) {
             Ok(()) => return Ok(()),
             Err(TrySendError::Closed) => Err(Unsent::from(map_err(PError::Closed))),
-            Err(TrySendError::Error(e)) => Err(Unsent::from(map_err(e))),
+            Err(TrySendError::Error(e)) => Err(Unsent::from(send_err(self.inner.socket_type, e))),
             Err(TrySendError::Full(msg)) if no_block => Err(Unsent {
                 error: timeout_err(),
                 message: Some(msg),

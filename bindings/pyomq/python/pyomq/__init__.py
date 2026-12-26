@@ -181,11 +181,19 @@ NULL: Final = 0
 PLAIN: Final = 1
 CURVE: Final = 2
 
-ETERM: Final = 156384765
-ENOTSOCK: Final = 108
 COPY_THRESHOLD: Final = 65536
 
 # errno constants (pyzmq exposes these at top level)
+EFSM: Final = 156384763
+ENOCOMPATPROTO: Final = 156384764
+ETERM: Final = error.ETERM
+EMTHREAD: Final = 156384766
+ENOTSOCK: Final[int] = _errno.ENOTSOCK
+EPROTONOSUPPORT: Final[int] = _errno.EPROTONOSUPPORT
+ENOBUFS: Final[int] = _errno.ENOBUFS
+ENETDOWN: Final[int] = _errno.ENETDOWN
+ECONNREFUSED: Final[int] = _errno.ECONNREFUSED
+EINPROGRESS: Final[int] = _errno.EINPROGRESS
 EAGAIN: Final[int] = _errno.EAGAIN
 ENOTSUP: Final[int] = _errno.ENOTSUP
 EINVAL: Final[int] = _errno.EINVAL
@@ -227,8 +235,16 @@ atexit.register(_native._end_callbacks)
 # ── Top-level functions ──────────────────────────────────────────────
 
 
+_STRERROR: Final[dict[int, str]] = {
+    EFSM: "Operation cannot be accomplished in current state",
+    ENOCOMPATPROTO: "The protocol is not compatible with the socket type",
+    ETERM: "Context was terminated",
+    EMTHREAD: "No thread available",
+}
+
+
 def strerror(errno: int) -> str:
-    return os.strerror(errno)
+    return _STRERROR.get(errno) or os.strerror(errno)
 
 
 def zmq_version() -> str:
@@ -2197,6 +2213,16 @@ __all__ = [  # noqa: RUF022
     "pyomq_version",
     "pyomq_version_info",
     # errno constants
+    "EFSM",
+    "ENOCOMPATPROTO",
+    "ETERM",
+    "EMTHREAD",
+    "ENOTSOCK",
+    "EPROTONOSUPPORT",
+    "ENOBUFS",
+    "ENETDOWN",
+    "ECONNREFUSED",
+    "EINPROGRESS",
     "EAGAIN",
     "ENOTSUP",
     "EINVAL",
@@ -2220,8 +2246,6 @@ __all__ = [  # noqa: RUF022
     "Message",
     "Frame",
     # extra constants
-    "ETERM",
-    "ENOTSOCK",
     "COPY_THRESHOLD",
     # curve
     "curve_keypair",

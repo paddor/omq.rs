@@ -1,6 +1,7 @@
 //! ZMQError exception class + Error → errno mapping.
 
 use omq_proto::error::Error;
+use omq_proto::proto::SocketType;
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
@@ -15,9 +16,9 @@ create_exception!(
 );
 create_exception!(_native, ZMQError, ZMQBaseError, "ZMQ error with errno.");
 
-// libzmq's ETERM constant. POSIX errno 156 isn't standard so libzmq
-// picks a value in the range that doesn't collide on supported OSes.
-pub const ETERM: i32 = 156;
+// Errors that only libzmq has, with its numbers.
+const EFSM: i32 = 156_384_763;
+const ETERM: i32 = 156_384_765;
 
 // Python's Windows socket errno constants use Winsock codes, not CRT codes.
 #[cfg(windows)]
@@ -55,6 +56,18 @@ pub fn map_err(e: Error) -> PyErr {
         _ => (libc::EIO, "internal error".into()),
     };
     with_errno(errno, msg)
+}
+
+/// The error of a send. pyzmq tells a wrong state from a wrong socket type.
+pub fn send_err(socket_type: SocketType, e: Error) -> PyErr {
+    match (socket_type, e) {
+        (SocketType::Req | SocketType::Rep, Error::Protocol(m)) => with_errno(EFSM, m),
+        (
+            SocketType::Pull | SocketType::Sub | SocketType::Dish | SocketType::Gather,
+            Error::Protocol(m),
+        ) => with_errno(libc::ENOTSUP, m),
+        (_, e) => map_err(e),
+    }
 }
 
 pub fn timeout_err() -> PyErr {

@@ -26,7 +26,7 @@ use pyo3::types::{PyBytes, PyDict, PyList, PyType};
 
 use crate::conversions;
 use crate::dispatch;
-use crate::error::map_err;
+use crate::error::{map_err, send_err};
 use crate::frame::Frame;
 use crate::runtime::ContextInner;
 use crate::socket::{SocketInner, split_dish_message};
@@ -66,7 +66,9 @@ impl PendingSend {
                 Err(timeout_err())
             }
             Err(omq_tokio::TrySendError::Closed) => Err(map_err(PError::Closed)),
-            Err(omq_tokio::TrySendError::Error(error)) => Err(map_err(error)),
+            Err(omq_tokio::TrySendError::Error(error)) => {
+                Err(send_err(self.inner.socket_type, error))
+            }
         }
     }
 
@@ -97,9 +99,8 @@ fn submit(
         omq_tokio::SocketType::Req | omq_tokio::SocketType::Rep
     ) && !inner.rxbuf.lock().unwrap().is_empty()
     {
-        return Err(map_err(PError::Protocol(
-            "receive remaining multipart frames before sending".into(),
-        )));
+        let error = PError::Protocol("receive remaining multipart frames before sending".into());
+        return Err(send_err(inner.socket_type, error));
     }
     let (socket, queue) = {
         let guard = inner.materialized.read();
@@ -133,7 +134,7 @@ fn submit(
             Err(error)
         }
         Err(omq_tokio::TrySendError::Closed) => Err(map_err(PError::Closed)),
-        Err(omq_tokio::TrySendError::Error(error)) => Err(map_err(error)),
+        Err(omq_tokio::TrySendError::Error(error)) => Err(send_err(inner.socket_type, error)),
     }
 }
 

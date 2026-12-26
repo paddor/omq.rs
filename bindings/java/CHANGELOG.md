@@ -45,6 +45,9 @@
   PUSH and SCATTER that the socket had not taken yet, whatever the linger, for
   example all beyond the high water mark while no peer was there. The linger
   now covers them, also in `Context.close()`.
+- `Context.close()` closed its sockets one after the other. The linger of one
+  kept calls on the others waiting, forever if it had no limit, and all the
+  lingers added up. It now closes them at once.
 
 ## [0.6.6] - 2026-12-06
 

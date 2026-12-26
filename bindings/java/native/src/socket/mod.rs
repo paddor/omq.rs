@@ -10,7 +10,7 @@ use crate::error::{guard, jni_error, throw_java, throw_omq, throw_omq_for_endpoi
 use crate::ring::send::JavaSendRingShared;
 use bytes::Bytes;
 use jni::JNIEnv;
-use jni::objects::{JByteArray, JClass, JString};
+use jni::objects::{JByteArray, JClass, JLongArray, JString};
 use jni::sys::{jint, jlong, jstring};
 use omq_tokio::blocking::Socket as BlockingSocket;
 use omq_tokio::{Endpoint, Error, Options, Socket, SocketType};
@@ -224,6 +224,41 @@ pub extern "system" fn Java_io_omq_Native_socketShutdown(
             });
             Ok(())
         });
+
+        if let Err(error) = result {
+            throw_omq(env, error);
+        }
+    });
+}
+
+/// Closes sockets of one context at once, with their configured lingers.
+/// Skips handles that are 0.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_omq_Native_socketsShutdown(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handles: JLongArray<'_>,
+) {
+    guard(&mut env, (), |env| {
+        let result = (|| {
+            let len = env.get_array_length(&handles).map_err(jni_error)?;
+            let mut raw_handles = vec![0; len as usize];
+            env.get_long_array_region(&handles, 0, &mut raw_handles)
+                .map_err(jni_error)?;
+            let sockets = raw_handles
+                .into_iter()
+                .filter(|&handle| handle != 0)
+                .map(socket_from_handle)
+                .collect::<Result<Vec<_>, _>>()?;
+            let closes: Vec<_> = sockets
+                .iter()
+                .filter_map(|socket| socket.start_close(CloseLinger::Configured))
+                .collect();
+            if !closes.is_empty() {
+                sockets[0].ctx.block_on(futures::future::join_all(closes));
+            }
+            Ok(())
+        })();
 
         if let Err(error) = result {
             throw_omq(env, error);

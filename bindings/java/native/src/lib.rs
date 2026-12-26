@@ -93,5 +93,5 @@ pub use socket::{
     Java_io_omq_Native_socketLeave, Java_io_omq_Native_socketShutdown,
     Java_io_omq_Native_socketSubscribe, Java_io_omq_Native_socketUnbind,
     Java_io_omq_Native_socketUnsubscribe, Java_io_omq_Native_socketWaitConnected,
-    Java_io_omq_Native_socketWaitSubscribed,
+    Java_io_omq_Native_socketWaitSubscribed, Java_io_omq_Native_socketsShutdown,
 };

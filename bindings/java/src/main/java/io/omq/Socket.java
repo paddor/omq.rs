@@ -42,9 +42,7 @@ public final class Socket implements AutoCloseable {
         this.context = context;
         this.type = type;
         this.state = new State(
-                Native.socketCreate(contextHandle, type.code()),
-                owner,
-                type == SocketType.PUSH || type == SocketType.SCATTER);
+                Native.socketCreate(contextHandle, type.code()), owner);
         owner.add(state);
         this.cleanable = CLEANER.register(this, state);
     }
@@ -1900,14 +1898,12 @@ public final class Socket implements AutoCloseable {
     static final class State implements Runnable {
         private final AtomicLong handle;
         private final Set<State> owner;
-        private final boolean usesSendRing;
         private final SendRing sendRing = new SendRing();
         private final RecvRing recvRing = new RecvRing();
 
-        private State(long handle, Set<State> owner, boolean usesSendRing) {
+        private State(long handle, Set<State> owner) {
             this.handle = new AtomicLong(handle);
             this.owner = owner;
-            this.usesSendRing = usesSendRing;
         }
 
         @Override
@@ -1928,12 +1924,37 @@ public final class Socket implements AutoCloseable {
         }
 
         void close(long lingerMillis) {
+            long handle = takeHandle();
+            if (handle != 0) {
+                Native.socketShutdown(handle, lingerMillis);
+            }
+            release(handle);
+        }
+
+        /** Closes all sockets at once: the linger of one must not hold up calls on the others. */
+        static void closeAll(State[] states) {
+            long[] handles = new long[states.length];
+            for (int i = 0; i < states.length; i++) {
+                handles[i] = states[i].takeHandle();
+            }
+            Native.socketsShutdown(handles);
+            for (int i = 0; i < states.length; i++) {
+                states[i].release(handles[i]);
+            }
+        }
+
+        /** Rejects further calls. Returns 0 if the socket was closed before. */
+        private long takeHandle() {
             long handle = this.handle.getAndSet(0);
             if (handle != 0) {
-                if (usesSendRing) {
-                    sendRing.shutdown();
-                }
-                Native.socketShutdown(handle, lingerMillis);
+                sendRing.shutdown();
+            }
+            return handle;
+        }
+
+        /** Frees the socket after its shutdown, once the calls that waited have ended. */
+        private void release(long handle) {
+            if (handle != 0) {
                 synchronized (this) {
                     sendRing.close();
                     recvRing.close();

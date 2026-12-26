@@ -23,6 +23,10 @@ use omq_tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+mod send_order;
+
+use send_order::WaitingSends;
+
 #[napi_derive::module_init]
 fn init_async_runtime() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -147,7 +151,9 @@ impl SocketState {
 
 #[derive(Debug)]
 struct SocketState {
+    socket_type: SocketType,
     socket: RwLock<Option<omq_tokio::blocking::Socket>>,
+    waiting_sends: Arc<WaitingSends>,
     recv_cancels: Mutex<HashMap<u32, CancellationToken>>,
     closed: AtomicBool,
 }
@@ -292,7 +298,9 @@ impl NativeContext {
         let options = build_options(options)?;
         let socket = ctx.blocking_socket(socket_type, options);
         let inner = Arc::new(SocketState {
+            socket_type,
             socket: RwLock::new(Some(socket)),
+            waiting_sends: Arc::default(),
             recv_cancels: Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
         });
@@ -354,19 +362,12 @@ impl NativeSocket {
 
     #[napi]
     pub fn send(&self, parts: Vec<Uint8Array>) -> Result<()> {
-        self.with_socket_ref(|socket| {
-            socket
-                .send(message_from_parts(parts))
-                .map_err(map_omq_error)
-        })
+        self.send_message_sync(message_from_parts(parts))
     }
 
     #[napi(ts_return_type = "Promise<void>")]
     pub fn send_async(&self, env: Env, parts: Vec<Uint8Array>) -> Result<AsyncBlock<()>> {
-        let socket = self.socket_clone()?.into_async();
-        let message = message_from_parts(parts);
-        AsyncBlockBuilder::new(async move { socket.send(message).await.map_err(map_omq_error) })
-            .build(&env)
+        self.send_in_turn(&env, message_from_parts(parts))
     }
 
     #[napi(ts_return_type = "Promise<void>")]
@@ -376,10 +377,20 @@ impl NativeSocket {
         parts: Vec<Uint8Array>,
         routing_id: u32,
     ) -> Result<AsyncBlock<()>> {
+        self.send_in_turn(&env, message_from_parts(parts).with_routing_id(routing_id))
+    }
+
+    fn send_in_turn(&self, env: &Env, message: Message) -> Result<AsyncBlock<()>> {
         let socket = self.socket_clone()?.into_async();
-        let message = message_from_parts(parts).with_routing_id(routing_id);
-        AsyncBlockBuilder::new(async move { socket.send(message).await.map_err(map_omq_error) })
-            .build(&env)
+        let mut turn = self
+            .inner
+            .waiting_sends
+            .turn(self.inner.socket_type, &message);
+        AsyncBlockBuilder::new(async move {
+            turn.wait().await;
+            socket.send(message).await.map_err(map_omq_error)
+        })
+        .build(env)
     }
 
     #[napi]
@@ -403,6 +414,11 @@ impl NativeSocket {
     }
 
     fn try_send_message(&self, message: Message) -> Result<bool> {
+        let inner = &self.inner;
+        if inner.waiting_sends.precede(inner.socket_type, &message) {
+            return Ok(false);
+        }
+
         self.with_socket_ref(|socket| match socket.try_send(message) {
             Ok(()) => Ok(true),
             Err(TrySendError::Full(_)) => Ok(false),
@@ -413,38 +429,34 @@ impl NativeSocket {
 
     #[napi]
     pub fn send_sync(&self, parts: Vec<Uint8Array>) -> Result<()> {
-        self.with_socket_ref(|socket| {
-            socket
-                .send(message_from_parts(parts))
-                .map_err(map_omq_error)
-        })
+        self.send_message_sync(message_from_parts(parts))
     }
 
     #[napi]
     pub fn send_routed_sync(&self, parts: Vec<Uint8Array>, routing_id: u32) -> Result<()> {
-        self.with_socket_ref(|socket| {
-            socket
-                .send(message_from_parts(parts).with_routing_id(routing_id))
-                .map_err(map_omq_error)
-        })
+        self.send_message_sync(message_from_parts(parts).with_routing_id(routing_id))
     }
 
     #[napi]
     pub fn send_one_sync(&self, payload: Uint8Array) -> Result<()> {
-        self.with_socket_ref(|socket| {
-            socket
-                .send(Message::from_slice(payload.as_ref()))
-                .map_err(map_omq_error)
-        })
+        self.send_message_sync(Message::from_slice(payload.as_ref()))
     }
 
     #[napi]
     pub fn send_buffer_sync(&self, payload: BufferSlice) -> Result<()> {
-        self.with_socket_ref(|socket| {
-            socket
-                .send(Message::from_slice(payload.as_ref()))
-                .map_err(map_omq_error)
-        })
+        self.send_message_sync(Message::from_slice(payload.as_ref()))
+    }
+
+    fn send_message_sync(&self, message: Message) -> Result<()> {
+        let inner = &self.inner;
+        if inner.waiting_sends.precede(inner.socket_type, &message) {
+            inner
+                .waiting_sends
+                .turn(inner.socket_type, &message)
+                .wait_blocking();
+        }
+
+        self.with_socket_ref(|socket| socket.send(message).map_err(map_omq_error))
     }
 
     #[napi]

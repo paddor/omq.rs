@@ -9,6 +9,9 @@
 - A PUB, XPUB or RADIO over `ws://`, or over `tcp://` with CURVE, sends in order
   and keeps up to its send HWM of messages for a subscriber. A burst could
   arrive out of order, and drop messages although the queue had space.
+- Messages of `send()` calls that were not awaited keep their order when the
+  socket is full or has no peer yet. A later message could overtake the waiting
+  ones. `sendSync()` follows them, too.
 - `recvManySync()` returns the messages that an earlier receive had prefetched. It
   waited for one more, without a timeout for ever.
 

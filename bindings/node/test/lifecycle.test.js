@@ -4,7 +4,8 @@ const path = require("node:path");
 const test = require("node:test");
 const { promisify } = require("node:util");
 
-const { Context, Pull, Push } = require("../dist");
+const { Context, Dealer, Pull, Push, Router } = require("../dist");
+const { delay } = require("./support");
 const execFileAsync = promisify(execFile);
 
 test("initial DNS failures reject bind and connect", { timeout: 20000 }, async () => {
@@ -128,6 +129,82 @@ test("pending send resumes after a peer connects", async () => {
   } finally {
     pull.close();
     push.close();
+  }
+});
+
+test("sends that wait keep the order of the calls", async () => {
+  const push = new Push({ sendHighWaterMark: 5 });
+  const pull = new Pull({ receiveHighWaterMark: 5 });
+  const sends = [];
+  const send = (count) => {
+    for (let i = 0; i < count; i++) sends.push(push.send(String(sends.length)));
+  };
+  try {
+    const endpoint = await push.bind("tcp://127.0.0.1:0");
+    send(1000);
+    await pull.connect(endpoint);
+    for (let i = 0; i < 100; i++) {
+      await delay(0);
+      send(50);
+    }
+    for (let i = 0; i < sends.length; i++) {
+      assert.equal((await pull.recv({ signal: AbortSignal.timeout(5000) })).string(), String(i));
+    }
+    await Promise.all(sends);
+  } finally {
+    pull.close();
+    push.close();
+    await Promise.allSettled(sends);
+  }
+});
+
+test("sendSync follows the sends that wait", async () => {
+  const push = new Push();
+  const pull = new Pull();
+  try {
+    const endpoint = await push.bind("tcp://127.0.0.1:0");
+    const sends = [];
+    for (let i = 0; i < 300; i++) sends.push(push.send(String(i)));
+    await pull.connect(endpoint);
+    push.sendSync("last");
+    await Promise.all(sends);
+    for (let i = 0; i < 300; i++) assert.equal((await pull.recv()).string(), String(i));
+    assert.equal((await pull.recv()).string(), "last");
+  } finally {
+    pull.close();
+    push.close();
+  }
+});
+
+test("a send that waits for one peer does not hold up another", async () => {
+  const router = new Router({ routerMandatory: true, sendHighWaterMark: 1 });
+  const slow = new Dealer({ identity: "slow", receiveHighWaterMark: 1 });
+  const fast = new Dealer({ identity: "fast" });
+  const sends = [];
+  try {
+    const endpoint = await router.bind("tcp://127.0.0.1:0");
+    for (const dealer of [slow, fast]) {
+      await dealer.connect(endpoint);
+      await dealer.send("hello");
+      await router.recv();
+    }
+    const body = "x".repeat(1 << 20);
+    let waits = false;
+    while (!waits) {
+      const send = router.send(["slow", body]);
+      sends.push(send);
+      waits = await Promise.race([
+        send.then(() => false),
+        new Promise((resolve) => setTimeout(() => resolve(true), 50)),
+      ]);
+    }
+    await router.send(["fast", "through"]);
+    assert.equal((await fast.recv({ signal: AbortSignal.timeout(5000) })).string(), "through");
+  } finally {
+    router.close();
+    slow.close();
+    fast.close();
+    await Promise.allSettled(sends);
   }
 });
 

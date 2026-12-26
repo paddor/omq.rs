@@ -101,6 +101,7 @@ down and reconnects.
 | RECONNECT_STOP_HANDSHAKE_FAILED | Reclassify as protocol_error | A peer's fatal handshake ERROR stops redial (`ConnectStopped`) unless `reconnect_after_refusal` is set; local protocol, timeout, and IO errors retry | **~** similar effect |
 | RECONNECT_STOP_AFTER_DISCONNECT | Stop after zmq_disconnect() | CancellationToken on disconnect | **=** equivalent |
 | Resubscription on reconnect | Hiccup pipe -> SUB/XSUB/DISH resend subs | Subscriptions re-sent on new connection | **=** |
+| STREAM routing ID after a reconnect | A connecting socket keeps the ID | Each connection has a new ID. `ZMQ_ROUTING_ID` reads the last one | **~** |
 
 ---
 
@@ -137,7 +138,7 @@ down and reconnects.
 
 | Area | libzmq | omq.rs | Gap? |
 |------|--------|--------|------|
-| LB round-robin (PUSH/DEALER) | Index-based, skip full pipes; no ready bound pipe mutes sends; connect pipes can queue before READY | Active per-peer pipes plus connect-side pre-ready pipes; bound no-pipe sends mute | **~** |
+| LB round-robin (PUSH/DEALER) | Index-based, skip full pipes; no ready bound pipe mutes sends; connect pipes can queue before READY | Active per-peer pipes plus connect-side pre-ready pipes; bound no-pipe sends mute. A new peer takes a random place in the order, not the last one | **~** |
 | FQ round-robin (PULL/ROUTER recv) | Index-based, assert on mid-msg pipe death | Per-peer drivers feed bounded recv queue | **~** |
 | PUB fan-out: slow sub blocks all | No; slow sub mutes and drops | Per-sub independent queues; slow sub drops | **=** |
 | PUB fan-out: ref counting | Manual rm_refs on failure | Bytes Arc clone | **=** equivalent |
@@ -173,7 +174,7 @@ down and reconnects.
 | COMMAND + MORE | Abort | Error::Protocol | **=** |
 | Malformed commands | Per-command size checks | Per-command size + content checks | **=** |
 | PING missing TTL | Error | Error::Protocol | **=** |
-| PING context >16 bytes | Error | Error::Protocol | **=** |
+| PING context >16 bytes | Cut to 16 bytes | Error::Protocol | **~** stricter |
 | ERROR reason not UTF-8 | Not checked (binary) | Error::Protocol | **=** stricter |
 | READY property truncated | Error | Error::Protocol | **=** |
 | Data frame during handshake | Not explicitly checked | Error::HandshakeFailed | **=** |

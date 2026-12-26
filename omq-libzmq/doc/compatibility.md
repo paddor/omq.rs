@@ -28,6 +28,8 @@ performance, or support for every draft/platform feature.
 - `zmq_connect_peer()` is a stub: it returns zero for the historical ABI
   shape but sets `errno` to `ENOTSUP`. `zmq_disconnect_peer()` works on SERVER
   sockets only; on others it returns `-1` with `ENOTSUP`.
+- A `ZMQ_PEER` socket names its peers in a first message frame, like a ROUTER.
+  It ignores `zmq_msg_set_routing_id()` and drops a message without that frame.
 - `ZMQ_STREAM` works over `tcp://` only. On any other transport `zmq_bind()` and
   `zmq_connect()` fail with `ENOCOMPATPROTO`.
 - `zmq_socket_monitor_versioned()` supports monitor version 1 only. Monitor v2
@@ -37,12 +39,29 @@ performance, or support for every draft/platform feature.
 - `zmq_sendiov()` and `zmq_recviov()` return `ENOTSUP`.
 - `zmq_ppoll()` delegates to `zmq_poll()` only when `sigmask` is null. A
   non-null signal mask returns `ENOTSUP`.
+- `zmq_msg_get()` with `ZMQ_SRCFD` returns -1 with `EINVAL`.
 - `zmq_poller_fd()` returns `EINVAL`; the poller is implemented over
   `zmq_poll()` and has no native fd.
 - SCTP, VMCI, NORM, PGM/EPGM, and DGRAM transports are not implemented.
+- `zmq_connect()` takes no source address: `tcp://source:port;target:port`
+  returns `-1` with `EINVAL`.
+- `zmq_bind()` takes no name of a network interface: `tcp://eth0:5555` returns
+  `-1` with `ENODEV`. Bind the address of the interface or `*`.
 - `inproc://` has no security. A socket with PLAIN, CURVE or a `ZMQ_ZAP_DOMAIN`
   gets `EINVAL` from `zmq_bind()` and `zmq_connect()` there; libzmq ignores these
   options over inproc. Use another socket for it.
+- Over inproc, only sockets of matching types connect, as over the network. In
+  libzmq a `ZMQ_PAIR` can send to a `ZMQ_PULL` there. Here the calls succeed, but
+  no message arrives.
+- `zmq_disconnect()` does not discard what the socket has received already. libzmq
+  does. The messages stay readable, whole and in order.
+- When messages of several peers wait, every second receive takes one of the peer
+  that connected first, and the others share the rest. A `ZMQ_ROUTER` takes
+  messages from the network in the order in which they came. libzmq takes one
+  message from each peer in turn.
+- Over inproc, a message can arrive a moment after `zmq_send()` has returned: at
+  a `ZMQ_ROUTER`, with `ZMQ_CONFLATE`, and at a socket with several peers. In
+  libzmq it is there at once. Give the receive or `zmq_poll()` a timeout.
 
 ## Forked Processes
 
@@ -52,6 +71,30 @@ leave the parent's sockets alone. In libzmq `zmq_ctx_term()` returns -1 with
 `EINTR`. Do nothing else with these sockets in the child. Calls such as
 `zmq_unbind()` and a blocking `zmq_recv()` fail there with `ETERM`, in libzmq
 with `EINTR`.
+
+## Behavior That Differs
+
+- `zmq_disconnect()` drops messages that `zmq_send()` accepted for the endpoint
+  and that have not left yet. libzmq still delivers them, for as long as
+  `ZMQ_LINGER` allows. Close the socket instead if they matter: `zmq_close()`
+  delivers what is queued.
+- `zmq_unbind()` only stops new connections. Those that the endpoint accepted
+  stay and go on to get messages; libzmq ends them.
+- A `ZMQ_RADIO` refuses a message without a group with `EPROTONOSUPPORT`. libzmq
+  takes it, but it reaches nobody.
+- `zmq_unbind()` takes the address as `zmq_bind()` got it, such as
+  `tcp://*:5555`, as well as the one of `ZMQ_LAST_ENDPOINT`. libzmq knows only
+  the latter.
+- PUSH, DEALER, REQ, CLIENT and SCATTER send to their peers in turn, but in a
+  random order. In libzmq it is the one in which they connected.
+- NULL and CURVE servers with a `ZMQ_ZAP_DOMAIN` let nobody in while no ZAP
+  handler is bound, and clients keep trying. libzmq needs
+  `ZMQ_ZAP_ENFORCE_DOMAIN` for that and lets everybody in without it.
+- `ZMQ_HEARTBEAT_IVL` sends nothing to peers that greet with ZMTP 3.0, such as
+  older versions of libzmq. ZMTP 3.0 has no PING. A PING with a context longer
+  than 16 bytes ends the connection; libzmq cuts the context.
+- `ZMQ_HANDSHAKE_IVL` defaults to 10 seconds, not 30. 0 sets that default too,
+  where libzmq waits without a limit.
 
 ## Monitor Events
 
@@ -89,8 +132,10 @@ Subscriptions, joins and `zmq_socket_monitor()` may come first. After that, only
 `ZMQ_SNDTIMEO`, `ZMQ_RCVTIMEO`, `ZMQ_LINGER` and the two `ZMQ_REQ` options still
 apply, and the compression options and `ZMQ_IPV6` for later endpoints. Security
 options and OMQ limits then fail with `EBUSY`; the others return 0 and read back,
-without effect. libzmq applies some to later endpoints, such as the HWMs, and
-others at once, such as `ZMQ_ROUTER_MANDATORY` and `ZMQ_XPUB_VERBOSE`.
+without effect. libzmq applies most of them to later endpoints, and some at once,
+such as the HWMs, `ZMQ_ROUTER_MANDATORY`, `ZMQ_XPUB_VERBOSE` and
+`ZMQ_XPUB_NODROP`. A PUB or XPUB that sets the last one only after `zmq_bind()`
+goes on dropping messages.
 
 These options are accepted without an error and have no effect:
 
@@ -110,6 +155,8 @@ These options are accepted without an error and have no effect:
   `ZMQ_NORM_*` options.
 
 A program that depends on one of the first three groups does not work with OMQ.
+`ZMQ_METADATA` takes strings that libzmq refuses. `ZMQ_TOPICS_COUNT` always
+reads 0.
 
 `ZMQ_SNDHWM` and `ZMQ_RCVHWM` count messages. libzmq reads 0 as no limit; OMQ
 bounds every queue, so 0 sets the largest bound, 1,048,576 messages. Queues grow
@@ -117,6 +164,12 @@ with the backlog, not up front. The option reads back as 0.
 
 An inproc pipe holds the sender's `ZMQ_SNDHWM` plus the receiver's `ZMQ_RCVHWM`,
 rounded up to a power of two. DEALER to ROUTER can hold more.
+
+`ZMQ_ROUTER_HANDOVER` is 1 unless a program sets it to 0; libzmq's default is 0.
+A new peer with the routing ID of a connected one then takes the ID over, if
+both have the same credentials, and the older connection ends. That connection
+reconnects and takes the ID back, so two running peers with one routing ID lose
+messages. With 0, ROUTER refuses the new peer.
 
 `ZMQ_BACKLOG` sets the listen backlog of TCP, WebSocket and IPC listeners. It
 defaults to 1024, not libzmq's 100.
@@ -138,7 +191,10 @@ handshake-failed bits stop automatic retries until an explicit reconnect.
 
 `ZMQ_THREAD_SAFE` returns 0. Match libzmq discipline: one application thread
 uses a socket at a time. It may pass the socket to another thread with a full
-fence, such as the one of a mutex or a thread start.
+fence, such as the one of a mutex or a thread start. This includes CLIENT,
+SERVER, RADIO, DISH, GATHER, SCATTER, PEER and CHANNEL, which libzmq lets several
+threads use at once. In OMQ, a blocking send can then hang; put a lock around
+the calls.
 
 Unnamed contexts use background thread names such as `OMQ0/IO/0`. Contexts
 configured with more than one IO thread also have an `OMQ0/Ctrl` thread.

@@ -181,9 +181,9 @@ pub struct Materialized {
     /// A conflating socket keeps its messages itself, where newer ones replace
     /// them. The ring stays empty.
     pub latest: Option<LatestReceiver>,
-    /// On a socket that tells the program when it cannot route a message:
-    /// whether the send pump has one that waits for room. The others go
-    /// straight to the socket.
+    /// On a socket that tells the program when it cannot send a message (PEER,
+    /// REQ, and a mandatory ROUTER): whether the send pump has one that waits for
+    /// room. The others go straight to the socket.
     pub routing: Option<Arc<AtomicBool>>,
     pub signals: Arc<Signals>,
     pub recv_space: Arc<tokio::sync::Notify>,

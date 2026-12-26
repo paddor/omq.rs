@@ -41,6 +41,8 @@
   - on PULL, SUB, DISH, and GATHER sockets
 - `recv` raises on PUSH, PUB, RADIO, and SCATTER sockets, and does not wait
   forever.
+- A REQ socket can send again once the server that had its request is gone. It
+  raised "REQ must receive before sending again" from then on.
 - `wait_readable` returns at once while messages wait. It could wait for the next
   one, if several had come at the same time.
 - Opening a socket without enough file descriptors raises `Errno::EMFILE`, and

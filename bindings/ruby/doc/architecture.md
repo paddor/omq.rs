@@ -46,10 +46,9 @@ materialization.
 
 Ruby sends are converted to native `Message` values and queued through an
 async SPSC ring. A Rust send pump drains that ring and calls `Socket::send` on
-the OMQ runtime, where an error reaches nobody. REP, PEER, and ROUTER with
+the OMQ runtime, where an error reaches nobody. REQ, REP, PEER, and ROUTER with
 `router_mandatory` call `Socket::try_send` from Ruby instead, so that `send` can
-raise. For PEER and ROUTER, the ring then holds the one message that waits for
-room.
+raise. Except for REP, the ring then holds the one message that waits for room.
 
 Receives use a Rust producer / Ruby consumer SPSC ring. A Rust receive pump
 awaits `Socket::recv`, fills the ring, opportunistically drains more messages

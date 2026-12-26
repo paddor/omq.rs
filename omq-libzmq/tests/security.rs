@@ -943,6 +943,7 @@ fn malformed_zap_router_reply_fails_authentication_closed() {
     set_bytes(push, ZMQ_PLAIN_USERNAME, b"alice");
     set_bytes(push, ZMQ_PLAIN_PASSWORD, b"secret");
     helpers::set_timeouts(push, 300);
+    helpers::set_int_opt(push, ZMQ_LINGER, 0);
     assert_eq!(zmq_connect(push, addr.as_ptr()), 0);
     assert_eq!(zmq_send(push, b"blocked".as_ptr().cast(), 7, 0), 7);
     sent_tx.send(()).unwrap();
@@ -1371,6 +1372,39 @@ fn plain_server_without_zap_fails_closed() {
     zmq_close(push);
     zmq_close(pull);
     zmq_ctx_term(ctx);
+}
+
+/// A refusal is final for the client, a server without an answer is not.
+#[test]
+fn a_client_tries_again_until_the_zap_handler_answers() {
+    for bad_answer_first in [false, true] {
+        let ctx = zmq_ctx_new();
+        let bad = bad_answer_first.then(|| start_zap_handler(ctx, ZMQ_REP, |_| vec![vec![]]));
+        let pull = zmq_socket(ctx, ZMQ_PULL);
+        helpers::set_int_opt(pull, ZMQ_PLAIN_SERVER, 1);
+        helpers::set_timeouts(pull, 5000);
+        let addr = helpers::bind_random_tcp(pull);
+
+        let push = zmq_socket(ctx, ZMQ_PUSH);
+        set_bytes(push, ZMQ_PLAIN_USERNAME, b"alice");
+        set_bytes(push, ZMQ_PLAIN_PASSWORD, b"secret");
+        helpers::set_timeouts(push, 5000);
+        assert_eq!(zmq_connect(push, addr.as_ptr()), 0);
+        match bad {
+            Some(bad) => drop(bad.join().unwrap()),
+            None => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+
+        let zap = start_plain_zap_handler(ctx);
+        assert_eq!(zmq_send(push, b"late".as_ptr().cast(), 4, 0), 4);
+        let mut buf = [0u8; 16];
+        assert_eq!(zmq_recv(pull, buf.as_mut_ptr().cast(), buf.len(), 0), 4);
+
+        zap.join().unwrap();
+        zmq_close(push);
+        zmq_close(pull);
+        zmq_ctx_term(ctx);
+    }
 }
 
 #[test]

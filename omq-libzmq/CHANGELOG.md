@@ -265,6 +265,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ZMQ_EVENT_CONNECT_DELAYED`, `ZMQ_EVENT_CLOSED` and `ZMQ_EVENT_CONNECT_RETRIED`,
   a lost connection only the last. A connection that the socket itself ends is
   not reported as disconnected.
+- A ZAP reply keeps its status when a user ID comes with a status other than 200,
+  or when the user ID or the status text is not ASCII, as in libzmq. Such a reply
+  counted as status 500: a client stopped trying after a 300, and one with such a
+  user ID was refused.
 - A PUB, XPUB, XSUB, ROUTER, STREAM, SERVER, RADIO or PEER socket is writable
   before its first `zmq_bind` or `zmq_connect`, as in libzmq. It reported no
   `ZMQ_POLLOUT` although it took messages, so an event loop that waits for that
@@ -275,6 +279,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   happen for a moment.
 - `ZMQ_SNDBUF` and `ZMQ_RCVBUF` read back as -1 while they are not set, as in
   libzmq, not 0.
+- A client tries again while the ZAP handler of the server is not bound yet, is
+  gone, does not answer or answers rubbish, as with libzmq. The server refused
+  it with status 500, and then the client gave up for ever: it never connected
+  if the handler started a moment later, and `zmq_send` could block for good.
 - A peer that leaves in the middle of a message no longer fails the last frame of
   a `ZMQ_STREAM` or a mandatory `ZMQ_ROUTER` with `EHOSTUNREACH`. As in libzmq,
   only the routing ID reports a missing peer; the rest is dropped.

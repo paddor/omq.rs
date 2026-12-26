@@ -41,43 +41,38 @@ fn response_accepts_all_standard_statuses() {
 }
 
 #[test]
-fn response_rejects_bad_envelope_and_strings() {
+fn response_rejects_bad_envelope() {
     for frames in [
         vec![b"1.0".as_slice(), b"1", b"200", b"", b""],
         vec![b"1.0".as_slice(), b"1", b"200", b"", b"", b"", b"extra"],
         vec![b"1.1".as_slice(), b"1", b"200", b"", b"", b""],
         vec![b"1.0".as_slice(), b"2", b"200", b"", b"", b""],
         vec![b"1.0".as_slice(), b"1", b"201", b"", b"", b""],
-        vec![b"1.0".as_slice(), b"1", b"200", b"\x80", b"", b""],
-        vec![b"1.0".as_slice(), b"1", b"200", b"", b"\x80", b""],
-        vec![b"1.0".as_slice(), b"1", b"400", b"", b"user", b""],
         vec![b"1.0".as_slice(), b"1", b"500", b"", b"", b"metadata"],
     ] {
         let frames: Vec<Bytes> = frames.into_iter().map(Bytes::copy_from_slice).collect();
         assert!(parse_response(&frames, b"1").is_err());
     }
+}
 
-    let long = Bytes::from(vec![b'x'; 256]);
-    let frames = [
-        Bytes::from_static(b"1.0"),
-        Bytes::from_static(b"1"),
-        Bytes::from_static(b"200"),
-        long,
-        Bytes::new(),
-        Bytes::new(),
-    ];
-
-    assert!(parse_response(&frames, b"1").is_err());
-    let frames = [
-        Bytes::from_static(b"1.0"),
-        Bytes::from_static(b"1"),
-        Bytes::from_static(b"200"),
-        Bytes::new(),
-        Bytes::from(vec![b'x'; 256]),
-        Bytes::new(),
-    ];
-
-    assert!(parse_response(&frames, b"1").is_err());
+/// Handlers in use send a user ID with any status, and texts that are not
+/// ASCII. Taking such a reply for a malformed one makes a 300 a 500, and then a
+/// client gives up in place of trying again.
+#[test]
+fn response_strings_do_not_change_the_status() {
+    use omq_tokio::AuthenticationStatus;
+    let name = b"J\xc3\xb6rg".as_slice();
+    for (status, expected, user_id) in [
+        (b"200", AuthenticationStatus::Success, Some(name)),
+        (b"300", AuthenticationStatus::TemporaryFailure, None),
+        (b"400", AuthenticationStatus::Denied, None),
+        (b"500", AuthenticationStatus::InternalError, None),
+    ] {
+        let frames = [b"1.0".as_slice(), b"1", status, b"\xc3\xbc", name, b""];
+        let result = parse_response(&frames.map(Bytes::copy_from_slice), b"1").unwrap();
+        assert_eq!(result.status, expected);
+        assert_eq!(result.user_id.as_deref(), user_id);
+    }
 }
 
 #[test]

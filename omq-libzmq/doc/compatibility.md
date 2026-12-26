@@ -57,7 +57,7 @@ with `EINTR`.
 
 `ZMQ_EVENT_HANDSHAKE_FAILED_PROTOCOL` always has the value
 `ZMQ_PROTOCOL_ERROR_ZMTP_UNSPECIFIED`. A ZAP handler that is missing, does not
-answer or sends a malformed reply counts as status 500, so it is reported as
+answer or sends a malformed reply counts as status 300, so it is reported as
 `ZMQ_EVENT_HANDSHAKE_FAILED_AUTH`. Events that carry a file descriptor in libzmq
 have the value 0. Inproc connections are reported too.
 

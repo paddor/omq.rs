@@ -13,8 +13,7 @@ const (
 	recvRingControlHead = 0
 	recvRingControlTail = 128
 
-	recvRingFlagMultipart = 1
-	recvRingFlagExternal  = 2
+	recvRingFlagExternal = 2
 )
 
 type recvRingDesc struct {
@@ -68,11 +67,13 @@ func newRecvRing(socket *nativeSocket, ringSize int) (*recvRing, error) {
 }
 
 func (r *recvRing) tryRecvInto(dst []byte) (int, error) {
-	return r.recvInto(dst, 0)
-}
-
-func (r *recvRing) recvIntoBlocking(dst []byte) (int, error) {
-	return r.recvInto(dst, -1)
+	if r == nil || r.handle == nil {
+		return 0, ErrClosed
+	}
+	if err := r.fillIfEmpty(); err != nil {
+		return 0, err
+	}
+	return r.takeInto(dst)
 }
 
 func (r *recvRing) recvIntoCancelable(dst []byte, cancel *nativeCancel) (int, error) {
@@ -82,43 +83,19 @@ func (r *recvRing) recvIntoCancelable(dst []byte, cancel *nativeCancel) (int, er
 	if err := r.fillIfEmptyCancelable(cancel); err != nil {
 		return 0, err
 	}
-	desc := r.current()
-	defer r.advance()
-	if desc.partCount != 1 {
-		return 0, &ConfigError{Err: "RecvInto requires a single-part message"}
-	}
-	if desc.flags&recvRingFlagExternal != 0 {
-		return 0, &ConfigError{Err: "RecvInto payload exceeds receive ring capacity"}
-	}
-	if desc.payloadLen > uint64(len(dst)) {
-		return 0, &MessageTooLargeError{Err: "destination buffer too small"}
-	}
-	body := r.source(desc)
-	copy(dst, body)
-	return len(body), nil
+	return r.takeInto(dst)
 }
 
-func (r *recvRing) recvInto(dst []byte, timeoutMillis int64) (int, error) {
-	if r == nil || r.handle == nil {
-		return 0, ErrClosed
-	}
-	if err := r.fillIfEmpty(timeoutMillis); err != nil {
-		return 0, err
-	}
+func (r *recvRing) takeInto(dst []byte) (int, error) {
 	desc := r.current()
 	defer r.advance()
 	if desc.partCount != 1 {
 		return 0, &ConfigError{Err: "RecvInto requires a single-part message"}
 	}
-	if desc.flags&recvRingFlagExternal != 0 {
-		return 0, &ConfigError{Err: "RecvInto payload exceeds receive ring capacity"}
-	}
 	if desc.payloadLen > uint64(len(dst)) {
 		return 0, &MessageTooLargeError{Err: "destination buffer too small"}
 	}
-	body := r.source(desc)
-	copy(dst, body)
-	return len(body), nil
+	return copy(dst, r.source(desc)), nil
 }
 
 func (r *recvRing) close() {
@@ -133,12 +110,12 @@ func (r *recvRing) close() {
 	r.payload = nil
 }
 
-func (r *recvRing) fillIfEmpty(timeoutMillis int64) error {
+func (r *recvRing) fillIfEmpty() error {
 	if r.hasCached() {
 		return nil
 	}
 	r.releaseConsumed()
-	if err := recvRingFillNative(r.handle, timeoutMillis, recvRingFillBatch); err != nil {
+	if err := recvRingFillNative(r.handle, 0, recvRingFillBatch); err != nil {
 		return err
 	}
 	r.cachedTail = r.tailAcquire()
@@ -171,13 +148,18 @@ func (r *recvRing) hasCached() bool {
 	return r.head != r.cachedTail
 }
 
-func (r *recvRing) current() recvRingDesc {
-	return r.descriptors[r.head&r.descMask]
+func (r *recvRing) current() *recvRingDesc {
+	return &r.descriptors[r.head&r.descMask]
 }
 
-func (r *recvRing) source(desc recvRingDesc) []byte {
+func (r *recvRing) source(desc *recvRingDesc) []byte {
 	if desc.payloadLen == 0 {
 		return nil
+	}
+	if desc.flags&recvRingFlagExternal != 0 {
+		// The payload did not fit into the ring. The descriptor has its address.
+		data := *(*unsafe.Pointer)(unsafe.Pointer(&desc.payload))
+		return unsafe.Slice((*byte)(data), desc.payloadLen)
 	}
 	return r.payload[desc.payload : desc.payload+desc.payloadLen]
 }

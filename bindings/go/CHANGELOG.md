@@ -22,6 +22,8 @@
   arrive out of order, and drop messages although the queue had space.
 - `ReceiveAny` and `Poller` could wait on although messages were there, if a
   `Recv` of another goroutine on the same socket ran at that moment.
+- In `Socket.Run`, `RecvInto` dropped a message of more than 4 MiB with a
+  `ConfigError`, however large the buffer was.
 
 ## [0.2.8] - 2026-12-06
 

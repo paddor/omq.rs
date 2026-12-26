@@ -199,3 +199,42 @@ fn raw_accept_failure_retains_error_details_without_a_peer_identity() {
     assert_eq!(failure.kind, std::io::ErrorKind::PermissionDenied);
     assert_eq!(failure.message, error.to_string());
 }
+
+/// The filter of the C library decides first. A peer that it refuses leaves no
+/// setup behind.
+#[tokio::test]
+async fn an_accept_filter_refuses_before_setup() {
+    use omq_proto::options::{AcceptFilter, AcceptedPeer};
+
+    let (tx, _rx) = mpsc::channel(1);
+    let monitor = MonitorPublisher::new(omq_proto::options::DEFAULT_MONITOR_CAPACITY);
+    let mut events = monitor.subscribe();
+    let mut task = ListenerTask {
+        options: Arc::new(Options::default()),
+        endpoint: "tcp://127.0.0.1:1".parse().unwrap(),
+        cancel: CancellationToken::new(),
+        tx,
+        admission: None,
+        monitor,
+    };
+
+    for admitted in [true, false] {
+        let filter = AcceptFilter::new(move |peer| {
+            let AcceptedPeer::Address(address) = peer else {
+                return false;
+            };
+            address.is_loopback() == admitted
+        });
+        Arc::make_mut(&mut task.options).accept_filter = Some(filter);
+        let (connected, _client) = connection().await;
+        assert_eq!(task.filter(connected).await.is_some(), admitted);
+    }
+
+    let event = events.try_recv().unwrap();
+    assert!(
+        matches!(&event, MonitorEvent::AcceptFailed { failure, .. }
+            if failure.kind == std::io::ErrorKind::PermissionDenied),
+        "{event:?}"
+    );
+    assert!(events.try_recv().is_err());
+}

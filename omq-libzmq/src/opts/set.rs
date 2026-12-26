@@ -1,6 +1,7 @@
 //! `zmq_setsockopt` and its per-category handlers.
 
 use super::LingerSetting;
+use super::access::set_access_option;
 #[allow(
     clippy::wildcard_imports,
     reason = "option code table; the lint skips test builds"
@@ -23,7 +24,7 @@ use std::ffi::c_int;
 use std::sync::Arc;
 use std::time::Duration;
 
-const SET_OPTIONS: [SetOption; 16] = [
+const SET_OPTIONS: [SetOption; 17] = [
     set_queue_option,
     set_message_option,
     set_peer_limit_option,
@@ -32,6 +33,7 @@ const SET_OPTIONS: [SetOption; 16] = [
     set_heartbeat_option,
     set_tcp_option,
     set_network_option,
+    set_access_option,
     set_routing_option,
     set_pubsub_option,
     set_plain_server_option,

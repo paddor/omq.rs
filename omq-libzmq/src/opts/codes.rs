@@ -131,9 +131,6 @@ pub(super) const ZERO_I32: &[c_int] = &[
     ZMQ_RECOVERY_IVL,
     ZMQ_MULTICAST_HOPS,
     ZMQ_TOS,
-    ZMQ_IPC_FILTER_PID,
-    ZMQ_IPC_FILTER_UID,
-    ZMQ_IPC_FILTER_GID,
     ZMQ_ROUTER_RAW,
     ZMQ_GSSAPI_SERVER,
     ZMQ_GSSAPI_PLAINTEXT,
@@ -172,7 +169,6 @@ pub(super) const ZERO_I64: &[c_int] = &[
 
 /// Unsupported string options; read as an empty C string.
 pub(super) const EMPTY_STRING: &[c_int] = &[
-    ZMQ_TCP_ACCEPT_FILTER,
     ZMQ_SOCKS_PROXY,
     ZMQ_CONNECT_ROUTING_ID,
     ZMQ_GSSAPI_PRINCIPAL,

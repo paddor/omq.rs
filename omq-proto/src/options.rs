@@ -8,6 +8,7 @@
 //! Setup defaults to 10 seconds in Rust and all bindings, compared with libzmq's
 //! 30-second `ZMQ_HANDSHAKE_IVL`.
 
+mod accept_filter;
 mod buffers;
 mod compression;
 mod connection;
@@ -32,6 +33,8 @@ use bytes::Bytes;
 use crate::proto::mechanism::MechanismSetup;
 use crate::subscription::{SubscriptionAdmission, SubscriptionRequest};
 
+#[doc(hidden)]
+pub use accept_filter::{AcceptFilter, AcceptedPeer};
 pub use compression::CompressionOptions;
 pub use connection::ReconnectPolicy;
 pub use ip_allowlist::IpAllowlist;
@@ -308,6 +311,11 @@ pub struct Options {
     /// Iroh cannot apply the list, so an Iroh bind with one set requires an
     /// Iroh authenticator.
     pub ip_allowlist: Option<IpAllowlist>,
+
+    /// Admission of libzmq's `ZMQ_TCP_ACCEPT_FILTER` and `ZMQ_IPC_FILTER_*`,
+    /// for omq-libzmq. WS peers and UDP datagrams pass, as in libzmq.
+    #[doc(hidden)]
+    pub accept_filter: Option<AcceptFilter>,
 
     /// Reject incoming messages larger than this. Accounting includes payload
     /// bytes plus one internal payload slot per part. `None` = no limit,
@@ -624,6 +632,7 @@ impl Default for Options {
             handshake_timeout: Some(DEFAULT_HANDSHAKE_TIMEOUT),
             max_pending_handshakes: DEFAULT_MAX_PENDING_HANDSHAKES,
             ip_allowlist: None,
+            accept_filter: None,
             max_message_size: None,
             max_message_parts: Some(DEFAULT_MAX_MESSAGE_PARTS),
             shm_max_memory: Some(DEFAULT_SHM_MAX_MEMORY),

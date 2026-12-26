@@ -158,15 +158,13 @@ These options are accepted without an error and have no effect:
   `ZMQ_STREAM_NOTIFY` (always on).
 - Messages on connection events: `ZMQ_HELLO_MSG`, `ZMQ_DISCONNECT_MSG`,
   `ZMQ_HICCUP_MSG`, `ZMQ_METADATA`.
-- Access control: `ZMQ_TCP_ACCEPT_FILTER`, `ZMQ_IPC_FILTER_PID`,
-  `ZMQ_IPC_FILTER_UID`, `ZMQ_IPC_FILTER_GID`. They refuse nobody.
 - Network and scheduling: `ZMQ_AFFINITY`, `ZMQ_TOS`, `ZMQ_PRIORITY`,
   `ZMQ_BINDTODEVICE`, `ZMQ_USE_FD`, `ZMQ_BUSY_POLL`, `ZMQ_IN_BATCH_SIZE`,
   `ZMQ_OUT_BATCH_SIZE`, `ZMQ_LOOPBACK_FASTPATH`, `ZMQ_RATE`,
   `ZMQ_RECOVERY_IVL`, and all `ZMQ_MULTICAST_*`, `ZMQ_VMCI_*` and
   `ZMQ_NORM_*` options.
 
-A program that depends on one of the first three groups does not work with OMQ.
+A program that depends on one of the first two groups does not work with OMQ.
 `ZMQ_METADATA` takes strings that libzmq refuses. `ZMQ_TOPICS_COUNT` always
 reads 0.
 
@@ -182,6 +180,14 @@ A new peer with the routing ID of a connected one then takes the ID over, if
 both have the same credentials, and the older connection ends. That connection
 reconnects and takes the ID back, so two running peers with one routing ID lose
 messages. With 0, ROUTER refuses the new peer.
+
+`ZMQ_TCP_ACCEPT_FILTER` works on `tcp://` and its compressed forms, and
+`ZMQ_IPC_FILTER_UID`, `ZMQ_IPC_FILTER_GID` and, on Linux, `ZMQ_IPC_FILTER_PID` on
+`ipc://`. A `ws://` listener admits every address, as in libzmq. With `ZMQ_IPV6`,
+the prefix length of an IPv4 network counts from the start of its form in IPv6,
+also as in libzmq: `10.0.0.0/8` admits every IPv4 peer there, write
+`10.0.0.0/104`. Addresses with a zone, such as `fe80::1%eth0`, fail with
+`EINVAL`.
 
 `ZMQ_BACKLOG` sets the listen backlog of TCP, WebSocket and IPC listeners. It
 defaults to 1024, not libzmq's 100.

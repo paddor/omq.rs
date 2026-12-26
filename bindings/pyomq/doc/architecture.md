@@ -240,6 +240,8 @@ Sync sockets use the native blocking API. Sends first try native admission,
 then release the GIL while waiting for capacity, respecting SNDTIMEO. Receives
 use native blocking waits and RCVTIMEO. Multipart remainders live in `rxbuf`;
 `recv()` returns one frame and `recv_multipart()` returns the remainder.
+In the main thread, these waits come back ten times a second to let Python run
+its signal handlers (`interrupt.rs`), so Ctrl+C ends them.
 
 Sync polling may stage a raw item using `try_recv_for_external_recv()`.
 `prepare_external_recv()` runs only when the application consumes that item,

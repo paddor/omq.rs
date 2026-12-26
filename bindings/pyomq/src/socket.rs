@@ -24,6 +24,7 @@ use crate::dispatch;
 use crate::error::{map_err, timeout_err};
 use crate::fd::{self, SocketFd};
 use crate::frame::Frame;
+use crate::interrupt;
 use crate::notify::ReadinessSignal;
 use crate::options;
 use crate::outbound::{self, Outbound, SendArgs};
@@ -67,6 +68,11 @@ pub(crate) fn split_dish_message(msg: omq_tokio::Message) -> PyResult<(String, P
 #[cfg(unix)]
 extern "C" fn atfork_child() {
     FORK_GEN.fetch_add(1, Ordering::Relaxed);
+}
+
+/// How many forks lie between this process and the first one.
+pub(crate) fn fork_gen() -> u32 {
+    FORK_GEN.load(Ordering::Relaxed)
 }
 
 #[cfg(unix)]
@@ -162,7 +168,7 @@ impl SocketInner {
         if self.is_closed() {
             return Err(map_err(omq_proto::error::Error::Closed));
         }
-        let fork_gen = FORK_GEN.load(Ordering::Relaxed);
+        let fork_gen = fork_gen();
         {
             let slot = self.materialized.read();
             if slot.as_ref().is_some_and(|m| m.fork_gen == fork_gen) {
@@ -312,7 +318,7 @@ impl SocketInner {
     }
 
     pub fn ensure_id(&self) -> PyResult<u64> {
-        let fork_gen = FORK_GEN.load(Ordering::Relaxed);
+        let fork_gen = fork_gen();
         if let Some(m) = self.blocking_materialized.read().as_ref()
             && m.fork_gen == fork_gen
         {
@@ -326,7 +332,7 @@ impl SocketInner {
         if self.is_closed() {
             return Err(map_err(omq_proto::error::Error::Closed));
         }
-        let fork_gen = FORK_GEN.load(Ordering::Relaxed);
+        let fork_gen = fork_gen();
         if self
             .blocking_materialized
             .read()
@@ -389,7 +395,7 @@ impl SocketInner {
             // materialization and set_plain_auth. Held slots keep a new
             // backend from taking the overlay before it changes.
             let _setter = self.ip_allowlist_setter.lock().unwrap();
-            let fork_gen = FORK_GEN.load(Ordering::Relaxed);
+            let fork_gen = fork_gen();
             let materialized = self.materialized.read();
             let blocking = self.blocking_materialized.read();
 
@@ -434,7 +440,7 @@ impl SocketInner {
     /// The state behind `FD`, once the option was read. A forked child has
     /// its own: the parent still waits on the inherited one.
     pub fn blocking_fd(&self) -> Option<Arc<SocketFd>> {
-        let fork_gen = FORK_GEN.load(Ordering::Relaxed);
+        let fork_gen = fork_gen();
         let fd = self.fd.lock().unwrap();
         fd.as_ref().filter(|fd| fd.fork_gen == fork_gen).cloned()
     }
@@ -450,7 +456,7 @@ impl SocketInner {
         if let Some(fd) = self.blocking_fd() {
             return Ok((fd, false));
         }
-        let fork_gen = FORK_GEN.load(Ordering::Relaxed);
+        let fork_gen = fork_gen();
         let fd = Arc::new(SocketFd::new(fork_gen));
         let built = slot.as_ref().filter(|m| m.fork_gen == fork_gen);
         if let Some(state) = built {
@@ -469,7 +475,7 @@ impl SocketInner {
     /// Whether a change can wait for the first use: this process has not built
     /// the backend whose fork generation is `built`.
     pub(crate) fn unused(&self, built: Option<u32>) -> bool {
-        built != Some(FORK_GEN.load(Ordering::Relaxed)) && !self.is_closed()
+        built != Some(fork_gen()) && !self.is_closed()
     }
 
     /// Return the Arc<Socket> after materializing. Used by dispatch.
@@ -539,16 +545,12 @@ impl SocketInner {
         if runtime::send_ready(self) {
             return Ok(());
         }
-        let timeout = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
-        let pollout = vec![(0, self.clone())];
-        if py
-            .detach(|| runtime::wait_ready(vec![], pollout, Some(timeout), None))
-            .is_empty()
-        {
-            return Err(timeout_err());
-        }
-
-        Ok(())
+        let pollout = [(0, self.clone())];
+        interrupt::wait(py, Some(timeout), |timeout| {
+            let ready = runtime::wait_ready(&[], &pollout, timeout, None);
+            (!ready.is_empty()).then_some(())
+        })?
+        .ok_or_else(timeout_err)
     }
 
     /// Whether the next frame is the first one, on a socket type that can
@@ -626,7 +628,7 @@ impl SocketInner {
     pub fn take_materialized(&self) -> Option<Materialized> {
         self.closed.store(true, Ordering::Relaxed);
         let materialized = self.materialized.write().take();
-        let fork_gen = FORK_GEN.load(Ordering::Relaxed);
+        let fork_gen = fork_gen();
         if materialized
             .as_ref()
             .is_some_and(|state| state.fork_gen != fork_gen)
@@ -645,7 +647,7 @@ impl SocketInner {
     pub fn take_blocking_materialized(&self) -> Option<BlockingMaterialized> {
         self.closed.store(true, Ordering::Relaxed);
         let materialized = self.blocking_materialized.write().take();
-        let fork_gen = FORK_GEN.load(Ordering::Relaxed);
+        let fork_gen = fork_gen();
         let fd = self.fd.lock().unwrap().take();
         // As the inherited socket, an inherited descriptor stays the parent's.
         std::mem::forget(fd.filter(|fd| fd.fork_gen != fork_gen));
@@ -879,18 +881,11 @@ impl Monitor {
             d.set_item("count", n)?;
             return Ok(d);
         }
-        let ev = py.detach(|| {
-            if timeout_ms < 0 {
-                self.rx.recv().map_err(|_| ())
-            } else {
-                self.rx
-                    .recv_timeout(Duration::from_millis(timeout_ms as u64))
-                    .map_err(|_| ())
-            }
-        });
-        match ev {
-            Ok(ev) => monitor_event_to_dict(py, &ev),
-            Err(()) => Err(timeout_err()),
+        let timeout = u64::try_from(timeout_ms).ok().map(Duration::from_millis);
+        let event = interrupt::receive(py, &self.rx, timeout)?;
+        match event.flatten() {
+            Some(event) => monitor_event_to_dict(py, &event),
+            None => Err(timeout_err()),
         }
     }
 
@@ -1363,6 +1358,34 @@ impl From<Unsent> for PyErr {
     }
 }
 
+/// Send `msg` once there is space for it. A caller that gives up gets it back.
+fn wait_send(
+    py: Python<'_>,
+    sock: &omq_tokio::blocking::Socket,
+    msg: omq_tokio::Message,
+    timeout: Option<Duration>,
+) -> Result<(), Unsent> {
+    let waited = interrupt::wait(py, timeout, |timeout| {
+        // A send that times out drops its message.
+        let sent = match timeout {
+            None => sock.send(msg.clone()),
+            Some(timeout) => sock.send_timeout(msg.clone(), timeout),
+        };
+        (!matches!(sent, Err(PError::Timeout))).then_some(sent)
+    });
+    match waited {
+        Ok(Some(sent)) => sent.map_err(|e| Unsent::from(map_err(e))),
+        Ok(None) => Err(Unsent {
+            error: timeout_err(),
+            message: Some(msg),
+        }),
+        Err(error) => Err(Unsent {
+            error,
+            message: Some(msg),
+        }),
+    }
+}
+
 impl Socket {
     fn admit_first_frame(&self, py: Python<'_>, flags: i32) -> PyResult<()> {
         self.inner
@@ -1410,17 +1433,7 @@ impl Socket {
                 error: timeout_err(),
                 message: Some(msg),
             }),
-            Err(TrySendError::Full(msg)) => py.detach(|| match timeout {
-                None => sock.send(msg).map_err(|e| Unsent::from(map_err(e))),
-                Some(timeout) => {
-                    // A send that times out drops its message.
-                    let copy = (msg.len() > 1).then(|| msg.clone());
-                    sock.send_timeout(msg, timeout).map_err(|e| Unsent {
-                        message: copy.filter(|_| matches!(e, PError::Timeout)),
-                        error: map_err(e),
-                    })
-                }
-            }),
+            Err(TrySendError::Full(msg)) => wait_send(py, &sock, msg, timeout),
         };
         if result.is_err() {
             fd::send_blocked(&self.inner);
@@ -1472,11 +1485,14 @@ impl Socket {
             }
             Err(_) => {}
         }
-        py.detach(|| match timeout {
-            None => sock.recv(),
-            Some(timeout) => sock.recv_timeout(timeout),
-        })
-        .map_err(map_err)
+        let received = interrupt::wait(py, timeout, |timeout| {
+            let received = match timeout {
+                None => sock.recv(),
+                Some(timeout) => sock.recv_timeout(timeout),
+            };
+            (!matches!(received, Err(PError::Timeout | PError::WouldBlock))).then_some(received)
+        })?;
+        received.unwrap_or(Err(PError::Timeout)).map_err(map_err)
     }
 
     fn try_recv_message(&self) -> PyResult<omq_tokio::Message> {

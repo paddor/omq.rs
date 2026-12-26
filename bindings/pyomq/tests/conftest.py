@@ -1,6 +1,7 @@
 """Shared fixtures."""
 
 import asyncio
+import subprocess
 import sys
 import time
 
@@ -33,6 +34,24 @@ def pytest_asyncio_loop_factories(config, item):
 @pytest.fixture
 def require_selector_event_loop():
     pass
+
+
+@pytest.fixture
+def run_script():
+    """Runs Python code in a process of its own, for bugs that hang all threads."""
+
+    def run(script: str) -> str:
+        done = subprocess.run(
+            [sys.executable, "-c", script],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        assert done.returncode == 0, done.stderr
+        return done.stdout
+
+    return run
 
 
 @pytest.fixture

@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use omq_proto::error::Error as PError;
 use omq_tokio::Socket as InnerSocket;
 use pyo3::prelude::*;
 use tokio::runtime::Handle;
@@ -89,13 +90,13 @@ impl ContextInner {
 
     pub fn from_share_key(share_key: u128) -> PyResult<Arc<Self>> {
         let ctx = omq_tokio::Context::from_share_key(share_key)
-            .ok_or_else(|| crate::error::map_err(omq_proto::error::Error::Closed))?;
+            .ok_or_else(|| crate::error::map_err(PError::Closed))?;
         Ok(Self::from_shared_context(ctx))
     }
 
     fn ensure_runtime(&self) -> PyResult<Handle> {
         if self.terminated.load(Ordering::Acquire) {
-            return Err(crate::error::map_err(omq_proto::error::Error::Closed));
+            return Err(crate::error::map_err(PError::Closed));
         }
         let mut guard = self.state.lock().unwrap();
         let pid = std::process::id();
@@ -103,12 +104,12 @@ impl ContextInner {
             && rt.pid == pid
         {
             if rt.ctx.is_terminated() {
-                return Err(crate::error::map_err(omq_proto::error::Error::Closed));
+                return Err(crate::error::map_err(PError::Closed));
             }
             return Ok(rt.ctx.handle().clone());
         }
         if !self.owns_runtime {
-            return Err(crate::error::map_err(omq_proto::error::Error::Closed));
+            return Err(crate::error::map_err(PError::Closed));
         }
         let ctx = omq_tokio::Context::with_config(omq_tokio::ContextConfig {
             io_threads: self.io_threads,
@@ -174,14 +175,14 @@ impl ContextInner {
             let _ = otx.send((id, ctx.blocking_socket_for_libzmq(socket_type, options)));
         });
         // The runtime drops the reply if the context ends meanwhile.
-        detached(|| orx.recv()).map_err(|_| crate::error::map_err(omq_proto::error::Error::Closed))
+        detached(|| orx.recv()).map_err(|_| crate::error::map_err(PError::Closed))
     }
 
     /// Run `fut` on the live runtime and wait for it, for callers that
     /// released the GIL. `Closed` if the context ends first.
-    pub fn run_detached<F, T>(&self, fut: F) -> Result<T, omq_proto::error::Error>
+    pub fn run_detached<F, T>(&self, fut: F) -> Result<T, PError>
     where
-        F: Future<Output = Result<T, omq_proto::error::Error>> + Send + 'static,
+        F: Future<Output = Result<T, PError>> + Send + 'static,
         T: Send + 'static,
     {
         let handle = self
@@ -191,12 +192,12 @@ impl ContextInner {
             .as_ref()
             .filter(|rt| rt.pid == std::process::id() && !rt.ctx.is_terminated())
             .map(|rt| rt.ctx.handle().clone())
-            .ok_or(omq_proto::error::Error::Closed)?;
+            .ok_or(PError::Closed)?;
         let (otx, orx) = flume::bounded(1);
         handle.spawn(async move {
             let _ = otx.send(fut.await);
         });
-        orx.recv().map_err(|_| omq_proto::error::Error::Closed)?
+        orx.recv().map_err(|_| PError::Closed)?
     }
 
     /// Build a socket on the tokio thread, spawn per-socket send/recv pumps,
@@ -245,7 +246,7 @@ impl ContextInner {
         });
 
         // The runtime drops the reply if the context ends meanwhile.
-        detached(|| orx.recv()).map_err(|_| crate::error::map_err(omq_proto::error::Error::Closed))
+        detached(|| orx.recv()).map_err(|_| crate::error::map_err(PError::Closed))
     }
 
     /// Close a socket: drain the send yring, then close with linger.
@@ -318,14 +319,10 @@ impl ContextInner {
     }
 
     /// Run an async op against a socket, for callers that released the GIL.
-    pub fn with_socket<F, Fut, T>(
-        &self,
-        sock: &Arc<InnerSocket>,
-        op: F,
-    ) -> Result<T, omq_proto::error::Error>
+    pub fn with_socket<F, Fut, T>(&self, sock: &Arc<InnerSocket>, op: F) -> Result<T, PError>
     where
         F: FnOnce(Arc<InnerSocket>) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<T, omq_proto::error::Error>> + Send + 'static,
+        Fut: Future<Output = Result<T, PError>> + Send + 'static,
         T: Send + 'static,
     {
         self.run_detached(op(sock.clone()))
@@ -535,101 +532,37 @@ fn drop_or_forget_foreign(state: RuntimeState) {
     }
 }
 
-/// Forward messages using the native blocking sockets. The synchronous
-/// Python proxy runs in its caller's thread, so this loop may block there.
-#[allow(dead_code)]
-pub fn blocking_proxy(
-    fe_inner: Arc<crate::socket::SocketInner>,
-    be_inner: Arc<crate::socket::SocketInner>,
-    cap_inner: Option<Arc<crate::socket::SocketInner>>,
-    ctrl_inner: Option<Arc<crate::socket::SocketInner>>,
-) {
-    let Ok(fe) = fe_inner.ensure_blocking_socket() else {
-        return;
-    };
-    let Ok(be) = be_inner.ensure_blocking_socket() else {
-        return;
-    };
-    let cap = cap_inner
-        .as_ref()
-        .and_then(|inner| inner.ensure_blocking_socket().ok());
-    let ctrl = ctrl_inner
-        .as_ref()
-        .and_then(|inner| inner.ensure_blocking_socket().ok());
-
-    let (tx, rx) = flume::unbounded();
-    for (side, socket) in [(0_u8, fe.clone_shared()), (1, be.clone_shared())] {
-        let tx = tx.clone();
-        std::thread::spawn(move || {
-            while let Ok(msg) = socket.recv() {
-                if tx.send((side, msg)).is_err() {
-                    break;
-                }
-            }
-        });
-    }
-    if let Some(socket) = ctrl.as_ref().map(omq_tokio::blocking::Socket::clone_shared) {
-        let tx = tx.clone();
-        std::thread::spawn(move || {
-            while let Ok(msg) = socket.recv() {
-                if tx.send((2, msg)).is_err() {
-                    break;
-                }
-            }
-        });
-    }
-    drop(tx);
-
-    while let Ok((side, msg)) = rx.recv() {
-        if side == 2 {
-            let command: Vec<u8> = msg.iter().next().unwrap_or_default().to_vec();
-            match command.as_slice() {
-                b"TERMINATE" | b"KILL" => return,
-                b"PAUSE" => loop {
-                    let Ok((_, msg)) = rx.recv() else { return };
-                    let command: Vec<u8> = msg.iter().next().unwrap_or_default().to_vec();
-                    if command == b"RESUME" {
-                        break;
-                    }
-                    if command == b"TERMINATE" || command == b"KILL" {
-                        return;
-                    }
-                },
-                _ => {}
-            }
-        } else if side == 0 {
-            if let Some(capture) = &cap {
-                let _ = capture.send(msg.clone());
-            }
-            if be.send(msg).is_err() {
-                return;
-            }
-        } else {
-            if let Some(capture) = &cap {
-                let _ = capture.send(msg.clone());
-            }
-            if fe.send(msg).is_err() {
-                return;
-            }
-        }
-    }
-}
-
+/// Run a proxy until its control socket or the context ends it, or a signal
+/// handler raises.
 pub fn proxy_handles(
-    ctx: &Arc<ContextInner>,
-    fe: omq_tokio::blocking::Socket,
-    be: omq_tokio::blocking::Socket,
-    cap: Option<omq_tokio::blocking::Socket>,
-    ctrl: Option<omq_tokio::blocking::Socket>,
-) -> omq_proto::error::Result<omq_tokio::proxy::ProxyExit> {
-    let mut proxy = omq_tokio::Proxy::new(fe.into_async(), be.into_async());
-    if let Some(cap) = cap {
-        proxy = proxy.capture(cap.into_async());
+    py: Python<'_>,
+    ctx: &ContextInner,
+    [frontend, backend]: [omq_tokio::blocking::Socket; 2],
+    capture: Option<omq_tokio::blocking::Socket>,
+    control: Option<omq_tokio::blocking::Socket>,
+) -> PyResult<()> {
+    let mut proxy = omq_tokio::Proxy::new(frontend.into_async(), backend.into_async());
+    if let Some(capture) = capture {
+        proxy = proxy.capture(capture.into_async());
     }
-    if let Some(ctrl) = ctrl {
-        proxy = proxy.control(ctrl.into_async());
+    if let Some(control) = control {
+        proxy = proxy.control(control.into_async());
     }
-    ctx.run_detached(async move { proxy.run().await })
+    let (ended_tx, ended_rx) = flume::bounded(1);
+    let task = ctx.runtime_handle()?.spawn(async move {
+        let _ = ended_tx.send(proxy.run().await);
+    });
+
+    let ended = crate::interrupt::receive(py, &ended_rx, None);
+    if ended.is_err() {
+        // The caller may use the sockets again. Wait until the proxy is gone.
+        task.abort();
+        detached(|| ended_rx.recv().ok());
+    }
+    match ended?.flatten() {
+        Some(result) => result.map(drop).map_err(crate::error::map_err),
+        None => Err(crate::error::map_err(PError::Closed)),
+    }
 }
 
 struct ForwardRecvWake(Arc<ReadinessSignal>);
@@ -645,12 +578,12 @@ impl std::task::Wake for ForwardRecvWake {
 }
 
 /// Block the calling thread until at least one of the given sockets has
-/// an inbound message ready (or until `timeout_ms` elapses).
+/// an inbound message ready (or until `timeout` elapses).
 pub fn wait_any(
-    sockets: Vec<(u64, Arc<crate::socket::SocketInner>)>,
-    timeout_ms: Option<u64>,
+    sockets: &[(u64, Arc<crate::socket::SocketInner>)],
+    timeout: Option<Duration>,
 ) -> Vec<u64> {
-    wait_ready(sockets, Vec::new(), timeout_ms, None)
+    wait_ready(sockets, &[], timeout, None)
         .into_iter()
         .map(|(id, _)| id)
         .collect()
@@ -764,15 +697,15 @@ impl std::task::Wake for ThreadWake {
     }
 }
 
-type PollSet = Vec<(u64, Arc<crate::socket::SocketInner>)>;
+type PollSet = [(u64, Arc<crate::socket::SocketInner>)];
 
 /// Block until a socket in `pollin` can receive or one in `pollout` can
-/// send, until `timeout_ms` elapses, or until `cancel` ends the wait. Returns
+/// send, until `timeout` elapses, or until `cancel` ends the wait. Returns
 /// `(socket id, events)`.
 pub fn wait_ready(
-    pollin: PollSet,
-    pollout: PollSet,
-    timeout_ms: Option<u64>,
+    pollin: &PollSet,
+    pollout: &PollSet,
+    timeout: Option<Duration>,
     cancel: Option<&PollCancel>,
 ) -> Vec<(u64, i32)> {
     if pollin.is_empty() && pollout.is_empty() {
@@ -784,12 +717,12 @@ pub fn wait_ready(
             Some((_, events)) => *events |= event,
             None => ready.push((id, event)),
         };
-        for (id, inner) in &pollin {
+        for (id, inner) in pollin {
             if recv_ready(inner) {
                 add(*id, POLLIN);
             }
         }
-        for (id, inner) in &pollout {
+        for (id, inner) in pollout {
             if send_ready(inner) {
                 add(*id, POLLOUT);
             }
@@ -798,15 +731,15 @@ pub fn wait_ready(
     };
 
     let ready = poll_ready();
-    if !ready.is_empty() || timeout_ms == Some(0) {
+    if !ready.is_empty() || timeout == Some(Duration::ZERO) {
         return ready;
     }
-    let deadline = timeout_ms.and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms)));
+    let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
     let async_input = pollin
         .iter()
         .any(|(_, inner)| inner.materialized.read().is_some());
     if async_input {
-        return wait_ready_shared(&poll_ready, &pollin, &pollout, deadline, cancel);
+        return wait_ready_shared(&poll_ready, pollin, pollout, deadline, cancel);
     }
 
     // Blocking sockets and send waits wake this thread directly.

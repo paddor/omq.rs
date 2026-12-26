@@ -36,19 +36,17 @@ impl ReleaseToken {
             .map(Duration::try_from_secs_f64)
             .transpose()
             .map_err(|_| pyo3::exceptions::PyValueError::new_err("invalid timeout"))?;
-        Ok(py.detach(|| {
-            let guard = self.0.done.lock().unwrap();
-            let guard = if let Some(timeout) = timeout {
-                self.0
-                    .changed
-                    .wait_timeout_while(guard, timeout, |done| !*done)
-                    .unwrap()
-                    .0
-            } else {
-                self.0.changed.wait_while(guard, |done| !*done).unwrap()
-            };
-            *guard
-        }))
+        let done = crate::interrupt::wait(py, timeout, |timeout| {
+            let done = self.0.done.lock().unwrap();
+            // Too long for a clock means for ever.
+            let timeout = timeout.unwrap_or(Duration::MAX);
+            let waited = self
+                .0
+                .changed
+                .wait_timeout_while(done, timeout, |done| !*done);
+            waited.unwrap().0.then_some(())
+        })?;
+        Ok(done.is_some())
     }
 }
 

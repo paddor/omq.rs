@@ -1,23 +1,9 @@
 """Threads that meet at one socket or context. The GIL must not lock them out."""
 
-import subprocess
-import sys
 import threading
 
 import pyomq as zmq
 import pytest
-
-
-def run(script):
-    """A thread that waits with the GIL stops all others, so use a process."""
-    done = subprocess.run(
-        [sys.executable, "-c", script],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
-    assert done.returncode == 0, done.stderr
 
 
 @pytest.mark.parametrize(
@@ -30,8 +16,8 @@ def run(script):
         ("pyomq.asyncio", "getsockopt(EVENTS)"),
     ],
 )
-def test_threads_use_a_new_socket_at_once(module, use):
-    run(
+def test_threads_use_a_new_socket_at_once(run_script, module, use):
+    run_script(
         f"""
 import threading
 from pyomq import EVENTS, SUB
@@ -57,9 +43,9 @@ with Context() as ctx:
 
 @pytest.mark.parametrize("module", ["pyomq", "pyomq.asyncio"])
 @pytest.mark.parametrize("end", ["ctx.term()", "ctx.destroy()", "del ctx"])
-def test_context_ends_while_a_callback_runs(module, end):
+def test_context_ends_while_a_callback_runs(run_script, module, end):
     """The IO thread that ends needs the GIL for the callback."""
-    run(
+    run_script(
         f"""
 import threading
 import time

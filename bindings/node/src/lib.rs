@@ -53,10 +53,17 @@ struct ContextState {
 
 impl ContextState {
     fn register_socket(&self, socket: &Arc<SocketState>) -> Result<()> {
-        self.sockets
+        let mut sockets = self
+            .sockets
             .lock()
-            .map_err(|_| napi_error("context socket list poisoned"))?
-            .push(Arc::downgrade(socket));
+            .map_err(|_| napi_error("context socket list poisoned"))?;
+        if sockets.len() == sockets.capacity() {
+            // Room for as many again keeps this rare.
+            sockets.retain(|socket| socket.strong_count() > 0);
+            let live = sockets.len();
+            sockets.reserve(live.max(16));
+        }
+        sockets.push(Arc::downgrade(socket));
         Ok(())
     }
 

@@ -308,6 +308,13 @@ impl Socket {
             .await?
     }
 
+    /// [`Self::unbind`] every endpoint. For the C library, whose close returns
+    /// before the output of the socket is written: the endpoints are free then.
+    #[doc(hidden)]
+    pub async fn unbind_all(&self) -> Result<()> {
+        self.request(|ack| SocketCommand::UnbindAll { ack }).await
+    }
+
     /// Tear down a previously-started connect. Cancels the dial loop,
     /// any in-flight reconnect backoff, and live peers connected through
     /// `endpoint`. Returns `Error::Unroutable` if no dialer or live peer

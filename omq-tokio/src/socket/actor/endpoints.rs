@@ -278,6 +278,18 @@ impl SocketDriver {
         }
     }
 
+    pub(super) async fn unbind_all(&mut self, ack: super::oneshot::Sender<()>) {
+        let tcp = self.endpoints.listeners.iter();
+        let listeners = tcp.chain(&self.endpoints.udp_listeners);
+        let bound: Vec<_> = listeners.map(|task| task.endpoint.clone()).collect();
+        for endpoint in bound {
+            // Two listeners can have one endpoint, and the first call ends both.
+            let _ = self.unbind(&endpoint).await;
+        }
+
+        let _ = ack.send(());
+    }
+
     /// Stop the listeners bound at `endpoint`, waiting for each task so
     /// the address is free on return. Returns how many were stopped.
     async fn stop_listeners(&mut self, endpoint: &Endpoint) -> usize {

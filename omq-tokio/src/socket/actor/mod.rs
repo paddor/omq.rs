@@ -644,6 +644,7 @@ impl SocketDriver {
             SocketCommand::Unbind { endpoint, ack } => {
                 let _ = ack.send(self.unbind(&endpoint).await);
             }
+            SocketCommand::UnbindAll { ack } => self.unbind_all(ack).await,
             SocketCommand::Disconnect { endpoint, ack } => {
                 let _ = ack.send(self.disconnect(&endpoint).await);
             }

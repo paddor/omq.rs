@@ -313,6 +313,14 @@ pub extern "C" fn zmq_close(sock_ptr: *mut c_void) -> c_int {
     };
 
     if let Some(socket) = close_socket {
+        // The next socket can bind the same endpoints, however long the output
+        // lingers. An IO thread cannot wait for that.
+        if socket.last_bound_endpoint().is_some() {
+            let socket = socket.clone();
+            let unbound = async move { socket.unbind_all().await };
+            let _ = crate::blocking::run(&arc.ctx, unbound);
+        }
+
         // A lingering close keeps context termination waiting until it ends.
         let work =
             (!matches!(linger, Some(std::time::Duration::ZERO))).then(|| arc.ctx.begin_work());

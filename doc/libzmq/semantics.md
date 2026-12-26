@@ -52,12 +52,12 @@ polling for that close to progress.
 - default `ZMQ_LINGER=-1` maps to `linger_forever()`;
 - explicit `ZMQ_LINGER=0` maps to zero linger;
 - `zmq_close()` returns quickly, and context termination waits for active
-  linger work.
+  linger work. The endpoints that the socket bound are free when it returns.
 
-Finite or forever linger keeps endpoints alive while draining. Late peers can
-receive queued connect-side sends before the deadline. Bound no-peer sends are
-mute, so no bound no-peer queue exists. Zero linger cancels endpoints and drops
-queued sends immediately.
+Finite or forever linger of a native socket keeps endpoints alive while
+draining. Late peers can receive queued connect-side sends before the deadline.
+Bound no-peer sends are mute, so no bound no-peer queue exists. Zero linger
+cancels endpoints and drops queued sends immediately.
 
 ## Subscribers That Connect Again
 

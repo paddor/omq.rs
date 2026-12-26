@@ -16,6 +16,8 @@ const ZMQ_PULL: i32 = 7;
 const ZMQ_PUB: i32 = 1;
 const ZMQ_SUB: i32 = 2;
 const ZMQ_LINGER: i32 = 17;
+const ZMQ_RCVHWM: i32 = 24;
+const ZMQ_DONTWAIT: i32 = 1;
 const ZMQ_SUBSCRIBE: i32 = 6;
 const ZMQ_WSS_KEY_PEM: i32 = 103;
 const ZMQ_WSS_CERT_PEM: i32 = 104;
@@ -397,5 +399,61 @@ fn zstd_tcp_push_pull() {
 
     zmq_close(push);
     zmq_close(pull);
+    zmq_ctx_term(ctx);
+}
+
+// --- Endpoints that go ---
+
+fn send_byte(sock: *mut c_void, byte: u8) -> i32 {
+    // More than a connection takes at once.
+    let body = vec![byte; 50_000];
+    zmq_send(sock, body.as_ptr().cast(), body.len(), ZMQ_DONTWAIT)
+}
+
+fn recv_byte(sock: *mut c_void) -> Option<u8> {
+    let mut byte = 0;
+    let rc = zmq_recv(sock, (&raw mut byte).cast(), 1, 0);
+    (rc > 0).then_some(byte)
+}
+
+/// `zmq_close()` frees the endpoints of a socket before it returns, also if
+/// its output lingers. A Windows pipe keeps its name as long as a connection.
+#[test]
+fn a_closed_socket_leaves_its_endpoint_to_the_next_one() {
+    let ctx = zmq_ctx_new();
+    let ipc = CString::new(ipc_test_endpoint("rebind")).unwrap();
+    let transports = if cfg!(windows) {
+        &[true][..]
+    } else {
+        &[false, true]
+    };
+    for &tcp in transports {
+        let old = zmq_socket(ctx, ZMQ_PUSH);
+        let pull = zmq_socket(ctx, ZMQ_PULL);
+        helpers::set_timeouts(old, 5000);
+        helpers::set_timeouts(pull, 5000);
+        helpers::set_int_opt(pull, ZMQ_RCVHWM, 1);
+        let addr = if tcp {
+            helpers::bind_random_tcp(old)
+        } else {
+            assert_eq!(zmq_bind(old, ipc.as_ptr()), 0);
+            ipc.clone()
+        };
+        assert_eq!(zmq_connect(pull, addr.as_ptr()), 0);
+        assert_eq!(zmq_send(old, [0].as_ptr().cast(), 1, 0), 1);
+        for byte in 1..250 {
+            assert_eq!(send_byte(old, byte), 50_000);
+        }
+        zmq_close(old);
+
+        let new = zmq_socket(ctx, ZMQ_PUSH);
+        assert_eq!(zmq_bind(new, addr.as_ptr()), 0);
+        for byte in 0..250 {
+            assert_eq!(recv_byte(pull), Some(byte));
+        }
+
+        zmq_close(new);
+        zmq_close(pull);
+    }
     zmq_ctx_term(ctx);
 }

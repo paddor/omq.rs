@@ -269,6 +269,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before its first `zmq_bind` or `zmq_connect`, as in libzmq. It reported no
   `ZMQ_POLLOUT` although it took messages, so an event loop that waits for that
   before it sends hung.
+- `zmq_close` frees the endpoints of a socket before it returns, so another one
+  can bind them at once. While output lingered, `zmq_bind` failed there with
+  `EADDRINUSE`, for ever if a peer took nothing. Without output this could still
+  happen for a moment.
 - `ZMQ_SNDBUF` and `ZMQ_RCVBUF` read back as -1 while they are not set, as in
   libzmq, not 0.
 - A peer that leaves in the middle of a message no longer fails the last frame of

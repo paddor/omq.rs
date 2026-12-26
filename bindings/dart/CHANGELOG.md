@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Pin `omq-libzmq` 0.19.1 on `omq-tokio` 0.45.1, with all fixes since 0.14.0.
+
 ### Fixed
 
 - `send` keeps the order of the calls when the futures are not awaited in

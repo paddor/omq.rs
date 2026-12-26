@@ -73,7 +73,7 @@ down and reconnects.
 | SO_BUSY_POLL (Linux) | Yes | No | **X** |
 | SIO_LOOPBACK_FAST_PATH (Win) | Yes | No | **X** |
 | SOCK_CLOEXEC / FD_CLOEXEC | Yes | Set by socket2 and mio | **=** |
-| SO_BINDTODEVICE (Linux) | Yes | No | **X** |
+| SO_BINDTODEVICE (Linux) | Yes | omq-libzmq only | **~** |
 | TOS / IP priority | Yes | No | **X** |
 
 ---

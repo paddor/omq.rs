@@ -488,7 +488,7 @@ impl SocketOverlay {
     }
 
     pub(crate) fn to_options(&self) -> omq_tokio::Options {
-        omq_tokio::Options {
+        let mut options = omq_tokio::Options {
             send_hwm: hwm_bound(self.send_hwm),
             recv_hwm: hwm_bound(self.recv_hwm),
             linger: self.effective_linger(),
@@ -516,7 +516,6 @@ impl SocketOverlay {
             backlog: u32::try_from(self.backlog).unwrap_or(DEFAULT_BACKLOG),
             recv_buffer_size: self.rcvbuf,
             mechanism: self.mechanism_setup(),
-            accept_filter: self.access.filter(),
             on_mute: self.on_mute,
             compression_level: self.compression.level,
             compression_dict: self.compression.dict.clone(),
@@ -532,7 +531,9 @@ impl SocketOverlay {
             #[cfg(feature = "quic")]
             quic: self.quic.options(),
             ..Default::default()
-        }
+        };
+        self.access.apply(&mut options);
+        options
     }
 
     fn mechanism_setup(&self) -> MechanismSetup {

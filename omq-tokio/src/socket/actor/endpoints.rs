@@ -492,9 +492,7 @@ impl SocketDriver {
         }
 
         if matches!(endpoint, Endpoint::Udp { .. }) {
-            let resolved = self
-                .bind_udp(endpoint.clone(), options.ip_allowlist.clone())
-                .await?;
+            let resolved = self.bind_udp(&endpoint, &options)?;
             self.endpoints.note_bound(endpoint, &resolved);
             return Ok(resolved);
         }

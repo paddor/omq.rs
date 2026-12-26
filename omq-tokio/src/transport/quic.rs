@@ -537,7 +537,10 @@ fn listener_sockets(addr: SocketAddr, io_threads: usize) -> Result<Vec<std::net:
     }
 
     let _ = io_threads;
-    Ok(vec![super::udp::bind_addr(addr).map_err(Error::Io)?])
+    // Its endpoints never name a network interface.
+    let options = omq_proto::Options::default();
+    let socket = super::udp::bind_addr(addr, &options).map_err(Error::Io)?;
+    Ok(vec![socket])
 }
 
 fn listener_endpoint_config(index: usize, count: usize) -> quinn::EndpointConfig {

@@ -412,6 +412,7 @@ fn get_network_option(
         OMQ_CONNECT_RESOLVE => out.i32(i32::from(overlay(sock_arc)?.connect_resolve)),
         ZMQ_BACKLOG => out.i32(overlay(sock_arc)?.backlog),
         ZMQ_IMMEDIATE => out.i32(i32::from(overlay(sock_arc)?.immediate)),
+        ZMQ_BINDTODEVICE => out.string(overlay(sock_arc)?.access.device.as_deref().unwrap_or(b"")),
         _ => return Ok(false),
     }?;
 

@@ -115,6 +115,7 @@ pub(crate) fn reuse_addr_bind(addr: SocketAddr, options: &Options) -> Result<Tok
     #[cfg(not(windows))]
     sock.set_reuse_address(true)?;
     sock.set_nonblocking(true)?;
+    options.apply_bind_device(&sock)?;
     // Best effort: an OS may reject a size above its limit.
     let _ = options.apply_socket_buffers(&sock);
     // An IPv6 wildcard also takes IPv4. Windows does that on request only.
@@ -140,6 +141,7 @@ pub(crate) async fn connect_any(addrs: Vec<SocketAddr>, options: &Options) -> Re
         } else {
             TcpSocket::new_v6()?
         };
+        options.apply_bind_device(&socket)?;
         let _ = options.apply_socket_buffers(&socket);
         reject_self_connect(socket.connect(addr).await?)
     })

@@ -65,6 +65,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ZMQ_IPC_FILTER_GID` and `ZMQ_IPC_FILTER_PID` refuse other peers, as in libzmq.
   They were accepted without an error, and everybody could connect. Bad values
   fail with `EINVAL`, and so does reading these options.
+- **Security:** `ZMQ_BINDTODEVICE` binds TCP, WS and UDP sockets to the network
+  interface, on Linux. It was accepted without an error, and the socket listened
+  on every interface. Other systems refuse it with `EINVAL`.
 
 ## [0.19.1] - 2026-12-26
 

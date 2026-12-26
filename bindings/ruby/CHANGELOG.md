@@ -27,6 +27,8 @@
 - `wait_for_peer` never returned on a STREAM socket. On other sockets, and in
   `wait_for_subscriber`, a peer with hundreds of subscriptions could go unnoticed
   on a busy computer.
+- A monitor reports events that got lost, because the program did not read them in
+  time, as `{event: :lagged, count: 236}`. They were gone without a word.
 - In a forked child, the sockets that the parent has used are closed. `send` lost
   its message there, `recv` and `close` hung, and `inproc://` names of the parent
   were taken. When such a child exited, `wait_for_peer` and `wait_for_subscriber`

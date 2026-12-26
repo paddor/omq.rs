@@ -110,7 +110,8 @@ options.
 `socket.monitor` returns an Enumerable monitor. `#recv(timeout:)` blocks for
 the next event; `#recv_nowait` returns an event Hash or `nil`. Event hashes
 contain `:event` and event-specific fields such as `:endpoint`,
-`:connection_id`, and `:peer_identity`.
+`:connection_id`, and `:peer_identity`. A `:lagged` event stands for `:count`
+events that got lost because the program did not read them in time.
 
 ## Fiber Schedulers
 

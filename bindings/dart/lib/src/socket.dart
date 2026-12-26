@@ -257,6 +257,7 @@ final class Socket {
     }
     final frames = message.frames;
     final last = frames.length - 1;
+    _refuseTooLarge(handle, frames);
     if (!_sendFrameNow(handle, frames[0], zmqSndmore)) {
       _sendFrameSync(handle, frames[0], zmqSndmore);
     }
@@ -314,6 +315,7 @@ final class Socket {
     if (!message.isMultipart) return _trySendSingle(handle, message);
     final frames = message.frames;
     final last = frames.length - 1;
+    _refuseTooLarge(handle, frames);
     if (!_sendFrameNow(handle, frames[0], zmqSndmore)) return false;
     _sendMiddle(handle, frames);
     if (!_sendFrameNow(handle, frames[last], 0)) _tail = frames[last];
@@ -356,6 +358,17 @@ final class Socket {
     unawaited(
       _finishTail().then((_) {}, onError: (Object _) {}).whenComplete(() => _flushing = false),
     );
+  }
+
+  /// Throws before the first frame if a later one is too large. Native code
+  /// would keep the frames before it and put them before the next message.
+  void _refuseTooLarge(Pointer<Void> handle, List<Uint8List> frames) {
+    final limit = context.getOption(ContextOption.maxMessageSize);
+    if (limit <= 0) return;
+    for (final frame in frames) {
+      // Fails, and stages nothing.
+      if (frame.length > limit) _sendFrameNow(handle, frame, zmqSndmore);
+    }
   }
 
   /// Frames after the first only join the staged message; they never block.

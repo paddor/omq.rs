@@ -536,6 +536,8 @@ impl SocketDriver {
             endpoint: resolved.clone(),
         });
 
+        #[cfg(feature = "quic")]
+        let quic_sockets = bound.listener.quic_sockets();
         let task = tokio::spawn(
             super::listener::ListenerTask {
                 endpoint: resolved.clone(),
@@ -549,11 +551,14 @@ impl SocketDriver {
             .run(bound.listener),
         );
 
-        self.endpoints.listeners.push(EndpointTask {
-            endpoint: resolved.clone(),
-            cancel,
-            task,
-        });
+        #[cfg_attr(not(feature = "quic"), expect(unused_mut))]
+        let mut listener = EndpointTask::new(resolved.clone(), cancel, task);
+        #[cfg(feature = "quic")]
+        {
+            listener.quic_sockets = quic_sockets;
+        }
+
+        self.endpoints.listeners.push(listener);
 
         resolved
     }
@@ -621,11 +626,7 @@ impl SocketDriver {
         self.endpoints.dialers.push(DialerEntry {
             #[cfg(feature = "iroh")]
             iroh_node,
-            task: EndpointTask {
-                endpoint,
-                cancel,
-                task,
-            },
+            task: EndpointTask::new(endpoint, cancel, task),
             options,
             route_id,
             first_route: first_route.unwrap_or(route_id),

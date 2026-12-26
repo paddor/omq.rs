@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
 
 use omq_proto::{Error, Options, Result};
 use tokio_util::sync::CancellationToken;
@@ -10,9 +11,37 @@ use tokio_util::sync::CancellationToken;
 use super::ListenerEndpoint;
 
 static GROUPS: OnceLock<Mutex<Registry>> = OnceLock::new();
+/// Limits how long a bind waits for a runtime that no longer runs its tasks.
+const CLOSE_TIMEOUT: Duration = Duration::from_millis(100);
 static BINDS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-type Registry = HashMap<(tokio::runtime::Id, SocketAddr), Weak<ListenerGroup>>;
+type Registry = HashMap<(tokio::runtime::Id, SocketAddr), ListenerSockets>;
+
+/// The UDP sockets of a [`ListenerGroup`]. Quinn's tasks close them some time
+/// after the group is gone.
+#[derive(Clone, Debug)]
+pub(crate) struct ListenerSockets {
+    group: Weak<ListenerGroup>,
+    closed: Vec<CancellationToken>,
+}
+
+impl ListenerSockets {
+    /// Wait until the port is free. Does not wait for connections, which keep
+    /// the group and its port.
+    pub(crate) async fn released(&self) {
+        if self.group.strong_count() > 0 {
+            return;
+        }
+
+        for socket in &self.closed {
+            socket.cancelled().await;
+        }
+    }
+
+    fn in_use(&self) -> bool {
+        self.group.strong_count() > 0 || !self.closed.iter().all(CancellationToken::is_cancelled)
+    }
+}
 
 /// All reuseport members must outlive every accepted connection: removing
 /// even an idle member changes the kernel's socket indices. An unbound group
@@ -41,11 +70,35 @@ impl ListenerGroup {
             .get_or_init(Mutex::default)
             .lock()
             .expect("QUIC groups");
-        groups.retain(|_, group| group.strong_count() > 0);
+        groups.retain(|_, sockets| sockets.in_use());
 
         groups
             .get(&(tokio::runtime::Handle::current().id(), addr))?
+            .group
             .upgrade()
+    }
+
+    /// Wait for the sockets of ended groups on `port`, which may still be open.
+    pub(super) async fn wait_for_port(port: u16) {
+        let ended: Vec<_> = GROUPS
+            .get_or_init(Mutex::default)
+            .lock()
+            .expect("QUIC groups")
+            .iter()
+            .filter(|((_, addr), _)| addr.port() == port)
+            .map(|(_, sockets)| sockets.clone())
+            .collect();
+
+        for sockets in ended {
+            let _ = tokio::time::timeout(CLOSE_TIMEOUT, sockets.released()).await;
+        }
+    }
+
+    pub(super) fn sockets(group: &Arc<Self>) -> ListenerSockets {
+        ListenerSockets {
+            group: Arc::downgrade(group),
+            closed: group.endpoints.iter().map(|e| e.udp.closed()).collect(),
+        }
     }
 
     pub(super) fn new(
@@ -67,7 +120,7 @@ impl ListenerGroup {
             .expect("QUIC groups")
             .insert(
                 (tokio::runtime::Handle::current().id(), addr),
-                Arc::downgrade(&group),
+                Self::sockets(&group),
             );
 
         group

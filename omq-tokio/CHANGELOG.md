@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of its child. Since 0.40.0 the child could hang or crash in its own, new
   contexts once the parent had used logins, compression of large messages, or
   other blocking work.
+- The port of a QUIC listener without connections is free when `unbind()` or
+  `close()` returns, and a new `bind()` to it succeeds at once. Both could fail
+  with `AddrInUse`, almost always with more than one IO thread on Linux.
 
 ## [0.45.1] - 2026-12-26
 

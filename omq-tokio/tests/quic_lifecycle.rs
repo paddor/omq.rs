@@ -342,17 +342,19 @@ async fn subscriptions_replay_after_publisher_restart() {
     expect_filtered(&publisher, &sub).await;
 }
 
-/// With one IO thread, a listener without connections releases its UDP port
-/// before `unbind` returns.
+/// A listener without connections releases its UDP port before `unbind`
+/// returns, also when other IO threads drive its sockets.
 #[tokio::test]
 async fn an_idle_listener_port_is_free_once_unbind_returns() {
-    let context = context(1);
-    let pull = context.socket(SocketType::Pull, server_options(&tls()));
+    for io_threads in [1, 3] {
+        let context = context(io_threads);
+        let pull = context.socket(SocketType::Pull, server_options(&tls()));
 
-    for _ in 0..50 {
-        let port = bind_ephemeral(&pull).await;
-        pull.unbind(quic(port)).await.unwrap();
-        std::net::UdpSocket::bind(("127.0.0.1", port)).unwrap();
+        for _ in 0..50 {
+            let port = bind_ephemeral(&pull).await;
+            pull.unbind(quic(port)).await.unwrap();
+            std::net::UdpSocket::bind(("127.0.0.1", port)).unwrap();
+        }
     }
 }
 

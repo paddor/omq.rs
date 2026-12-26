@@ -52,6 +52,7 @@ const int zmqLastEndpoint = 32;
 
 final int eagain = Platform.isMacOS || Platform.isIOS ? 35 : 11;
 const int eintr = 4;
+const int einval = 22;
 const int zmqHausnumero = 156384712;
 const int efsm = zmqHausnumero + 51;
 const int eterm = zmqHausnumero + 53;

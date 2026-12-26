@@ -12,9 +12,10 @@ use omq_zmq::{
     zmq_disconnect_peer, zmq_getsockopt, zmq_join, zmq_leave, zmq_msg_close, zmq_msg_data,
     zmq_msg_group, zmq_msg_init, zmq_msg_init_buffer, zmq_msg_recv, zmq_msg_routing_id,
     zmq_msg_send, zmq_msg_set_group, zmq_msg_set_routing_id, zmq_msg_size, zmq_recv, zmq_send,
-    zmq_setsockopt, zmq_socket,
+    zmq_setsockopt, zmq_socket, zmq_unbind,
 };
 
+const ZMQ_IPV6: i32 = 42;
 const ZMQ_SERVER: i32 = 12;
 const ZMQ_CLIENT: i32 = 13;
 const ZMQ_RADIO: i32 = 14;
@@ -465,6 +466,117 @@ fn dish_with_a_zap_domain_receives_datagrams() {
     zmq_close(dish);
     zmq_close(radio);
     zmq_ctx_term(ctx);
+}
+
+/// With `ZMQ_IPV6`, a wildcard means both families on every transport. A
+/// datagram to an address that nobody listens on is lost without an error.
+#[test]
+fn wildcard_bind_with_ipv6_receives_from_both_families() {
+    if std::net::UdpSocket::bind("[::1]:0").is_err() {
+        return;
+    }
+
+    let ctx = zmq_ctx_new();
+    let bind = |kind, endpoint: &std::ffi::CStr| {
+        let sock = zmq_socket(ctx, kind);
+        helpers::set_int_opt(sock, ZMQ_IPV6, 1);
+        assert_eq!(zmq_bind(sock, endpoint.as_ptr()), 0, "{endpoint:?}");
+        let bound = helpers::last_endpoint(sock).into_string().unwrap();
+        (sock, bound)
+    };
+    for endpoint in [
+        c"tcp://*:*",
+        c"lz4+tcp://*:*",
+        c"zstd+tcp://*:*",
+        c"ws://*:*",
+    ] {
+        let (sock, bound) = bind(ZMQ_GATHER, endpoint);
+        assert!(bound.contains("://[::]:"), "{bound}");
+        // Unbind takes the wildcard as well.
+        let requested = CString::new(bound.replace("[::]", "*")).unwrap();
+        assert_eq!(zmq_unbind(sock, requested.as_ptr()), 0, "{requested:?}");
+        zmq_close(sock);
+    }
+
+    let (dish, bound) = bind(ZMQ_DISH, c"udp://*:*");
+    helpers::set_timeouts(dish, 100);
+    assert_eq!(zmq_join(dish, c"g".as_ptr()), 0);
+    let port = bound.strip_prefix("udp://[::]:").expect("an IPv6 wildcard");
+    for host in ["[::1]", "127.0.0.1"] {
+        let radio = zmq_socket(ctx, ZMQ_RADIO);
+        let target = CString::new(format!("udp://{host}:{port}")).unwrap();
+        assert_eq!(zmq_connect(radio, target.as_ptr()), 0);
+        assert_eq!(recv_in_group(radio, dish, c"g"), b"body");
+        zmq_close(radio);
+    }
+
+    zmq_close(dish);
+    zmq_ctx_term(ctx);
+}
+
+/// A host without IPv6 has no wildcard for it, so the IPv4 one stays.
+#[cfg(all(
+    target_os = "linux",
+    target_endian = "little",
+    target_pointer_width = "64"
+))]
+#[test]
+fn wildcard_bind_with_ipv6_takes_ipv4_on_a_host_without() {
+    /// From here on, this thread and those it starts cannot create IPv6 sockets.
+    fn deny_ipv6() {
+        use libc::{BPF_ABS, BPF_JEQ, BPF_JMP, BPF_K, BPF_LD, BPF_RET, BPF_W};
+        let step = |code: u32, jf, k| libc::sock_filter {
+            code: u16::try_from(code).unwrap(),
+            jt: 0,
+            jf,
+            k,
+        };
+        // Offsets 0 and 16 of `seccomp_data`: the call and its first argument.
+        let mut steps = [
+            step(BPF_LD | BPF_W | BPF_ABS, 0, 0),
+            step(BPF_JMP | BPF_JEQ | BPF_K, 3, libc::SYS_socket as u32),
+            step(BPF_LD | BPF_W | BPF_ABS, 0, 16),
+            step(BPF_JMP | BPF_JEQ | BPF_K, 1, libc::AF_INET6 as u32),
+            step(
+                BPF_RET | BPF_K,
+                0,
+                libc::SECCOMP_RET_ERRNO | libc::EAFNOSUPPORT as u32,
+            ),
+            step(BPF_RET | BPF_K, 0, libc::SECCOMP_RET_ALLOW),
+        ];
+        let program = libc::sock_fprog {
+            len: u16::try_from(steps.len()).unwrap(),
+            filter: steps.as_mut_ptr(),
+        };
+        // SAFETY: the kernel copies the program, which outlives the call.
+        unsafe {
+            assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+            assert_eq!(
+                libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &program),
+                0
+            );
+        }
+    }
+
+    let host = std::thread::spawn(|| {
+        deny_ipv6();
+        assert!(std::net::UdpSocket::bind("[::1]:0").is_err());
+        let ctx = zmq_ctx_new();
+        for (kind, endpoint) in [
+            (ZMQ_GATHER, c"tcp://*:*"),
+            (ZMQ_GATHER, c"ws://*:*"),
+            (ZMQ_DISH, c"udp://*:*"),
+        ] {
+            let sock = zmq_socket(ctx, kind);
+            helpers::set_int_opt(sock, ZMQ_IPV6, 1);
+            assert_eq!(zmq_bind(sock, endpoint.as_ptr()), 0, "{endpoint:?}");
+            let bound = helpers::last_endpoint(sock).into_string().unwrap();
+            assert!(bound.contains("://0.0.0.0:"), "{bound}");
+            zmq_close(sock);
+        }
+        zmq_ctx_term(ctx);
+    });
+    host.join().unwrap();
 }
 
 /// `zmq_msg_set_group` takes up to `ZMQ_GROUP_MAX_LENGTH` bytes.

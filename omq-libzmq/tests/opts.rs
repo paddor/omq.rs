@@ -68,6 +68,7 @@ const OMQ_COMPRESSION_AUTO_TRAIN: i32 = 1007;
 const OMQ_WORKLOAD_PROFILE: i32 = 1008;
 const OMQ_MAX_MESSAGE_PARTS: i32 = 1020;
 const OMQ_MAX_PEER_SUBSCRIPTIONS: i32 = 1021;
+const OMQ_CONNECT_RESOLVE: i32 = 1022;
 const OMQ_ON_MUTE_BLOCK: i32 = 0;
 const OMQ_ON_MUTE_DROP_NEWEST: i32 = 1;
 const OMQ_ON_MUTE_DROP_OLDEST: i32 = 2;
@@ -1651,6 +1652,23 @@ fn peer_limit_options_default_to_the_c_abi_limits() {
     let socket = zmq_socket(ctx, ZMQ_PULL);
     assert_eq!(get_i32(socket, OMQ_MAX_MESSAGE_PARTS), 65_536);
     assert_eq!(get_i32(socket, OMQ_MAX_PEER_SUBSCRIPTIONS), 1_048_576);
+    assert_eq!(zmq_close(socket), 0);
+    assert_eq!(zmq_ctx_term(ctx), 0);
+}
+
+#[test]
+fn connect_resolve_can_change_at_any_time() {
+    let ctx = zmq_ctx_new();
+    let socket = zmq_socket(ctx, ZMQ_PUSH);
+    assert_eq!(get_i32(socket, OMQ_CONNECT_RESOLVE), 0);
+    helpers::bind_random_tcp(socket);
+    for value in [1, 0] {
+        assert_eq!(set_i32(socket, OMQ_CONNECT_RESOLVE, value), 0);
+        assert_eq!(get_i32(socket, OMQ_CONNECT_RESOLVE), value);
+    }
+
+    assert_eq!(set_i32(socket, OMQ_CONNECT_RESOLVE, 2), -1);
+    assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
     assert_eq!(zmq_close(socket), 0);
     assert_eq!(zmq_ctx_term(ctx), 0);
 }

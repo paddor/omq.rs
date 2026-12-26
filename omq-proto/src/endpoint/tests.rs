@@ -98,6 +98,7 @@ fn inproc_endpoint_parses() {
 fn endpoint_display_roundtrip() {
     let endpoints = vec![
         "tcp://localhost:5555",
+        "tcp://my_service:5555",
         "inproc://test",
         "udp://localhost:5555",
     ];

@@ -29,6 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   closed, as in libzmq. A `zmq_connect` dialed again at once, so the server got a
   new connection for each one that was closed. The closing socket also no longer
   receives an empty message about it.
+- With `ZMQ_IPV6`, a wildcard bind like `udp://*:5555` also listens on IPv6 for
+  UDP, WebSocket, QUIC and the compressed transports, not only for plain TCP. A
+  DISH lost every message to an IPv6 address without an error. A host without
+  IPv6 binds the IPv4 wildcard, as in libzmq, and does not fail with
+  `EAFNOSUPPORT`. `zmq_unbind` takes the wildcard too.
 - `zmq_bind` and `zmq_connect` fail with `ENOCOMPATPROTO` when the socket type
   does not fit the transport: a RADIO that binds `udp://`, a DISH that connects
   to it, any other type there, or a STREAM without TCP. They gave
@@ -277,12 +282,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   can bind them at once. While output lingered, `zmq_bind` failed there with
   `EADDRINUSE`, for ever if a peer took nothing. Without output this could still
   happen for a moment.
+- `zmq_bind` gives `ipc://*` a path of its own in the directory for temporary
+  files, as libzmq does, and `ZMQ_LAST_ENDPOINT` tells it. Other users cannot
+  connect to it. It bound a file with the name `*` in the working directory, so
+  only one socket could do that.
 - `ZMQ_SNDBUF` and `ZMQ_RCVBUF` read back as -1 while they are not set, as in
   libzmq, not 0.
 - A client tries again while the ZAP handler of the server is not bound yet, is
   gone, does not answer or answers rubbish, as with libzmq. The server refused
   it with status 500, and then the client gave up for ever: it never connected
   if the handler started a moment later, and `zmq_send` could block for good.
+- `zmq_connect` to a `tcp://` host name that does not resolve yet returns 0 and
+  keeps trying, as in libzmq. It failed with `EIO`, so a program could not start
+  before the host of its peer. Where the name has to resolve at once, the error
+  is `EINVAL` (`zmq_connect` over WS or UDP) or `ENODEV` (`zmq_bind`). With the
+  new option `OMQ_CONNECT_RESOLVE`, `zmq_connect` still reports a failed lookup.
+- Host names may hold underscores, as names of containers and services do.
+  `tcp://my_service:5555` was an invalid endpoint.
 - A peer that leaves in the middle of a message no longer fails the last frame of
   a `ZMQ_STREAM` or a mandatory `ZMQ_ROUTER` with `EHOSTUNREACH`. As in libzmq,
   only the routing ID reports a missing peer; the rest is dropped.

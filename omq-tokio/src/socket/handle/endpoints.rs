@@ -148,6 +148,19 @@ impl Socket {
             .await
     }
 
+    /// [`connect`](Self::connect) as libzmq does it: a `tcp://` host name that
+    /// does not resolve is no error. The dialer looks it up until it does.
+    #[doc(hidden)]
+    pub async fn connect_and_resolve_later(
+        &self,
+        endpoint: Endpoint,
+        compression: Option<omq_proto::CompressionOptions>,
+    ) -> Result<()> {
+        let mut overrides = compression.map_or_else(EndpointOverrides::default, Into::into);
+        overrides.resolve_later = true;
+        self.connect_with_overrides(endpoint, overrides).await
+    }
+
     /// Connect a URI string or typed endpoint to the CURVE server with the
     /// long-term key `server_public`. The connection authenticates with the
     /// socket's own keypair and keeps the server key across retries and

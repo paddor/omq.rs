@@ -75,6 +75,8 @@ pub(crate) struct SocketOverlay {
     pub compression: CompressionOverlay,
     pub workload_profile: Option<WorkloadProfile>,
     pub ipv6: bool,
+    /// `zmq_connect` fails for a host name that does not resolve.
+    pub connect_resolve: bool,
     pub backlog: i32,
     pub immediate: bool,
     pub probe_router: bool,
@@ -386,6 +388,7 @@ impl Default for SocketOverlay {
             compression: CompressionOverlay::default(),
             workload_profile: None,
             ipv6: false,
+            connect_resolve: false,
             backlog: i32::try_from(DEFAULT_BACKLOG).unwrap_or(i32::MAX),
             immediate: false,
             probe_router: false,

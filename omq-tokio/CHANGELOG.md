@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a libzmq SUB that had subscribed twice got the messages for ever, and the XPUB
   never reported its unsubscribe. `PeerSubscriptions::prefixes` lists each prefix
   once. Update both sides if a SUB subscribes to the same prefix several times.
+- A bind to `[::]` also takes IPv4 on Windows, as on the other systems.
 - A STREAM connection that the application closes with an empty message stays
   closed, as in libzmq. A `connect()` dialed again at once, so the peer got a new
   connection for each one that was closed. The closing socket also no longer

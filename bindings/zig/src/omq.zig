@@ -425,7 +425,11 @@ pub const Context = struct {
 
     pub fn socket(self: *Context, socket_type: i32) Error!Socket {
         const raw = c.zmq_socket(try self.ptr(), socket_type) orelse return mapErrno();
-        return .{ .raw = raw };
+        var created: Socket = .{ .raw = raw };
+        errdefer created.deinit();
+        // connect() reports a host name that does not resolve.
+        try created.setInt(c.OMQ_CONNECT_RESOLVE, 1);
+        return created;
     }
 
     pub fn shareKey(self: *Context) Error!ShareKey {

@@ -44,6 +44,7 @@ const ZMQ_SNDTIMEO: i32 = 28;
 const ZMQ_LAST_ENDPOINT: i32 = 32;
 const OMQ_MAX_MESSAGE_PARTS: i32 = 1020;
 const OMQ_MAX_PEER_SUBSCRIPTIONS: i32 = 1021;
+const OMQ_CONNECT_RESOLVE: i32 = 1022;
 const OMQ_ARENA_THRESHOLD: i32 = 10_001;
 const LAST_ENDPOINT_CAPACITY: usize = 512;
 const RAW_SOCKET_MT: &[u8] = b"omq.RawSocket\0";
@@ -315,13 +316,16 @@ impl NativeContext {
             context_handle.release()?;
             return Err(last_error());
         }
-        Ok(NativeSocket {
+        let socket = NativeSocket {
             inner: Rc::new(SocketInner {
                 raw: AtomicUsize::new(raw as usize),
                 recv_scratch: RefCell::new(Vec::new()),
                 context_handle,
             }),
-        })
+        };
+        // connect() reports a host name that does not resolve.
+        socket.set_i32(OMQ_CONNECT_RESOLVE, 1)?;
+        Ok(socket)
     }
 
     fn spawn_inproc_pull(&self, endpoint: String) -> LuaResult<NativeJoin> {

@@ -113,6 +113,33 @@ async fn initial_empty_dns_result_is_returned_for_bind_and_connect() {
     assert_initial_dns_outage_is_returned(&lookup, 13007).await;
 }
 
+/// The host may come up later than its peer, as containers do.
+#[tokio::test]
+async fn a_connect_that_resolves_later_waits_for_the_name() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let lookup = ScopedLookup::new(address.port(), None);
+
+    let push = Socket::new(SocketType::Push, Options::default());
+    let endpoint: Endpoint = format!("tcp://omq-test-lookup.invalid:{}", address.port())
+        .parse()
+        .unwrap();
+    push.connect_and_resolve_later(endpoint, None)
+        .await
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while lookup.calls() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        lookup.set_address(Some(address.ip()));
+        listener.accept().await.unwrap();
+    })
+    .await
+    .unwrap();
+    push.close().await.unwrap();
+}
+
 /// A DNS outage after a successful connect stays in the dialer's retry loop:
 /// sends keep working, and the socket reconnects once DNS answers again.
 async fn assert_reconnect_dns_outage_recovers(outage: impl FnOnce(&ScopedLookup)) {

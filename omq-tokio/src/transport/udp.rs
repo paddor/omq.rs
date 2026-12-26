@@ -77,6 +77,7 @@ pub fn split_datagram(data: &[u8]) -> Option<(&[u8], &[u8])> {
 /// resolved to `0.0.0.0`; named hosts are not resolved here -- pass an
 /// IP literal or `*`. A multicast address binds the wildcard address and
 /// joins that group.
+#[expect(clippy::unused_async, reason = "the public signature is async")]
 pub async fn bind(endpoint: &Endpoint) -> Result<UdpSocket> {
     let (host, port) = parts(endpoint)?;
     let ip = match host {
@@ -93,8 +94,21 @@ pub async fn bind(endpoint: &Endpoint) -> Result<UdpSocket> {
     if ip.is_multicast() {
         return bind_multicast(ip, port);
     }
-    let sock = UdpSocket::bind(SocketAddr::new(ip, port)).await?;
-    Ok(sock)
+    let sock = bind_addr(SocketAddr::new(ip, port))?;
+    sock.set_nonblocking(true)?;
+    Ok(UdpSocket::from_std(sock)?)
+}
+
+/// Bind a UDP socket. An IPv6 wildcard also takes IPv4, which Windows does on
+/// request only.
+pub(crate) fn bind_addr(addr: SocketAddr) -> std::io::Result<std::net::UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
+    if addr.is_ipv6() {
+        let _ = socket.set_only_v6(false);
+    }
+    socket.bind(&addr.into())?;
+    Ok(socket.into())
 }
 
 /// Bind the wildcard address and join `group` on the default interface.

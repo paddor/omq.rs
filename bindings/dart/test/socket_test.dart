@@ -216,6 +216,11 @@ void main() {
         throwsA(isA<OmqException>().having((e) => e.message, 'message', isNotEmpty)),
       );
     });
+
+    test('connect reports a host name that does not resolve', () {
+      final socket = testContext().socket(SocketType.push, quick);
+      expect(() => socket.connect('tcp://host.invalid:5555'), throwsA(isA<OmqException>()));
+    });
   });
 
   group('lifecycle', () {

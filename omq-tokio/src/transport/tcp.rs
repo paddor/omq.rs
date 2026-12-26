@@ -117,6 +117,10 @@ pub(crate) fn reuse_addr_bind(addr: SocketAddr, options: &Options) -> Result<Tok
     sock.set_nonblocking(true)?;
     // Best effort: an OS may reject a size above its limit.
     let _ = options.apply_socket_buffers(&sock);
+    // An IPv6 wildcard also takes IPv4. Windows does that on request only.
+    if addr.is_ipv6() {
+        let _ = sock.set_only_v6(false);
+    }
     sock.bind(&addr.into())?;
     sock.listen(super::listen_backlog(options.backlog))?;
 

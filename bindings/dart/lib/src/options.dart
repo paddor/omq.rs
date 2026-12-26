@@ -267,6 +267,11 @@ abstract final class SocketOption {
 
   /// `OMQ_ARENA_THRESHOLD` (int64 bytes).
   static const int arenaThreshold = 10001;
+
+  /// `OMQ_CONNECT_RESOLVE`: with 1 (default here), [Socket.connect] fails for a
+  /// host name that does not resolve. With 0, the lookup is repeated until it
+  /// does, as in libzmq.
+  static const int connectResolve = 1022;
 }
 
 /// Options applied when a socket is created. Null fields keep the native

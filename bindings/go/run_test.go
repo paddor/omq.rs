@@ -661,3 +661,49 @@ func TestRunReturnsOnlyAfterItsFunction(t *testing.T) {
 		t.Fatalf("Run err = %v, want that of its function", err)
 	}
 }
+
+func TestCloseEndsWaitingRun(t *testing.T) {
+	recvInto := func(bound *BoundSocket) error {
+		_, err := bound.RecvInto(context.Background(), make([]byte, 16))
+		return err
+	}
+	recvIntoBlocking := func(bound *BoundSocket) error {
+		_, err := bound.RecvIntoBlocking(make([]byte, 16))
+		return err
+	}
+	sendUntilFull := func(bound *BoundSocket) error {
+		for {
+			if err := bound.SendBlocking(String("queued")); err != nil {
+				return err
+			}
+		}
+	}
+	sendMultipart := func(bound *BoundSocket) error {
+		return bound.SendBlocking(Multipart([]byte("two"), []byte("parts")))
+	}
+	for _, test := range []struct {
+		name       string
+		socketType SocketType
+		run        func(*BoundSocket) error
+	}{
+		{"RecvInto", Pull, recvInto},
+		{"RecvIntoBlocking", Pull, recvIntoBlocking},
+		{"Send with a full ring", Push, sendUntilFull},
+		{"Send past the ring", Push, sendMultipart},
+		{"Send without a ring", Dealer, sendMultipart},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := openTestContext(t)
+			socket := newTestSocket(t, ctx, test.socketType)
+			waiting := waitingCall(func() error { return socket.Run(context.Background(), test.run) })
+			if err := finishes(t, "Close", func() error { return socket.Close(context.Background()) }); err != nil {
+				t.Fatal(err)
+			}
+			err := finishes(t, "Run", func() error { return <-waiting })
+			if !errors.Is(err, ErrClosed) {
+				t.Fatalf("Run err = %v, want ErrClosed", err)
+			}
+			closeContext(t, ctx)
+		})
+	}
+}

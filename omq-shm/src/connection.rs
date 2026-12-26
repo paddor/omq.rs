@@ -366,9 +366,19 @@ impl Connection {
         self.peer.descriptor()
     }
 
-    /// Verify kernel process-exit proof after a pidfd reactor wake.
+    /// Verify kernel process-exit proof after a pidfd reactor wake. A process
+    /// that was killed cannot close its reading end, so this does it instead:
+    /// no send waits for it any more. What it has published stays readable.
     pub fn peer_exited(&self) {
-        let _ = self.peer.observe_exit();
+        if self.peer.observe_exit() {
+            self.outgoing.close_reader();
+        }
+    }
+
+    /// Whether the peer process is known to have exited, and thus publishes
+    /// nothing more. A child of it may keep the Unix stream open.
+    pub fn has_peer_exited(&self) -> bool {
+        self.peer.dead()
     }
 }
 

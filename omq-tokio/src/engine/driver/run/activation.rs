@@ -102,7 +102,10 @@ impl<'events> Activation<'_, '_, 'events> {
 
             let step = tokio::select! {
                 biased;
-                exited = &mut *shm_peer_death => exited.map(|()| PreActivationStep::Close),
+                exited = &mut *shm_peer_death, if self.session.shm_driver.watches_peer() => {
+                    self.session.shm_driver.peer_gone(exited, PreActivationStep::Continue)
+                }
+
                 () = self.session.cancel.cancelled() => self.on_cancel(),
 
                 cmd = self.session.inbox.recv() => self.on_command(cmd, &mut activation_budget).await,

@@ -7,9 +7,9 @@ mod dish;
 mod endpoints;
 #[path = "shm/multipart.rs"]
 mod multipart;
+#[path = "shm/process.rs"]
+mod process;
 
-use std::io::Read;
-use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -967,112 +967,4 @@ async fn stream_sockets_are_rejected_before_io() {
     ));
     assert!(socket.connect(endpoint()).await.is_err());
     socket.close().await.unwrap();
-}
-
-#[derive(Debug)]
-struct ChildProcess(Child);
-
-impl ChildProcess {
-    fn spawn(role: &str, address: &Endpoint) -> Self {
-        Self(
-            Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "shm_process_child", "--ignored", "--nocapture"])
-                .env("OMQ_SHM_CHILD", role)
-                .env("OMQ_SHM_ENDPOINT", address.to_string())
-                .stdin(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        )
-    }
-
-    fn kill(&mut self) {
-        self.0.kill().unwrap();
-        self.0.wait().unwrap();
-    }
-}
-
-impl Drop for ChildProcess {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-#[test]
-#[ignore = "helper invoked by process-lifetime tests"]
-fn shm_process_child() {
-    let role = std::env::var("OMQ_SHM_CHILD").unwrap();
-    let context = Context::new();
-    let socket = context.blocking_socket(SocketType::Channel, options());
-    socket
-        .connect(std::env::var("OMQ_SHM_ENDPOINT").unwrap())
-        .unwrap();
-
-    let held = if role == "reader" {
-        socket.recv_timeout(DEADLINE).unwrap()
-    } else {
-        let pool = shm_payload_pool([(128, 1)]).unwrap();
-        socket.send(filled(&pool, 128, 0xa5)).unwrap();
-
-        socket.recv_timeout(DEADLINE).unwrap()
-    };
-
-    socket.send(Message::from("held")).unwrap();
-    // Keep the live borrowed owner across the parent's SIGKILL.
-    let mut instruction = [0; 1];
-    let _ = std::io::stdin().read(&mut instruction);
-    std::hint::black_box(held);
-    socket.close().unwrap();
-}
-
-#[test]
-fn reader_process_death_reclaims_shared_pool_and_accepts_reconnection() {
-    let context = Context::new();
-    let sender = context.blocking_socket(SocketType::Channel, options());
-    let address = sender.bind(endpoint()).unwrap();
-    let pool = shm_payload_pool([(128, 1)]).unwrap();
-
-    for value in [7, 8] {
-        let mut child = ChildProcess::spawn("reader", &address);
-        sender.send(filled(&pool, 128, value)).unwrap();
-        assert_eq!(
-            sender.recv_timeout(DEADLINE).unwrap(),
-            Message::from("held")
-        );
-        assert_eq!(pool.available(), 0);
-        child.kill();
-        let deadline = Instant::now() + DEADLINE;
-
-        while pool.available() == 0 {
-            assert!(
-                Instant::now() < deadline,
-                "reader death did not return pool credit"
-            );
-            std::thread::yield_now();
-        }
-    }
-
-    sender.close().unwrap();
-}
-
-#[test]
-fn writer_process_death_preserves_borrowed_bytes() {
-    let context = Context::new();
-    let receiver = context.blocking_socket(SocketType::Channel, options());
-    let address = receiver.bind(endpoint()).unwrap();
-    let mut child = ChildProcess::spawn("writer", &address);
-
-    let held = receiver.recv_timeout(DEADLINE).unwrap();
-    let view = held.part_bytes(0).unwrap();
-    receiver.send(Message::from("borrowed")).unwrap();
-    assert_eq!(
-        receiver.recv_timeout(DEADLINE).unwrap(),
-        Message::from("held")
-    );
-
-    child.kill();
-    receiver.close().unwrap();
-    drop(context);
-    drop(held);
-    assert_eq!(view.as_ref(), &[0xa5; 128]);
 }

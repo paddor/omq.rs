@@ -74,6 +74,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ZMQ_SUB`.
 - A `ZMQ_DISH` with a `ZMQ_ZAP_DOMAIN` receives datagrams over `udp://`. It got
   none of them.
+- Messages over `shm://` still arrive when the process that sent them is killed
+  or exits without closing its sockets.
 
 ## [0.19.0] - 2026-12-24
 

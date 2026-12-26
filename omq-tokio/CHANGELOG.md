@@ -290,6 +290,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   got the same ID.
 - A DISH with a `RecvSink::authenticated` receives datagrams over `udp://`. They
   went to a queue that nobody reads then.
+- What a process has sent over `shm://` still arrives when that process is
+  killed or exits without closing its sockets, as over `tcp://` and `ipc://`. The
+  receiver got only what it had already taken from the shared memory, 8 of 60
+  messages with a `recv_hwm` of 8.
 - A ROUTER without `router_mandatory` queues `send_hwm` messages for an inproc
   peer also when that peer has a small `recv_hwm`, or when `send_hwm` is above
   2048. Messages that the peer had already received still took up places, so the

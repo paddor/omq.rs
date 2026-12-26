@@ -315,6 +315,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `Options::identity` of nine bytes with a leading zero byte is allowed, as
   any other of at most 255 bytes. A peer that declares an identity which the
   ROUTER generated for another peer is refused while that one is connected.
+- An authenticator gets the IP address of a peer that this socket has dialed. It
+  got the host and port of the endpoint, and `PeerInfo::peer_address` was
+  `None`.
 
 ## [0.45.0] - 2026-12-24
 

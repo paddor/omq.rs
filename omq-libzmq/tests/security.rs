@@ -1032,7 +1032,15 @@ fn send_null_ready_with_spoofed_properties(peer: &mut std::net::TcpStream) {
     wire.clear();
 
     let mut properties = PeerProperties::default().with_socket_type(SocketType::Push);
-    for name in ["User-Id", "user-id", "USER-ID", "Role", "role", "ROLE"] {
+    for name in [
+        "User-Id",
+        "user-id",
+        "USER-ID",
+        "Role",
+        "role",
+        "ROLE",
+        "Peer-Address",
+    ] {
         properties.add(name, Bytes::from_static(b"admin"));
     }
 
@@ -1087,6 +1095,10 @@ fn zap_metadata_cannot_be_shadowed_by_peer_properties() {
     assert_eq!(zmq_msg_recv(message.0.as_mut_ptr().cast(), pull, 0), 5);
     assert_eq!(msg_property(&message, c"User-Id"), Some(b"alice".to_vec()));
     assert_eq!(msg_property(&message, c"Role"), Some(b"reader".to_vec()));
+    assert_eq!(
+        msg_property(&message, c"Peer-Address"),
+        Some(b"127.0.0.1".to_vec())
+    );
 
     for name in [c"user-id", c"USER-ID", c"role", c"ROLE"] {
         assert_eq!(msg_property(&message, name), None);

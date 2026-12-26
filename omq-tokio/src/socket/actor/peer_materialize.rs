@@ -129,6 +129,8 @@ pub(super) fn spawn_byte_stream_connection(socket: &mut SocketDriver, conn: Byte
 
 struct WireCodecSetup {
     stream: AnyStream,
+    /// The local and the remote address of the stream.
+    addresses: (Option<PeerIdent>, Option<PeerIdent>),
     peer: PeerSetup,
     setup: Option<crate::transport::setup::SetupState>,
     framing: WireFraming,
@@ -145,13 +147,14 @@ fn prepare_wire_codec(
         setup,
     }: ByteStreamConnection,
 ) -> Option<WireCodecSetup> {
+    let addresses = stream.addresses();
     let framing = wire_framing(&stream, peer.side);
     let Ok(transforms) = build_message_transforms(socket, &peer) else {
         return None;
     };
 
     let wire_limit = receive_wire_limit(&peer, transforms.as_ref());
-    let mut codec = build_codec(socket, &peer, framing, wire_limit);
+    let mut codec = build_codec(socket, &peer, addresses.1.as_ref(), framing, wire_limit);
 
     // With transforms the decoder owns payload allocation, not the codec.
     if transforms.is_none()
@@ -168,6 +171,7 @@ fn prepare_wire_codec(
 
     Some(WireCodecSetup {
         stream,
+        addresses,
         peer,
         setup,
         framing,
@@ -227,6 +231,7 @@ fn prepare_wire_driver(
     peer_id: u64,
     WireCodecSetup {
         mut stream,
+        addresses,
         mut peer,
         setup,
         framing,
@@ -238,7 +243,6 @@ fn prepare_wire_driver(
     PeerEntry,
     crate::context::IoThreadLease,
 )> {
-    let addresses = stream.addresses();
     let channels = socket.peer_channels(queues_on_inbox(
         &socket.options,
         &socket.routing.send_strategy,
@@ -503,6 +507,7 @@ fn wire_framing(stream: &AnyStream, side: Side) -> WireFraming {
 fn build_codec(
     socket: &SocketDriver,
     peer: &PeerSetup,
+    remote: Option<&PeerIdent>,
     framing: WireFraming,
     receive_wire_limit: Option<usize>,
 ) -> ZmtpConnection {
@@ -520,11 +525,14 @@ fn build_codec(
         .max_message_parts(options.max_message_parts)
         .defer_authentication(true);
 
-    let peer_address = match &peer.ident {
+    // A dialed peer is known by its endpoint, which may hold a host name.
+    let peer_address = match (remote, &peer.ident) {
         #[cfg(feature = "iroh")]
-        PeerIdent::Iroh(_) => Some(peer.ident.to_string()),
-        PeerIdent::Socket(address) => Some(address.ip().to_string()),
-        PeerIdent::Path(path) => Some(path.clone()),
+        (_, PeerIdent::Iroh(_)) => Some(peer.ident.to_string()),
+        (Some(PeerIdent::Socket(address)), _) | (_, PeerIdent::Socket(address)) => {
+            Some(address.ip().to_string())
+        }
+        (_, PeerIdent::Path(path)) => Some(path.clone()),
         _ => None,
     };
 

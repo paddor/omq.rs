@@ -77,7 +77,8 @@ impl PeerOrigin {
                 remote_address: self.remote_address.clone(),
             },
             connection_id,
-            peer_address: super::peer_ident_socket_addr(&self.ident),
+            peer_address: super::peer_ident_socket_addr(&self.ident)
+                .or_else(|| super::peer_ident_socket_addr(self.remote_address.as_ref()?)),
             peer_identity: peer_properties.identity.clone(),
             peer_properties: peer_properties.clone(),
             zmtp_version,

@@ -110,6 +110,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ZMQ_REQ_RELAXED` and `ZMQ_REQ_CORRELATE` work, as in libzmq. They were stored
   and read back, but a second `zmq_send` before the reply failed with `EFSM`,
   and a late reply to an earlier request counted as the reply to the next one.
+- `zmq_msg_gets` returns the IP address of the peer as `Peer-Address` on sockets
+  with ZAP, as in libzmq. It returned an empty string.
 - Generated routing IDs have five bytes, as in libzmq, on `ZMQ_STREAM` and
   `ZMQ_ROUTER`. They had nine, so a program with room for five got a cut one and
   reached nobody. They also start at a random number: a late reply no longer
@@ -126,6 +128,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Messages of 2 GiB and more can be sent and received. A send failed with
   `EMSGSIZE`, and so did a receive, which lost the message. As in libzmq, the
   calls return `INT_MAX` for them; `zmq_msg_size` has the length.
+- The ZAP handler gets the IP address of the peer when the CURVE or PLAIN server
+  is the side that connects. The address was empty, so a handler that checks it
+  refused every client.
 - `ZMQ_HEARTBEAT_TTL` is cut to tenths of a second and refuses values above
   6553599 with `EINVAL`, as documented by libzmq. Such a value was accepted, and
   `zmq_bind` or `zmq_connect` then failed.

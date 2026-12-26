@@ -70,6 +70,20 @@ pub fn send_err(socket_type: SocketType, e: Error) -> PyErr {
     }
 }
 
+pub fn cannot_recv_err() -> PyErr {
+    with_errno(
+        libc::ENOTSUP,
+        "this socket type does not receive".to_string(),
+    )
+}
+
+pub fn no_request_err() -> PyErr {
+    with_errno(
+        EFSM,
+        "REQ socket must send a request before receiving".to_string(),
+    )
+}
+
 pub fn timeout_err() -> PyErr {
     with_errno(libc::EAGAIN, "operation would block".into())
 }

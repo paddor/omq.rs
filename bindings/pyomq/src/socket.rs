@@ -21,7 +21,7 @@ use tokio::task::JoinHandle;
 
 use crate::conversions;
 use crate::dispatch;
-use crate::error::{map_err, send_err, timeout_err};
+use crate::error::{cannot_recv_err, map_err, no_request_err, send_err, timeout_err};
 use crate::fd::{self, SocketFd};
 use crate::frame::Frame;
 use crate::interrupt;
@@ -1433,6 +1433,23 @@ impl From<Unsent> for PyErr {
     }
 }
 
+/// Fail as pyzmq does if no message can come, for a call that found none.
+fn check_receivable(
+    socket_type: omq_tokio::SocketType,
+    socket: Option<&omq_tokio::Socket>,
+) -> PyResult<()> {
+    use omq_tokio::SocketType;
+    match socket_type {
+        SocketType::Push | SocketType::Pub | SocketType::Radio | SocketType::Scatter => {
+            Err(cannot_recv_err())
+        }
+        SocketType::Req if !socket.is_some_and(omq_tokio::Socket::req_expects_reply) => {
+            Err(no_request_err())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Send `msg` once there is space for it. A caller that gives up gets it back.
 fn wait_send(
     py: Python<'_>,
@@ -1560,6 +1577,7 @@ impl Socket {
             }
             Err(_) => {}
         }
+        check_receivable(self.inner.socket_type, Some(sock.as_ref()))?;
         let received = interrupt::wait(py, timeout, |timeout| {
             let received = match timeout {
                 None => sock.recv(),
@@ -1573,12 +1591,21 @@ impl Socket {
     fn try_recv_message(&self) -> PyResult<omq_tokio::Message> {
         // Leave later options a chance: they count until the socket is built.
         if self.inner.is_unbuilt() {
+            check_receivable(self.inner.socket_type, None)?;
             return Err(timeout_err());
         }
         if let Some(msg) = self.take_staged()? {
             return Ok(msg);
         }
         let sock = self.inner.ensure_blocking_socket()?;
-        sock.try_recv().map_err(map_err)
+        sock.try_recv().map_err(|error| {
+            match (
+                &error,
+                check_receivable(self.inner.socket_type, Some(sock.as_ref())),
+            ) {
+                (PError::WouldBlock, Err(reason)) => reason,
+                _ => map_err(error),
+            }
+        })
     }
 }

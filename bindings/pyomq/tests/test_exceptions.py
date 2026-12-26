@@ -198,6 +198,32 @@ def test_sends_in_a_wrong_state_have_the_errno_of_pyzmq(module):
             assert errno_of(sub.send) == zmq.ENOTSUP
 
 
+@pytest.mark.parametrize("flags", [0, zmq.NOBLOCK], ids=["blocking", "nonblocking"])
+def test_receives_that_can_get_nothing_raise(flags):
+    def errno_of(sock):
+        sock.rcvtimeo = 2000
+        with pytest.raises(zmq.ZMQError) as exc_info:
+            sock.recv(flags)
+        return exc_info.value.errno
+
+    with zmq.Context() as ctx:
+        with ctx.socket(zmq.PUB) as pub:
+            assert errno_of(pub) == zmq.ENOTSUP
+        with ctx.socket(zmq.REP) as rep, ctx.socket(zmq.REQ) as req:
+            assert errno_of(req) == zmq.EFSM
+            rep.bind("inproc://state")
+            req.connect("inproc://state")
+            assert errno_of(req) == zmq.EFSM
+            req.send(b"1")
+            req.rcvtimeo = 10
+            with pytest.raises(zmq.Again):
+                req.recv(flags)
+            assert rep.recv() == b"1"
+            rep.send(b"re 1")
+            assert req.recv() == b"re 1"
+            assert errno_of(req) == zmq.EFSM
+
+
 def test_errno_constants():
     assert zmq.ENOTSOCK == errno.ENOTSOCK
     assert zmq.ECONNREFUSED == errno.ECONNREFUSED

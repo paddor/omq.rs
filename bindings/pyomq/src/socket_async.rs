@@ -17,6 +17,7 @@ use std::sync::Mutex;
 
 use bytes::Bytes;
 use omq_proto::error::Error as PError;
+use omq_proto::proto::Command;
 
 use crate::error::timeout_err;
 use crate::outbound::{self, Outbound, SendArgs};
@@ -490,27 +491,23 @@ impl AsyncSocket {
     // ── Subscriptions / groups (sync) ───────────────────────────────
 
     fn subscribe(&self, py: Python<'_>, prefix: &Bound<'_, PyAny>) -> PyResult<()> {
-        let bytes = Bytes::copy_from_slice(prefix.extract::<&[u8]>()?);
-        dispatch::sync_unit(&self.inner, py, |s| async move { s.subscribe(bytes).await })
+        let prefix = Bytes::copy_from_slice(prefix.extract::<&[u8]>()?);
+        self.inner.change_topics(py, Command::Subscribe(prefix))
     }
 
     fn unsubscribe(&self, py: Python<'_>, prefix: &Bound<'_, PyAny>) -> PyResult<()> {
-        let bytes = Bytes::copy_from_slice(prefix.extract::<&[u8]>()?);
-        dispatch::sync_unit(
-            &self.inner,
-            py,
-            |s| async move { s.unsubscribe(bytes).await },
-        )
+        let prefix = Bytes::copy_from_slice(prefix.extract::<&[u8]>()?);
+        self.inner.change_topics(py, Command::Cancel(prefix))
     }
 
     fn join(&self, py: Python<'_>, group: &Bound<'_, PyAny>) -> PyResult<()> {
-        let bytes = Bytes::copy_from_slice(group.extract::<&[u8]>()?);
-        dispatch::sync_unit(&self.inner, py, |s| async move { s.join(bytes).await })
+        let group = Bytes::copy_from_slice(group.extract::<&[u8]>()?);
+        self.inner.change_topics(py, Command::Join(group))
     }
 
     fn leave(&self, py: Python<'_>, group: &Bound<'_, PyAny>) -> PyResult<()> {
-        let bytes = Bytes::copy_from_slice(group.extract::<&[u8]>()?);
-        dispatch::sync_unit(&self.inner, py, |s| async move { s.leave(bytes).await })
+        let group = Bytes::copy_from_slice(group.extract::<&[u8]>()?);
+        self.inner.change_topics(py, Command::Leave(group))
     }
 
     // ── Introspection (sync) ────────────────────────────────────────

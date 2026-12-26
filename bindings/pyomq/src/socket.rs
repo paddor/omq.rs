@@ -12,6 +12,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use omq_proto::TrySendError;
 use omq_proto::error::Error as PError;
+use omq_proto::proto::Command;
 use omq_tokio::{MonitorEvent, Payload};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -27,7 +28,8 @@ use crate::notify::ReadinessSignal;
 use crate::options;
 use crate::outbound::{self, Outbound, SendArgs};
 use crate::runtime::{self, ContextInner};
-use crate::slot::Slot;
+use crate::slot::{Slot, detached};
+use crate::topics::Topics;
 
 /// Per-socket scratchpad for SNDMORE-style multipart construction.
 #[derive(Default)]
@@ -83,7 +85,7 @@ pub(crate) fn register_atfork() {
 /// Held inside `Mutex<Option<...>>` so close() can drop it from `&self`.
 pub(crate) struct Materialized {
     pub id: u64,
-    fork_gen: u32,
+    pub(crate) fork_gen: u32,
     pub socket: Arc<omq_tokio::Socket>,
     pub send_queue: Arc<crate::send::SendQueue>,
     pub send_pump: JoinHandle<()>,
@@ -100,7 +102,7 @@ pub(crate) struct Materialized {
 
 pub(crate) struct BlockingMaterialized {
     pub id: u64,
-    fork_gen: u32,
+    pub(crate) fork_gen: u32,
     pub socket: omq_tokio::blocking::Socket,
 }
 
@@ -111,7 +113,8 @@ pub(crate) struct SocketInner {
     pub ctx: Arc<ContextInner>,
     pub socket_type: omq_tokio::SocketType,
     pub overlay: Mutex<options::Overlay>,
-    pub subscriptions: Mutex<Vec<Bytes>>,
+    /// What to receive, for the backends that the first use or a fork builds.
+    pub topics: Mutex<Topics>,
     pub endpoints: Mutex<Vec<(omq_tokio::Endpoint, bool)>>,
     pub sndbuf: Mutex<SendBuffer>,
     pub rxbuf: Mutex<Vec<Payload>>,
@@ -133,7 +136,7 @@ impl SocketInner {
             ctx,
             socket_type,
             overlay: Mutex::new(overlay),
-            subscriptions: Mutex::new(Vec::new()),
+            topics: Mutex::new(Topics::default()),
             endpoints: Mutex::new(Vec::new()),
             sndbuf: Mutex::new(SendBuffer::default()),
             rxbuf: Mutex::new(Vec::new()),
@@ -230,6 +233,12 @@ impl SocketInner {
         let (id, socket, send_pump, recv_pump) =
             self.ctx.materialize(socket_type, opts, send, recv)?;
         let latest = socket.latest_receiver(signal_latest);
+        let topics = self.topics.lock().unwrap().clone();
+        let replayed = if topics.is_empty() {
+            Ok(())
+        } else {
+            detached(|| self.ctx.with_socket(&socket, |s| topics.replay(s)))
+        };
         *slot = Some(Materialized {
             id,
             fork_gen,
@@ -247,7 +256,7 @@ impl SocketInner {
             recv_space,
             recv_pump,
         });
-        Ok(())
+        replayed.map_err(map_err)
     }
 
     /// Take transport items under queue locks; admit and drop them outside
@@ -341,16 +350,20 @@ impl SocketInner {
             fd.attach(&socket);
         }
         // Subscribe before the endpoints, so no peer misses a prefix.
-        for prefix in self.subscriptions.lock().unwrap().clone() {
-            socket.subscribe(prefix).map_err(map_err)?;
-        }
-        for (endpoint, is_bind) in self.endpoints.lock().unwrap().clone() {
-            if is_bind {
-                socket.bind(endpoint).map_err(map_err)?;
-            } else {
-                socket.connect(endpoint).map_err(map_err)?;
+        let topics = self.topics.lock().unwrap().clone();
+        let endpoints = self.endpoints.lock().unwrap().clone();
+        detached(|| {
+            topics.replay_blocking(&socket)?;
+            for (endpoint, is_bind) in endpoints {
+                if is_bind {
+                    socket.bind(endpoint)?;
+                } else {
+                    socket.connect(endpoint)?;
+                }
             }
-        }
+            Ok(())
+        })
+        .map_err(map_err)?;
         *slot = Some(BlockingMaterialized {
             id,
             fork_gen,
@@ -449,6 +462,14 @@ impl SocketInner {
     pub fn ensure_blocking_id(&self) -> PyResult<u64> {
         self.materialize_blocking()?;
         Ok(self.blocking_materialized.read().as_ref().unwrap().id)
+    }
+
+    /// Whether a change can wait for the first use: this process has not built
+    /// the backend whose fork generation is `built`.
+    pub(crate) fn unused(&self, built: Option<u32>) -> bool {
+        built != Some(FORK_GEN.load(Ordering::Relaxed))
+            && !self.closed.load(Ordering::Relaxed)
+            && !self.ctx.is_terminated()
     }
 
     /// Return the Arc<Socket> after materializing. Used by dispatch.
@@ -1173,32 +1194,25 @@ impl Socket {
     /// Subscribe the blocking socket, then record the prefix. Building the
     /// socket replays the recorded ones, also after a fork.
     fn subscribe(&self, py: Python<'_>, prefix: &Bound<'_, PyAny>) -> PyResult<()> {
-        let bytes = Bytes::copy_from_slice(prefix.extract::<&[u8]>()?);
-        let recorded = bytes.clone();
-        dispatch::blocking_unit(&self.inner, py, move |s| s.subscribe(bytes))?;
-        self.inner.subscriptions.lock().unwrap().push(recorded);
-        Ok(())
+        let prefix = Bytes::copy_from_slice(prefix.extract::<&[u8]>()?);
+        self.inner
+            .change_topics_blocking(py, Command::Subscribe(prefix))
     }
 
     fn unsubscribe(&self, py: Python<'_>, prefix: &Bound<'_, PyAny>) -> PyResult<()> {
-        let bytes = Bytes::copy_from_slice(prefix.extract::<&[u8]>()?);
-        let recorded = bytes.clone();
-        dispatch::blocking_unit(&self.inner, py, move |s| s.unsubscribe(bytes))?;
-        let mut subscriptions = self.inner.subscriptions.lock().unwrap();
-        if let Some(index) = subscriptions.iter().position(|p| *p == recorded) {
-            subscriptions.remove(index);
-        }
-        Ok(())
+        let prefix = Bytes::copy_from_slice(prefix.extract::<&[u8]>()?);
+        self.inner
+            .change_topics_blocking(py, Command::Cancel(prefix))
     }
 
     fn join(&self, py: Python<'_>, group: &Bound<'_, PyAny>) -> PyResult<()> {
-        let bytes = Bytes::copy_from_slice(group.extract::<&[u8]>()?);
-        dispatch::blocking_unit(&self.inner, py, move |s| s.join(bytes))
+        let group = Bytes::copy_from_slice(group.extract::<&[u8]>()?);
+        self.inner.change_topics_blocking(py, Command::Join(group))
     }
 
     fn leave(&self, py: Python<'_>, group: &Bound<'_, PyAny>) -> PyResult<()> {
-        let bytes = Bytes::copy_from_slice(group.extract::<&[u8]>()?);
-        dispatch::blocking_unit(&self.inner, py, move |s| s.leave(bytes))
+        let group = Bytes::copy_from_slice(group.extract::<&[u8]>()?);
+        self.inner.change_topics_blocking(py, Command::Leave(group))
     }
 
     /// Return a list of dicts describing every live peer connection.

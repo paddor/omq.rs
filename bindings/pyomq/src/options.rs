@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use omq_proto::options::{KeepAlive, OnMute, ReconnectPolicy};
+use omq_proto::proto::Command;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
@@ -21,7 +22,7 @@ pub(crate) fn int_to_bound(py: Python<'_>, v: i64) -> Bound<'_, PyAny> {
 }
 
 use crate::constants;
-use crate::error::{map_err, not_implemented};
+use crate::error::not_implemented;
 use omq_tokio as backend;
 
 #[cfg(feature = "quic")]
@@ -474,32 +475,15 @@ pub fn setsockopt(
             ov.identity = Bytes::copy_from_slice(v);
         }
         // Only AsyncSocket gets here: Socket::setsockopt handles its own.
-        constants::SUBSCRIBE => {
-            let v: &[u8] = value.extract()?;
-            let bytes = Bytes::copy_from_slice(v);
-            sock.subscriptions.lock().unwrap().push(bytes.clone());
+        constants::SUBSCRIBE | constants::UNSUBSCRIBE => {
+            let prefix = Bytes::copy_from_slice(value.extract()?);
             drop(ov);
-            let ctx = sock.ctx.clone();
-            let s = sock.ensure_socket()?;
-            let r =
-                py.detach(|| ctx.with_socket(&s, move |s| async move { s.subscribe(bytes).await }));
-            return r.map_err(map_err);
-        }
-        constants::UNSUBSCRIBE => {
-            let v: &[u8] = value.extract()?;
-            let bytes = Bytes::copy_from_slice(v);
-            {
-                let mut subscriptions = sock.subscriptions.lock().unwrap();
-                if let Some(index) = subscriptions.iter().position(|p| p == &bytes) {
-                    subscriptions.remove(index);
-                }
-            }
-            drop(ov);
-            let ctx = sock.ctx.clone();
-            let s = sock.ensure_socket()?;
-            let r = py
-                .detach(|| ctx.with_socket(&s, move |s| async move { s.unsubscribe(bytes).await }));
-            return r.map_err(map_err);
+            let change = if option == constants::SUBSCRIBE {
+                Command::Subscribe(prefix)
+            } else {
+                Command::Cancel(prefix)
+            };
+            return sock.change_topics(py, change);
         }
         constants::RCVTIMEO => {
             ov.rcvtimeo = duration_from_millis(value.extract::<i64>()?);

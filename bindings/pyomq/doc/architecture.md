@@ -124,7 +124,8 @@ Materialization:
    child socket; inherited queue locks may belong to vanished threads.
 
 This lets Python code do `setsockopt` freely before the socket exists
-on the tokio thread.
+on the tokio thread. Subscriptions and groups wait in `SocketInner::topics`
+and are replayed before the first endpoint.
 
 ## Fallback queue workers
 

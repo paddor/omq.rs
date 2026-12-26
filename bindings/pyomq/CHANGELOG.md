@@ -51,6 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `CONFLATE` has an effect only on DEALER, PULL, PUSH, PUB and SUB, as in pyzmq,
   and on RADIO, DISH, SCATTER and GATHER. An XSUB with the option kept only the
   latest message.
+- Options set after `subscribe` or `join` and before the first bind or connect
+  apply, as in pyzmq. `CONFLATE`, `RCVHWM`, `MAXMSGSIZE` and others were stored but
+  had no effect.
 - `CONFLATE` on a receiving socket keeps only the last message of each peer, as
   in pyzmq. A `pyomq.asyncio` socket kept all that did not arrive together, up to
   its HWM. A synchronous one kept a single message for all peers, so a busy peer

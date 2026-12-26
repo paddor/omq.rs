@@ -432,6 +432,7 @@ impl FanOutLanes {
         distributor.space.notify_changed();
     }
 
+    #[inline]
     pub(in crate::routing::fan_out) fn admission_closed(&self) -> bool {
         self.admission_closed.load(Ordering::Acquire)
     }

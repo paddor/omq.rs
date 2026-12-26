@@ -23,6 +23,7 @@ use crate::routing::peer_outbound::PeerOutbound;
 /// count and message size: fewer sends per yield when one send queues
 /// more total work. isqrt gives sub-linear peer scaling; floor of 16
 /// prevents over-yielding.
+#[inline]
 pub(super) fn yield_interval(peer_count: usize, msg_bytes: usize) -> u32 {
     if peer_count == 0 {
         return 1;

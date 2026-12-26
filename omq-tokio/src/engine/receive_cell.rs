@@ -72,7 +72,8 @@ impl<T> ReceiveCell<T> {
         }
     }
 
-    #[inline]
+    #[expect(clippy::inline_always, reason = "As for `lock`")]
+    #[inline(always)]
     pub(crate) fn try_lock(&self) -> Option<ReceiveGuard<'_, T>> {
         let shared = if self.handles.strong_count() > 1 {
             Some(self.shared.try_lock().ok()?)

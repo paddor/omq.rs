@@ -10,6 +10,9 @@ use omq_proto::Message;
 
 thread_local! {
     static OPEN: Cell<usize> = const { Cell::new(0) };
+    /// Whether [`DISCARDED`] holds messages. Asking that one costs more, since
+    /// it has a destructor.
+    static FILLED: Cell<bool> = const { Cell::new(false) };
     /// Kept between uses, so that a send allocates nothing.
     static DISCARDED: Cell<Vec<Message>> = const { Cell::new(Vec::new()) };
 }
@@ -21,6 +24,7 @@ thread_local! {
 pub(crate) struct DropLater(PhantomData<*const ()>);
 
 impl DropLater {
+    #[inline]
     pub(crate) fn begin() -> Self {
         OPEN.set(OPEN.get() + 1);
         Self(PhantomData)
@@ -28,18 +32,23 @@ impl DropLater {
 }
 
 impl Drop for DropLater {
+    #[inline]
     fn drop(&mut self) {
-        OPEN.set(OPEN.get() - 1);
-        if OPEN.get() != 0 {
-            return;
-        }
-
-        let mut messages = DISCARDED.try_with(Cell::take).unwrap_or_default();
-        if messages.capacity() != 0 {
-            messages.clear();
-            let _ = DISCARDED.try_with(|storage| storage.set(messages));
+        let open = OPEN.get() - 1;
+        OPEN.set(open);
+        if open == 0 && FILLED.get() {
+            drop_discarded();
         }
     }
+}
+
+#[cold]
+#[inline(never)]
+fn drop_discarded() {
+    FILLED.set(false);
+    let mut messages = DISCARDED.try_with(Cell::take).unwrap_or_default();
+    messages.clear();
+    let _ = DISCARDED.try_with(|storage| storage.set(messages));
 }
 
 /// Drop a message that a send is done with. Without a [`DropLater`] on this
@@ -49,11 +58,12 @@ pub(crate) fn discard(message: Message) {
         return;
     }
 
-    let _ = DISCARDED.try_with(|storage| {
+    let stored = DISCARDED.try_with(|storage| {
         let mut messages = storage.take();
         messages.push(message);
         storage.set(messages);
     });
+    FILLED.set(stored.is_ok());
 }
 
 #[cfg(test)]

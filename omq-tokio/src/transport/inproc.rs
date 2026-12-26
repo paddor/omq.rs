@@ -119,6 +119,8 @@ impl Early {
         self.messages.len() < self.capacity
     }
 
+    #[cold]
+    #[inline(never)]
     fn hold(&mut self, msg: Message) -> std::result::Result<(), SendPipeError> {
         if !self.has_room() {
             return Err(SendPipeError::Full(msg));
@@ -130,6 +132,8 @@ impl Early {
 
     /// Deliver in order what the opened port takes. The rest stays here. False
     /// if the receiver ends the connection.
+    #[cold]
+    #[inline(never)]
     fn deliver(&mut self, open: &mut OpenPort) -> bool {
         while let Some(msg) = self.messages.pop_front() {
             if open.refuses(&msg) {
@@ -180,7 +184,8 @@ impl OpenPort {
         refused
     }
 
-    #[inline]
+    #[expect(clippy::inline_always, reason = "Measured scalar inproc sends")]
+    #[inline(always)]
     fn deliver<const DEFERRED: bool>(
         &mut self,
         msg: Message,

@@ -293,8 +293,12 @@ pub extern "system" fn Java_io_omq_Native_socketSendAsync(
             let future = PendingFuture::new(env, &future)?;
             let message = java_message(bytes_from_parts(env, parts)?, routing_id)?;
             let runtime = socket.context().handle();
+            let earlier = socket.earlier_sends();
             let socket = socket.materialize()?.into_async();
-            let send = async move { socket.send(message).await };
+            let send = async move {
+                earlier.await?;
+                socket.send(message).await
+            };
             Ok(future.complete_with(runtime, send, |_env, ()| Ok(JObject::null())))
         })();
         task_or_throw(env, task)

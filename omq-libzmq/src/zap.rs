@@ -153,7 +153,7 @@ impl ZapService {
         };
 
         for exchange in exchanges {
-            exchange.complete(internal_error());
+            exchange.complete(no_answer());
         }
     }
 
@@ -227,10 +227,10 @@ impl ZapService {
         if wait.timed_out() && response.is_none() {
             drop(response);
             self.cancel(route_id);
-            return internal_error();
+            return no_answer();
         }
 
-        response.clone().unwrap_or_else(internal_error)
+        response.clone().unwrap_or_else(no_answer)
     }
 
     pub(crate) fn try_recv_frame(&self, handler_id: u64) -> Result<Option<(Bytes, bool)>, i32> {
@@ -301,7 +301,7 @@ impl ZapService {
 
             let result = frames
                 .and_then(|frames| parse_response(frames, &exchange.request_id).ok())
-                .unwrap_or_else(internal_error);
+                .unwrap_or_else(no_answer);
             let handler = state.handler.as_ref().expect("handler remains bound");
             let socket = handler.socket.upgrade();
             let wake = handler.kind == HandlerKind::Rep && !handler.inbox.is_empty();
@@ -524,16 +524,11 @@ fn parse_response(
         _ => return Err(()),
     };
 
-    validate_ascii_string(&response[3])?;
-    validate_ascii_string(&response[4])?;
-
-    if status != omq_tokio::AuthenticationStatus::Success
-        && (!response[4].is_empty() || !response[5].is_empty())
-    {
-        return Err(());
+    let metadata = parse_metadata(&response[5])?;
+    if status != omq_tokio::AuthenticationStatus::Success {
+        return Ok(status_only(status));
     }
 
-    let metadata = parse_metadata(&response[5])?;
     Ok(omq_tokio::AuthenticationResult {
         status,
         user_id: Some(response[4].clone()),
@@ -594,6 +589,13 @@ fn validate_vchar(value: &[u8]) -> Result<(), ()> {
     }
 
     Ok(())
+}
+
+/// The handler is gone, silent or not understood. The connection closes without
+/// an ERROR, as in libzmq. After one the client would never try again, also if
+/// the handler only starts later.
+fn no_answer() -> omq_tokio::AuthenticationResult {
+    status_only(omq_tokio::AuthenticationStatus::TemporaryFailure)
 }
 
 fn internal_error() -> omq_tokio::AuthenticationResult {

@@ -205,7 +205,8 @@ fn configure_zap_authentication(
     // stays for servers that start without a handler.
     let keeps_properties = needs_handler || zap.is_bound();
     let without_handler = if needs_handler {
-        AuthenticationStatus::InternalError
+        // The client tries again, and the handler may be there by then.
+        AuthenticationStatus::TemporaryFailure
     } else {
         AuthenticationStatus::Success
     };

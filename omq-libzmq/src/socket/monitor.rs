@@ -1,9 +1,11 @@
 //! `zmq_socket_monitor` and related peer-state calls.
 
-use super::{materialized, run_on_socket};
-use crate::error::{ETERM, c_try, fail};
+use super::OmqSocket;
+use crate::error::{ETERM, c_try, fail, map_omq_err};
 use std::ffi::{CStr, c_int, c_void};
 use std::str::FromStr;
+use std::sync::Arc;
+use tokio::sync::oneshot;
 
 /// Start monitoring events on `sock`, publishing them as two-frame messages
 /// on an inproc PAIR socket bound to `addr`.
@@ -21,57 +23,150 @@ pub extern "C" fn zmq_socket_monitor(
         return fail(crate::error::ENOTSOCK);
     }
 
+    // SAFETY: C callers pass null or a pointer from this API.
+    let sock = c_try!(unsafe { crate::handle::socket(sock_ptr) });
     // addr == NULL means stop monitoring.
     if addr.is_null() {
+        c_try!(stop_monitor(sock));
         return 0;
     }
 
-    // SAFETY: C callers pass null or a pointer from this API.
-    let sock = c_try!(unsafe { crate::handle::socket(sock_ptr) });
     // SAFETY: addr is non-null (checked above); caller guarantees a valid C string.
     let Ok(addr_str) = unsafe { CStr::from_ptr(addr) }.to_str() else {
         return fail(libc::EINVAL);
     };
 
-    let addr_str = addr_str.to_owned();
+    let Ok(endpoint) = omq_tokio::Endpoint::from_str(addr_str) else {
+        return fail(libc::EINVAL);
+    };
     let events_mask = events as u16;
 
-    let inner = c_try!(materialized(sock));
+    // A new monitor replaces the old one.
+    c_try!(stop_monitor(sock));
+
     let Some(monitor_ctx) = sock.ctx.io_context().cloned() else {
         return fail(ETERM);
     };
 
-    c_try!(run_on_socket(sock, inner, move |s| async move {
-        let mut stream = s.monitor();
-
+    let (attach, stream) = oneshot::channel();
+    let attach = match sock.inner.get() {
+        Some(inner) => {
+            let _ = attach.send(inner.monitor());
+            None
+        }
+        None => Some(attach),
+    };
+    let running = c_try!(crate::blocking::run(&sock.ctx, async move {
         // Create a PAIR socket for publishing events, bind it to addr.
         let pair = monitor_ctx.socket(
             omq_tokio::SocketType::Pair,
             omq_tokio::Options::default().linger(std::time::Duration::from_millis(100)),
         );
-        let ep = omq_tokio::Endpoint::from_str(&addr_str)
-            .map_err(|e| omq_tokio::error::Error::InvalidEndpoint(e.to_string()))?;
-        pair.bind(ep).await?;
+        pair.bind(endpoint).await?;
 
-        tokio::spawn(async move {
-            while let Some(ev) = next_monitor_event(&mut stream).await {
-                for (event_id, value, endpoint) in monitor_events_to_zmq(&ev) {
-                    if events_mask != 0xFFFF && (events_mask & event_id) == 0 {
-                        continue;
-                    }
-                    let msg = monitor_frame(event_id, value, &endpoint);
-                    if pair.send(msg).await.is_err() {
-                        return;
-                    }
-                }
-            }
-            let _ = pair.close().await;
-        });
-
-        Ok(())
+        let (stop, stopped) = oneshot::channel();
+        let task = tokio::spawn(forward_events(stream, pair, events_mask, stopped));
+        Ok(RunningMonitor { stop, task, attach })
     }));
+    let running = c_try!(running.map_err(|error: omq_tokio::Error| map_omq_err(&error)));
+
+    match sock.monitor.lock() {
+        Ok(mut monitor) => *monitor = Some(running),
+        Err(_) => return fail(ETERM),
+    }
 
     0
+}
+
+/// `ZMQ_EVENT_MONITOR_STOPPED`.
+const MONITOR_STOPPED: u16 = 0x0400;
+
+/// The task that publishes the events of a socket. It ends with the socket, or
+/// when told to stop.
+#[derive(Debug)]
+pub(crate) struct RunningMonitor {
+    stop: oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
+    /// Takes the events of the backend socket once there is one. A monitor
+    /// must not fix the options of its socket.
+    attach: Option<oneshot::Sender<omq_tokio::MonitorStream>>,
+}
+
+/// Give a monitor that was started early the events of the new backend socket.
+pub(super) fn attach_monitor(sock: &OmqSocket, inner: &omq_tokio::Socket) -> Result<(), c_int> {
+    let mut running = sock.monitor.lock().map_err(|_| ETERM)?;
+    if let Some(attach) = running.as_mut().and_then(|running| running.attach.take()) {
+        let _ = attach.send(inner.monitor());
+    }
+    Ok(())
+}
+
+/// End the monitor of `sock`, if any. Its address is free afterwards, and it
+/// has published `ZMQ_EVENT_MONITOR_STOPPED`.
+fn stop_monitor(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
+    let running = sock.monitor.lock().map_err(|_| ETERM)?.take();
+    let Some(RunningMonitor { stop, task, .. }) = running else {
+        return Ok(());
+    };
+    let _ = stop.send(());
+    crate::blocking::run(&sock.ctx, async move {
+        let _ = task.await;
+    })
+}
+
+async fn forward_events(
+    stream: oneshot::Receiver<omq_tokio::MonitorStream>,
+    pair: omq_tokio::Socket,
+    events_mask: u16,
+    stopped: oneshot::Receiver<()>,
+) {
+    let stopped = async {
+        // A dropped sender is a closed socket, which reports its own end.
+        if stopped.await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    let events = async {
+        let Ok(mut stream) = stream.await else {
+            // Closed before it had a backend socket to report the end.
+            return true;
+        };
+        while let Some(event) = next_monitor_event(&mut stream).await {
+            if !publish_event(&pair, &event, events_mask).await {
+                break;
+            }
+        }
+        false
+    };
+
+    let stop = tokio::select! {
+        biased;
+        () = stopped => true,
+        stop = events => stop,
+    };
+    if stop && events_mask & MONITOR_STOPPED != 0 {
+        // Not `send`: nobody may be there to read, and the caller waits.
+        let _ = pair.try_send(monitor_frame(MONITOR_STOPPED, 0, ""));
+    }
+    let _ = pair.close().await;
+}
+
+/// Whether the monitor goes on.
+async fn publish_event(
+    pair: &omq_tokio::Socket,
+    event: &omq_tokio::MonitorEvent,
+    events_mask: u16,
+) -> bool {
+    for (event_id, value, endpoint) in monitor_events_to_zmq(event) {
+        if events_mask != 0xFFFF && (events_mask & event_id) == 0 {
+            continue;
+        }
+        let frame = monitor_frame(event_id, value, &endpoint);
+        if pair.send(frame).await.is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 async fn next_monitor_event(
@@ -170,7 +265,7 @@ fn monitor_event_to_zmq(ev: &omq_tokio::MonitorEvent) -> Option<(u16, i32, Strin
             Some((event, value, endpoint.to_string()))
         }
         MonitorEvent::Disconnected { endpoint, .. } => Some((0x0200, 0, endpoint.to_string())),
-        MonitorEvent::Closed => Some((0x0400, 0, String::new())),
+        MonitorEvent::Closed => Some((MONITOR_STOPPED, 0, String::new())),
         _ => None,
     }
 }

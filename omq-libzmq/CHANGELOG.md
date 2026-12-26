@@ -94,6 +94,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of a socket. Those set between them and the first `zmq_connect` or `zmq_bind`
   apply, as in libzmq. `ZMQ_CONFLATE` or the HWMs had no effect there, and CURVE,
   PLAIN and ZAP options failed with `EBUSY`.
+- `zmq_socket_monitor` with a null address stops the monitor and publishes
+  `ZMQ_EVENT_MONITOR_STOPPED`, and a second call replaces the first monitor, as
+  in libzmq. The old monitor went on until the socket was closed.
+- `zmq_socket_monitor` no longer fixes the options of the socket. Those set after
+  it and before the first `zmq_connect` or `zmq_bind` apply, as in libzmq.
 
 ## [0.19.0] - 2026-12-24
 

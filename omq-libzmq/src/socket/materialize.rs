@@ -369,10 +369,10 @@ fn materialize(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
             let _ = sock.recv.pump.set(recv_pump);
         }
 
+        super::monitor::attach_monitor(sock, &inner)?;
         let _ = sock.inner.set(inner);
-    });
-
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Tells the application that messages wait.

@@ -80,7 +80,13 @@ async fn inproc_connection(name: &str) -> (AnyConn, InprocConn) {
     };
     let registry = inproc::standalone_registry();
     let mut listener = inproc::bind(registry.clone(), name, snapshot(), config).unwrap();
-    let connect = inproc::connect(&registry, name, snapshot(), config, ConnectSettle::None);
+    let connect = inproc::connect(
+        &registry,
+        name,
+        snapshot(),
+        config,
+        ConnectSettle::default(),
+    );
     let (accepted, client) = tokio::join!(listener.accept(), connect);
 
     (

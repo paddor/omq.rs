@@ -13,6 +13,7 @@ use crate::socket::dispatch::{InprocSetup, connect_any};
 use crate::socket::monitor::MonitorPublisher;
 use crate::transport::Canceled;
 use crate::transport::backoff::{DialRetry, dial_with_backoff_from};
+use crate::transport::inproc::ConnectSettle;
 use crate::transport::setup::{DialSetup, PendingHandshake};
 
 /// Setup budget carried from DNS resolution into a dialer's first attempt.
@@ -21,7 +22,7 @@ pub(super) struct FirstAttempt {
     pub(super) deadline: Option<std::time::Instant>,
     pub(super) admission: Option<PendingHandshake>,
     /// The caller's `connect`, waiting for an inproc peer to settle.
-    pub(super) settle: crate::transport::inproc::ConnectSettle,
+    pub(super) settle: ConnectSettle,
 }
 
 pub(super) struct DialTask {
@@ -85,18 +86,45 @@ impl DialTask {
                         reason: omq_proto::monitor::DisconnectReason::Error(reason),
                     });
                 }
-                tokio::select! {
-                    biased;
-                    () = self.cancel.cancelled() => {}
-                    _ = self.tx.send(InternalEvent::ConnectGaveUp {
-                        route_id: self.route_id,
-                    }) => {}
-                }
+                self.give_up().await;
             }
         }
     }
 
-    async fn attempt(&self, first: FirstAttempt) -> Result<()> {
+    /// Let the actor drop the route, and with it what waits there.
+    async fn give_up(&self) {
+        tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => {}
+            _ = self.tx.send(InternalEvent::ConnectGaveUp {
+                route_id: self.route_id,
+            }) => {}
+        }
+    }
+
+    /// Sockets may connect to an inproc name before one binds it. That is no
+    /// failed attempt, so no reconnect delay follows. The `connect` returns
+    /// meanwhile, and the `bind` can wait for this connection.
+    async fn wait_for_bind(&self, first: &mut FirstAttempt) {
+        let Endpoint::Inproc { name } = &self.endpoint else {
+            return;
+        };
+        let Some(wait) = self.inproc.registry.wait_for_bind(name) else {
+            return;
+        };
+
+        first.settle = ConnectSettle::default();
+        if let Some(binder) = wait.bound().await {
+            first.settle = ConnectSettle::both(binder);
+        } else {
+            self.give_up().await;
+            // The route owns this task and ends it.
+            std::future::pending::<()>().await;
+        }
+    }
+
+    async fn attempt(&self, mut first: FirstAttempt) -> Result<()> {
+        self.wait_for_bind(&mut first).await;
         #[cfg(feature = "iroh")]
         let iroh_node = if matches!(self.endpoint, Endpoint::Iroh(_)) {
             Some(

@@ -347,7 +347,13 @@ async fn accept_two_inproc(driver: &mut SocketDriver) -> Vec<crate::transport::I
 
     let mut clients = Vec::new();
     for _ in 0..2 {
-        let client = connect(&registry, name, snapshot.clone(), recv, ConnectSettle::None);
+        let client = connect(
+            &registry,
+            name,
+            snapshot.clone(),
+            recv,
+            ConnectSettle::default(),
+        );
         let (client, accepted) = tokio::join!(client, listener.accept());
         clients.push(client.unwrap());
         let conn = AnyConn::Inproc {

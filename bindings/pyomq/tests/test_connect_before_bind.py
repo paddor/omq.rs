@@ -166,6 +166,30 @@ def test_sync_pair_cbb_tcp(delay):
     _run_tcp_cbb(_sync_pair_cbb, delay)
 
 
+# ── both sides at once ──────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "sender_type, receiver_type",
+    [(zmq.PUSH, zmq.PULL), (zmq.PAIR, zmq.PAIR), (zmq.PUB, zmq.SUB)],
+)
+def test_inproc_is_connected_after_bind(inproc_endpoint, sender_type, receiver_type):
+    with zmq.Context() as ctx:
+        receiver = ctx.socket(receiver_type)
+        receiver.setsockopt(zmq.RCVTIMEO, 5000)
+        if receiver_type == zmq.SUB:
+            receiver.subscribe(b"")
+        receiver.connect(inproc_endpoint)
+        sender = ctx.socket(sender_type)
+        sender.bind(inproc_endpoint)
+
+        # Neither refused nor, as PUB does without a subscriber, dropped.
+        sender.send(b"first", zmq.NOBLOCK)
+        assert receiver.recv() == b"first"
+        sender.close()
+        receiver.close()
+
+
 # ── async PUSH/PULL ─────────────────────────────────────────────────
 
 

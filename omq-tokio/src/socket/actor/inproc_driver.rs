@@ -600,8 +600,12 @@ impl InprocRelay {
                 self.pending.control = Some(PeerEvent::Event(event));
             }
             // The actor frees the waiters once it handled the commands
-            // before the mark.
+            // before the mark. The partner's `bind` can be one of them: the
+            // messages from before it arrive first, as far as they fit.
             Some(RelayControl::Settle(mark)) => {
+                if let Some(sender) = &self.send.outbound {
+                    sender.move_backlog();
+                }
                 self.pending.control = Some(PeerEvent::Settled(mark));
             }
             None => self.open.control = false,

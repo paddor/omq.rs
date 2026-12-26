@@ -17,7 +17,10 @@ const ZMQ_PULL: i32 = 7;
 const ZMQ_PAIR: i32 = 0;
 const ZMQ_PUB: i32 = 1;
 const ZMQ_SUB: i32 = 2;
+const ZMQ_DEALER: i32 = 5;
 const ZMQ_SUBSCRIBE: i32 = 6;
+const ZMQ_RECONNECT_IVL: i32 = 18;
+const ZMQ_DONTWAIT: i32 = 1;
 const ZMQ_SNDMORE: i32 = 2;
 const ZMQ_ETERM: i32 = 156_384_765;
 
@@ -372,5 +375,85 @@ fn inproc_pipe_keeps_its_hwm_after_the_sender_reconnects() {
     }
 
     zmq_close(receiver);
+    zmq_ctx_term(ctx);
+}
+
+/// Two sockets that are connected when the second call returns, whichever
+/// comes first, as in libzmq. The one that connects never tries twice.
+fn connected_pair(ctx: *mut c_void, types: [i32; 2], bind_first: bool) -> [*mut c_void; 2] {
+    let name = format!("inproc://at-once-{types:?}-{bind_first}").replace(' ', "");
+    let addr = CString::new(name).unwrap();
+    let [bound, connected] = types.map(|kind| zmq_socket(ctx, kind));
+    helpers::set_int_opt(connected, ZMQ_RECONNECT_IVL, -1);
+    if types[1] == ZMQ_SUB {
+        assert_eq!(
+            zmq_setsockopt(connected, ZMQ_SUBSCRIBE, b"".as_ptr().cast(), 0),
+            0
+        );
+    }
+
+    if bind_first {
+        assert_eq!(zmq_bind(bound, addr.as_ptr()), 0);
+    }
+    assert_eq!(zmq_connect(connected, addr.as_ptr()), 0);
+    if !bind_first {
+        assert_eq!(zmq_bind(bound, addr.as_ptr()), 0);
+    }
+
+    [bound, connected]
+}
+
+#[test]
+fn both_sockets_send_as_soon_as_they_are_connected() {
+    let ctx = zmq_ctx_new();
+    let types = [
+        [ZMQ_PUSH, ZMQ_PULL],
+        [ZMQ_PULL, ZMQ_PUSH],
+        [ZMQ_PAIR, ZMQ_PAIR],
+        [ZMQ_PUB, ZMQ_SUB],
+        [ZMQ_DEALER, ZMQ_DEALER],
+    ];
+
+    for types in types {
+        for bind_first in [true, false] {
+            let sockets = connected_pair(ctx, types, bind_first);
+            for (from, to) in [(0, 1), (1, 0)] {
+                if [ZMQ_PULL, ZMQ_SUB].contains(&types[from]) {
+                    continue;
+                }
+                let sent = zmq_send(sockets[from], b"hi".as_ptr().cast(), 2, ZMQ_DONTWAIT);
+                assert_eq!(sent, 2, "{types:?} from {from}, bind first: {bind_first}");
+                helpers::set_rcvtimeo(sockets[to], 5000);
+                let mut buf = [0u8; 8];
+                assert_eq!(zmq_recv(sockets[to], buf.as_mut_ptr().cast(), 8, 0), 2);
+            }
+            for socket in sockets {
+                zmq_close(socket);
+            }
+        }
+    }
+    zmq_ctx_term(ctx);
+}
+
+/// A PAIR takes one peer. Its bind does not wait for the others, which stay
+/// away until that one leaves.
+#[test]
+fn a_bind_does_not_wait_for_a_peer_too_many() {
+    let ctx = zmq_ctx_new();
+    let addr = CString::new("inproc://two-pairs").unwrap();
+    let pairs = [(); 2].map(|()| zmq_socket(ctx, ZMQ_PAIR));
+    for pair in pairs {
+        assert_eq!(zmq_connect(pair, addr.as_ptr()), 0);
+    }
+
+    let bound = zmq_socket(ctx, ZMQ_PAIR);
+    let started = std::time::Instant::now();
+    assert_eq!(zmq_bind(bound, addr.as_ptr()), 0);
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(zmq_send(bound, b"hi".as_ptr().cast(), 2, ZMQ_DONTWAIT), 2);
+    for socket in [bound, pairs[0], pairs[1]] {
+        helpers::set_int_opt(socket, ZMQ_LINGER, 0);
+        zmq_close(socket);
+    }
     zmq_ctx_term(ctx);
 }

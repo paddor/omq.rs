@@ -1,5 +1,6 @@
 //! Per-context inproc name registry, bind, connect, and listener.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -40,7 +41,7 @@ pub struct InprocConn {
     pub(crate) outbound: Option<Arc<InprocPort>>,
     /// Callers waiting for either side's commands to apply.
     pub(crate) settle: SettleGuard,
-    /// A `connect` waiting until this side's first commands applied.
+    /// A `connect` or `bind` waiting until this side's first commands applied.
     pub(crate) connect_waiter: Option<SettleWaiter>,
     /// The place of an accepted connection until its peer is ready.
     pub(crate) admission: Option<PendingHandshake>,
@@ -57,7 +58,7 @@ pub(super) struct InprocConnectRequest {
     listener_to_connector_port: Arc<InprocPort>,
     listener_settle: SettleGuard,
     /// A publishing connector's `connect`, waiting for the listener's
-    /// subscriptions.
+    /// subscriptions, or the listener's `bind`.
     listener_waiter: Option<SettleWaiter>,
     accept_ack: oneshot::Sender<InprocAck>,
 }
@@ -72,13 +73,22 @@ struct InprocAck {
 struct InprocBinding {
     id: u64,
     tx: mpsc::Sender<InprocConnectRequest>,
+    /// Completes once the dialers that waited for this binding are connected.
+    connecting: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
 /// Per-context registry of bound inproc names -> request channel.
 #[derive(Debug, Default)]
 pub struct InprocRegistry {
-    next_binding_id: AtomicU64,
-    binds: Mutex<FxHashMap<String, InprocBinding>>,
+    next_id: AtomicU64,
+    names: Mutex<Names>,
+}
+
+#[derive(Debug, Default)]
+struct Names {
+    bound: FxHashMap<String, InprocBinding>,
+    /// Dialers of names that are not bound, in the order in which they came.
+    waiting: FxHashMap<String, BTreeMap<u64, oneshot::Sender<SettleWaiter>>>,
 }
 
 impl InprocRegistry {
@@ -86,8 +96,78 @@ impl InprocRegistry {
         Self::default()
     }
 
-    fn next_binding_id(&self) -> u64 {
-        self.next_binding_id.fetch_add(1, Ordering::Relaxed) + 1
+    fn next_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    fn names(&self) -> std::sync::MutexGuard<'_, Names> {
+        self.names.lock().expect("inproc registry poisoned")
+    }
+
+    /// Wait for a bind of `name`. `None` if it is bound.
+    pub(crate) fn wait_for_bind<'a>(&'a self, name: &'a str) -> Option<BindWait<'a>> {
+        let mut names = self.names();
+        if names
+            .bound
+            .get(name)
+            .is_some_and(|binding| !binding.tx.is_closed())
+        {
+            return None;
+        }
+
+        let id = self.next_id();
+        let (waiting, bound) = oneshot::channel();
+        let dialers = names.waiting.entry(name.to_string()).or_default();
+        dialers.insert(id, waiting);
+
+        Some(BindWait {
+            registry: self,
+            name,
+            id,
+            bound,
+        })
+    }
+
+    /// Take the signal that the dialers which waited for this binding are
+    /// connected. `None` if there were none.
+    pub(crate) fn take_connecting(&self, name: &str) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        self.names().bound.get_mut(name)?.connecting.take()
+    }
+
+    #[cfg(test)]
+    pub(super) fn waiting_dialers(&self) -> usize {
+        self.names().waiting.values().map(BTreeMap::len).sum()
+    }
+}
+
+/// The place of a dialer that waits for a bind.
+#[derive(Debug)]
+pub(crate) struct BindWait<'a> {
+    registry: &'a InprocRegistry,
+    name: &'a str,
+    id: u64,
+    bound: oneshot::Receiver<SettleWaiter>,
+}
+
+impl BindWait<'_> {
+    /// Returns what the binder waits for: hold it until the connection is up.
+    /// `None` if nobody will bind the name.
+    pub(crate) async fn bound(mut self) -> Option<SettleWaiter> {
+        (&mut self.bound).await.ok()
+    }
+}
+
+impl Drop for BindWait<'_> {
+    fn drop(&mut self) {
+        let Ok(mut names) = self.registry.names.lock() else {
+            return;
+        };
+        if let Some(dialers) = names.waiting.get_mut(self.name) {
+            dialers.remove(&self.id);
+            if dialers.is_empty() {
+                names.waiting.remove(self.name);
+            }
+        }
     }
 }
 
@@ -101,7 +181,7 @@ pub(crate) fn standalone_registry() -> Arc<InprocRegistry> {
 /// Bind to `name`. The returned `InprocListener` yields one
 /// `InprocConn` per accepted connector. `snapshot` is captured
 /// here so we can hand it back to each connector synchronously
-/// during `accept`.
+/// during `accept`. Dialers that wait for the name connect at once.
 pub(crate) fn bind(
     registry: Arc<InprocRegistry>,
     name: &str,
@@ -109,11 +189,11 @@ pub(crate) fn bind(
     config: RecvConfig,
 ) -> Result<InprocListener> {
     let (tx, rx) = mpsc::channel(32);
-    let binding_id = registry.next_binding_id();
+    let binding_id = registry.next_id();
 
-    {
-        let mut reg = registry.binds.lock().expect("inproc registry poisoned");
-        if let Some(existing) = reg.get(name)
+    let waiting = {
+        let mut names = registry.names();
+        if let Some(existing) = names.bound.get(name)
             && !existing.tx.is_closed()
         {
             return Err(Error::InvalidEndpoint(format!(
@@ -121,7 +201,21 @@ pub(crate) fn bind(
             )));
         }
 
-        reg.insert(name.to_string(), InprocBinding { id: binding_id, tx });
+        let (waiter, connected) = SettleWaiter::new();
+        let waiting = names.waiting.remove(name).map(|dialers| (dialers, waiter));
+        let binding = InprocBinding {
+            id: binding_id,
+            tx,
+            connecting: waiting.is_some().then_some(connected),
+        };
+        names.bound.insert(name.to_string(), binding);
+        waiting
+    };
+
+    if let Some((dialers, waiter)) = waiting {
+        for dialer in dialers.into_values() {
+            let _ = dialer.send(waiter.clone());
+        }
     }
 
     Ok(InprocListener {
@@ -155,8 +249,8 @@ pub(super) async fn reserve_request(
     name: &str,
 ) -> Result<mpsc::OwnedPermit<InprocConnectRequest>> {
     let req_tx = {
-        let reg = registry.binds.lock().expect("inproc registry poisoned");
-        reg.get(name).map(|binding| binding.tx.clone())
+        let names = registry.names();
+        names.bound.get(name).map(|binding| binding.tx.clone())
     }
     .ok_or_else(|| Error::InvalidEndpoint(format!("no inproc binding: {name}")))?;
 
@@ -180,11 +274,6 @@ pub(super) async fn request_connection(
     let c2l_port = InprocPort::new();
     let l2c_port = InprocPort::new();
     let (connector_settle, listener_settle) = InprocSettle::pair();
-    let (connector_waiter, listener_waiter) = match settle {
-        ConnectSettle::None => (None, None),
-        ConnectSettle::Connector(waiter) => (Some(waiter), None),
-        ConnectSettle::Listener(waiter) => (None, Some(waiter)),
-    };
 
     let request = InprocConnectRequest {
         connector: snapshot,
@@ -193,7 +282,7 @@ pub(super) async fn request_connection(
         connector_to_listener_port: c2l_port.clone(),
         listener_to_connector_port: l2c_port.clone(),
         listener_settle,
-        listener_waiter,
+        listener_waiter: settle.listener,
         accept_ack: ack_tx,
     };
 
@@ -213,7 +302,7 @@ pub(super) async fn request_connection(
         inbound: port_of(&config, l2c_port),
         outbound: port_of(&ack.listener_config, c2l_port),
         settle: connector_settle,
-        connect_waiter: connector_waiter,
+        connect_waiter: settle.connector,
         admission: None,
     })
 }
@@ -299,12 +388,13 @@ impl InprocListener {
 
 impl Drop for InprocListener {
     fn drop(&mut self) {
-        if let Ok(mut reg) = self.registry.binds.lock()
-            && reg
+        if let Ok(mut names) = self.registry.names.lock()
+            && names
+                .bound
                 .get(&self.name)
                 .is_some_and(|binding| binding.id == self.binding_id)
         {
-            reg.remove(&self.name);
+            names.bound.remove(&self.name);
         }
     }
 }

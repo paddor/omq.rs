@@ -203,6 +203,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   libzmq. `zmq_ctx_term` waited there for ever. So did calls on the parent's
   sockets, such as `zmq_unbind` or a blocking `zmq_recv`, which now fail with
   `ETERM`. `zmq_bind` or `zmq_connect` on one not used before aborted the child.
+- Two inproc sockets are connected when `zmq_connect` and `zmq_bind` have both
+  returned, in either order, as in libzmq. The connection came up a little later,
+  or after the reconnect delay when the bind came second. A `zmq_send` with
+  `ZMQ_DONTWAIT` right after failed with `EAGAIN`, a PUB sent its first messages
+  to nobody, and with `ZMQ_RECONNECT_IVL` -1 no connection came at all.
 - `ZMQ_HEARTBEAT_TTL` is cut to tenths of a second and refuses values above
   6553599 with `EINVAL`, as documented by libzmq. Such a value was accepted, and
   `zmq_bind` or `zmq_connect` then failed.

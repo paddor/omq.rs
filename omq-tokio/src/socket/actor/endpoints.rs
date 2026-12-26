@@ -39,6 +39,27 @@ impl From<FirstAttempt> for DialStart {
     }
 }
 
+/// Answer a `bind` or `connect` once its inproc connections are up.
+fn acknowledge_connected<T: Send + 'static>(
+    connected: Option<tokio::sync::oneshot::Receiver<()>>,
+    result: Result<T>,
+    ack: super::oneshot::Sender<Result<T>>,
+) {
+    /// The other socket may belong to a runtime that nobody drives now, or be a
+    /// PEER that takes no further client yet.
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    let Some(connected) = connected else {
+        let _ = ack.send(result);
+        return;
+    };
+
+    drop(tokio::spawn(async move {
+        let _ = tokio::time::timeout(LIMIT, connected).await;
+        let _ = ack.send(result);
+    }));
+}
+
 impl SocketDriver {
     pub(super) async fn handle_connect_command(
         &mut self,
@@ -99,7 +120,8 @@ impl SocketDriver {
 
     /// Dial `endpoint` and acknowledge the caller. On inproc, the caller
     /// waits until the peer applied this connection's first subscriptions,
-    /// as libzmq's inproc connect does.
+    /// as libzmq's inproc connect does. That also has both sockets ready to
+    /// send at once, and so do sockets with its semantics.
     fn start_connect(
         &mut self,
         endpoint: Endpoint,
@@ -131,19 +153,12 @@ impl SocketDriver {
         };
         self.start_dial_task(endpoint, options, start);
 
-        match settled {
-            Some(settled) => drop(tokio::spawn(async move {
-                let _ = settled.await;
-                let _ = ack.send(Ok(()));
-            })),
-            None => {
-                let _ = ack.send(Ok(()));
-            }
-        }
+        acknowledge_connected(settled, Ok(()), ack);
     }
 
     /// The side of an inproc publisher-subscriber pair that sends commands
-    /// settles the connect. Other connections do not wait.
+    /// settles the connect. Other connections wait with libzmq semantics only,
+    /// for both sides.
     fn inproc_connect_settle(
         &self,
         endpoint: &Endpoint,
@@ -154,20 +169,23 @@ impl SocketDriver {
         use crate::transport::inproc::{ConnectSettle, SettleWaiter};
 
         if !matches!(endpoint, Endpoint::Inproc { .. }) {
-            return (ConnectSettle::None, None);
+            return (ConnectSettle::default(), None);
         }
 
         let (waiter, settled) = SettleWaiter::new();
-        let settle = if super::sends_subscriptions(self.socket_type) {
-            ConnectSettle::Connector(waiter)
+        let mut settle = ConnectSettle::default();
+        if super::sends_subscriptions(self.socket_type) {
+            settle.connector = Some(waiter);
         } else if matches!(
             self.socket_type,
             SocketType::Pub | SocketType::XPub | SocketType::Radio
         ) {
-            ConnectSettle::Listener(waiter)
+            settle.listener = Some(waiter);
+        } else if self.libzmq_semantics() {
+            settle = ConnectSettle::both(waiter);
         } else {
-            return (ConnectSettle::None, None);
-        };
+            return (settle, None);
+        }
 
         (settle, Some(settled))
     }
@@ -392,6 +410,27 @@ impl SocketDriver {
             });
         }
         result
+    }
+
+    /// The sockets that connected to an inproc name before its bind connect now.
+    /// With libzmq semantics, the bind returns when that is done, and their
+    /// subscriptions and messages have arrived.
+    pub(super) fn acknowledge_bind(
+        &self,
+        bound: Result<Endpoint>,
+        ack: super::oneshot::Sender<Result<Endpoint>>,
+    ) {
+        let connecting = match &bound {
+            Ok(Endpoint::Inproc { name }) if self.libzmq_semantics() => {
+                self.resources.inproc_registry.take_connecting(name)
+            }
+            _ => None,
+        };
+        acknowledge_connected(connecting, bound, ack);
+    }
+
+    fn libzmq_semantics(&self) -> bool {
+        self.resources.compatibility == crate::routing::Compatibility::Libzmq
     }
 
     pub(super) fn publish_endpoint_closed(&self, endpoint: &Endpoint) {

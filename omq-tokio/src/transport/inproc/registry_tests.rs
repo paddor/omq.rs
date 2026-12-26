@@ -44,7 +44,13 @@ async fn accepted_connections_that_are_not_ready_are_limited() {
     listener.limit_pending(1);
     let connector = || {
         let peer = snap(SocketType::Peer);
-        connect(&registry, "pending", peer, config(), ConnectSettle::None)
+        connect(
+            &registry,
+            "pending",
+            peer,
+            config(),
+            ConnectSettle::default(),
+        )
     };
 
     let (first, _client) = tokio::join!(listener.accept(), connector());
@@ -76,7 +82,7 @@ async fn bind_connect_accept_exchange() {
             "test-bca",
             snap(SocketType::Push),
             config(),
-            ConnectSettle::None,
+            ConnectSettle::default(),
         )
         .await
     });
@@ -132,7 +138,7 @@ async fn connect_without_bind_fails() {
             "test-unbound",
             snap(SocketType::Push),
             config(),
-            ConnectSettle::None,
+            ConnectSettle::default(),
         )
         .await,
         Err(Error::InvalidEndpoint(_))
@@ -175,11 +181,43 @@ async fn connect_that_crosses_the_listener_close_fails() {
         "test-cross",
         snap(SocketType::Push),
         config(),
-        ConnectSettle::None,
+        ConnectSettle::default(),
     );
 
     let result = connected
         .now_or_never()
         .expect("the connect waits for an answer that nobody gives");
     assert!(matches!(result, Err(Error::InvalidEndpoint(_))));
+}
+
+#[test]
+fn a_dialer_that_stops_waiting_for_a_bind_leaves_no_trace() {
+    let registry = registry();
+    let first = registry.wait_for_bind("test-wait").unwrap();
+    let second = registry.wait_for_bind("test-wait").unwrap();
+    assert_eq!(registry.waiting_dialers(), 2);
+    drop(first);
+    assert_eq!(registry.waiting_dialers(), 1);
+    drop(second);
+    assert_eq!(registry.waiting_dialers(), 0);
+}
+
+#[tokio::test]
+async fn a_bind_frees_its_binder_when_the_dialers_are_done() {
+    let registry = registry();
+    let wait = registry.wait_for_bind("test-wake").unwrap();
+    let _listener = bind(
+        registry.clone(),
+        "test-wake",
+        snap(SocketType::Pull),
+        config(),
+    )
+    .unwrap();
+    assert!(registry.wait_for_bind("test-wake").is_none());
+
+    let mut connecting = registry.take_connecting("test-wake").unwrap();
+    let waiter = wait.bound().now_or_never().unwrap().unwrap();
+    assert!((&mut connecting).now_or_never().is_none());
+    drop(waiter);
+    assert!((&mut connecting).now_or_never().is_some());
 }

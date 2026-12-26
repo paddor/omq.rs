@@ -26,7 +26,7 @@ async fn pair_with_inproc_client(name: &str) -> (SocketDriver, InprocConn) {
         conflate: false,
     };
     let mut listener = bind(registry.clone(), name, snapshot.clone(), recv).unwrap();
-    let client = connect(&registry, name, snapshot, recv, ConnectSettle::None);
+    let client = connect(&registry, name, snapshot, recv, ConnectSettle::default());
     let (client, accepted) = tokio::join!(client, listener.accept());
 
     let accepted = InternalEvent::Accepted {

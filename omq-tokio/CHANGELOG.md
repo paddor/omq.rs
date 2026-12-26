@@ -318,6 +318,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An authenticator gets the IP address of a peer that this socket has dialed. It
   got the host and port of the endpoint, and `PeerInfo::peer_address` was
   `None`.
+- Sockets that connected to an inproc name before its `bind` are connected as
+  soon as it is bound. They tried again after the reconnect delay, or never with
+  `ReconnectPolicy::Disabled`. As no attempt fails now, a monitor gets no
+  `ConnectDelayed` events meanwhile.
 
 ## [0.45.0] - 2026-12-24
 

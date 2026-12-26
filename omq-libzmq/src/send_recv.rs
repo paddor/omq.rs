@@ -1,7 +1,7 @@
 //! `zmq_send` / `zmq_recv` entry points.
 //!
 //! Send: direct `Handle::block_on(socket.send())`, no relay.
-//! Recv: yring consumers -> block on `RecvNotify`.
+//! Recv: yring consumers -> block on `Notifier`.
 use std::ffi::c_int;
 use std::sync::Arc;
 use std::time::Duration;

@@ -1,32 +1,36 @@
-use super::{NotifyHandle, ReadyCallback};
+use super::{NotifyHandle, ReadyCallback, SignalState};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Threading::{CreateEventW, ResetEvent, SetEvent};
 
+/// The event of one direction, to signal, to wait on, and to reset.
 #[derive(Clone, Copy)]
-pub(crate) struct RecvNotify {
+pub(crate) struct Notifier<'a> {
     event: HANDLE,
+    state: &'a SignalState,
 }
 
-// SAFETY: HANDLE is an opaque kernel object reference. SetEvent/ResetEvent
-// are atomic at the kernel level.
-unsafe impl Send for RecvNotify {}
-unsafe impl Sync for RecvNotify {}
-
-impl RecvNotify {
+impl Notifier<'_> {
     #[inline]
     pub(crate) fn signal(self) {
+        if !self.state.claim() {
+            return;
+        }
+
         // SAFETY: SetEvent takes the handle by value and touches no Rust
-        // memory. The owning WindowsNotifyHandle outlives this copy.
+        // memory. The owning WindowsNotifyHandle outlives this borrow.
         unsafe {
             let _ = SetEvent(self.event);
         }
     }
 
+    /// Reset the event. The caller checks for input or space afterwards:
+    /// nobody signals again what came before.
     pub(crate) fn drain(self) {
         // SAFETY: as in `signal`; ResetEvent only touches kernel state.
         unsafe {
             let _ = ResetEvent(self.event);
         }
+        self.state.reset();
     }
 
     pub(crate) fn wait_for_readable(self, timeout_ms: std::os::raw::c_int) -> bool {
@@ -73,8 +77,8 @@ impl Event {
 impl Drop for Event {
     fn drop(&mut self) {
         // SAFETY: the handle came from CreateEventW and drop is its only
-        // close. No RecvNotify copy outlives the owning
-        // WindowsNotifyHandle.
+        // close. A Notifier borrows the owning
+        // WindowsNotifyHandle, so none is left.
         unsafe {
             let _ = CloseHandle(self.0);
         }
@@ -84,6 +88,8 @@ impl Drop for Event {
 pub(crate) struct WindowsNotifyHandle {
     recv_event: Event,
     send_event: Event,
+    recv: SignalState,
+    send: SignalState,
     ready: ReadyCallback,
 }
 
@@ -105,6 +111,8 @@ impl WindowsNotifyHandle {
         Some(Self {
             recv_event: Event::new()?,
             send_event: Event::new()?,
+            recv: SignalState::default(),
+            send: SignalState::default(),
             ready: ReadyCallback::default(),
         })
     }
@@ -113,18 +121,11 @@ impl WindowsNotifyHandle {
 impl NotifyHandle for WindowsNotifyHandle {
     fn signal_recv(&self) {
         self.ready.fire();
-        // SAFETY: the event is open while `self` lives; SetEvent touches
-        // no Rust memory.
-        unsafe {
-            let _ = SetEvent(self.recv_event.0);
-        }
+        self.recv_notifier().signal();
     }
 
     fn signal_send(&self) {
-        // SAFETY: as in `signal_recv`.
-        unsafe {
-            let _ = SetEvent(self.send_event.0);
-        }
+        self.send_notifier().signal();
     }
 
     fn close(&self) {
@@ -139,10 +140,26 @@ impl NotifyHandle for WindowsNotifyHandle {
         -1
     }
 
-    fn recv_notifier(&self) -> RecvNotify {
-        RecvNotify {
+    fn recv_notifier(&self) -> Notifier<'_> {
+        Notifier {
             event: self.recv_event.0,
+            state: &self.recv,
         }
+    }
+
+    fn send_notifier(&self) -> Notifier<'_> {
+        Notifier {
+            event: self.send_event.0,
+            state: &self.send,
+        }
+    }
+
+    fn watch(&self) -> bool {
+        self.recv.watch()
+    }
+
+    fn is_watched(&self) -> bool {
+        self.recv.is_watched()
     }
 
     fn ready(&self) -> &ReadyCallback {
@@ -211,19 +228,6 @@ impl PollWaiter {
         self.handle_map.len()
     }
 
-    pub(crate) fn prepare_for_wait(&mut self) {
-        for batch in &self.batches {
-            for handle in batch {
-                // SAFETY: each handle is an open event of a socket in the
-                // poll items; the caller keeps those sockets open for the
-                // whole poll. ResetEvent touches no Rust memory.
-                unsafe {
-                    let _ = ResetEvent(*handle);
-                }
-            }
-        }
-    }
-
     pub(crate) fn wait(
         &mut self,
         timeout_ms: libc::c_long,
@@ -245,7 +249,8 @@ impl PollWaiter {
         };
 
         // SAFETY: the slice is borrowed for the call and holds 1 to 64
-        // (MAXIMUM_WAIT_OBJECTS) open events, as in `prepare_for_wait`.
+        // (MAXIMUM_WAIT_OBJECTS) open events of sockets in the poll items;
+        // the caller keeps those sockets open for the whole poll.
         unsafe {
             WaitForMultipleObjects(&self.batches[0], false, wait_timeout);
         }
@@ -262,7 +267,7 @@ impl PollWaiter {
             for handle in batch {
                 let (item_idx, event_type) = self.handle_map[map_idx];
                 map_idx += 1;
-                // SAFETY: open event, as in `prepare_for_wait`; a zero
+                // SAFETY: open event, as above; a zero
                 // timeout only tests the state.
                 let rc = unsafe { WaitForSingleObject(*handle, 0) };
 

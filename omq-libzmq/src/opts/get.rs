@@ -170,6 +170,10 @@ fn rcvmore(sock_arc: &OmqSocket) -> bool {
 /// `ZMQ_FD` wake; it also arms the ready callback before checking.
 fn poll_events(sock_arc: &OmqSocket) -> i32 {
     sock_arc.notify.ready().arm();
+    if !crate::poll::recv_ready(sock_arc) {
+        // Before the checks below: they see what this takes back.
+        crate::send_recv::fd_edge::settle(sock_arc);
+    }
     let writable = crate::send_recv::send_ready(sock_arc);
     crate::send_recv::fd_edge::observe(sock_arc, writable);
     let mut events = if writable { ZMQ_POLLOUT } else { 0 };

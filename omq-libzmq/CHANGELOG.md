@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ZMQ_REP` drops a reply when `ZMQ_SNDHWM` replies already wait for that client,
   as in libzmq. `zmq_send` waited instead, or failed with `EAGAIN`, so a client
   that read no replies kept all others waiting.
+- A receiver that is awake no longer costs its senders a system call for each
+  empty queue. Over inproc, messages of 16 B take 20-30% less time for PUSH/PULL,
+  PAIR, and ROUTER, and 57% less for PUB/SUB. Sockets whose `ZMQ_FD` or ready
+  callback is in use are signaled as before.
 
 ### Fixed
 
@@ -134,6 +138,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `zmq_ctx_term`, as in libzmq. `ZMQ_EVENTS` read as 0 while `ZMQ_FD` stayed
   readable, so an event loop used a whole core and never closed its socket, and
   `zmq_ctx_term` waited for ever.
+- `ZMQ_FD` is no longer readable for nothing, so that an event loop used a whole
+  core. It stayed readable on a ZAP handler after its first request, on a
+  receiver that took a message before the sender had signaled it (until the next
+  message), and on a sender that got `EAGAIN` again without a read of
+  `ZMQ_EVENTS`.
 - `zmq_recv` on a `ZMQ_REQ` without an open request fails with `EFSM`, and on a
   `ZMQ_PUSH`, `ZMQ_PUB`, `ZMQ_RADIO` or `ZMQ_SCATTER` with `ENOTSUP`, as in
   libzmq. A blocking call waited for ever, a nonblocking one said `EAGAIN`. A

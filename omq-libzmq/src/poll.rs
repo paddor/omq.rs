@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use crate::consts;
 use crate::error::c_try;
+use crate::notify::NotifyHandle;
 use crate::socket::OmqSocket;
 
 pub(crate) const ZMQ_POLLIN: libc::c_short = consts::ZMQ_POLLIN as libc::c_short;
@@ -128,6 +129,24 @@ fn accumulate_buffered(items: &mut [ZmqPollItem]) {
     }
 }
 
+/// Reset the descriptors of the sockets that are polled. The caller checks for
+/// readiness afterwards, so a later signal stays visible to the wait.
+pub(crate) fn reset_signals(items: &[ZmqPollItem]) {
+    for item in items {
+        let Some(sock) = item_socket(item) else {
+            continue;
+        };
+
+        if (item.events & ZMQ_POLLIN) != 0 {
+            sock.notify.recv_notifier().drain();
+        }
+
+        if (item.events & ZMQ_POLLOUT) != 0 {
+            sock.notify.send_notifier().drain();
+        }
+    }
+}
+
 /// Arm send wakes for `POLLOUT` sockets that are not writable yet.
 fn arm_send_wakes(items: &[ZmqPollItem]) -> Vec<crate::send_recv::SendWake> {
     items
@@ -180,7 +199,7 @@ pub extern "C" fn zmq_poll(
     }
 
     loop {
-        waiter.prepare_for_wait();
+        reset_signals(items_slice);
         // Armed after draining: a wake that fires from here on stays visible.
         let _send_wakes = arm_send_wakes(items_slice);
 

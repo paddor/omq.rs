@@ -1,7 +1,7 @@
 //! Unix notification fds: an eventfd per direction on Linux, a nonblocking
 //! pipe per direction elsewhere.
 
-use super::{NotifyHandle, ReadyCallback};
+use super::{NotifyHandle, ReadyCallback, SignalState};
 #[cfg(target_os = "linux")]
 use crate::socket::DEFAULT_HWM;
 use std::os::raw::c_int;
@@ -52,32 +52,31 @@ fn drain_fd(fd: c_int) {
     }
 }
 
+/// The descriptors of one direction, to signal, to wait on, and to reset.
 #[derive(Clone, Copy)]
-pub(crate) struct RecvNotify {
+pub(crate) struct Notifier<'a> {
     poll_fd: std::os::unix::io::RawFd,
     signal_fd: std::os::unix::io::RawFd,
+    state: &'a SignalState,
 }
 
-// SAFETY: RawFd is just an i32 handle; syscalls are thread-safe.
-unsafe impl Send for RecvNotify {}
-unsafe impl Sync for RecvNotify {}
-
-impl RecvNotify {
+impl Notifier<'_> {
     #[inline]
     pub(crate) fn signal(self) {
-        if self.signal_fd < 0 {
-            return;
+        if self.signal_fd >= 0 && self.state.claim() {
+            signal_fd(self.signal_fd);
         }
-
-        signal_fd(self.signal_fd);
     }
 
+    /// Reset the descriptor. The caller checks for input or space afterwards:
+    /// nobody signals again what came before.
     pub(crate) fn drain(self) {
         if self.poll_fd < 0 {
             return;
         }
 
         drain_fd(self.poll_fd);
+        self.state.reset();
     }
 
     /// Wait until the descriptor is readable or the timeout passes.
@@ -211,6 +210,8 @@ impl Drop for NotifyFds {
 
 pub(crate) struct UnixNotifyHandle {
     fds: NotifyFds,
+    recv: SignalState,
+    send: SignalState,
     ready: ReadyCallback,
 }
 
@@ -218,16 +219,10 @@ impl UnixNotifyHandle {
     pub(crate) fn new() -> Option<Self> {
         NotifyFds::open().map(|fds| Self {
             fds,
+            recv: SignalState::default(),
+            send: SignalState::default(),
             ready: ReadyCallback::default(),
         })
-    }
-
-    /// The send direction's descriptors, to wait on and to drain.
-    pub(crate) fn send_notifier(&self) -> RecvNotify {
-        RecvNotify {
-            poll_fd: self.fds.send_poll,
-            signal_fd: self.fds.send_signal,
-        }
     }
 }
 
@@ -239,7 +234,7 @@ impl NotifyHandle for UnixNotifyHandle {
     }
 
     fn signal_send(&self) {
-        signal_fd(self.fds.send_signal);
+        self.send_notifier().signal();
     }
 
     // Tasks and receive callbacks may still signal after socket close.
@@ -258,11 +253,28 @@ impl NotifyHandle for UnixNotifyHandle {
     }
 
     #[inline]
-    fn recv_notifier(&self) -> RecvNotify {
-        RecvNotify {
+    fn recv_notifier(&self) -> Notifier<'_> {
+        Notifier {
             poll_fd: self.fds.recv_poll,
             signal_fd: self.fds.recv_signal,
+            state: &self.recv,
         }
+    }
+
+    fn send_notifier(&self) -> Notifier<'_> {
+        Notifier {
+            poll_fd: self.fds.send_poll,
+            signal_fd: self.fds.send_signal,
+            state: &self.send,
+        }
+    }
+
+    fn watch(&self) -> bool {
+        self.recv.watch()
+    }
+
+    fn is_watched(&self) -> bool {
+        self.recv.is_watched()
     }
 
     fn ready(&self) -> &ReadyCallback {
@@ -414,20 +426,6 @@ impl PollWaiter {
 
     pub(crate) fn has_no_handles(&self) -> bool {
         self.pfds.is_empty()
-    }
-
-    pub(crate) fn prepare_for_wait(&mut self) {
-        for (pfd_idx, pfd) in self.pfds.iter_mut().enumerate() {
-            if pfd.fd < 0 {
-                continue;
-            }
-
-            if self.map[pfd_idx].1 == 0 {
-                continue;
-            }
-
-            drain_fd(pfd.fd);
-        }
     }
 
     pub(crate) fn wait(

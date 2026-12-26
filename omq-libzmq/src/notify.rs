@@ -4,7 +4,7 @@
 //! `CreateEventW`/`SetEvent`/`ResetEvent`.
 //!
 //! Three abstractions:
-//! - `RecvNotify`: Copy, monomorphic signal/drain for hot paths.
+//! - `Notifier`: Copy, monomorphic signal/drain of one direction.
 //! - `PollWaiter`: platform-specific multi-socket polling (`poll()` vs
 //!   `WaitForMultipleObjects` with 64-handle batching).
 //! - `NotifyHandle` trait: dynamic dispatch for setup/teardown.
@@ -13,6 +13,7 @@
 //! callback.
 
 mod ready;
+mod signal;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
@@ -21,12 +22,13 @@ pub(crate) mod windows;
 pub(crate) use ready::OMQReadyCallback;
 pub(crate) use ready::ReadyCallback;
 pub(crate) use ready::Registered as RegisteredReadyCallback;
+use signal::SignalState;
 
 #[cfg(unix)]
-pub(crate) use unix::RecvNotify;
+pub(crate) use unix::Notifier;
 
 #[cfg(windows)]
-pub(crate) use windows::RecvNotify;
+pub(crate) use windows::Notifier;
 
 #[cfg(unix)]
 pub(crate) use unix::{PollWaiter, check_descriptors, sleep_or_signal};
@@ -66,7 +68,12 @@ pub(crate) trait NotifyHandle: Send + Sync {
     fn close(&self);
     fn recv_fd(&self) -> std::os::raw::c_int;
     fn send_fd(&self) -> std::os::raw::c_int;
-    fn recv_notifier(&self) -> RecvNotify;
+    fn recv_notifier(&self) -> Notifier<'_>;
+    fn send_notifier(&self) -> Notifier<'_>;
+    /// The application gets the receive descriptor or its signals. True the
+    /// first time.
+    fn watch(&self) -> bool;
+    fn is_watched(&self) -> bool;
     fn ready(&self) -> &ReadyCallback;
 }
 

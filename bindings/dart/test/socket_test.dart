@@ -123,6 +123,17 @@ void main() {
   });
 
   group('socket types', () {
+    test('a message with a frame that is too large leaves nothing behind', () {
+      final context = testContext()..setOption(ContextOption.maxMessageSize, 4);
+      final (pull, push) = pair(context, SocketType.pull, SocketType.push);
+      final message = Message.multipart([bytes('a'), bytes('large'), bytes('b')]);
+      for (final send in [push.sendSync, push.trySend]) {
+        expect(() => send(message), throwsA(isA<OmqException>()));
+        push.sendSync(Message.text('next'));
+        expect(pull.receiveSync().frames, [bytes('next')]);
+      }
+    });
+
     test('pub/sub filters by prefix', () async {
       final (pub, sub) = pair(testContext(), SocketType.pub, SocketType.sub);
       sub.subscribe('a.');

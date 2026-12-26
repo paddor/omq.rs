@@ -394,6 +394,13 @@ class PatternsTest < Minitest::Spec
       assert_equal [push, push], [first.call, second.call]
     end
 
+    it "waits for a raw peer on STREAM" do
+      accepting, connecting = 2.times.map { socket(:stream) }
+      connecting.connect(tcp_endpoint(accepting))
+
+      [accepting, connecting].each { |stream| stream.wait_for_peer(timeout: 5) }
+    end
+
     it "wakes every thread that waits for a subscriber" do
       pub = socket(:pub)
       endpoint = tcp_endpoint(pub)

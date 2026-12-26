@@ -520,17 +520,33 @@ async fn run_recv_pump(
     }
 }
 
-/// Forward monitor events to Ruby and fire the one-shot peer milestones.
+/// Forward monitor events to Ruby and tell of the first peer and subscriber.
 async fn run_monitor_pump(
-    peer_ready_sock: Arc<InnerSocket>,
-    mut stream: omq_tokio::MonitorStream,
+    sock: Arc<InnerSocket>,
+    stream: omq_tokio::MonitorStream,
     events: flume::Sender<MonitorEventData>,
     signals: Arc<Signals>,
 ) {
+    let first_peer = async {
+        // Events get lost when they come faster than this task runs, and a
+        // STREAM has no handshake to report. The connections always tell.
+        if sock.wait_connected(1, Duration::MAX).await.is_ok() {
+            signals.peer_connected.fire();
+        }
+    };
+    tokio::join!(
+        first_peer,
+        forward_monitor_events(&sock, stream, events, &signals)
+    );
+}
+
+async fn forward_monitor_events(
+    sock: &InnerSocket,
+    mut stream: omq_tokio::MonitorStream,
+    events: flume::Sender<MonitorEventData>,
+    signals: &Signals,
+) {
     let mut peer_count: u32 = 0;
-    let mut had_peers = false;
-    let mut peer_connected_fired = false;
-    let mut subscriber_joined_fired = false;
 
     loop {
         match stream.recv().await {
@@ -538,24 +554,20 @@ async fn run_monitor_pump(
                 match &event {
                     omq_tokio::MonitorEvent::HandshakeSucceeded { .. } => {
                         peer_count += 1;
-                        had_peers = true;
-                        if !peer_connected_fired {
-                            peer_connected_fired = true;
-                            let _ = peer_ready_sock.connections().await;
+                        // It may be gone before `first_peer` sees it.
+                        if !signals.peer_connected.has_fired() {
+                            let _ = sock.connections().await;
                             signals.peer_connected.fire();
                         }
                     }
-                    omq_tokio::MonitorEvent::Disconnected { .. } => {
-                        peer_count = peer_count.saturating_sub(1);
-                        if had_peers && peer_count == 0 {
+                    omq_tokio::MonitorEvent::Disconnected { .. } if peer_count > 0 => {
+                        peer_count -= 1;
+                        if peer_count == 0 {
                             signals.all_peers_gone.force_wake();
                         }
                     }
                     omq_tokio::MonitorEvent::SubscribeReceived { .. }
-                    | omq_tokio::MonitorEvent::JoinReceived { .. }
-                        if !subscriber_joined_fired =>
-                    {
-                        subscriber_joined_fired = true;
+                    | omq_tokio::MonitorEvent::JoinReceived { .. } => {
                         signals.subscriber_joined.fire();
                     }
                     _ => {}
@@ -565,7 +577,12 @@ async fn run_monitor_pump(
                 let _ = events.try_send(data);
                 signals.monitor.notify();
             }
-            Err(omq_tokio::MonitorRecvError::Lagged(_)) => {}
+            Err(omq_tokio::MonitorRecvError::Lagged(_)) => {
+                // The first subscription may be among the lost events.
+                if sock.wait_subscribed(1, Duration::ZERO).await.is_ok() {
+                    signals.subscriber_joined.fire();
+                }
+            }
             Err(_) => break,
         }
     }

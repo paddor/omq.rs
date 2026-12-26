@@ -436,7 +436,7 @@ func lockNativeSockets(sockets []*Socket) ([]*nativeSocket, func(), error) {
 
 func socketMessageRecvNative(socket *nativeSocket) (Message, error) {
 	var out C.OmqGoMessage
-	err := statusErr(C.omq_go_socket_recv((*C.OmqGoSocket)(socket), 0, &out))
+	err := statusErr(C.omq_go_socket_recv((*C.OmqGoSocket)(socket), &out))
 	if err != nil {
 		return Message{}, err
 	}
@@ -456,10 +456,6 @@ func socketMessageRecvCancelableNative(socket *nativeSocket, cancel *nativeCance
 	}
 	defer C.omq_go_message_free(out)
 	return messageFromC(out), nil
-}
-
-func socketMessageRecvIntoNative(socket *nativeSocket, dst []byte) (int, error) {
-	return socketMessageRecvIntoNativeTimeout(socket, dst, 0)
 }
 
 func socketMessageRecvIntoCancelableNative(socket *nativeSocket, cancel *nativeCancel, dst []byte) (int, error) {
@@ -482,7 +478,7 @@ func socketMessageRecvIntoCancelableNative(socket *nativeSocket, cancel *nativeC
 	return int(written), nil
 }
 
-func socketMessageRecvIntoNativeTimeout(socket *nativeSocket, dst []byte, timeoutMillis int64) (int, error) {
+func socketMessageRecvIntoNative(socket *nativeSocket, dst []byte) (int, error) {
 	var written C.size_t
 	var data *C.uint8_t
 	if len(dst) > 0 {
@@ -490,7 +486,6 @@ func socketMessageRecvIntoNativeTimeout(socket *nativeSocket, dst []byte, timeou
 	}
 	err := statusErr(C.omq_go_socket_recv_one_into(
 		(*C.OmqGoSocket)(socket),
-		C.int64_t(timeoutMillis),
 		data,
 		C.size_t(len(dst)),
 		&written,

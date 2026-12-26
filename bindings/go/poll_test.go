@@ -215,3 +215,53 @@ func TestPollerRejectsInvalidSockets(t *testing.T) {
 		t.Fatalf("NewPoller duplicate err = %v, want ConfigError", err)
 	}
 }
+
+// A Recv must not keep the messages behind its own from a ReceiveAny.
+func TestReceiveAnyBesideRecvGetsItsMessage(t *testing.T) {
+	ctx := openTestContext(t)
+	defer closeContext(t, ctx)
+	pull := newTestSocket(t, ctx, Pull)
+	defer closeSocket(t, pull)
+	push := newTestSocket(t, ctx, Push)
+	defer closeSocket(t, push)
+	endpoint, err := pull.Bind("inproc://go-receive-any-beside-recv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := push.Connect(endpoint); err != nil {
+		t.Fatal(err)
+	}
+
+	for round := range 200 {
+		received := make(chan error, 1)
+		go func() {
+			_, err := ReceiveAnyTimeout(-1, pull)
+			received <- err
+		}()
+		if round%2 == 0 {
+			// Most often it waits by then.
+			time.Sleep(100 * time.Microsecond)
+		}
+		for range 4 {
+			if err := push.SendTimeout(String("x"), time.Second); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := pull.RecvTimeout(5 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-received:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("round %d: ReceiveAny waits, although messages are there", round)
+		}
+		for range 2 {
+			if _, err := pull.RecvTimeout(5 * time.Second); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}

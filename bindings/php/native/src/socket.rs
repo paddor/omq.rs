@@ -1,5 +1,6 @@
 //! `ZMQSocket`: the send/recv hot path, endpoints, and persistent sockets.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::{c_int, c_void};
 use std::sync::atomic::Ordering;
@@ -8,13 +9,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use ext_php_rs::boxed::ZBox;
 use ext_php_rs::prelude::*;
 use ext_php_rs::types::{ZendClassObject, ZendHashTable, ZendObject, ZendStr, Zval};
+use omq_zmq::ZmqIovec;
 
 use crate::context::{ContextShared, ZmqContext};
 use crate::errors::{Class, exception, last_errno, socket_error, socket_misuse};
 use crate::sockopt;
-use crate::util::{c_endpoint, c_int_arg, with_bytes};
+use crate::util::{ZMQ_SNDMORE, buffer, c_endpoint, c_int_arg, send_whole, to_bytes, with_bytes};
 
-const ZMQ_SNDMORE: c_int = 2;
 const ZMQ_EVENT_ALL: i64 = 0xFFFF;
 const MONITOR_HEADER_LEN: usize = 6;
 
@@ -69,6 +70,28 @@ impl SocketShared {
     fn send_frame(&self, data: &[u8], flags: c_int) -> PhpResult<bool> {
         let rc = omq_zmq::zmq_send(self.as_ptr(), data.as_ptr().cast(), data.len(), flags);
         if rc >= 0 {
+            return Ok(true);
+        }
+
+        would_block("Failed to send message")
+    }
+
+    /// Send all parts as one message, or none of them.
+    fn send_parts(&self, parts: &mut [ZmqIovec], flags: c_int) -> PhpResult<bool> {
+        if parts.is_empty() {
+            return Ok(true);
+        }
+        if flags & ZMQ_SNDMORE != 0 {
+            // The caller sends the rest of this message later.
+            for part in parts {
+                if omq_zmq::zmq_send(self.as_ptr(), part.iov_base, part.iov_len, flags) < 0 {
+                    return would_block("Failed to send message");
+                }
+            }
+            return Ok(true);
+        }
+
+        if send_whole(self.as_ptr(), parts, flags) >= 0 {
             return Ok(true);
         }
 
@@ -378,20 +401,21 @@ impl ZmqSocket {
         mode: i64,
     ) -> PhpResult<Zval> {
         let flags = c_int_arg(mode, "mode")?;
-        let last = message.len().saturating_sub(1);
-        for (index, part) in message.values().enumerate() {
-            let part_flags = if index < last {
-                flags | ZMQ_SNDMORE
-            } else {
-                flags
-            };
-            let sent = with_bytes(part, |data| self_.shared.send_frame(data, part_flags))??;
-            if !sent {
-                return Ok(false_zval());
+        let mut parts = Vec::with_capacity(message.len());
+        // Numbers and the like as strings, for as long as `parts` points at them.
+        let mut converted = Vec::new();
+        for part in message.values() {
+            match to_bytes(part)? {
+                Cow::Borrowed(bytes) => parts.push(buffer(bytes)),
+                Cow::Owned(bytes) => {
+                    parts.push(buffer(&bytes));
+                    converted.push(bytes);
+                }
             }
         }
 
-        Ok(this(self_))
+        let sent = self_.shared.send_parts(&mut parts, flags)?;
+        Ok(this_or_false(self_, sent))
     }
 
     #[php(defaults(mode = 0))]

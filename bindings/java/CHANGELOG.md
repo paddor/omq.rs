@@ -35,6 +35,12 @@
 - `Socket.close()` waited for a running `waitSubscribed`, and
   `Monitor.close()` for a running `Monitor.receive`, forever if that had no
   timeout. Both calls now end with a `ClosedException`.
+- Closing the `Context` that `shareKey()` came from ended the native context
+  for handles from `fromShareKey` too. Their calls failed with "native OMQ
+  panic" and their waiting futures never completed. The native context now
+  ends with its last handle.
+- A `Context` and its sockets that were dropped without `close` could print a
+  native panic when they were collected.
 
 ## [0.6.6] - 2026-12-06
 

@@ -26,7 +26,7 @@ final class Native {
 
     static native long contextCreate(int ioThreads);
 
-    static native void contextClose(long handle, boolean owner);
+    static native void contextClose(long handle);
 
     static native long[] contextShareKey(long handle);
 

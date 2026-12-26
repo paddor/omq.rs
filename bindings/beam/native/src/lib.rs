@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::str;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -89,6 +90,7 @@ struct NativeSocket {
     ctx: Context,
     socket_type: SocketType,
     options: Mutex<Options>,
+    linger_set: AtomicBool,
     rcvtimeo: Mutex<Option<Duration>>,
     sndtimeo: Mutex<Option<Duration>>,
     plain_server: AtomicBool,
@@ -110,7 +112,18 @@ impl rustler::Resource for NativeSocket {
     fn destructor(self, _env: Env<'_>) {
         // A panic cannot unwind out of a destructor, and close can race a
         // concurrent context termination.
-        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| self.close_with_linger(None)));
+        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            // Without the option, unsent messages wait for a peer. They must
+            // not wait on this thread, which is a scheduler.
+            let linger = self
+                .linger_set
+                .load(Ordering::Acquire)
+                .then(|| self.options.lock().unwrap().linger)
+                .flatten();
+            if let Some(close) = self.start_close(linger) {
+                self.ctx.handle().spawn(close);
+            }
+        }));
     }
 }
 
@@ -224,21 +237,30 @@ impl NativeSocket {
         Ok(options)
     }
 
-    fn close_with_linger(&self, linger: Option<Duration>) -> Result<(), OmqError> {
+    /// Mark this socket as closed. The future sends what is left, for at most
+    /// `linger`, and keeps the context for that long. `None` when there is
+    /// nothing to do.
+    fn start_close(
+        &self,
+        linger: Option<Duration>,
+    ) -> Option<impl Future<Output = Result<(), OmqError>> + Send + 'static> {
         if self.closed.swap(true, Ordering::AcqRel) {
-            return Ok(());
+            return None;
         }
         self.recv_buffer.lock().unwrap().clear();
-        let Some(socket) = self.socket.write().unwrap().take() else {
-            return Ok(());
-        };
+        let socket = self.socket.write().unwrap().take()?;
 
         // Terminating the context closed the socket and stopped its runtime.
         if self.ctx.is_terminated() {
-            return Ok(());
+            return None;
         }
 
-        socket.close_with_linger(linger)
+        let ctx = self.ctx.clone();
+        Some(async move {
+            let closed = socket.into_async().close_with_linger(linger).await;
+            drop(ctx);
+            closed
+        })
     }
 }
 
@@ -662,7 +684,8 @@ fn context_new<'a>(env: Env<'a>, io_threads: i64) -> Term<'a> {
     )
 }
 
-#[rustler::nif]
+/// Waits for the IO threads to end.
+#[rustler::nif(schedule = "DirtyIo")]
 fn context_term<'a>(env: Env<'a>, context: ResourceArc<NativeContext>) -> Term<'a> {
     context.closed.store(true, Ordering::Release);
     if context.owns_runtime {
@@ -719,6 +742,7 @@ fn socket_new<'a>(env: Env<'a>, context: ResourceArc<NativeContext>, socket_type
             ctx: context.ctx.clone(),
             socket_type,
             options: Mutex::new(Options::default()),
+            linger_set: AtomicBool::new(false),
             rcvtimeo: Mutex::new(None),
             sndtimeo: Mutex::new(None),
             plain_server: AtomicBool::new(false),
@@ -1064,14 +1088,6 @@ fn send_group<'a>(
     }
 }
 
-#[rustler::nif(schedule = "DirtyIo")]
-fn close<'a>(env: Env<'a>, socket: ResourceArc<NativeSocket>, linger_ms: i64) -> Term<'a> {
-    match socket.close_with_linger(duration_from_millis(linger_ms)) {
-        Ok(()) => ok_unit(env),
-        Err(error) => map_error(env, error),
-    }
-}
-
 #[rustler::nif]
 fn plain_server_credentials<'a>(
     env: Env<'a>,
@@ -1122,7 +1138,7 @@ fn setsockopt<'a>(
     bin_value: Binary<'a>,
 ) -> Term<'a> {
     let materialized_guard = socket.socket.read().unwrap();
-    if materialized_guard.is_some() && !matches!(option, 6 | 7 | 27 | 28) {
+    if materialized_guard.is_some() && !matches!(option, 6 | 7 | 17 | 27 | 28) {
         return err_term(
             env,
             atoms::badarg(),
@@ -1143,7 +1159,10 @@ fn setsockopt<'a>(
             options.recv_hwm = value;
         }
         5 => options.identity = Bytes::copy_from_slice(bin_value.as_slice()),
-        17 => options.linger = duration_from_millis(int_value),
+        17 => {
+            options.linger = duration_from_millis(int_value);
+            socket.linger_set.store(true, Ordering::Release);
+        }
         18 => {
             let Some(duration) = duration_from_millis(int_value) else {
                 return err_term(env, atoms::badarg(), "RECONNECT_IVL must be >= 0");

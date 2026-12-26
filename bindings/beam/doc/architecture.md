@@ -56,18 +56,22 @@ The native socket resource contains:
 - lazy blocking socket handle
 
 The resource destructor closes the native socket, so abandoned BEAM socket
-handles do not leave native socket state alive.
+handles do not leave native socket state alive. It never waits: unsent messages
+go out on the IO runtime, for as long as the `linger` option says, or until a
+peer took them if the option was never set.
 
 ## Calls
 
-Endpoint, subscription, group, and close calls run as dirty IO NIFs.
+Endpoint, subscription, group, and context termination calls run as dirty IO
+NIFs.
 
-Calls that can wait (`send`, `recv`, `poll`, `monitor_recv`,
+Calls that can wait (`send`, `recv`, `poll`, `close`, `monitor_recv`,
 `wait_connected`, `wait_subscribed`) never park a scheduler thread. The NIF
 either finishes at once or starts a task on the socket's IO runtime and
 returns. The task sends `{omq_wait, Ref, Reply}` once, and the caller waits
 in `receive`, so it stays killable. A receive task only signals readiness;
-the retry takes the message, so a killed caller loses none.
+the retry takes the message, so a killed caller loses none. A close goes on
+when its caller dies.
 
 Nonblocking calls use normal NIF scheduling:
 

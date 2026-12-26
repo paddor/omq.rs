@@ -569,13 +569,21 @@ leave(Socket, Group) ->
 send_group(Socket, Group, Body) ->
     omq_nif:send_group(Socket, iolist_to_binary(Group), iolist_to_binary(Body)).
 
-%% @doc Close socket, optionally with linger in milliseconds.
+%% @doc Close socket. Unsent messages get the time of the `linger' option,
+%% 0 by default, or of the second argument.
 close(Socket) ->
-    close(Socket, 0).
+    {ok, Linger} = omq_nif:getsockopt(Socket, linger()),
+    close_native(Socket, Linger).
 
 close(Socket, Linger) ->
+    close_native(Socket, timeout_ms(Linger)).
+
+close_native(Socket, LingerMs) ->
     clear_socket_process_state(Socket),
-    omq_nif:close(Socket, timeout_ms(Linger)).
+    case await(fun(Ref) -> omq_nif:close(Socket, LingerMs, Ref) end) of
+        {error, closed, _} -> ok;
+        Result -> Result
+    end.
 
 %% @doc Wait until minimum peer count is connected.
 wait_connected(Socket, MinPeers, Timeout) ->

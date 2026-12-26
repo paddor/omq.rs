@@ -306,7 +306,7 @@ defmodule OMQ do
   @doc "Send RADIO message to group."
   def send_group(socket, group, body), do: call(:send_group, [socket, group, body])
 
-  @doc "Close socket with zero linger."
+  @doc "Close socket. Unsent messages get the `linger` option, zero by default."
   def close(socket), do: call(:close, [socket])
 
   @doc "Close socket with explicit linger in milliseconds."

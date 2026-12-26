@@ -31,7 +31,7 @@ src/
   context.rs        Context / AsyncContext (stateless factories)
   options.rs        setsockopt/getsockopt: Overlay cache, option dispatch
   fd.rs             FD and EVENTS options of synchronous sockets
-  poll.rs           readiness of sockets: poll(), EVENTS
+  poll.rs           readiness of sockets and descriptors: poll(), EVENTS
   poll_cancel.rs    ends the readiness wait of an asyncio poll
   interrupt.rs      blocking waits that a signal can end
   linger.rs         closed sockets that still send
@@ -448,7 +448,7 @@ that drains the tokio broadcast channel into a `flume::Receiver`. A
 
 ## Known limitations
 
-- `wait_ready` and `wait_any` return socket IDs, not file descriptors.
+- `wait_ready` and `wait_any` return socket IDs, and `!fd` for descriptors.
 
 ## Direct-path measurements
 

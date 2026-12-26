@@ -51,7 +51,7 @@ fn configured(capacity: usize) -> (PeerRings, Arc<RecvSinkConfig>) {
 }
 
 fn take(config: &RecvSinkConfig, peer_id: u64) -> YringSink {
-    match config.take_sink_for_peer(peer_id) {
+    match config.take_sink_for_peer(peer_id, config.cap) {
         Some(RecvSink::Yring(ring)) => ring,
         _ => panic!("peer {peer_id} has a ring of its own"),
     }
@@ -59,7 +59,7 @@ fn take(config: &RecvSinkConfig, peer_id: u64) -> YringSink {
 
 /// The ring of a connection to an endpoint that the socket dialed.
 fn dial(config: &RecvSinkConfig, peer_id: u64, route_id: u64) -> YringSink {
-    match config.take_sink_in_lane(peer_id, Lane::Dialed(route_id)) {
+    match config.take_sink_in_lane(peer_id, Lane::Dialed(route_id), config.cap) {
         Some(RecvSink::Yring(ring)) => ring,
         _ => panic!("peer {peer_id} has a ring of its own"),
     }
@@ -287,11 +287,8 @@ async fn a_driver_behind_an_unread_ring_goes_on_when_the_receiver_ends() {
 #[test]
 fn an_inproc_ring_has_room_for_the_send_hwm_beside_consumed_slots() {
     let (mut rings, config) = configured(4);
-    let _first = config
-        .take_sink_for_inproc_peer(1, Lane::Accepted(1), 12)
-        .unwrap();
-    let Some(RecvSink::Yring(mut second)) =
-        config.take_sink_for_inproc_peer(2, Lane::Accepted(2), 12)
+    let _first = config.take_sink_in_lane(1, Lane::Accepted(1), 16).unwrap();
+    let Some(RecvSink::Yring(mut second)) = config.take_sink_in_lane(2, Lane::Accepted(2), 16)
     else {
         panic!("the second peer has a ring of its own");
     };

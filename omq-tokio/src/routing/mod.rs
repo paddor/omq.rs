@@ -518,13 +518,19 @@ impl SendStrategy {
     }
 
     /// Route sends into the connect pipe taken from route `from`, which dials
-    /// again as `route_id`.
-    pub(crate) fn redial_connect_pipe(&mut self, from: u64, route_id: u64, tx: SendPipeProducer) {
-        match self {
-            Self::RoundRobin(s) => s.insert_connect_pipe(route_id, tx),
-            Self::Latency(s) => s.insert_connect_pipe(route_id, tx),
-            Self::Exclusive(s) => s.redial_connect_pipe(from, route_id, tx),
-            Self::None | Self::FanOut(_) | Self::Conflate(_) | Self::Identity(_) => {}
+    /// again as `route_id`. Without `tx`, the caller holds that until the route
+    /// has a connection.
+    pub(crate) fn redial_connect_pipe(
+        &mut self,
+        from: u64,
+        route_id: u64,
+        tx: Option<SendPipeProducer>,
+    ) {
+        match (self, tx) {
+            (Self::RoundRobin(s), Some(tx)) => s.insert_connect_pipe(route_id, tx),
+            (Self::Latency(s), Some(tx)) => s.insert_connect_pipe(route_id, tx),
+            (Self::Exclusive(s), tx) => s.redial_connect_pipe(from, route_id, tx),
+            _ => {}
         }
     }
 
@@ -611,27 +617,40 @@ impl SendStrategy {
     }
 
     /// Allocate a connect-side pre-ready pipe. The producer is immediately
-    /// eligible for routing; the dialer keeps the consumer until a connection
-    /// completes the handshake. DART sockets pass their type so the pipe
-    /// validates messages.
+    /// eligible for routing, unless the caller holds it; the dialer keeps the
+    /// consumer until a connection completes the handshake. DART sockets pass
+    /// their type so the pipe validates messages. `options` are the endpoint's.
     pub(crate) fn make_connect_pipe(
         &mut self,
         route_id: u64,
+        options: &Options,
+        held: bool,
         #[cfg(feature = "dart")] dart: Option<SocketType>,
-    ) -> Option<SendPipeConsumer> {
+    ) -> Option<ConnectPipe> {
+        let (capacity, _) = connect_pipe_shape(options);
+        match self {
+            Self::RoundRobin(s) => s.pipe_cap = capacity,
+            Self::Latency(s) => s.pipe_cap = capacity,
+            Self::Exclusive(s) => s.pipe_cap = capacity,
+            _ => return None,
+        }
+
         match self {
             Self::RoundRobin(s) => Some(s.make_connect_pipe(
                 route_id,
+                held,
                 #[cfg(feature = "dart")]
                 dart,
             )),
             Self::Latency(s) => Some(s.make_connect_pipe(
                 route_id,
+                held,
                 #[cfg(feature = "dart")]
                 dart,
             )),
             Self::Exclusive(s) => Some(s.make_connect_pipe(
                 route_id,
+                held,
                 #[cfg(feature = "dart")]
                 dart,
             )),
@@ -734,6 +753,15 @@ fn uses_latency_exclusive(t: SocketType, options: &Options) -> bool {
     !options.mechanism.has_frame_transform()
         && matches!(t, SocketType::Pair | SocketType::Channel)
         && options.workload_profile == Some(omq_proto::WorkloadProfile::Latency)
+}
+
+/// The pipe of a connect route.
+#[derive(Debug)]
+pub(crate) struct ConnectPipe {
+    pub(crate) rx: SendPipeConsumer,
+    /// The write end, for a route that takes no sends without a connection. It
+    /// never was in routing: a waiting sender would use it at once.
+    pub(crate) held: Option<SendPipeProducer>,
 }
 
 /// Capacity and mode of a connect route's pipe.

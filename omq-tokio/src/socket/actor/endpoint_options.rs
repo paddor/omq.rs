@@ -41,6 +41,15 @@ fn ignores_mechanism(endpoint: &Endpoint) -> bool {
     matches!(endpoint, Endpoint::Udp { .. })
 }
 
+/// Set the limits that a socket type has by default.
+pub(crate) fn apply_type_defaults(socket_type: SocketType, options: &mut Options) {
+    if socket_type == SocketType::Peer {
+        options
+            .max_message_size
+            .get_or_insert(omq_proto::options::DEFAULT_PEER_MAX_BYTES);
+    }
+}
+
 impl SocketDriver {
     /// Capture the options of one bind.
     pub(super) fn capture_bind_options(
@@ -161,9 +170,25 @@ impl SocketDriver {
         Ok(())
     }
 
+    /// `options` of one endpoint, with the socket's own where all endpoints
+    /// share the queues and routes that these shape.
+    fn with_shared_options(&self, mut options: Options) -> Options {
+        apply_type_defaults(self.socket_type, &mut options);
+        Options {
+            conflate: self.options.conflate,
+            on_mute: self.options.on_mute,
+            workload_profile: self.options.workload_profile,
+            mechanism: self.options.mechanism.clone(),
+            ..options
+        }
+    }
+
     pub(super) fn capture_endpoint_options(&self, overrides: EndpointOverrides) -> Arc<Options> {
         let compression = overrides.compression;
-        let mut options = self.options.clone();
+        let mut options = match overrides.options {
+            Some(options) => self.with_shared_options(*options),
+            None => self.options.clone(),
+        };
         options.recv_payload_pool = self.resources.payload_pools.receive();
 
         if let Some(compression) = compression {

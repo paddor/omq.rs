@@ -19,6 +19,9 @@ use super::{
 /// passes the handle, command and capture steps without its own argument.
 #[derive(Debug, Default)]
 pub(crate) struct EndpointOverrides {
+    /// Take the place of the socket's options, except for those that all of
+    /// its endpoints share.
+    pub(crate) options: Option<Box<omq_proto::Options>>,
     pub(crate) compression: Option<Box<omq_proto::CompressionOptions>>,
     /// Identity and policy for one Iroh endpoint.
     #[cfg(feature = "iroh")]
@@ -46,6 +49,15 @@ impl From<omq_proto::Options> for EndpointOverrides {
     fn from(iroh: omq_proto::Options) -> Self {
         Self {
             iroh: Some(Box::new(iroh)),
+            ..Self::default()
+        }
+    }
+}
+
+impl EndpointOverrides {
+    pub(crate) fn with_options(options: omq_proto::Options) -> Self {
+        Self {
+            options: Some(Box::new(options)),
             ..Self::default()
         }
     }

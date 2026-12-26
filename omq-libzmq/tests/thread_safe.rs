@@ -29,6 +29,7 @@ const ZMQ_PEER: i32 = 19;
 const ZMQ_CHANNEL: i32 = 20;
 
 const ZMQ_IDENTITY: i32 = 5;
+const ZMQ_IMMEDIATE: i32 = 39;
 const ZMQ_RCVMORE: i32 = 13;
 const ZMQ_EVENTS: i32 = 15;
 const ZMQ_LINGER: i32 = 17;
@@ -359,6 +360,34 @@ fn a_wait_for_space_sees_the_first_connect_of_another_thread() {
             });
             assert_eq!(zmq_close(client.0), 0);
         }
+    });
+    assert_eq!(zmq_ctx_term(ctx), 0);
+}
+
+/// With `ZMQ_IMMEDIATE`, a send that waits from before the first connect goes to
+/// the first connection.
+#[test]
+fn a_wait_for_space_ends_with_the_first_immediate_connection() {
+    let ctx = zmq_ctx_new();
+    without_timeout(|| {
+        let client = Shared::new(ctx, ZMQ_CLIENT);
+        helpers::bind_random_tcp(client.0);
+        std::thread::scope(|scope| {
+            let sent = scope.spawn(move || client.send(b"x", 0));
+            std::thread::sleep(Duration::from_millis(20));
+            helpers::set_int_opt(client.0, ZMQ_IMMEDIATE, 1);
+            assert_eq!(zmq_connect(client.0, c"tcp://127.0.0.1:1".as_ptr()), 0);
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!sent.is_finished(), "a message for nobody");
+
+            let server = Shared::new(ctx, ZMQ_SERVER);
+            let endpoint = helpers::bind_random_tcp(server.0);
+            assert_eq!(zmq_connect(client.0, endpoint.as_ptr()), 0);
+            assert_eq!(sent.join().unwrap(), Ok(()));
+            assert_eq!(server.receive(0).unwrap(), b"x");
+            assert_eq!(zmq_close(server.0), 0);
+        });
+        assert_eq!(zmq_close(client.0), 0);
     });
     assert_eq!(zmq_ctx_term(ctx), 0);
 }

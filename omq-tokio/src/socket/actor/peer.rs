@@ -206,6 +206,7 @@ impl SocketDriver {
         let contested = dialer.contested.clone();
         let first_route = Some(dialer.first_route);
         let lane_start = dialer.lane_start;
+        let needs_connection = Some(dialer.queue.needs_connection());
         // Local admission limits can clear. No peer handshake has failed.
         let redial = !matches!(options.reconnect, ReconnectPolicy::Disabled);
         // Nothing took from the queue: the connection never became a peer.
@@ -222,6 +223,7 @@ impl SocketDriver {
                     failed_attempts,
                     first_route,
                     queue,
+                    needs_connection,
                     upstream,
                     contested,
                     lane_start,
@@ -308,6 +310,7 @@ impl SocketDriver {
             .and_then(|dialer| dialer.contested.clone())
             .map(ContestedIdentity::dialing);
         let first_route = dialer.map(|dialer| dialer.first_route);
+        let needs_connection = dialer.map(|dialer| dialer.queue.needs_connection());
         let first_delay = delay.or_else(|| {
             if head_start.is_zero() {
                 return None;
@@ -328,6 +331,7 @@ impl SocketDriver {
                 first_delay,
                 first_route,
                 queue,
+                needs_connection,
                 upstream,
                 contested,
                 lane_start,
@@ -366,7 +370,7 @@ impl SocketDriver {
             registry: self.resources.inproc_registry.clone(),
             snapshot: InprocPeerSnapshot {
                 socket_type: self.socket_type,
-                identity: self.options.identity.clone(),
+                identity: options.identity.clone(),
             },
             recv: crate::transport::inproc::RecvConfig {
                 direct: self.inproc_direct_inbound(),
@@ -375,7 +379,7 @@ impl SocketDriver {
                 } else {
                     options.send_queue_capacity()
                 },
-                recv_hwm: self.options.recv_queue_capacity(),
+                recv_hwm: options.recv_queue_capacity(),
                 conflate: self.options.conflate,
             },
         }

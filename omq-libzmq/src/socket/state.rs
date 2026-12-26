@@ -34,19 +34,19 @@ pub(crate) struct SendState {
     /// The threads of a thread-safe socket have their own, see
     /// [`super::Shared::take_staged`].
     pub staged: LocalCell<Staged>,
-    /// Frozen inverse of `ZMQ_IMMEDIATE`, captured at first bind/connect. An
-    /// inproc connect sets it.
+    /// A connect so far takes sends before it has a peer: one without
+    /// `ZMQ_IMMEDIATE`, or an inproc one.
     pub queue_without_ready_peer: AtomicBool,
     /// `ZMQ_FD` wake for a socket that turns writable.
     pub fd_edge: crate::send_recv::fd_edge::FdSendEdge,
 }
 
 impl SendState {
-    pub(super) fn new(queue_without_ready_peer: bool) -> Self {
+    pub(super) fn new() -> Self {
         Self {
             timeout_ms: AtomicI64::new(-1),
             staged: LocalCell::default(),
-            queue_without_ready_peer: AtomicBool::new(queue_without_ready_peer),
+            queue_without_ready_peer: AtomicBool::new(false),
             fd_edge: crate::send_recv::fd_edge::FdSendEdge::default(),
         }
     }

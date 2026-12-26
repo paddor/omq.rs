@@ -148,11 +148,14 @@ async fn inbox_wait_observes_any_peer_capacity_and_route_retirement() {
 #[test]
 fn state_prefers_peer_space_before_pending_space() {
     let mut send = LatencySend::new(&Options::default().send_hwm(1));
-    let _pending = send.make_connect_pipe(
-        1,
-        #[cfg(feature = "dart")]
-        None,
-    );
+    let _pending = send
+        .make_connect_pipe(
+            1,
+            false,
+            #[cfg(feature = "dart")]
+            None,
+        )
+        .rx;
 
     let slot = PeerTransmitSlot::with_config(
         2,
@@ -185,11 +188,14 @@ fn state_prefers_peer_space_before_pending_space() {
 #[test]
 fn taken_connect_pipe_keeps_its_queue_and_routes_again_under_a_new_route() {
     let mut send = LatencySend::new(&Options::default().send_hwm(4));
-    let mut rx = send.make_connect_pipe(
-        1,
-        #[cfg(feature = "dart")]
-        None,
-    );
+    let mut rx = send
+        .make_connect_pipe(
+            1,
+            false,
+            #[cfg(feature = "dart")]
+            None,
+        )
+        .rx;
     let submitter = send.submitter();
     submitter.try_send(Message::from_slice(b"queued")).unwrap();
 

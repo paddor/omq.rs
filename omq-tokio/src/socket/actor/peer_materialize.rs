@@ -23,9 +23,9 @@ mod stream;
 mod wire;
 
 pub(super) use inproc::{InprocHandshakes, spawn_inproc_peer};
-use recv_bypass::attach_recv_bypass;
 #[cfg(feature = "dart")]
 pub(super) use recv_bypass::{FaninProducer, fanin_recv_sink, wrap_routed_sink};
+use recv_bypass::{WireReceiver, attach_recv_bypass};
 pub(super) use recv_bypass::{can_bypass_actor_recv, server_routing_id};
 use wire::{
     TransmitProfile, WireCarrier, WireProfile, attach_direct_writer, attach_transmit_slot,
@@ -207,6 +207,7 @@ struct WireSend {
     carrier: WireCarrier,
     /// The connect-side pipe that already took messages, if any.
     send_pipe_rx: Option<SendPipeLease>,
+    options: Arc<Options>,
 }
 
 /// Pair the peer mailbox with a fresh actor output registration.
@@ -244,12 +245,9 @@ fn prepare_wire_driver(
     PeerEntry,
     crate::context::IoThreadLease,
 )> {
-    let channels = socket.peer_channels(queues_on_inbox(
-        &socket.options,
-        &socket.routing.send_strategy,
-        &peer.endpoint,
-        framing,
-    ));
+    let strategy = &socket.routing.send_strategy;
+    let queues = queues_on_inbox(&peer.options, strategy, &peer.endpoint, framing);
+    let channels = socket.peer_channels(queues, &peer.options);
     let mut handle = channels.handle;
     // QUIC already placed its connection on an IO thread during setup.
     let io_assignment = take_carrier_io_lease(&mut stream).unwrap_or_else(|| {
@@ -257,8 +255,8 @@ fn prepare_wire_driver(
     });
     let io_thread = io_assignment.index();
 
-    let profile = WireProfile::new(socket, &peer.endpoint, transforms.as_ref());
-    let transmit = TransmitProfile::new(socket, &peer, transforms.as_ref(), profile, framing);
+    let profile = WireProfile::new(socket, &peer, transforms.as_ref());
+    let transmit = TransmitProfile::new(&peer, transforms.as_ref(), profile, framing);
     let (stream, carrier) = prepare_wire_carrier(socket, stream, &peer, profile)?;
 
     let link = actor_link(socket, peer_id, channels.control, handle.cancel.clone())?;
@@ -284,9 +282,11 @@ fn prepare_wire_driver(
         transmit,
         carrier,
         send_pipe_rx: peer.send_pipe_rx.take(),
+        options: peer.options.clone(),
     };
     let peer_driver = attach_wire_send_path(socket, peer_id, peer_driver, send, &mut handle);
-    let peer_driver = attach_recv_bypass(socket, peer_driver, peer_id, peer.lane);
+    let receiver = WireReceiver::new(peer_id, &peer);
+    let peer_driver = attach_recv_bypass(socket, peer_driver, receiver);
     let peer_driver = peer_driver.with_network(peer_network(socket, &peer.endpoint, io_thread));
 
     // spawn_on_handshake gave every ZMTP byte stream a handshake admission.
@@ -320,14 +320,15 @@ fn attach_wire_send_path(
     handle: &mut PeerDriverHandle,
 ) -> ConnectionDriver<AnyStream> {
     let arena = send.transmit.arena;
-    let transmit_slot = build_transmit_slot(socket, peer_id, send.transmit);
+    let transmit_slot = build_transmit_slot(socket, peer_id, &send.options, send.transmit);
 
     if let (Some(slot), Some(state)) = (&transmit_slot, send.carrier.shm) {
         slot.set_shm(state);
     }
 
     let peer_driver = attach_transmit_slot(peer_driver, arena, transmit_slot.as_ref());
-    let (send_pipe, peer_driver) = attach_send_pipe(socket, peer_driver, send.send_pipe_rx);
+    let (send_pipe, peer_driver) =
+        attach_send_pipe(socket, &send.options, peer_driver, send.send_pipe_rx);
     attach_direct_writer(
         socket.socket_type,
         transmit_slot.as_ref(),
@@ -417,9 +418,10 @@ fn allocate_peer_id(socket: &mut SocketDriver) -> Option<u64> {
 
 impl SocketDriver {
     /// Channels for a wire, inproc, or UDP peer, cancelled with the socket.
-    /// `queues` if messages wait for the peer on its inbox.
-    pub(super) fn peer_channels(&self, queues: bool) -> PeerChannels {
-        let hwm = self.options.send_queue_capacity();
+    /// `queues` if messages wait for the peer on its inbox. `options` are the
+    /// endpoint's.
+    pub(super) fn peer_channels(&self, queues: bool, options: &Options) -> PeerChannels {
+        let hwm = options.send_queue_capacity();
 
         // Lossy fan-out and ROUTER drop once the inbox is full. It must hold
         // the send HWM to drop where libzmq does. So does XSUB, whose lane
@@ -636,6 +638,7 @@ fn attach_transforms(
 
 fn attach_send_pipe(
     socket: &SocketDriver,
+    options: &Options,
     peer_driver: ConnectionDriver<AnyStream>,
     route_queue: Option<SendPipeLease>,
 ) -> (Option<SendPipeProducerHandle>, ConnectionDriver<AnyStream>) {
@@ -643,7 +646,7 @@ fn attach_send_pipe(
         return (None, peer_driver.with_send_pipe_lease(lease));
     }
 
-    let (send_pipe, Some(send_pipe_rx)) = make_send_pipe(socket) else {
+    let (send_pipe, Some(send_pipe_rx)) = make_send_pipe(socket, options) else {
         return (None, peer_driver);
     };
 
@@ -654,6 +657,7 @@ fn attach_send_pipe(
 /// that filter groups themselves, see [`crate::engine::latest_per_group_pipe`].
 pub(super) fn make_send_pipe(
     socket: &SocketDriver,
+    options: &Options,
 ) -> (
     Option<SendPipeProducerHandle>,
     Option<crate::engine::SendPipeConsumer>,
@@ -662,13 +666,13 @@ pub(super) fn make_send_pipe(
         return (None, None);
     }
 
-    let cap = if socket.options.conflate {
+    let cap = if options.conflate {
         1
     } else {
-        socket.options.send_queue_capacity()
+        options.send_queue_capacity()
     };
 
-    let (send_pipe, send_pipe_rx) = new_peer_send_pipe(socket.socket_type, &socket.options, cap);
+    let (send_pipe, send_pipe_rx) = new_peer_send_pipe(socket.socket_type, options, cap);
     (
         Some(Arc::new(Mutex::new(Some(send_pipe)))),
         Some(send_pipe_rx),

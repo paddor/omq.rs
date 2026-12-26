@@ -26,7 +26,7 @@ fn ring_config() -> (RecvSinkConfig, yring::Consumer<Message>) {
 #[test]
 fn pending_consumer_is_found_while_a_driver_holds_its_lock() {
     let (config, first) = ring_config();
-    drop(config.take_sink_for_peer(0).unwrap());
+    drop(config.take_sink_for_peer(0, 1).unwrap());
     config.peer_disconnected(0);
     assert!(first.is_disconnected());
 
@@ -50,7 +50,7 @@ fn inproc_ring_holds_both_hwms_and_reaches_the_consumer() {
     // The initial ring, then the replacement a departed peer leaves.
     for peer_id in 0..2 {
         let mut sink = config
-            .take_sink_for_inproc_peer(peer_id, Lane::Accepted(peer_id), 7)
+            .take_sink_in_lane(peer_id, Lane::Accepted(peer_id), 8)
             .unwrap();
         assert!(first.is_disconnected());
         assert_eq!(fill(&mut sink), 8);
@@ -62,7 +62,7 @@ fn inproc_ring_holds_both_hwms_and_reaches_the_consumer() {
     }
 
     // A wire peer has its own send queue, so its ring keeps the receive HWM.
-    let mut wire = config.take_sink_for_peer(2).unwrap();
+    let mut wire = config.take_sink_for_peer(2, 1).unwrap();
     assert_eq!(fill(&mut wire), 1);
 }
 
@@ -94,7 +94,7 @@ fn a_one_peer_socket_gets_the_rings_in_the_order_in_which_peers_were_ready() {
     config.serve_one_peer();
 
     // All of them are in their handshake, and peer 4 never completes it.
-    let take = |peer_id| config.take_sink_for_peer(peer_id).unwrap();
+    let take = |peer_id| config.take_sink_for_peer(peer_id, 1).unwrap();
     let mut sinks: Vec<_> = (0..5).map(|peer_id| Some(take(peer_id))).collect();
     for (peer_id, text) in [(2, Some("first")), (0, None), (3, Some("second"))] {
         config.peer_ready(peer_id);
@@ -134,10 +134,10 @@ async fn closing_the_socket_releases_drivers_of_rings_that_nobody_adopted() {
             config.serve_one_peer();
         }
 
-        drop(config.take_sink_for_peer(0).unwrap());
+        drop(config.take_sink_for_peer(0, 1).unwrap());
         config.peer_disconnected(0);
         assert!(first.is_disconnected());
-        let mut sink = config.take_sink_for_peer(1).unwrap();
+        let mut sink = config.take_sink_for_peer(1, 1).unwrap();
         if one_peer {
             config.peer_ready(1);
         }
@@ -152,7 +152,7 @@ async fn closing_the_socket_releases_drivers_of_rings_that_nobody_adopted() {
         config.peer_disconnected(1);
         // Two of them, as only one can own the direct sink.
         for peer_id in [2, 3] {
-            let mut late = config.take_sink_for_peer(peer_id).unwrap();
+            let mut late = config.take_sink_for_peer(peer_id, 1).unwrap();
             assert!(late.direct_is_closed());
         }
         assert!(config.try_take_pending_consumer().is_none());

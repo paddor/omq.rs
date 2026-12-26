@@ -72,6 +72,19 @@ impl Socket {
             .await
     }
 
+    /// [`Self::bind`] with the options of this endpoint. `conflate`,
+    /// `on_mute`, `workload_profile` and the mechanism stay the socket's. For
+    /// the C API, whose sockets can change their options between two binds.
+    #[doc(hidden)]
+    pub async fn bind_with_options(
+        &self,
+        endpoint: Endpoint,
+        options: omq_proto::Options,
+    ) -> Result<Endpoint> {
+        self.bind_with_overrides(endpoint, EndpointOverrides::with_options(options))
+            .await
+    }
+
     async fn bind_with_overrides(
         &self,
         endpoint: Endpoint,
@@ -107,14 +120,14 @@ impl Socket {
             .await
     }
 
-    /// Queue sends only for endpoints that are connected, not for those that a
-    /// `connect` still dials. Not for inproc names, whose sends always wait for
-    /// the bind. The C API's `ZMQ_IMMEDIATE`, to be called before the first
-    /// connect.
+    /// Whether the endpoints of later `connect` calls take sends only while
+    /// they are connected, not while they are still dialed. Not for inproc
+    /// names, whose sends always wait for the bind. The C API's
+    /// `ZMQ_IMMEDIATE`.
     #[doc(hidden)]
-    pub fn queue_only_for_connections(&self) {
-        let only = &self.inner.shared.connections_only;
-        only.store(true, std::sync::atomic::Ordering::Relaxed);
+    pub fn queue_only_for_connections(&self, only: bool) {
+        let connections_only = &self.inner.shared.connections_only;
+        connections_only.store(only, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Queue a connect attempt to a URI string or typed endpoint.
@@ -148,16 +161,21 @@ impl Socket {
             .await
     }
 
-    /// [`connect`](Self::connect) as libzmq does it: a `tcp://` host name that
-    /// does not resolve is no error. The dialer looks it up until it does.
+    /// [`connect`](Self::connect) as libzmq does it, with the options of this
+    /// endpoint as in [`Self::bind_with_options`]. With `resolve_later`, a
+    /// `tcp://` host name that does not resolve is no error. The dialer looks
+    /// it up until it does.
     #[doc(hidden)]
-    pub async fn connect_and_resolve_later(
+    pub async fn connect_with_options(
         &self,
         endpoint: Endpoint,
-        compression: Option<omq_proto::CompressionOptions>,
+        options: omq_proto::Options,
+        resolve_later: bool,
     ) -> Result<()> {
-        let mut overrides = compression.map_or_else(EndpointOverrides::default, Into::into);
-        overrides.resolve_later = true;
+        let overrides = EndpointOverrides {
+            resolve_later,
+            ..EndpointOverrides::with_options(options)
+        };
         self.connect_with_overrides(endpoint, overrides).await
     }
 

@@ -17,7 +17,7 @@ fn configured(capacity: usize) -> (RecvSinkConfig, AuthenticatedRecvReceiver) {
 }
 
 fn peer(config: &RecvSinkConfig, id: u64, user: &'static [u8]) -> RecvSink {
-    let mut sink = config.take_sink_for_peer(id).unwrap();
+    let mut sink = config.take_sink_for_peer(id, config.cap).unwrap();
     let mut properties = omq_proto::proto::PeerProperties::default();
     properties.add("User-Id", bytes::Bytes::from_static(user));
     sink.set_peer_properties(Arc::new(properties));

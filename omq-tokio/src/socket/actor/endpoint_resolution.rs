@@ -447,8 +447,12 @@ impl SocketDriver {
             (Ack::Connect(ack), Ok(resolved)) => {
                 if matches!(resolved.endpoint, Endpoint::Udp { .. }) {
                     let _ = ack.send(
-                        self.start_dial_udp(resolved.endpoint, pending.original.clone())
-                            .await,
+                        self.start_dial_udp(
+                            resolved.endpoint,
+                            pending.original.clone(),
+                            &pending.options,
+                        )
+                        .await,
                     );
                     return;
                 }

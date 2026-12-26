@@ -171,7 +171,6 @@ pub extern "C" fn zmq_socket(ctx_ptr: *mut c_void, type_int: c_int) -> *mut c_vo
         ..SocketOverlay::default()
     };
 
-    let queue_without_ready_peer = !overlay.immediate;
     let shared = Shared::new(socket_type);
     if shared.is_some() {
         // Here it only tells of the end of the socket: each wait for space
@@ -185,7 +184,7 @@ pub extern "C" fn zmq_socket(ctx_ptr: *mut c_void, type_int: c_int) -> *mut c_vo
         socket_type,
         overlay: Mutex::new(overlay),
         shared,
-        send: SendState::new(queue_without_ready_peer),
+        send: SendState::new(),
         recv: RecvState::new(),
         inner: std::sync::OnceLock::new(),
         endpoints: EndpointState::new(),

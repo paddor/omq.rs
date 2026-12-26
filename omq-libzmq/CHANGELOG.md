@@ -46,6 +46,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ZMQ_XPUB_VERBOSE`, `ZMQ_XPUB_VERBOSER`, `ZMQ_ROUTER_HANDOVER`, and
   `ZMQ_PROBE_ROUTER` also work when set after `zmq_bind`, as in libzmq, for the
   subscriptions and peers that come later. They had no effect.
+- `zmq_bind` and `zmq_connect` use the options that the socket has at that time,
+  as in libzmq. `ZMQ_MAXMSGSIZE`, `ZMQ_SNDHWM`, `ZMQ_RCVHWM`, `ZMQ_ROUTING_ID`,
+  `ZMQ_IMMEDIATE`, and the options for reconnects, heartbeats, and TCP had no
+  effect after the first bind, connect, send, or receive, without an error.
 
 ## [0.19.1] - 2026-12-26
 

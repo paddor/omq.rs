@@ -29,6 +29,7 @@ const ZMQ_FD: i32 = 14;
 #[cfg(unix)]
 const ZMQ_EVENTS: i32 = 15;
 const ZMQ_LINGER: i32 = 17;
+const ZMQ_IMMEDIATE: i32 = 39;
 
 #[cfg(unix)]
 const ZMQ_DONTWAIT: i32 = 1;
@@ -199,6 +200,29 @@ fn a_leave_beside_the_first_bind_takes_the_group_back() {
         }
         radio.close();
         dish.close();
+    }
+    assert_eq!(zmq_ctx_term(ctx), 0);
+}
+
+/// Nobody listens at the first endpoint, for which `ZMQ_IMMEDIATE` lets nothing
+/// queue. For the second one it may.
+#[test]
+fn a_wait_for_a_peer_sees_an_endpoint_that_queues() {
+    let ctx = zmq_ctx_new();
+    for kind in [ZMQ_CLIENT, ZMQ_SCATTER] {
+        let socket = Shared::new(ctx, kind);
+        set_int_opt(socket.0, ZMQ_IMMEDIATE, 1);
+        assert_eq!(zmq_connect(socket.0, c"tcp://127.0.0.1:1".as_ptr()), 0);
+        std::thread::scope(|scope| {
+            let sent = scope.spawn(move || socket.send(b"x", 0));
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!sent.is_finished(), "a message for nobody");
+
+            set_int_opt(socket.0, ZMQ_IMMEDIATE, 0);
+            assert_eq!(zmq_connect(socket.0, c"tcp://127.0.0.1:2".as_ptr()), 0);
+            assert_eq!(sent.join().unwrap(), Ok(()), "type {kind}");
+        });
+        socket.close();
     }
     assert_eq!(zmq_ctx_term(ctx), 0);
 }

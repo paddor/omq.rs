@@ -346,8 +346,8 @@ extern "C" {
 
     OMQ_ARENA_THRESHOLD is an int64_t byte threshold. Payloads smaller than
     this are copied into OMQ's frame arena; payloads at or above this value
-    use gather-write from their Bytes payload. Set before first bind/connect.
-    -1 restores the OMQ default.
+    use gather-write from their Bytes payload. Applies to later binds and
+    connects. -1 restores the OMQ default.
 
     OMQ_WS_ALLOWED_ORIGINS is a newline-separated UTF-8 list of exact HTTP(S)
     origins. Empty (default) rejects requests carrying Origin; native clients

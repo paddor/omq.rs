@@ -14,9 +14,8 @@ use parking_lot::Mutex;
 
 use crate::engine::drop_later::DropLater;
 use crate::engine::signal::StateSignal;
-use crate::engine::{
-    ActorPeerDriverHandle, SendPipeConsumer, SendPipeError, SendPipeMode, SendPipeProducer,
-};
+use crate::engine::{ActorPeerDriverHandle, SendPipeError, SendPipeMode, SendPipeProducer};
+use crate::routing::ConnectPipe;
 use omq_proto::error::Result;
 use omq_proto::flow::DrainBudget;
 use omq_proto::message::Message;
@@ -476,7 +475,8 @@ impl Submitter {
 #[derive(Debug)]
 pub(crate) struct RoundRobinSend {
     submitter: Submitter,
-    pipe_cap: usize,
+    /// Capacity of the next connect route's pipe.
+    pub(super) pipe_cap: usize,
     pipe_mode: SendPipeMode,
 }
 
@@ -499,14 +499,20 @@ impl RoundRobinSend {
     pub(crate) fn make_connect_pipe(
         &mut self,
         route_id: u64,
+        held: bool,
         #[cfg(feature = "dart")] dart: Option<omq_proto::SocketType>,
-    ) -> SendPipeConsumer {
+    ) -> ConnectPipe {
         let (tx, rx) = crate::engine::send_pipe_with_mode(self.pipe_cap, self.pipe_mode);
         #[cfg(feature = "dart")]
         let tx = super::with_dart(tx, dart);
-        self.insert_connect_pipe(route_id, tx);
+        let mut pipe = ConnectPipe { rx, held: None };
+        if held {
+            pipe.held = Some(tx);
+        } else {
+            self.insert_connect_pipe(route_id, tx);
+        }
 
-        rx
+        pipe
     }
 
     /// Route sends into a connect route's pipe, as at `connect()`.

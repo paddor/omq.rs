@@ -44,6 +44,16 @@ struct InprocSource {
     peer_id: u64,
     lane: Lane,
     peer_send_hwm: usize,
+    /// Of the endpoint.
+    recv_hwm: usize,
+    max_message_size: Option<usize>,
+}
+
+impl InprocSource {
+    /// The queue is the whole pipe between both sockets, as in libzmq.
+    fn capacity(self) -> usize {
+        self.recv_hwm.saturating_add(self.peer_send_hwm)
+    }
 }
 
 /// Receive sink for an inproc peer that has no receive port. Its
@@ -92,6 +102,7 @@ struct InprocDriverEnds {
     inbox: crate::engine::control_inbox::Receiver,
     data_inbox: crate::engine::data_inbox::Receiver,
     cancel: tokio_util::sync::CancellationToken,
+    max_message_size: Option<usize>,
     recv_sink: Option<RecvSink>,
     send_pipe_rx: SendPipeLease,
     probe_router: bool,
@@ -121,6 +132,7 @@ fn register_inproc_peer(
         probe_router,
         conn.outbound.take().map(|port| (port, ring_hwm)),
         peer.send_pipe_rx.take().unwrap_or_default(),
+        &peer.options,
     );
     // Without a direct route, the messages for this peer wait on its inbox.
     let queues = outbound.is_none() && socket.routing.send_strategy.routes_by_inbox();
@@ -128,12 +140,14 @@ fn register_inproc_peer(
         mut handle,
         control,
         data,
-    } = socket.peer_channels(queues);
+    } = socket.peer_channels(queues, &peer.options);
     let cancel = handle.cancel.clone();
     let source = InprocSource {
         peer_id,
         lane: peer.lane,
         peer_send_hwm: conn.peer_send_hwm,
+        recv_hwm: peer.options.recv_queue_capacity(),
+        max_message_size: peer.options.max_message_size,
     };
     let (recv_sink, inproc_inbound) =
         inproc_receive_path(socket, source, conn.inbound.as_ref(), &cancel);
@@ -159,6 +173,7 @@ fn register_inproc_peer(
         inbox: control,
         data_inbox: data,
         cancel,
+        max_message_size: source.max_message_size,
         recv_sink,
         send_pipe_rx,
         probe_router,
@@ -205,7 +220,7 @@ fn spawn_inproc_driver(
         peer_id,
         cancel: ends.cancel,
         settle: conn.settle,
-        max_message_size: socket.options.max_message_size,
+        max_message_size: ends.max_message_size,
         receive: ReceiveRoutes {
             inbound: conn.inbound,
             recv_sink: ends.recv_sink,
@@ -269,6 +284,7 @@ fn inproc_send_path(
     probe_router: bool,
     outbound: Option<(Arc<crate::transport::inproc::InprocPort>, usize)>,
     route_queue: SendPipeLease,
+    options: &omq_proto::Options,
 ) -> (
     Option<SendPipeProducerHandle>,
     SendPipeLease,
@@ -296,7 +312,7 @@ fn inproc_send_path(
     } else if route_queue.get().is_some() {
         (None, route_queue, None)
     } else {
-        let (send_pipe, send_pipe_rx) = make_send_pipe(socket);
+        let (send_pipe, send_pipe_rx) = make_send_pipe(socket, options);
         let send_pipe_rx = send_pipe_rx.map(SendPipeLease::owned);
         (send_pipe, send_pipe_rx.unwrap_or_default(), None)
     }
@@ -326,7 +342,7 @@ fn inproc_receive_path(
     let open = crate::transport::inproc::OpenPort {
         sink,
         identity: None,
-        max_message_size: socket.options.max_message_size,
+        max_message_size: source.max_message_size,
         cancel: cancel.clone(),
     };
 
@@ -341,10 +357,7 @@ fn inproc_receive_path(
 fn inproc_port_sink(socket: &mut SocketDriver, source: InprocSource) -> RecvSink {
     let peer_id = source.peer_id;
     let sink = take_inproc_recv_sink(socket, source).unwrap_or_else(|| {
-        let cap = socket
-            .options
-            .recv_queue_capacity()
-            .saturating_add(source.peer_send_hwm.max(1));
+        let cap = source.recv_hwm.saturating_add(source.peer_send_hwm.max(1));
 
         if let Some(fanin) = &socket.link.spsc.fanin
             && fanin.source_aware()
@@ -368,7 +381,6 @@ fn take_inproc_recv_sink(socket: &SocketDriver, source: InprocSource) -> Option<
         return None;
     }
 
-    socket.resources.recv_sink_config.as_ref().and_then(|cfg| {
-        cfg.take_sink_for_inproc_peer(source.peer_id, source.lane, source.peer_send_hwm)
-    })
+    let sinks = socket.resources.recv_sink_config.as_ref()?;
+    sinks.take_sink_in_lane(source.peer_id, source.lane, source.capacity())
 }

@@ -2,7 +2,9 @@ use super::close::ReceiveSide;
 use super::{Inner, Socket};
 use crate::engine::signal::DataSignal;
 use crate::routing::{Compatibility, SendStrategy};
-use crate::socket::actor::{DriverEnv, HandleLink, HandleShared, SocketDriver, spawn_driver};
+use crate::socket::actor::{
+    DriverEnv, HandleLink, HandleShared, SocketDriver, apply_type_defaults, spawn_driver,
+};
 use crate::socket::monitor::MonitorPublisher;
 use crate::socket::peer_recv::PeerRecvRoutes;
 use crate::socket::recv::{
@@ -249,10 +251,7 @@ impl ReceiveParts {
 
 /// Apply socket-type defaults, then validate.
 fn prepare_options(socket_type: SocketType, options: &mut Options) -> Result<()> {
-    if socket_type == SocketType::Peer && options.max_message_size.is_none() {
-        options.max_message_size = Some(omq_proto::options::DEFAULT_PEER_MAX_BYTES);
-    }
-
+    apply_type_defaults(socket_type, options);
     options.validate_socket()?;
 
     if options.conflate && !crate::routing::supports_conflate(socket_type) {

@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering;
 
 use super::{DialerEntry, Endpoint, PeerEntry, SocketDriver, SocketType};
 use crate::engine::{SendPipeConsumer, SendPipeHome, SendPipeLease, SendPipeProducer};
+use crate::routing::ConnectPipe;
 
 /// The send queue of one connect route.
 #[derive(Debug, Default)]
@@ -19,14 +20,22 @@ pub(super) struct RouteQueue {
     /// connection, while a direct inproc connection takes sends itself, and
     /// while the route has no connection but needs one to take sends.
     parked: Option<SendPipeProducer>,
+    /// The route takes sends only while it is connected.
+    needs_connection: bool,
 }
 
 impl RouteQueue {
-    pub(super) fn new(rx: Option<SendPipeConsumer>) -> Self {
+    pub(super) fn new(pipe: Option<ConnectPipe>, needs_connection: bool) -> Self {
+        let (rx, parked) = pipe.map(|pipe| (pipe.rx, pipe.held)).unzip();
         Self {
             home: rx.map(SendPipeHome::new).unwrap_or_default(),
-            parked: None,
+            parked: parked.flatten(),
+            needs_connection,
         }
+    }
+
+    pub(super) fn needs_connection(&self) -> bool {
+        self.needs_connection
     }
 }
 
@@ -106,26 +115,16 @@ impl SocketDriver {
 
     /// The connect route if it takes sends only while it is connected.
     fn route_without_early_sends(&mut self, route_id: u64) -> Option<&mut DialerEntry> {
-        if !self.link.shared.connections_only.load(Ordering::Relaxed) {
-            return None;
-        }
-
         self.endpoints
             .dialer_mut(route_id)
-            .filter(|dialer| !matches!(dialer.task.endpoint, Endpoint::Inproc { .. }))
+            .filter(|dialer| dialer.queue.needs_connection)
     }
 
-    /// Keep the queue of a new route out of routing if early sends have to wait
-    /// for [`Self::release_route_producer`].
-    pub(super) fn hold_route_producer(&mut self, route_id: u64) {
-        if self.route_without_early_sends(route_id).is_none() {
-            return;
-        }
-
-        let tx = self.routing.send_strategy.take_connect_pipe(route_id, true);
-        if let Some(dialer) = self.endpoints.dialer_mut(route_id) {
-            dialer.queue.parked = tx;
-        }
+    /// Whether early sends to a new route wait for
+    /// [`Self::release_route_producer`], as the socket's setting says now.
+    pub(super) fn new_route_needs_connection(&self, endpoint: &Endpoint) -> bool {
+        let inproc = matches!(endpoint, Endpoint::Inproc { .. });
+        !inproc && self.link.shared.connections_only.load(Ordering::Relaxed)
     }
 
     /// Route sends to a held queue, as the connection is ready.
@@ -136,7 +135,7 @@ impl SocketDriver {
         if let Some(tx) = held {
             self.routing
                 .send_strategy
-                .redial_connect_pipe(route_id, route_id, tx);
+                .redial_connect_pipe(route_id, route_id, Some(tx));
         }
     }
 
@@ -216,20 +215,27 @@ impl SocketDriver {
         None
     }
 
-    /// Route sends into a carried queue under its new route ID.
+    /// Route sends into a carried queue under its new route ID, unless it is
+    /// `held`.
     pub(super) fn register_carried_queue(
         &mut self,
         route_id: u64,
         queue: CarriedQueue,
-    ) -> SendPipeConsumer {
+        held: bool,
+    ) -> ConnectPipe {
+        let (held, tx) = if held {
+            (Some(queue.tx), None)
+        } else {
+            (None, Some(queue.tx))
+        };
         self.routing
             .send_strategy
-            .redial_connect_pipe(queue.from_route, route_id, queue.tx);
+            .redial_connect_pipe(queue.from_route, route_id, tx);
         self.link
             .shared
             .req_awaiting_reply
             .route_moved(queue.from_route, route_id);
 
-        queue.rx
+        ConnectPipe { rx: queue.rx, held }
     }
 }

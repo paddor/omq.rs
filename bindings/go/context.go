@@ -189,8 +189,12 @@ func (state *contextState) removeSocket(socket *socketState) {
 func (state *contextState) closeAll() {
 	defer close(state.closeDone)
 	sockets := state.detachSockets()
+	// All at once: the linger of one must not hold up calls on the others.
 	for _, socket := range sockets {
-		_ = socket.close(context.Background(), closeOptions{useConfigured: true})
+		socket.startClose(socket.configuredLinger())
+	}
+	for _, socket := range sockets {
+		_ = socket.waitClose(context.Background())
 	}
 	state.freeOnce.Do(func() {
 		state.mu.Lock()

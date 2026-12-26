@@ -31,6 +31,8 @@ type socketState struct {
 	closeOnce sync.Once
 	closeDone chan struct{}
 	closeErr  error
+	// linger is the configured one in nanoseconds, negative for forever.
+	linger atomic.Int64
 	// closing ends when Close starts, and with it the waits for a lane.
 	closing     context.Context
 	stopClosing context.CancelFunc
@@ -680,19 +682,10 @@ func (s *Socket) Close(ctx context.Context) error {
 	if state == nil {
 		return nil
 	}
-	err := state.close(ctx, closeOptions{useConfigured: true, linger: s.configuredLinger()})
+	err := state.close(ctx, state.configuredLinger())
 	s.cleanup.Stop()
 	keepAlive(s)
 	return err
-}
-
-// configuredLinger returns the linger Close uses, negative for forever.
-func (s *Socket) configuredLinger() time.Duration {
-	options := s.Options()
-	if options.LingerNever {
-		return -1
-	}
-	return options.Linger.Value
 }
 
 // CloseLinger closes the socket with an explicit linger.
@@ -704,7 +697,7 @@ func (s *Socket) CloseLinger(ctx context.Context, linger time.Duration) error {
 	if state == nil {
 		return nil
 	}
-	err := state.close(ctx, closeOptions{linger: linger})
+	err := state.close(ctx, linger)
 	s.cleanup.Stop()
 	keepAlive(s)
 	return err
@@ -799,27 +792,31 @@ func cleanupSocketState(state *socketState) {
 	if state == nil {
 		return
 	}
-	go func() {
-		_ = state.close(context.Background(), closeOptions{useConfigured: true})
-	}()
+	state.startClose(state.configuredLinger())
 }
 
-type closeOptions struct {
-	linger        time.Duration
-	useConfigured bool
+func (s *socketState) configuredLinger() time.Duration {
+	return time.Duration(s.linger.Load())
 }
 
-func (s *socketState) close(ctx context.Context, options closeOptions) error {
+// close waits for the end of startClose as long as ctx allows.
+func (s *socketState) close(ctx context.Context, linger time.Duration) error {
+	s.startClose(linger)
+	return s.waitClose(ctx)
+}
+
+// startClose ends all waiting calls and closes the socket in the background. A
+// negative linger waits forever.
+func (s *socketState) startClose(linger time.Duration) {
 	s.closeOnce.Do(func() {
 		s.closed.Store(true)
 		s.stopClosing()
 		s.cancelAll()
-		go s.finishClose(options)
+		go s.finishClose(linger)
 	})
-	return s.waitClose(ctx)
 }
 
-func (s *socketState) finishClose(options closeOptions) {
+func (s *socketState) finishClose(linger time.Duration) {
 	defer close(s.closeDone)
 	s.runLane <- struct{}{}
 	s.handleMu.Lock()
@@ -827,8 +824,12 @@ func (s *socketState) finishClose(options closeOptions) {
 	s.handle = nil
 	s.handleMu.Unlock()
 
-	s.closeSendRing(options.linger)
-	s.closeErr = socketCloseNative(handle, options.linger, options.useConfigured)
+	started := time.Now()
+	s.closeSendRing(linger)
+	if linger >= 0 {
+		linger = max(0, linger-time.Since(started))
+	}
+	s.closeErr = socketCloseNative(handle, linger)
 	socketFreeNative(handle)
 	s.releaseAuthCallbacks()
 	if s.owner != nil {
@@ -897,8 +898,13 @@ func (s *Socket) recordOption(record func(*SocketOptions)) {
 		return
 	}
 	s.optionsMu.Lock()
+	defer s.optionsMu.Unlock()
 	record(&s.options)
-	s.optionsMu.Unlock()
+	linger := s.options.Linger.Value
+	if s.options.LingerNever {
+		linger = -1
+	}
+	s.state.linger.Store(int64(linger))
 }
 
 func cloneSocketOptions(options SocketOptions) SocketOptions {

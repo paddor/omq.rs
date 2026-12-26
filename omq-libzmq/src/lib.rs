@@ -66,7 +66,7 @@ pub use poller::{
 };
 pub use proxy::{zmq_proxy, zmq_proxy_steerable};
 pub use send_recv::{
-    recv_frame_with, zmq_recv, zmq_recviov, zmq_send, zmq_send_const, zmq_sendiov,
+    ZmqIovec, recv_frame_with, zmq_recv, zmq_recviov, zmq_send, zmq_send_const, zmq_sendiov,
 };
 pub use socket::{
     omq_socket_allow_thread_migration, omq_socket_set_ready_callback, zmq_bind, zmq_close,

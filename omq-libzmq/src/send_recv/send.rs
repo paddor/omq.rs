@@ -12,6 +12,7 @@ use omq_tokio::proto::Command;
 use super::{SendCall, ZmqIovec, c_int_len, ensure_libzmq_send_route, fd_edge, send_zap_bytes};
 #[cfg(unix)]
 use super::{arm_progress_wake, arm_send_wake, park_for_send, send_deadline};
+use crate::consts::ZMQ_SNDMORE;
 use crate::error::{ETERM, c_try, fail, map_omq_err};
 use crate::socket::{OmqSocket, materialized, run_on_socket};
 
@@ -549,20 +550,74 @@ pub extern "C" fn zmq_send_const(
     zmq_send(sock_ptr, buf, len, flags)
 }
 
-/// Unsupported vectored send entry point; return -1 with ENOTSUP for valid arguments.
+/// Send `count` buffers, with `ZMQ_SNDMORE` as the frames of one message and
+/// else as one message each. A message that fails leaves no frame behind, so
+/// the next send starts a new one; libzmq keeps the frames that it had taken.
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_sendiov(
     sock_ptr: *mut libc::c_void,
     iov: *mut ZmqIovec,
     count: usize,
-    _flags: c_int,
+    flags: c_int,
 ) -> c_int {
     // SAFETY: C callers pass null or a pointer from this API.
-    c_try!(unsafe { crate::handle::socket(sock_ptr) });
-
-    if iov.is_null() && count > 0 {
-        return fail(libc::EFAULT);
+    let sock = c_try!(unsafe { crate::handle::socket(sock_ptr) });
+    if sock.ctx.is_effectively_terminated() {
+        return fail(ETERM);
     }
 
-    fail(crate::error::ENOTSUP)
+    if iov.is_null() || count == 0 {
+        return fail(libc::EINVAL);
+    }
+    // SAFETY: iov is non-null with count entries (caller contract).
+    let buffers = unsafe { std::slice::from_raw_parts(iov, count) };
+    if buffers.iter().any(ZmqIovec::is_invalid) {
+        return fail(libc::EFAULT);
+    }
+    c_try!(crate::socket::materialize_for_io(sock));
+
+    fd_edge::after_send(sock, send_buffers(sock, buffers, flags))
+}
+
+fn send_buffers(sock: &Arc<OmqSocket>, buffers: &[ZmqIovec], flags: c_int) -> c_int {
+    let (more, last) = (flags | ZMQ_SNDMORE, flags & !ZMQ_SNDMORE);
+    if flags == last || buffers.len() == 1 {
+        return send_each(sock, buffers, last);
+    }
+
+    // SAFETY: libzmq sockets are accessed by at most one application thread.
+    let (accum, retry) = unsafe { (sock.send.accum.get(), sock.send.retry.get()) };
+    if std::mem::take(retry) {
+        // The caller gave up the message that would have blocked.
+        accum.clear();
+    }
+    let staged = accum.len();
+
+    let (last_buffer, first_buffers) = buffers.split_last().expect("two buffers or more");
+    let mut result = send_each(sock, first_buffers, more);
+    if result >= 0 {
+        result = send_bytes(sock, last_buffer.bytes(), last);
+    }
+
+    if result < 0 {
+        // SAFETY: as above.
+        let (accum, retry) = unsafe { (sock.send.accum.get(), sock.send.retry.get()) };
+        accum.truncate(staged);
+        *retry = false;
+    }
+
+    result
+}
+
+/// Send the buffers one by one until one fails.
+fn send_each(sock: &Arc<OmqSocket>, buffers: &[ZmqIovec], flags: c_int) -> c_int {
+    let mut result = 0;
+    for buffer in buffers {
+        result = send_bytes(sock, buffer.bytes(), flags);
+        if result < 0 {
+            break;
+        }
+    }
+
+    result
 }

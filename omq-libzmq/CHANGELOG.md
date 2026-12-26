@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `zmq_sendiov`, which failed with `ENOTSUP`. With `ZMQ_SNDMORE` it sends all
+  buffers as the frames of one message, or none of them.
+
 ### Fixed
 
 - A process that forks while it has an open context no longer breaks the sockets

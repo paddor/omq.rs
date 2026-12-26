@@ -6,6 +6,7 @@ use crate::engine::driver::{
     control::{
         COMMAND_DRAIN_BUDGET, cancelled_opt, handle_pre_activation_inbox_command, sleep_until_opt,
     },
+    receive::decoded_messages_waiting,
     write::write_handshake_progress,
 };
 use futures::FutureExt;
@@ -176,12 +177,13 @@ impl<'events> Activation<'_, '_, 'events> {
     /// always there by then. It still delivers its input.
     fn on_cancel(&mut self) -> Result<PreActivationStep> {
         let session = &mut *self.session;
+        let input_failed = session.input_failed_setup();
         while let Ok(command) = session.inbox.try_recv() {
             let step = handle_pre_activation_inbox_command(
                 Some(command),
                 &mut session.connection,
                 &mut session.delivery.sink,
-                session.pending_input_error.is_some(),
+                input_failed,
             )?;
             if step == PreActivationStep::Activate && session.finishes_until().is_some() {
                 return Ok(step);
@@ -198,11 +200,12 @@ impl<'events> Activation<'_, '_, 'events> {
         budget: &mut DrainBudget,
     ) -> Result<PreActivationStep> {
         let before = self.session.connection.pending_transmit_size();
+        let input_failed = self.session.input_failed_setup();
         let step = handle_pre_activation_inbox_command(
             cmd,
             &mut self.session.connection,
             &mut self.session.delivery.sink,
-            self.session.pending_input_error.is_some(),
+            input_failed,
         )?;
 
         if step != PreActivationStep::Continue {
@@ -302,9 +305,8 @@ impl<'events> Activation<'_, '_, 'events> {
 
         // The peer is connected, but its activation may take long. Neither the
         // time nor the end of the listener counts any more.
-        if self.session.peer_events.handshake_admitted()
-            && self.session.pending_input_error.is_none()
-        {
+        let input_failed = self.session.input_failed_setup();
+        if self.session.peer_events.handshake_admitted() && !input_failed {
             self.session.handshake_deadline = None;
             self.setup_cancel = None;
         }
@@ -312,11 +314,12 @@ impl<'events> Activation<'_, '_, 'events> {
         // Authentication failures may have queued a mechanism ERROR.
         // Admit older events and flush that prefix through the select,
         // retaining setup cancellation and the original deadline.
-        if self.session.pending_input_error.is_some()
+        if input_failed
             && !self.session.peer_events.blocked()
             && !self.session.connection.has_pending_transmit()
+            && let Some(error) = self.session.pending_input_error.take()
         {
-            return Err(self.session.pending_input_error.take().unwrap());
+            return Err(error);
         }
 
         Ok(PreActivationStep::Continue)
@@ -324,6 +327,18 @@ impl<'events> Activation<'_, '_, 'events> {
 }
 
 impl Session<'_> {
+    /// Whether invalid input ends the connection before its activation. Behind
+    /// a complete handshake, the socket first receives what came before that
+    /// input and hears of the loss, so the data plane reports the error.
+    fn input_failed_setup(&self) -> bool {
+        let owes_messages = || {
+            !self.messages.farewells.is_empty()
+                || decoded_messages_waiting(&self.connection, self.receive.decoder.as_ref())
+        };
+
+        self.pending_input_error.is_some() && !(self.connection.is_ready() && owes_messages())
+    }
+
     /// The activation can come before the last handshake output is written. The
     /// data plane would write it, but not on a connection that is replaced
     /// already. Its client would wait in vain to get connected.

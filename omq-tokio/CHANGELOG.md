@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The port of a QUIC listener without connections is free when `unbind()` or
   `close()` returns, and a new `bind()` to it succeeds at once. Both could fail
   with `AddrInUse`, almost always with more than one IO thread on Linux.
+- What a peer sends right behind its handshake arrives also if invalid input
+  follows at once, as an oversized message. It was lost with the connection.
 
 ## [0.45.1] - 2026-12-26
 

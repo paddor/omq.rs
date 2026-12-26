@@ -13,10 +13,9 @@ use ext_php_rs::types::{ZendClassObject, Zval};
 
 use crate::errors::{Class, exception, last_errno, misuse};
 use crate::socket::{SocketShared, ZmqSocket};
-use crate::util::Msg;
+use crate::util::{Msg, buffer, send_whole};
 
 const ZMQ_POLLIN: c_short = 1;
-const ZMQ_SNDMORE: c_int = 2;
 
 #[repr(C)]
 #[derive(Debug)]
@@ -255,6 +254,9 @@ impl ZmqDevice {
 
     /// Move one whole message from `from` to `to`, copying it to the capture.
     fn forward(&self, from: &SocketShared, to: &SocketShared) -> PhpResult<()> {
+        // Take all of it before a send can fail. Parts left behind would look
+        // like the next message.
+        let mut parts = Vec::with_capacity(2);
         loop {
             let mut part = Msg::new();
             if omq_zmq::zmq_msg_recv(part.as_mut_ptr(), from.as_ptr(), 0) < 0 {
@@ -266,24 +268,43 @@ impl ZmqDevice {
             }
 
             let more = part.more();
-            let flags = if more { ZMQ_SNDMORE } else { 0 };
-            if let Some(capture) = &self.capture {
-                let mut copy = Msg::new();
-                omq_zmq::zmq_msg_copy(copy.as_mut_ptr(), part.as_mut_ptr());
-                omq_zmq::zmq_msg_send(copy.as_mut_ptr(), capture.as_ptr(), flags);
-            }
-
-            if omq_zmq::zmq_msg_send(part.as_mut_ptr(), to.as_ptr(), flags) < 0 {
-                return Err(exception(
-                    Class::Device,
-                    "Failed to send message",
-                    last_errno(),
-                ));
-            }
-
+            parts.push(part);
             if !more {
-                return Ok(());
+                break;
             }
         }
+
+        if let Some(capture) = &self.capture {
+            let copies = parts.iter_mut().map(|part| {
+                let mut copy = Msg::new();
+                omq_zmq::zmq_msg_copy(copy.as_mut_ptr(), part.as_mut_ptr());
+                copy
+            });
+            send_message(&mut copies.collect::<Vec<_>>(), capture)?;
+        }
+
+        send_message(&mut parts, to)
     }
+}
+
+fn send_message(parts: &mut [Msg], to: &SocketShared) -> PhpResult<()> {
+    // One part keeps its routing ID or group.
+    let rc = if let [part] = parts {
+        omq_zmq::zmq_msg_send(part.as_mut_ptr(), to.as_ptr(), 0)
+    } else {
+        let mut buffers: Vec<_> = parts
+            .iter_mut()
+            .map(|part| buffer(part.as_bytes()))
+            .collect();
+        send_whole(to.as_ptr(), &mut buffers, 0)
+    };
+    if rc < 0 {
+        return Err(exception(
+            Class::Device,
+            "Failed to send message",
+            last_errno(),
+        ));
+    }
+
+    Ok(())
 }

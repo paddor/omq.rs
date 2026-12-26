@@ -376,6 +376,26 @@ final class AsyncTest {
     }
 
     @Test
+    void sendAsyncDoesNotWaitForEarlierSends() throws Exception {
+        try (Context context = OMQ.context();
+             Socket pull = context.socket(SocketType.PULL);
+             Socket push = context.socket(SocketType.PUSH)) {
+            // Without a peer, the socket takes neither message.
+            push.send("one");
+            CompletableFuture<CompletableFuture<Void>> call =
+                    CompletableFuture.supplyAsync(() -> push.sendAsync("two"));
+            CompletableFuture<Void> sent = call.get(5, TimeUnit.SECONDS);
+            assertFalse(sent.isDone());
+
+            push.connect(pull.bind(TestSupport.inprocEndpoint("java-send-async-order")));
+
+            assertEquals("one", pull.receive(Duration.ofSeconds(5)).orElseThrow().text());
+            assertEquals("two", pull.receive(Duration.ofSeconds(5)).orElseThrow().text());
+            sent.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
     void messagesStayAfterCompleteAsync() throws Exception {
         try (Context context = OMQ.context();
              Socket pull = context.socket(SocketType.PULL);

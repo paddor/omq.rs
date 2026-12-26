@@ -280,14 +280,15 @@ send that finds the queue full works the same way.
 
 Awaiting enters the task into the `_Waits` of the socket and direction, in the
 order of arrival and per event loop. A wake lets the oldest task run, which then
-tries to receive or send. If it cannot, it keeps its place and sleeps again. If
-it leaves, with a message, an error or a cancellation, it wakes the next one:
-one native wake can stand for several messages or free slots. A task that is
-canceled between the wake and its run has taken nothing.
+tries to receive or send. If it cannot, it keeps its place and sleeps again. A
+task that is canceled between the wake and its run has taken nothing.
 
-On Unix each waiting task watches its own duplicate of the readiness fd. It
-drains the fd only when it finds nothing. So the fd stays readable for other
-event loops and blocking waits.
+On Unix, `_FdWaits` watches one duplicate of the readiness fd per event loop, for
+all tasks. The fd stays readable while there may be something left, so the next
+task looks too, and so do other event loops and blocking waits. Only a task that
+finds nothing, or takes the last message, drains it. The watch goes on between
+waits, until a wake finds no task. On Windows, a task that leaves wakes the next
+one itself.
 
 `poll()` waits in a thread of a separate pool instead, because it can watch
 several sockets. A `PollCancel` ends that wait when the task is canceled or a

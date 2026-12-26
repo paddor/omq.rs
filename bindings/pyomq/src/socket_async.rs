@@ -412,6 +412,13 @@ impl AsyncSocket {
         )))
     }
 
+    /// Whether another receive would not wait: there is a message, or the
+    /// socket is closed.
+    #[pyo3(name = "_recv_left")]
+    fn recv_left(&self) -> bool {
+        self.inner.is_closed() || crate::runtime::recv_ready(&self.inner)
+    }
+
     #[cfg(unix)]
     #[pyo3(name = "_send_fd")]
     fn send_fd(&self) -> PyResult<i32> {

@@ -96,7 +96,7 @@ class _Waits:
     A wake only tells the oldest one to look. It takes a message, or sends its
     own, when it runs, so a cancellation before that takes nothing. A task that
     finds nothing waits on in its place: there is nothing for the others
-    either. One that leaves wakes the next, because a single wake can stand for
+    either. After it, the next one looks, because a single wake can stand for
     several messages or free slots.
     """
 
@@ -136,6 +136,65 @@ class _Waits:
             self._disarm()
 
 
+class _FdWaits(_Waits):
+    """Watches the readiness descriptor of a Unix socket once per event loop.
+
+    It goes on when the last task leaves, because the next one mostly comes
+    soon. A wake that finds no task ends it, and so does the one of a close.
+    ``more`` is the one of ``_retry_after_wake()``.
+    """
+
+    __slots__ = ("_fds", "more", "open_fd")
+
+    def __init__(
+        self, open_fd: Callable[[], int], more: Callable[[], bool] | None = None
+    ) -> None:
+        super().__init__()
+        self.open_fd = open_fd
+        self.more = more
+        self._fds: dict[asyncio.AbstractEventLoop, int] = {}
+
+    def __del__(self) -> None:
+        for fd in self._fds.values():
+            os.close(fd)
+
+    def watch(self, loop: asyncio.AbstractEventLoop) -> int:
+        """The descriptor. Look for a message after this and before the wait."""
+        fd = self._fds.get(loop)
+        if fd is None:
+            closed = [other for other in tuple(self._fds) if other.is_closed()]
+            for other in closed:
+                # The loop of another thread may do the same now.
+                if (stale := self._fds.pop(other, None)) is not None:
+                    os.close(stale)
+            fd = self.open_fd()
+            try:
+                loop.add_reader(fd, self._on_readable, loop)
+            except BaseException:
+                os.close(fd)
+                raise
+            self._fds[loop] = fd
+        return fd
+
+    def leave(self, loop: asyncio.AbstractEventLoop, waiter: object) -> None:
+        # The descriptor stays readable for the others while there is something.
+        wakes = self._wakes.get(loop, {})
+        wakes.pop(waiter, None)
+        if not wakes:
+            self._wakes.pop(loop, None)
+
+    def _on_readable(self, loop: asyncio.AbstractEventLoop) -> None:
+        fd = self._fds.get(loop)
+        # asyncio reports a wake again before the task has run that it was for.
+        if fd is None or not _wait_readable(fd, 0):
+            return
+        if loop in self._wakes:
+            self.wake(loop)
+            return
+        loop.remove_reader(fd)
+        os.close(self._fds.pop(loop))
+
+
 class _RecvFuture[T]:
     """Supports both ``await fut`` (event-loop) and ``fut.result()`` (blocking).
 
@@ -147,27 +206,23 @@ class _RecvFuture[T]:
         "_awaited",
         "_cleanup",
         "_exception",
-        "_fd",
         "_result",
         "_try_fn",
         "_waits",
     )
 
     _try_fn: Callable[[], Any]
-    _fd: int
-    _waits: _Waits
+    _waits: Any
     _result: Any
     _exception: BaseException | None
 
     def __init__(
         self,
         try_fn: Callable[[], Any],
-        fd: int,
         waits: _Waits,
         cleanup: Callable[[], None] | None = None,
     ) -> None:
         self._try_fn = try_fn
-        self._fd = fd
         self._waits = waits
         self._result = _MISSING
         self._exception = None
@@ -175,10 +230,7 @@ class _RecvFuture[T]:
         self._awaited = False
 
     def _finish(self) -> None:
-        fd, self._fd = self._fd, -1
         cleanup, self._cleanup = self._cleanup, None
-        if fd >= 0:
-            os.close(fd)
         if cleanup is not None:
             cleanup()
 
@@ -191,7 +243,8 @@ class _RecvFuture[T]:
         try:
             r = self._try_fn()
         except Exception as e:
-            self._exception = e
+            native = isinstance(e, _native.ZMQError)
+            self._exception = error.from_native(e) if native else e
             self._finish()
             return True
         if r is not None:
@@ -209,15 +262,14 @@ class _RecvFuture[T]:
         return cast(T, None if self._result is _SEND_DONE else self._result)
 
     def result(self) -> T:
-        # Look before the first sleep: the wake may have come before the fd
-        # was armed, or another waiter on this socket may have taken it.
         if not self.done():
-            fd, self._fd = self._fd, -1
+            fd = self._waits.open_fd()
             try:
-                while True:
+                # A wake may have come before the descriptor was armed.
+                found = self.done()
+                while not found:
                     _wait_readable(fd, None)
-                    if _retry_after_wake(fd, self._done_or_none):
-                        break
+                    found = _retry_after_wake(fd, self._done_or_none, self._waits.more)
             finally:
                 os.close(fd)
                 self._finish()
@@ -240,17 +292,12 @@ class _RecvFuture[T]:
         return self._outcome()
 
     def _wait(self, loop: asyncio.AbstractEventLoop) -> Generator[Any, None, None]:
-        fd, self._fd = self._fd, -1
-        waits = self._waits
-        # Every task has its own reader, but they run in no useful order. So
-        # each of them wakes the oldest task.
-        try:
-            loop.add_reader(fd, waits.wake, loop)
-            while not _retry_after_wake(fd, self._done_or_none):
-                yield from waits.wait(loop, self)
-        finally:
-            loop.remove_reader(fd)
-            os.close(fd)
+        fd = self._waits.watch(loop)
+        # A wake may have come before the descriptor was armed.
+        found = self.done()
+        while not found:
+            yield from self._waits.wait(loop, self)
+            found = _retry_after_wake(fd, self._done_or_none, self._waits.more)
 
 
 class _WindowsFuture[T](_RecvFuture[T]):
@@ -265,7 +312,7 @@ class _WindowsFuture[T](_RecvFuture[T]):
         arm: Callable[[], None],
         cleanup: Callable[[], None] | None = None,
     ) -> None:
-        super().__init__(try_fn, -1, waits, cleanup)
+        super().__init__(try_fn, waits, cleanup)
         self._arm = arm
 
     def result(self) -> T:
@@ -306,8 +353,8 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
             self._send_wakeup_event = threading.Event()
             self._wakeup_registered = False
         else:
-            self._recv_waits = _Waits()
-            self._send_waits = _Waits()
+            self._recv_waits = _FdWaits(_sock._recv_fd, _sock._recv_left)
+            self._send_waits = _FdWaits(_sock._send_fd)
 
     def __init__(self, _sock: _native.AsyncSocket, _context: Context) -> None:
         self._init_socket_state(_sock, _context)
@@ -620,24 +667,11 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
             if result is not None:
                 return _resolved_future(result)
 
-            fd = self._sock._recv_fd()
-
-            try:
-                result = try_fn()
-            except _native.ZMQError as e:
-                os.close(fd)
-                raise error.from_native(e) from None
-            if result is not None:
-                os.close(fd)
-                return _resolved_future(result)
-
-            return _RecvFuture(try_fn, fd, self._recv_waits)
+            return _RecvFuture(try_fn, self._recv_waits)
 
         def _send_with_backpressure(
             self, pending: _native.PendingSend
         ) -> _RecvFuture[MessageTracker | None]:
-            fd = self._sock._send_fd()
-
             def try_send():
                 try:
                     result = pending.retry()
@@ -647,7 +681,7 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
                         return None
                     raise error.from_native(e) from None
 
-            return _RecvFuture(try_send, fd, self._send_waits, pending.cancel)
+            return _RecvFuture(try_send, self._send_waits, pending.cancel)
 
     # ── Serialization helpers ────────────────────────────────────────
 

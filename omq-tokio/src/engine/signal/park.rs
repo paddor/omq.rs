@@ -5,7 +5,9 @@
 //! thread that parked before a fork traps in the child the next time it
 //! parks. There each thread parks on a mutex and condition variable
 //! instead, replaced when the process id changes. Elsewhere std's parking
-//! survives a fork and is used directly.
+//! survives a fork and is used directly, except after the thread-local storage
+//! of the thread is gone: `exit()` destroys it before it runs the exit handlers
+//! of the application, which may still use a socket.
 
 /// Parks the thread that created it until another thread unparks it.
 /// Like std's parking, an unpark before the park is kept, and a park may
@@ -48,36 +50,70 @@ impl Parker {
 
 #[cfg(not(target_vendor = "apple"))]
 mod imp {
+    use std::thread::Thread;
+
+    use super::condvar;
+
+    thread_local! {
+        static THREAD: Thread = std::thread::current();
+    }
+
     #[derive(Debug, Clone)]
-    pub(super) struct Parker(std::thread::Thread);
+    pub(super) enum Parker {
+        Thread(Thread),
+        /// For calls of exit handlers. A thread has no handle any more once
+        /// its thread-local storage is gone.
+        Late(condvar::Parker),
+    }
 
     impl Parker {
         pub(super) fn current() -> Self {
-            Self(std::thread::current())
+            THREAD.try_with(Thread::clone).map_or_else(
+                |_| Self::Late(condvar::Parker::new(std::process::id())),
+                Self::Thread,
+            )
         }
 
         pub(super) fn park(&self) {
-            debug_assert_eq!(self.0.id(), std::thread::current().id());
-            std::thread::park();
+            match self {
+                Self::Thread(thread) => {
+                    debug_assert_eq!(thread.id(), std::thread::current().id());
+                    std::thread::park();
+                }
+                Self::Late(parker) => parker.park(),
+            }
         }
 
         pub(super) fn park_timeout(&self, timeout: std::time::Duration) {
-            debug_assert_eq!(self.0.id(), std::thread::current().id());
-            std::thread::park_timeout(timeout);
+            match self {
+                Self::Thread(thread) => {
+                    debug_assert_eq!(thread.id(), std::thread::current().id());
+                    std::thread::park_timeout(timeout);
+                }
+                Self::Late(parker) => parker.park_timeout(timeout),
+            }
         }
 
         pub(super) fn unpark(&self) {
-            self.0.unpark();
+            match self {
+                Self::Thread(thread) => thread.unpark(),
+                Self::Late(parker) => parker.unpark(),
+            }
         }
 
-        #[expect(clippy::unused_self, reason = "the Apple parker checks its process")]
         pub(super) fn is_current(&self) -> bool {
-            true
+            match self {
+                Self::Thread(_) => true,
+                Self::Late(parker) => parker.is_current(),
+            }
         }
 
         #[cfg(test)]
         pub(super) fn thread_id(&self) -> std::thread::ThreadId {
-            self.0.id()
+            match self {
+                Self::Thread(thread) => thread.id(),
+                Self::Late(_) => unreachable!("no test parks this late"),
+            }
         }
     }
 }
@@ -85,6 +121,33 @@ mod imp {
 #[cfg(target_vendor = "apple")]
 mod imp {
     use std::cell::RefCell;
+
+    pub(super) use super::condvar::Parker;
+
+    thread_local! {
+        static CURRENT: RefCell<Option<Parker>> = const { RefCell::new(None) };
+    }
+
+    impl Parker {
+        pub(super) fn current() -> Self {
+            let pid = std::process::id();
+
+            CURRENT
+                .try_with(|current| {
+                    let mut current = current.borrow_mut();
+                    match &*current {
+                        Some(parker) if parker.is_current() => parker.clone(),
+                        _ => current.insert(Self::new(pid)).clone(),
+                    }
+                })
+                // During thread-local teardown a call parks on its own.
+                .unwrap_or_else(|_| Self::new(pid))
+        }
+    }
+}
+
+/// Parking on a mutex and a condition variable.
+mod condvar {
     use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
     #[derive(Debug)]
@@ -94,42 +157,22 @@ mod imp {
         pid: u32,
         notified: Mutex<bool>,
         unparked: Condvar,
-        #[cfg(test)]
+        #[cfg(all(test, target_vendor = "apple"))]
         thread: std::thread::ThreadId,
-    }
-
-    thread_local! {
-        static CURRENT: RefCell<Option<Arc<State>>> = const { RefCell::new(None) };
     }
 
     #[derive(Debug, Clone)]
     pub(super) struct Parker(Arc<State>);
 
     impl Parker {
-        pub(super) fn current() -> Self {
-            let pid = std::process::id();
-            let new = || {
-                Arc::new(State {
-                    pid,
-                    notified: Mutex::new(false),
-                    unparked: Condvar::new(),
-                    #[cfg(test)]
-                    thread: std::thread::current().id(),
-                })
-            };
-
-            let state = CURRENT
-                .try_with(|current| {
-                    let mut current = current.borrow_mut();
-                    match &*current {
-                        Some(state) if state.pid == pid => state.clone(),
-                        _ => current.insert(new()).clone(),
-                    }
-                })
-                // During thread-local teardown a call parks on its own.
-                .unwrap_or_else(|_| new());
-
-            Self(state)
+        pub(super) fn new(pid: u32) -> Self {
+            Self(Arc::new(State {
+                pid,
+                notified: Mutex::new(false),
+                unparked: Condvar::new(),
+                #[cfg(all(test, target_vendor = "apple"))]
+                thread: std::thread::current().id(),
+            }))
         }
 
         fn notified(&self) -> MutexGuard<'_, bool> {
@@ -175,7 +218,7 @@ mod imp {
             self.0.pid == std::process::id()
         }
 
-        #[cfg(test)]
+        #[cfg(all(test, target_vendor = "apple"))]
         pub(super) fn thread_id(&self) -> std::thread::ThreadId {
             self.0.thread
         }

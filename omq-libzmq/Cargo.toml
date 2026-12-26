@@ -196,6 +196,10 @@ name = "omq_libzmq_ready_callback"
 path = "tests/ready_callback.rs"
 
 [[test]]
+name = "omq_libzmq_late_calls"
+path = "tests/late_calls.rs"
+
+[[test]]
 name = "omq_libzmq_thread_handover"
 path = "tests/thread_handover.rs"
 

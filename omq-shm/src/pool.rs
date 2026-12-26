@@ -36,10 +36,7 @@ pub(super) fn storage_length(size: usize, capacity: usize) -> Result<usize> {
 }
 
 thread_local! {
-    pub(super) static LOOKUP: RefCell<LookupCache> = const { RefCell::new(LookupCache {
-        slot: Weak::new(), slot_start: 0, slot_size: 0,
-        region: Weak::new(), region_start: 0, region_size: 0,
-    }) };
+    pub(super) static LOOKUP: RefCell<LookupCache> = const { RefCell::new(LookupCache::EMPTY) };
 }
 
 pub(super) struct LookupCache {
@@ -49,6 +46,48 @@ pub(super) struct LookupCache {
     pub(super) region: Weak<PoolRegion>,
     pub(super) region_start: usize,
     pub(super) region_size: usize,
+}
+
+impl LookupCache {
+    const EMPTY: Self = Self {
+        slot: Weak::new(),
+        slot_start: 0,
+        slot_size: 0,
+        region: Weak::new(),
+        region_start: 0,
+        region_size: 0,
+    };
+
+    #[inline]
+    fn find(&mut self, bytes: &[u8]) -> Option<Arc<Slot>> {
+        if contains(self.slot_start, self.slot_size, bytes)
+            && let Some(slot) = self.slot.upgrade()
+        {
+            return Some(slot);
+        }
+
+        let region = if contains(self.region_start, self.region_size, bytes) {
+            self.region.upgrade()
+        } else {
+            None
+        };
+
+        let region = region.or_else(|| {
+            let registry = registry().lock().expect("SHM registry");
+            let (_, weak) = registry.range(..=bytes.as_ptr() as usize).next_back()?;
+            weak.upgrade()
+        })?;
+        let slot = region.find(bytes)?;
+
+        self.slot_start = slot.mapping.address() + slot.offset;
+        self.slot_size = slot.size;
+        self.slot = Arc::downgrade(&slot);
+        self.region_start = region.mapping.address() + region.payload_offset;
+        self.region_size = region.mapping.len() - region.payload_offset;
+        self.region = Arc::downgrade(&region);
+
+        Some(slot)
+    }
 }
 
 fn contains(start: usize, size: usize, bytes: &[u8]) -> bool {
@@ -289,36 +328,13 @@ pub fn pooled_prefix(messages: &[&Message]) -> usize {
 }
 
 pub(super) fn find_slot(bytes: &[u8]) -> Option<Arc<Slot>> {
-    LOOKUP.with(|cached| {
-        let mut cached = cached.borrow_mut();
-        if contains(cached.slot_start, cached.slot_size, bytes)
-            && let Some(slot) = cached.slot.upgrade()
-        {
-            return Some(slot);
-        }
-
-        let region = if contains(cached.region_start, cached.region_size, bytes) {
-            cached.region.upgrade()
-        } else {
-            None
-        };
-
-        let region = region.or_else(|| {
-            let registry = registry().lock().expect("SHM registry");
-            let (_, weak) = registry.range(..=bytes.as_ptr() as usize).next_back()?;
-            weak.upgrade()
-        })?;
-        let slot = region.find(bytes)?;
-
-        cached.slot_start = slot.mapping.address() + slot.offset;
-        cached.slot_size = slot.size;
-        cached.slot = Arc::downgrade(&slot);
-        cached.region_start = region.mapping.address() + region.payload_offset;
-        cached.region_size = region.mapping.len() - region.payload_offset;
-        cached.region = Arc::downgrade(&region);
-
-        Some(slot)
-    })
+    LOOKUP
+        .try_with(|cache| cache.borrow_mut().find(bytes))
+        // An exit handler has no thread-local storage any more.
+        .unwrap_or_else(|_| {
+            let mut cache = LookupCache::EMPTY;
+            cache.find(bytes)
+        })
 }
 
 /// Resolve queued bodies together without retaining unused pool slots.

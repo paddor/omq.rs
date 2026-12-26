@@ -82,6 +82,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A socket may be passed on to another thread in debug builds, too. They aborted
   the process when a second thread used a socket, although libzmq allows it, and
   release builds do as well.
+- Exit handlers can use and close sockets, as with libzmq. `exit()` destroys
+  thread-local storage before it runs them, and the first bind, connect, close or
+  blocking call after that aborted the process. The destructors of pthread keys
+  had the same problem.
 
 ## [0.19.0] - 2026-12-24
 

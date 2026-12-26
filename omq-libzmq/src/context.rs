@@ -417,6 +417,14 @@ pub extern "C" fn zmq_ctx_term(ctx_ptr: *mut libc::c_void) -> c_int {
     // Signal termination to all io threads and wake blocking socket calls.
     arc.shutdown();
 
+    // As in libzmq, messages for an inproc name that nobody bound end here. A
+    // closed socket would keep them with unlimited linger.
+    if arc.owns_io_context
+        && let Some(ctx) = arc.ctx.get()
+    {
+        ctx.end_inproc_waits();
+    }
+
     c_try!(arc.wait_until_unused());
 
     if arc.owns_io_context

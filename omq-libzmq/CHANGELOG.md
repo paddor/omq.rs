@@ -208,6 +208,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or after the reconnect delay when the bind came second. A `zmq_send` with
   `ZMQ_DONTWAIT` right after failed with `EAGAIN`, a PUB sent its first messages
   to nobody, and with `ZMQ_RECONNECT_IVL` -1 no connection came at all.
+- `zmq_ctx_term` no longer waits for ever when a closed socket with unlimited linger
+  still has messages for an inproc name that nobody has bound, or whose socket
+  has closed. They are dropped, as in libzmq.
 - `ZMQ_HEARTBEAT_TTL` is cut to tenths of a second and refuses values above
   6553599 with `EINVAL`, as documented by libzmq. Such a value was accepted, and
   `zmq_bind` or `zmq_connect` then failed.

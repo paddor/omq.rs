@@ -435,6 +435,34 @@ fn both_sockets_send_as_soon_as_they_are_connected() {
     zmq_ctx_term(ctx);
 }
 
+/// `zmq_ctx_term` waits for the output of closed sockets, but nobody can bind
+/// the name of these messages any more.
+#[test]
+fn term_gives_up_the_messages_for_an_inproc_name_that_is_not_bound() {
+    for peer_left in [false, true] {
+        let ctx = zmq_ctx_new();
+        let addr = CString::new("inproc://nobody").unwrap();
+        let push = zmq_socket(ctx, ZMQ_PUSH);
+        if peer_left {
+            let pull = zmq_socket(ctx, ZMQ_PULL);
+            assert_eq!(zmq_bind(pull, addr.as_ptr()), 0);
+            assert_eq!(zmq_connect(push, addr.as_ptr()), 0);
+            assert_eq!(zmq_close(pull), 0);
+            std::thread::sleep(Duration::from_millis(50));
+        } else {
+            assert_eq!(zmq_connect(push, addr.as_ptr()), 0);
+        }
+        assert_eq!(zmq_send(push, b"lost".as_ptr().cast(), 4, ZMQ_DONTWAIT), 4);
+        assert_eq!(zmq_close(push), 0);
+
+        let (done, ended) = std::sync::mpsc::channel();
+        let ctx = ctx as usize;
+        std::thread::spawn(move || done.send(zmq_ctx_term(ctx as *mut c_void)));
+        let term = ended.recv_timeout(Duration::from_secs(10));
+        assert_eq!(term, Ok(0), "peer left: {peer_left}");
+    }
+}
+
 /// A PAIR takes one peer. Its bind does not wait for the others, which stay
 /// away until that one leaves.
 #[test]

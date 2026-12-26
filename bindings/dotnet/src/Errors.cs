@@ -17,6 +17,13 @@ public sealed class OmqClosedException : ObjectDisposedException { internal OmqC
 
 internal static class Errors
 {
+    /// ETERM.
+    internal const int Terminated = 156384765;
+
+    /// Whether a signal ended the call. .NET handles signals on a thread of its
+    /// own, so the caller has nothing to do with it and repeats the call.
+    internal static bool Interrupted(int result) => result < 0 && Native.zmq_errno() == 4;
+
     internal static void Check(string operation, int result)
     {
         if (result >= 0) return;

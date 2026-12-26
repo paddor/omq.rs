@@ -14,6 +14,8 @@
   frames came in front of the next message, for example after an XPUB with
   `XPubNoDrop` was full, or when a later frame was larger than the
   `MaxMessageSize` of the context. An empty `Message` throws; it was ignored.
+- Blocking calls go on after a signal that .NET handles itself. They threw with
+  errno 4, for example a `Receive` in the main thread when a child process ended.
 
 ## [0.3.6] - 2026-11-28
 

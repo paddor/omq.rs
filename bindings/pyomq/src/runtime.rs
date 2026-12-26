@@ -241,20 +241,13 @@ impl ContextInner {
             let send_pump = tokio::spawn(run_send_pump(
                 sock.clone(),
                 send,
-                recv.ready.clone(),
-                recv_all_signal.clone(),
+                recv.ready,
+                recv_all_signal,
             ));
             // The application takes the messages of a conflating socket itself.
             let conflates = sock.latest_waits().is_some();
-            let recv_pump = (!conflates).then(|| {
-                tokio::spawn(run_recv_pump(
-                    sock.clone(),
-                    recv.pump_prod,
-                    recv.ready,
-                    recv.space,
-                    recv_all_signal,
-                ))
-            });
+            let recv_pump =
+                (!conflates).then(|| tokio::spawn(run_recv_pump(sock.clone(), recv.pump)));
 
             let _ = otx.send((id, sock, send_pump, recv_pump));
         });
@@ -408,13 +401,12 @@ pub(crate) struct SendPlumbing {
     pub ready: Arc<ReadinessSignal>,
 }
 
-/// Receive plumbing for one socket: the drivers' direct sink, plus the
-/// fallback pump's producer and its readiness and space signals.
+/// Receive plumbing for one socket: the drivers' direct sinks, the ring for
+/// messages that take the socket's own receive path, and the readiness signal.
 pub(crate) struct RecvPlumbing {
     pub sink_config: Option<Arc<omq_tokio::engine::RecvSinkConfig>>,
-    pub pump_prod: yring::Producer<omq_tokio::Message>,
+    pub pump: omq_tokio::engine::YringSink,
     pub ready: Arc<ReadinessSignal>,
-    pub space: Arc<omq_tokio::engine::StateSignal>,
 }
 
 /// Forward queued app sends to the socket, yielding every 256 messages or
@@ -458,65 +450,16 @@ async fn run_send_pump(
     send_ready.signal();
 }
 
-/// Relay fallback receives into the pump ring, waiting on `recv_space` when
-/// it is full. Yields every 256 messages or 1 MiB.
-async fn run_recv_pump(
-    recv_socket: Arc<InnerSocket>,
-    mut recv_prod: yring::Producer<omq_tokio::Message>,
-    recv_ready: Arc<ReadinessSignal>,
-    recv_space: Arc<omq_tokio::engine::StateSignal>,
-    recv_all_signal: Arc<ReadinessSignal>,
-) {
+/// Relay the messages of the socket's own receive path to the application.
+/// Yields every 256 messages or 1 MiB.
+async fn run_recv_pump(recv_socket: Arc<InnerSocket>, mut pump: omq_tokio::engine::YringSink) {
     let mut count = 0;
     let mut bytes = 0;
     while let Ok(msg) = recv_socket.recv_for_external_recv().await {
         bytes += msg.byte_len();
         count += 1;
-        let mut pending_msg = msg;
-        loop {
-            match recv_prod.push(pending_msg) {
-                Ok(()) => {
-                    // Wake readers only on the empty-to-nonempty edge.
-                    if matches!(
-                        recv_prod.flush_and_check(),
-                        yring::FlushResult::Flushed {
-                            was_empty: true,
-                            ..
-                        }
-                    ) {
-                        recv_ready.signal();
-                        recv_all_signal.signal();
-                    }
-                    break;
-                }
-                Err(returned) => {
-                    pending_msg = returned;
-                    // Snapshot the space generation before retrying, so a pop
-                    // between the retry and the await still wakes us.
-                    let seen = recv_space.generation();
-                    let changed = recv_space.changed_after(seen);
-                    tokio::pin!(changed);
-                    match recv_prod.push(pending_msg) {
-                        Ok(()) => {
-                            if matches!(
-                                recv_prod.flush_and_check(),
-                                yring::FlushResult::Flushed {
-                                    was_empty: true,
-                                    ..
-                                }
-                            ) {
-                                recv_ready.signal();
-                                recv_all_signal.signal();
-                            }
-                            break;
-                        }
-                        Err(returned2) => {
-                            pending_msg = returned2;
-                            changed.await;
-                        }
-                    }
-                }
-            }
+        if !pump.deliver(msg).await {
+            break;
         }
 
         if count >= 256 || bytes >= 1024 * 1024 {

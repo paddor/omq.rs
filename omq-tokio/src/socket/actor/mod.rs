@@ -287,6 +287,9 @@ struct EndpointTable {
     /// `unbind()` take the requested form too.
     bind_aliases: Vec<(Endpoint, Endpoint)>,
     dialers: Vec<DialerEntry>,
+    /// Endpoints that `disconnect()` left with unread messages in a binding,
+    /// and the first route of each. The next `connect()` to one continues it.
+    unread_routes: Vec<(Endpoint, u64)>,
     pending_endpoints: FxHashMap<u64, endpoint_resolution::PendingEndpoint>,
     /// UDP DISH listeners.
     udp_listeners: Vec<EndpointTask>,
@@ -306,6 +309,7 @@ impl EndpointTable {
             listeners: Vec::new(),
             bind_aliases: Vec::new(),
             dialers: Vec::new(),
+            unread_routes: Vec::new(),
             pending_endpoints: FxHashMap::default(),
             udp_listeners: Vec::new(),
             udp_dialers: Vec::new(),
@@ -330,6 +334,14 @@ impl EndpointTable {
             .iter()
             .position(|(alias, _)| alias == requested)?;
         Some(self.bind_aliases.swap_remove(index).1)
+    }
+
+    /// The route of `endpoint` whose messages come before new ones, forgetting
+    /// it.
+    fn take_unread_route(&mut self, endpoint: &Endpoint) -> Option<u64> {
+        let mut routes = self.unread_routes.iter();
+        let index = routes.position(|(unread, _)| unread == endpoint)?;
+        Some(self.unread_routes.remove(index).1)
     }
 
     /// Whether an IP endpoint is bound or a bind is still resolving. Each

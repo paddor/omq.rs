@@ -57,13 +57,12 @@ performance, or support for every draft/platform feature.
   no message arrives.
 - `zmq_disconnect()` does not discard what the socket has received already. libzmq
   does. The messages stay readable, whole and in order.
-- When messages of several peers wait, every second receive takes one of the peer
-  that connected first, and the others share the rest. A `ZMQ_ROUTER` takes
-  messages from the network in the order in which they came. libzmq takes one
-  message from each peer in turn.
+- A `ZMQ_ROUTER`, `ZMQ_DISH`, `ZMQ_XPUB` or `ZMQ_CLIENT` takes messages from the
+  network in the order in which they came. libzmq takes one message from each
+  peer in turn, as OMQ does for the other types.
 - Over inproc, a message can arrive a moment after `zmq_send()` has returned: at
-  a `ZMQ_ROUTER`, with `ZMQ_CONFLATE`, and at a socket with several peers. In
-  libzmq it is there at once. Give the receive or `zmq_poll()` a timeout.
+  a `ZMQ_ROUTER`, `ZMQ_DISH` or `ZMQ_XPUB`, and with `ZMQ_CONFLATE`. In libzmq it
+  is there at once. Give the receive or `zmq_poll()` a timeout.
 
 ## Forked Processes
 

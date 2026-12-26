@@ -79,7 +79,7 @@ fn attach_yring_recv_bypass(
             .resources
             .recv_sink_config
             .as_ref()
-            .and_then(|cfg| cfg.take_sink_for_peer(peer_id))
+            .and_then(|cfg| cfg.take_sink_in_lane(peer_id, lane))
             .unwrap_or_else(|| {
                 if let Some(fanin) = &socket.link.spsc.fanin {
                     return fanin_recv_sink(fanin, &socket.link.recv_tx, FaninProducer::Wire);

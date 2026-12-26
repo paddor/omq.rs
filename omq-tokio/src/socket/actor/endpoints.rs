@@ -323,9 +323,10 @@ impl SocketDriver {
         let pending = self.cancel_pending_endpoints(Some((endpoint, Side::Connect)));
         let before = self.endpoints.dialers.len() + self.endpoints.udp_dialers.len();
 
-        self.remove_dialers_to(endpoint);
+        let first_routes = self.remove_dialers_to(endpoint);
         let removed_udp_peers = self.remove_udp_dialers_to(endpoint);
         let removed_live_peers = self.stop_client_peers_to(endpoint).await;
+        self.keep_unread_routes(endpoint, first_routes);
 
         if self.endpoints.dialers.len() + self.endpoints.udp_dialers.len() < before
             || removed_udp_peers > 0
@@ -341,18 +342,31 @@ impl SocketDriver {
     }
 
     /// Stop the dial loops for `endpoint` and drop their connect routes.
-    fn remove_dialers_to(&mut self, endpoint: &Endpoint) {
+    /// Returns the first route of each.
+    fn remove_dialers_to(&mut self, endpoint: &Endpoint) -> Vec<u64> {
         // Dropping an entry stops its task.
-        let removed_routes: Vec<u64> = self
+        let (removed_routes, first_routes): (Vec<u64>, Vec<u64>) = self
             .endpoints
             .dialers
             .extract_if(.., |d| d.task.endpoint == *endpoint)
-            .map(|d| d.route_id)
-            .collect();
+            .map(|d| (d.route_id, d.first_route))
+            .unzip();
 
         for route_id in removed_routes {
             self.remove_connect_route(route_id);
         }
+        first_routes
+    }
+
+    /// Remember which of these routes to `endpoint` have unread messages.
+    fn keep_unread_routes(&mut self, endpoint: &Endpoint, first_routes: Vec<u64>) {
+        let Some(config) = &self.resources.recv_sink_config else {
+            return;
+        };
+
+        let routes = &mut self.endpoints.unread_routes;
+        routes.extend(first_routes.into_iter().map(|id| (endpoint.clone(), id)));
+        routes.retain(|(_, first_route)| config.is_unread(*first_route));
     }
 
     /// Stop live client-side peers dialed to `endpoint`. Returns how many
@@ -595,6 +609,7 @@ impl SocketDriver {
             return;
         };
         let send_pipe_rx = self.route_send_pipe(route_id, queue);
+        let first_route = first_route.or_else(|| self.endpoints.take_unread_route(&endpoint));
 
         let cancel = self.link.cancel.child_token();
         let failed_attempts = Arc::new(std::sync::atomic::AtomicU32::new(failed_attempts));

@@ -15,7 +15,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 /// Most receive queues that departed peers may leave unread before new
-/// peers are refused: at the default HWM about 64 MiB of messages.
+/// peers are refused: at the default HWM about 64 MiB of messages. A binding
+/// can allow more, see `RecvSinkConfig::departed_allowance`.
 const MAX_DEPARTED_RINGS: usize = 1024;
 
 impl SocketDriver {
@@ -434,9 +435,9 @@ impl SocketDriver {
         // A closing socket dials only to deliver its queue. Nobody reads the
         // departed queues any more, so waiting for that would not end.
         let delivers_queue = self.close.started && peer.side.is_connect();
-        if !delivers_queue && self.departed_rings_full() {
-            let reason =
-                format!("socket holds {MAX_DEPARTED_RINGS} unread queues of departed peers");
+        let limit = self.max_departed_rings();
+        if !delivers_queue && self.departed_rings_full(limit) {
+            let reason = format!("socket holds {limit} unread queues of departed peers");
             self.link.monitor.publish(peer.handshake_failed(reason));
             return false;
         }
@@ -463,9 +464,15 @@ impl SocketDriver {
         true
     }
 
-    /// Whether departed peers left [`MAX_DEPARTED_RINGS`] unread queues.
-    fn departed_rings_full(&self) -> bool {
-        if self.departed_rings() < MAX_DEPARTED_RINGS {
+    fn max_departed_rings(&self) -> usize {
+        let config = self.resources.recv_sink_config.as_ref();
+        let allowance = config.map_or(0, |config| config.departed_allowance());
+        MAX_DEPARTED_RINGS.saturating_add(allowance)
+    }
+
+    /// Whether departed peers left `limit` unread queues.
+    fn departed_rings_full(&self, limit: usize) -> bool {
+        if self.departed_rings() < limit {
             return false;
         }
 
@@ -474,7 +481,7 @@ impl SocketDriver {
             fanin.retire_empty_lanes();
         }
 
-        self.departed_rings() >= MAX_DEPARTED_RINGS
+        self.departed_rings() >= limit
     }
 
     /// Receive queues of departed peers that the application has not

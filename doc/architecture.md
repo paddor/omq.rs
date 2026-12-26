@@ -207,7 +207,7 @@ flowing. PULL and GATHER bound each lane by `recv_hwm` messages, PEER also by
 bytes. No socket-wide budget couples peers, and transport buffers are outside
 these budgets. A departed peer's lane stays until the application drains it;
 with 1024 such lanes, a socket refuses new TCP, IPC, and other stream peers
-until it reads.
+until it reads. A binding that reads the lanes itself allows `recv_hwm` more.
 
 Round-robin and exclusive sends wait when mute; nonblocking sends report
 `Full`. REP, and ROUTER without `router_mandatory`, drop a message for a peer

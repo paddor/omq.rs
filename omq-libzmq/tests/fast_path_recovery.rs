@@ -1,4 +1,4 @@
-//! Verify fast paths recover after peer churn.
+//! Verify fast paths recover after peer churn, and serve all peers in turn.
 #![allow(clippy::borrow_as_ptr, clippy::ref_as_ptr)]
 
 mod helpers;
@@ -13,10 +13,16 @@ use omq_zmq::{
 
 const ZMQ_PAIR: i32 = 0;
 const ZMQ_REP: i32 = 4;
+const ZMQ_DEALER: i32 = 5;
 const ZMQ_PUSH: i32 = 8;
 const ZMQ_PULL: i32 = 7;
+const ZMQ_SERVER: i32 = 12;
+const ZMQ_CLIENT: i32 = 13;
+const ZMQ_GATHER: i32 = 16;
+const ZMQ_SCATTER: i32 = 17;
 const ZMQ_CHANNEL: i32 = 20;
 const ZMQ_LINGER: i32 = 17;
+const ZMQ_RECONNECT_IVL: i32 = 18;
 const ZMQ_SNDHWM: i32 = 23;
 const ZMQ_RCVHWM: i32 = 24;
 const ZMQ_ZAP_DOMAIN: i32 = 55;
@@ -116,7 +122,7 @@ fn spawn_zap_handler(ctx: *mut c_void) -> std::thread::JoinHandle<()> {
     })
 }
 
-/// A PAIR or CHANNEL that is bound but does not receive yet, with a monitor.
+/// A socket that is bound but does not receive yet, with a monitor.
 struct LateReceiver {
     ctx: *mut c_void,
     zap: Option<std::thread::JoinHandle<()>>,
@@ -169,8 +175,8 @@ impl LateReceiver {
         }
     }
 
-    /// One more connection that leaves `numbers` unread.
-    fn connect_and_leave(&self, kind: i32, numbers: std::ops::Range<u32>) {
+    /// One more connection that sends `numbers`.
+    fn connect(&self, kind: i32, numbers: std::ops::Range<u32>) -> *mut c_void {
         let sender = zmq_socket(self.ctx, kind);
         helpers::set_int_opt(sender, ZMQ_LINGER, 10_000);
         helpers::set_sndtimeo(sender, 5000);
@@ -179,8 +185,22 @@ impl LateReceiver {
             let body = number.to_le_bytes();
             assert_eq!(zmq_send(sender, body.as_ptr().cast(), body.len(), 0), 4);
         }
-        assert_eq!(zmq_close(sender), 0);
-        self.wait_for(ZMQ_EVENT_DISCONNECTED);
+        sender
+    }
+
+    /// Whatever these connections sent has arrived when this returns.
+    fn leave(&self, senders: &[*mut c_void]) {
+        for sender in senders {
+            assert_eq!(zmq_close(*sender), 0);
+        }
+        for _ in senders {
+            self.wait_for(ZMQ_EVENT_DISCONNECTED);
+        }
+    }
+
+    /// One more connection that leaves `numbers` unread.
+    fn connect_and_leave(&self, kind: i32, numbers: std::ops::Range<u32>) {
+        self.leave(&[self.connect(kind, numbers)]);
     }
 
     fn receive(&self, count: usize) -> Vec<u32> {
@@ -262,6 +282,154 @@ fn an_unfinished_handshake_does_not_change_the_order() {
 
         assert_eq!(receiver.receive(expected.len()), expected, "ZAP: {zap}");
     }
+}
+
+/// Every peer whose messages wait gets one receive per round, whichever came
+/// first, and also one that came after an earlier peer had left.
+#[test]
+fn peers_with_waiting_messages_get_equal_turns() {
+    let kinds = [
+        (ZMQ_PULL, ZMQ_PUSH),
+        (ZMQ_DEALER, ZMQ_DEALER),
+        (ZMQ_GATHER, ZMQ_SCATTER),
+        (ZMQ_SERVER, ZMQ_CLIENT),
+    ];
+
+    for endpoint in [c"tcp://127.0.0.1:0", c"inproc://equal-turns"] {
+        for (receiving, sending) in kinds {
+            let receiver = LateReceiver::bind(receiving, endpoint, false);
+            let numbers = |peer: u32| peer * EACH..(peer + 1) * EACH;
+            receiver.connect_and_leave(sending, numbers(0));
+            let others: Vec<_> = (1..CONNECTIONS)
+                .map(|peer| receiver.connect(sending, numbers(peer)))
+                .collect();
+            receiver.leave(&others);
+
+            let mut turns = receiver.receive((CONNECTIONS * EACH) as usize);
+            for round in turns.chunks_mut(CONNECTIONS as usize) {
+                round.sort_unstable();
+            }
+            let expected: Vec<_> = (0..EACH)
+                .flat_map(|round| (0..CONNECTIONS).map(move |peer| peer * EACH + round))
+                .collect();
+            assert_eq!(turns, expected, "{receiving} {endpoint:?}");
+        }
+    }
+}
+
+/// A sender that starts again has its new messages read after the old ones, also
+/// beside another peer, which was there first.
+#[test]
+fn a_reconnect_does_not_change_the_order_of_messages() {
+    for with_other in [false, true] {
+        let ctx = zmq_ctx_new();
+        let receiver = zmq_socket(ctx, ZMQ_PULL);
+        helpers::set_rcvtimeo(receiver, 5000);
+        helpers::set_int_opt(receiver, ZMQ_RECONNECT_IVL, 1);
+        let receive = || {
+            let mut byte = 0_u8;
+            assert_eq!(zmq_recv(receiver, (&raw mut byte).cast(), 1, 0), 1);
+            byte
+        };
+
+        let other = zmq_socket(ctx, ZMQ_PUSH);
+        if with_other {
+            let endpoint = helpers::bind_random_tcp(other);
+            assert_eq!(zmq_connect(receiver, endpoint.as_ptr()), 0);
+            assert_eq!(zmq_send(other, [u8::MAX].as_ptr().cast(), 1, 0), 1);
+            assert_eq!(receive(), u8::MAX);
+        }
+
+        let mut endpoint = c"tcp://127.0.0.1:0".to_owned();
+        for start in [0, 4, 8] {
+            let sender = zmq_socket(ctx, ZMQ_PUSH);
+            helpers::set_int_opt(sender, ZMQ_LINGER, 5000);
+            helpers::set_sndtimeo(sender, 5000);
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            // The last sender may still have the port.
+            while zmq_bind(sender, endpoint.as_ptr()) != 0 {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if start == 0 {
+                endpoint = helpers::last_endpoint(sender);
+                assert_eq!(zmq_connect(receiver, endpoint.as_ptr()), 0);
+            }
+            for number in start..start + 4_u8 {
+                assert_eq!(zmq_send(sender, (&raw const number).cast(), 1, 0), 1);
+            }
+            assert_eq!(zmq_close(sender), 0);
+        }
+
+        // All of them have to wait at the same time.
+        std::thread::sleep(Duration::from_millis(200));
+        let numbers: Vec<_> = (0..12).map(|_| receive()).collect();
+        assert!(numbers.is_sorted(), "{with_other}: {numbers:?}");
+        for socket in [receiver, other] {
+            zmq_close(socket);
+        }
+        zmq_ctx_term(ctx);
+    }
+}
+
+/// The same when the application disconnects and connects again. The socket
+/// keeps what it has received.
+#[test]
+fn a_new_connect_does_not_change_the_order_of_messages() {
+    for with_other in [false, true] {
+        let ctx = zmq_ctx_new();
+        let receiver = zmq_socket(ctx, ZMQ_PULL);
+        helpers::set_rcvtimeo(receiver, 5000);
+        let senders = [c"inproc://new-connect", c"inproc://new-connect-other"];
+        let [sender, other] = senders.map(|endpoint| {
+            let sender = zmq_socket(ctx, ZMQ_PUSH);
+            helpers::set_sndtimeo(sender, 5000);
+            assert_eq!(zmq_bind(sender, endpoint.as_ptr()), 0);
+            sender
+        });
+        let send = |sender, number: u8| {
+            assert_eq!(zmq_send(sender, (&raw const number).cast(), 1, 0), 1);
+        };
+
+        if with_other {
+            assert_eq!(zmq_connect(receiver, senders[1].as_ptr()), 0);
+            send(other, 0);
+        }
+        for start in [0, 4, 8] {
+            assert_eq!(zmq_connect(receiver, senders[0].as_ptr()), 0);
+            (start..start + 4).for_each(|number| send(sender, number));
+            assert_eq!(zmq_disconnect(receiver, senders[0].as_ptr()), 0);
+        }
+
+        let numbers = (0..12 + u8::from(with_other)).map(|_| {
+            let mut byte = 0_u8;
+            assert_eq!(zmq_recv(receiver, (&raw mut byte).cast(), 1, 0), 1);
+            byte
+        });
+        let numbers: Vec<_> = numbers.collect();
+        assert!(numbers.is_sorted(), "{with_other}: {numbers:?}");
+        for socket in [receiver, sender, other] {
+            zmq_close(socket);
+        }
+        zmq_ctx_term(ctx);
+    }
+}
+
+/// An application that lags behind by less than its receive HWM loses no peer,
+/// also if each one sent a single message and left.
+#[test]
+fn many_short_lived_peers_leave_one_message_each() {
+    const PEERS: u32 = 1100;
+    let pull = LateReceiver::bind(ZMQ_PULL, c"tcp://127.0.0.1:0", false);
+    let numbers: Vec<_> = (0..PEERS).collect();
+    for batch in numbers.chunks(20) {
+        let connect = |&number| pull.connect(ZMQ_PUSH, number..number + 1);
+        pull.leave(&batch.iter().map(connect).collect::<Vec<_>>());
+    }
+
+    let mut received = pull.receive(numbers.len());
+    received.sort_unstable();
+    assert_eq!(received, numbers);
 }
 
 /// Two sockets that never receive close with full queues. Each drops its input,

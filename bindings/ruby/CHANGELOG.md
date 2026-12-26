@@ -30,6 +30,10 @@
   of the parent returned although nobody was there.
 - An authenticator that was set before a fork is asked in the child, too. Its
   clients waited forever.
+- `close(linger: Float::INFINITY)` gave up after 30 seconds and dropped what was
+  queued. A finite linger could take twice its time. A closing socket did not
+  take messages meanwhile, so it waited in vain for a peer that had to send its
+  own messages first.
 - A process that ended while a CURVE or PLAIN authenticator ran hung forever.
 - `close` waits only for the authenticator call that runs. It let the socket ask
   for all clients that waited, and ignored a `Timeout.timeout` or a `Thread#kill`

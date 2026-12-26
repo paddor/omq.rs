@@ -377,8 +377,13 @@ pub(crate) fn send_message(
 }
 
 pub(crate) fn map_send_err(sock: &OmqSocket, error: &omq_tokio::Error) -> c_int {
+    send_errno(sock.socket_type, error)
+}
+
+/// The errno of libzmq for a failed send on a socket of this type.
+pub(crate) fn send_errno(socket_type: omq_tokio::SocketType, error: &omq_tokio::Error) -> c_int {
     use omq_tokio::SocketType;
-    match (sock.socket_type, error) {
+    match (socket_type, error) {
         (SocketType::Req | SocketType::Rep, omq_tokio::Error::Protocol(_)) => crate::error::EFSM,
         (
             SocketType::Pull | SocketType::Sub | SocketType::Dish | SocketType::Gather,

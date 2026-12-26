@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `omq_socket_send_async` before the first `zmq_bind` or `zmq_connect` waits for a
+  peer, as `zmq_send` does. It failed with `ETERM`. A send that fails gives the
+  callback the errno of `zmq_send`, such as `EHOSTUNREACH` or `EFSM`, not `ETERM`
+  for everything.
+
 ## [0.19.1] - 2026-12-26
 
 ### Changed

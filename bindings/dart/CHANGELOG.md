@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `send` keeps the order of the calls when the futures are not awaited in
+  between. A call that found room overtook those that waited for a full or
+  unconnected socket.
+
 ## [0.1.6] - 2026-11-28
 
 ### Changed

@@ -78,7 +78,7 @@ impl PendingFuture {
         })
     }
 
-    fn finish(self, result: TaskResult) {
+    fn finish(&self, result: TaskResult) {
         let Ok(mut env) = self.jvm.attach_current_thread_as_daemon() else {
             return;
         };
@@ -99,13 +99,37 @@ impl PendingFuture {
     ) -> jlong {
         let outcome = Arc::<Mutex<Outcome>>::default();
         let task = unless_given_up(Arc::clone(&outcome), work);
+        let pending = OpenFuture {
+            future: self,
+            outcome: Arc::clone(&outcome),
+        };
         let join = runtime.spawn(async move {
             if let Some(result) = task.await {
-                self.finish(Box::new(move |env| to_java(env, result?)));
+                let to_java: TaskResult = Box::new(move |env| to_java(env, result?));
+                pending.future.finish(to_java);
             }
         });
         let abort = join.abort_handle();
         Box::into_raw(Box::new(JavaAsyncTask { abort, outcome })) as jlong
+    }
+}
+
+/// Fails the Java future if its task is dropped open. A context that ends
+/// drops tasks that have not seen yet that their socket is closed.
+struct OpenFuture {
+    future: PendingFuture,
+    outcome: Arc<Mutex<Outcome>>,
+}
+
+impl Drop for OpenFuture {
+    fn drop(&mut self) {
+        let mut outcome = lock(&self.outcome);
+        if !matches!(*outcome, Outcome::Open) {
+            return;
+        }
+        *outcome = Outcome::Finished;
+        drop(outcome);
+        self.future.finish(Box::new(|_env| Err(Error::Closed)));
     }
 }
 

@@ -14,8 +14,7 @@ fn subscribe_all_counter_changes_only_on_empty_prefix_edges() {
     assert!(!remove_subscription(&mut subscriptions, b"abc"));
     assert!(subscriptions.is_subscribe_all());
 
-    assert!(!remove_subscription(&mut subscriptions, b""));
-    assert!(subscriptions.is_subscribe_all());
+    // One CANCEL ends both subscriptions.
     assert!(remove_subscription(&mut subscriptions, b""));
     assert!(!subscriptions.is_subscribe_all());
     assert!(!remove_subscription(&mut subscriptions, b""));

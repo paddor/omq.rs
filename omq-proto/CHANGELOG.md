@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Connection::pongs_received` counts the PONGs a peer sent.
 - `FrameBuffer::evict_oldest_unprotected_entry` hands over the bytes that it
   removes.
+- `SubscriptionSet::remove_all` ends every subscription to a prefix.
 
 ### Fixed
 

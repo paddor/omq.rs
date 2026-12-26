@@ -97,7 +97,7 @@ def test_duplicate_subscription_retains_one_copy(transport, prefix):
     pub, sub = ctx.socket(zmq.XPUB), ctx.socket(zmq.SUB)
     pub.linger = sub.linger = 0
     pub.rcvtimeo = sub.rcvtimeo = 2000
-    # XPUB_VERBOSER reports every copy, so notifications serve as a barrier.
+    # XPUB_VERBOSER reports every command, so notifications serve as a barrier.
     pub.setsockopt(zmq.XPUB_VERBOSER, 1)
     try:
         sub.subscribe(prefix)
@@ -109,9 +109,10 @@ def test_duplicate_subscription_retains_one_copy(transport, prefix):
         sub.connect(pub.last_endpoint)
         # Notifications form a barrier after publisher matching has been updated.
         assert pub.recv() == b"\x01" + prefix
-        assert pub.recv() == b"\x01" + prefix
+        # One copy is left, so the publisher hears nothing.
         sub.unsubscribe(prefix)
-        assert pub.recv() == b"\x00" + prefix
+        sub.subscribe(b"barrier")
+        assert pub.recv() == b"\x01barrier"
         pub.send(b"topic/retained")
         assert sub.recv() == b"topic/retained"
         sub.unsubscribe(prefix)

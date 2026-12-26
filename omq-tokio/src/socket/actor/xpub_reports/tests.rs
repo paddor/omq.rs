@@ -26,13 +26,13 @@ fn reports_the_first_subscribe_and_last_cancel_among_peers() {
 }
 
 #[test]
-fn a_peer_that_subscribed_twice_holds_the_prefix_until_its_second_cancel() {
+fn one_cancel_ends_a_prefix_that_a_peer_subscribed_to_twice() {
     let mut reports = reports(false, false);
 
     assert!(reports.subscribe(1, b"a"));
     assert!(!reports.subscribe(1, b"a"));
-    assert!(!reports.cancel(1, b"a"));
     assert!(reports.cancel(1, b"a"));
+    assert!(!reports.cancel(1, b"a"));
 }
 
 #[test]
@@ -50,7 +50,6 @@ fn verbose_reports_every_subscribe_and_the_last_cancel() {
     assert!(reports.subscribe(2, b"a"));
     assert!(reports.subscribe(2, b"a"));
     assert!(!reports.cancel(1, b"a"));
-    assert!(!reports.cancel(2, b"a"));
     assert!(reports.cancel(2, b"a"));
 }
 

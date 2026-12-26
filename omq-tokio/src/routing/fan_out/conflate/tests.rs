@@ -78,13 +78,13 @@ fn subscription_changes_apply_to_the_next_message() {
     let mut consumer = subscribed(&send, 1, b"a");
     send.peer_subscribe(1, b"a");
     send.peer_subscribe(1, b"A");
-    assert_eq!(send.peer_subscriptions(1), ["A", "a", "a"]);
+    assert_eq!(send.peer_subscriptions(1), ["A", "a"]);
     assert_eq!(send.peer_subscriptions(2), Vec::<Bytes>::new());
 
-    send.peer_cancel(1, b"a");
     send.try_send(Message::single("a1")).unwrap();
     assert_eq!(drain(&mut consumer), [Message::single("a1")]);
 
+    // One CANCEL ends both subscriptions.
     send.peer_cancel(1, b"a");
     send.try_send(Message::single("a2")).unwrap();
     assert_eq!(drain(&mut consumer), NOTHING);

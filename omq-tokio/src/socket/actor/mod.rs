@@ -366,9 +366,10 @@ impl EndpointTable {
 struct Routing {
     send_strategy: SendStrategy,
     recv_strategy: RecvStrategy,
-    /// Active subscription prefixes for SUB / XSUB. Replayed to new peers
-    /// on `HandshakeSucceeded` so late-connecting publishers get our state.
-    subscriptions: Vec<bytes::Bytes>,
+    /// Active subscription prefixes for SUB / XSUB, and how often each was
+    /// subscribed. Replayed to new peers on `HandshakeSucceeded` so
+    /// late-connecting publishers get our state.
+    subscriptions: std::collections::BTreeMap<bytes::Bytes, u64>,
     /// Active group joins for DISH. Replayed to new ZMTP peers on
     /// handshake; checked locally on every UDP datagram. Shared with
     /// UDP listener tasks via `Arc<Mutex<HashSet<Bytes>>>` so JOIN /
@@ -442,7 +443,7 @@ impl SocketDriver {
             routing: Routing {
                 send_strategy,
                 recv_strategy: RecvStrategy::for_socket_type(socket_type),
-                subscriptions: Vec::new(),
+                subscriptions: std::collections::BTreeMap::new(),
                 joined_groups: new_joined_groups(),
                 xpub_reports: xpub_reports::XpubReports::new(&options),
             },

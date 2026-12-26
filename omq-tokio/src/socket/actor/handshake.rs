@@ -394,7 +394,7 @@ impl SocketDriver {
         Some(ReadiedPeer {
             handle: p.handle.clone(),
             route_id: p.origin.route_id,
-            subs_replay: self.routing.subscriptions.clone(),
+            subs_replay: self.routing.subscriptions.keys().cloned().collect(),
             peer_ident: p.origin.ident.clone(),
             io_thread: p.origin.io_thread,
             became_ready,

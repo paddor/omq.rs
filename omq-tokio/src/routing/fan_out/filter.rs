@@ -63,17 +63,10 @@ impl PeerFilterState {
         }
     }
 
-    /// The subscribed prefixes, sorted, one entry per subscription.
+    /// The subscribed prefixes, sorted.
     pub(super) fn prefixes(&self) -> Vec<Bytes> {
-        let mut prefixes = Vec::new();
-        for (prefix, count) in self.subscriptions.iter() {
-            let prefix = Bytes::from(prefix);
-            for _ in 0..count {
-                prefixes.push(prefix.clone());
-            }
-        }
-
-        prefixes
+        let prefixes = self.subscriptions.iter();
+        prefixes.map(|(prefix, _)| Bytes::from(prefix)).collect()
     }
 
     #[cfg(feature = "dart")]
@@ -90,7 +83,8 @@ impl PeerFilterState {
         add_subscription(&mut self.subscriptions, prefix)
     }
 
-    /// Returns whether the peer stopped being subscribe-all.
+    /// Ends all subscriptions of the peer to `prefix`. Returns whether it
+    /// stopped being subscribe-all.
     pub(super) fn cancel(&mut self, prefix: &[u8]) -> bool {
         remove_subscription(&mut self.subscriptions, prefix)
     }
@@ -126,7 +120,7 @@ fn add_subscription(subscriptions: &mut SubscriptionSet, prefix: &[u8]) -> bool 
 
 fn remove_subscription(subscriptions: &mut SubscriptionSet, prefix: &[u8]) -> bool {
     let was_all = subscriptions.is_subscribe_all();
-    subscriptions.remove(prefix);
+    subscriptions.remove_all(prefix);
     was_all && !subscriptions.is_subscribe_all()
 }
 

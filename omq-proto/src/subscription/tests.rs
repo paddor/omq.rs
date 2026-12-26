@@ -127,3 +127,20 @@ fn duplicate_subscriptions_require_matching_cancels() {
         assert!(!cloned.matches(b"topic/body"));
     }
 }
+
+#[test]
+fn remove_all_ends_repeated_subscriptions() {
+    for prefix in [b"topic".as_slice(), b""] {
+        let mut set = SubscriptionSet::new();
+        set.add(b"other");
+        set.add(prefix);
+        set.add(prefix);
+        set.remove_all(prefix);
+        assert!(!set.matches(b"topic/body"));
+        assert!(set.matches(b"other"));
+
+        set.remove_all(prefix);
+        set.add(prefix);
+        assert!(set.matches(b"topic/body"));
+    }
+}

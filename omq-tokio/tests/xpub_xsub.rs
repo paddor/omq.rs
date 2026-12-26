@@ -560,6 +560,36 @@ async fn xpub_reports_zmtp30_message_form_subscriptions_like_commands() {
     xpub.close().await.unwrap();
 }
 
+/// A libzmq SUB counts its subscriptions to a prefix. It sends each of them,
+/// but only one cancel, when the last one ends.
+#[tokio::test]
+async fn one_cancel_ends_repeated_subscriptions_of_a_peer() {
+    use std::io::Write;
+
+    let xpub = Socket::new(SocketType::XPub, Options::default().linger(Duration::ZERO));
+    let Endpoint::Tcp { port, .. } = xpub.bind(tcp_loopback(0)).await.unwrap() else {
+        panic!("no TCP endpoint");
+    };
+    let addr = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
+    let raw = tokio::task::spawn_blocking(move || {
+        let mut stream = zmtp30_sub_handshake(addr);
+        for frame in [b"\x01a", b"\x01a", b"\x00a", b"\x01b"] {
+            stream.write_all(&[0x00, 0x02]).unwrap();
+            stream.write_all(frame).unwrap();
+        }
+        stream
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(recv_notices(&xpub, 3).await, [b"\x01a", b"\x00a", b"\x01b"]);
+    let (_, peers) = xpub.monitor_with_subscriptions().await.unwrap();
+    assert_eq!(peers[0].prefixes, ["b"]);
+
+    drop(raw);
+    xpub.close().await.unwrap();
+}
+
 /// XPUB with subscriber churn over TCP. Exercises subscription cache
 /// invalidation across connect/subscribe/disconnect cycles.
 #[tokio::test]

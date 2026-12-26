@@ -48,6 +48,16 @@ impl SubscriptionSet {
         }
     }
 
+    /// Remove a prefix, however often it was added, as the CANCEL of a peer
+    /// does: it sends one when it drops its last subscription.
+    pub fn remove_all(&mut self, prefix: &[u8]) {
+        if prefix.is_empty() {
+            self.subscribe_all = 0;
+        } else {
+            self.set.remove(prefix);
+        }
+    }
+
     /// True if the empty prefix has been subscribed (match-all).
     pub fn is_subscribe_all(&self) -> bool {
         self.subscribe_all != 0

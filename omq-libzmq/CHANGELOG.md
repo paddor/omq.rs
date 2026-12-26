@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A `ZMQ_SUB` or `ZMQ_XSUB` that subscribed to a topic several times keeps it
+  until its last unsubscribe, also with a libzmq publisher, which lost it with
+  the first one. An unsubscribe of an unknown topic sends nothing.
+- A `ZMQ_PUB` or `ZMQ_XPUB` ends a topic of a libzmq subscriber with its one
+  unsubscribe message, however often that had subscribed. Before, it went on
+  sending, and the XPUB did not report the unsubscribe.
 - A `ZMQ_STREAM` connection that the application closes with an empty frame stays
   closed, as in libzmq. A `zmq_connect` dialed again at once, so the server got a
   new connection for each one that was closed. The closing socket also no longer

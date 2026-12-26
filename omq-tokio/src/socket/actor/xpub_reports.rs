@@ -1,13 +1,13 @@
 //! Which XPUB subscription notifications reach the application.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use bytes::Bytes;
 use omq_proto::proto::command::PeerProperties;
 
-/// What XPUB reported to the application: how often each peer holds a
-/// prefix, and how many peers hold it. Like libzmq, only a prefix's first
+/// What XPUB reported to the application: which prefixes each peer holds, and
+/// how many peers hold each. Like libzmq, only a prefix's first
 /// subscribe and last cancel among the peers are reported, unless
 /// `xpub_verbose` (every subscribe) or `xpub_verboser` (every subscribe and
 /// cancel) is set.
@@ -34,9 +34,8 @@ pub(super) struct DepartedPeer {
 /// One peer's prefixes.
 #[derive(Debug, Default)]
 struct HeldPrefixes {
-    /// Subscriptions to each prefix; a peer that subscribed twice needs two
-    /// cancels, as in the send filter.
-    counts: HashMap<Bytes, u64>,
+    /// One cancel ends a prefix, however often the peer subscribed to it.
+    prefixes: HashSet<Bytes>,
     /// Prefixes of a lost peer still to release, last one first.
     lost: Vec<Bytes>,
 }
@@ -60,26 +59,25 @@ impl XpubReports {
         }
     }
 
-    /// Counts a subscribe. True if it is to be reported: the first peer
+    /// Notes a subscribe. True if it is to be reported: the first peer
     /// holds `prefix` now, or `xpub_verbose`.
     pub(super) fn subscribe(&mut self, peer_id: u64, prefix: &[u8]) -> bool {
         let verbose = self.verbose || self.verboser;
         let held = self.peers.entry(peer_id).or_default();
-        if let Some(count) = held.counts.get_mut(prefix) {
-            *count = count.saturating_add(1);
+        if held.prefixes.contains(prefix) {
             return verbose;
         }
 
         // A copy, so a held prefix never pins the buffer it arrived in.
         let prefix = Bytes::copy_from_slice(prefix);
-        held.counts.insert(prefix.clone(), 1);
+        held.prefixes.insert(prefix.clone());
         let holders = self.holders.entry(prefix).or_default();
         *holders += 1;
 
         *holders == 1 || verbose
     }
 
-    /// Counts a cancel. True if it is to be reported: no peer holds
+    /// Notes a cancel. True if it is to be reported: no peer holds
     /// `prefix` any more, or `xpub_verboser`.
     pub(super) fn cancel(&mut self, peer_id: u64, prefix: &[u8]) -> bool {
         self.release(peer_id, prefix) || self.verboser
@@ -91,7 +89,7 @@ impl XpubReports {
     pub(super) fn next_lost(&mut self, peer_id: u64) -> Option<(Bytes, bool)> {
         let held = self.peers.get_mut(&peer_id)?;
         if held.lost.is_empty() {
-            held.lost = held.counts.drain().map(|(prefix, _)| prefix).collect();
+            held.lost = held.prefixes.drain().collect();
             held.lost.sort_unstable_by(|a, b| b.cmp(a));
         }
 
@@ -129,23 +127,17 @@ impl XpubReports {
         }
     }
 
-    /// True if this was the peer's last subscription to `prefix` and no
-    /// other peer holds it.
+    /// The peer no longer holds `prefix`. True if it did, and no other peer
+    /// does.
     fn release(&mut self, peer_id: u64, prefix: &[u8]) -> bool {
         let Some(held) = self.peers.get_mut(&peer_id) else {
             return false;
         };
-        let Some(count) = held.counts.get_mut(prefix) else {
-            return false;
-        };
-
-        *count -= 1;
-        if *count > 0 {
+        if !held.prefixes.remove(prefix) {
             return false;
         }
 
-        held.counts.remove(prefix);
-        if held.counts.is_empty() && held.lost.is_empty() {
+        if held.prefixes.is_empty() && held.lost.is_empty() {
             self.peers.remove(&peer_id);
         }
 

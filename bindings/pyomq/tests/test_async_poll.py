@@ -85,6 +85,22 @@ def test_program_ends_after_a_canceled_poll(flags):
     assert (done.returncode, done.stdout) == (0, "timeout\n"), done.stderr
 
 
+@pytest.mark.parametrize("cancel", ["", "task.cancel()"])
+def test_program_ends_during_a_poll(run_script, cancel):
+    # Without asyncio.run(), nothing cancels the task or lets it see that.
+    run_script(f"""
+import asyncio, pyomq, pyomq.asyncio
+async def main():
+    global task
+    task = asyncio.ensure_future(socket.poll())
+    await asyncio.sleep(0.05)
+socket = pyomq.asyncio.Context().socket(pyomq.PULL)
+socket.bind("tcp://127.0.0.1:0")
+asyncio.new_event_loop().run_until_complete(main())
+{cancel}
+""")
+
+
 async def test_more_polls_than_the_event_loop_has_threads():
     # asyncio gives an event loop at most 32 threads.
     with zmq_async.Context() as ctx:

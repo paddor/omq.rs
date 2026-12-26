@@ -37,3 +37,31 @@ client.connect(server.last_endpoint)
 entered.wait()
 """)
     assert out == "left\n"
+
+
+def test_program_ends_while_a_buffer_is_released(run_script):
+    out = run_script("""
+import threading, time
+import pyomq as zmq
+
+class Exporter:
+    def __buffer__(self, flags):
+        return memoryview(bytearray(100_000))
+
+    def __release_buffer__(self, view):
+        if threading.current_thread() is threading.main_thread():
+            return
+        entered.set()
+        for _ in range(100):
+            time.sleep(0.001)  # Python ends while this wants the GIL back
+        print("left", flush=True)
+
+entered = threading.Event()
+ctx = zmq.Context()
+pull, push = ctx.socket(zmq.PULL), ctx.socket(zmq.PUSH)
+pull.bind("tcp://127.0.0.1:0")
+push.connect(pull.last_endpoint)
+push.send(Exporter(), copy=False)
+assert entered.wait(10)
+""")
+    assert out == "left\n"

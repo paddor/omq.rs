@@ -836,6 +836,21 @@ describe("Pub", () => {
     expect(msgs.length).toBe(0);
   });
 
+  it("ends a repeated subscription with one CANCEL", async () => {
+    const pub = new Pub();
+    pub.connect("ws://localhost:8081");
+    const ws = createdSockets[0]!;
+    makeReady(ws, "SUB");
+
+    const topic = new TextEncoder().encode("market.");
+    sendCommand(ws, encodeSubscribe(topic));
+    sendCommand(ws, encodeSubscribe(topic));
+    sendCommand(ws, encodeCancel(topic));
+
+    await pub.send(new Message("market.BTC", "42000"));
+    expect(dataFramesAfterReady(ws).length).toBe(0);
+  });
+
   it("sends to multiple matching peers", async () => {
     const pub = new Pub();
     pub.connect("ws://localhost:8081");
@@ -924,6 +939,24 @@ describe("XPub", () => {
     const msg = await xpub.recv();
     expect(msg.parts[0]![0]).toBe(0x00);
     expect(new TextDecoder().decode(msg.parts[0]!.subarray(1))).toBe("topic");
+  });
+
+  it("reports a repeated subscription once", async () => {
+    const xpub = new XPub();
+    xpub.connect("ws://localhost:8081");
+    const ws = createdSockets[0]!;
+    makeReady(ws, "SUB");
+
+    const topic = new TextEncoder().encode("topic");
+    sendCommand(ws, encodeSubscribe(topic));
+    sendCommand(ws, encodeSubscribe(topic));
+    sendCommand(ws, encodeCancel(topic));
+    sendCommand(ws, encodeCancel(topic));
+    sendCommand(ws, encodeSubscribe(new TextEncoder().encode("next")));
+
+    const kinds = [];
+    for (let i = 0; i < 3; i++) kinds.push((await xpub.recv()).parts[0]![0]);
+    expect(kinds).toEqual([0x01, 0x00, 0x01]);
   });
 
   it("still filters sends like PUB", async () => {

@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `Poller.register()` and a `poll(0)` no longer fix the options of a socket that
+  has no endpoint yet: options such as `IDENTITY` and `RCVHWM` that were set after
+  them had no effect. `Poller.unregister()` takes a closed socket.
 - `select()` reports both directions of a socket that is in both lists. It never
   reported input.
 - A program ends while a `poll()` of `pyomq.asyncio` still waits. It hung at exit

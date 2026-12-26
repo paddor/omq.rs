@@ -164,7 +164,7 @@ impl Socket {
             // A reply never waits for its client.
             SocketType::Rep => crate::routing::unsent(self.try_send(msg)).map(drop),
             SocketType::Server => self.send_submitter.send_server(msg).await,
-            SocketType::XSub => self.send_xsub_raw_command(&msg).await,
+            SocketType::XSub => self.send_upstream(msg).await,
             _ => {
                 check_pre_send_frame_count(self.inner.socket_type, &msg)?;
                 match self.send_submitter.send_now(msg)? {
@@ -265,7 +265,7 @@ impl Socket {
                 self.send_submitter.send_rep(peer_id, &envelope, msg)
             }
             SocketType::Server => self.send_submitter.try_send_server(msg),
-            SocketType::XSub => self.try_send_xsub_raw_command(msg),
+            SocketType::XSub => self.try_send_upstream(msg),
             _ => {
                 check_pre_send_frame_count(self.inner.socket_type, &msg)
                     .map_err(TrySendError::Error)?;
@@ -413,7 +413,7 @@ impl Socket {
 
     #[doc(hidden)]
     pub async fn wait_send_progress_for(&self, msg: &Message) {
-        if self.inner.socket_type == SocketType::XSub && xsub_raw_command(msg).is_ok() {
+        if self.inner.socket_type == SocketType::XSub {
             let _ = self.inner.cmd_tx.reserve().await;
             return;
         }
@@ -445,21 +445,25 @@ impl Socket {
             .is_some()
     }
 
-    async fn send_xsub_raw_command(&self, msg: &Message) -> Result<()> {
-        let (command, prefix) = xsub_raw_command(msg)?;
-        match command {
-            XSubRawCommand::Subscribe => self.subscribe(prefix).await,
-            XSubRawCommand::Unsubscribe => self.unsubscribe(prefix).await,
+    /// A subscription, or a message for all publishers, as in libzmq.
+    async fn send_upstream(&self, msg: Message) -> Result<()> {
+        match upstream_subscription(&msg) {
+            Some((true, prefix)) => self.subscribe(prefix).await,
+            Some((false, prefix)) => self.unsubscribe(prefix).await,
+            None => {
+                let command = SocketCommand::SendUpstream(msg);
+                let sent = self.inner.cmd_tx.send(command).await;
+                sent.map_err(|_| Error::Closed)
+            }
         }
     }
 
-    fn try_send_xsub_raw_command(&self, msg: Message) -> core::result::Result<(), TrySendError> {
-        let (command, prefix) = xsub_raw_command(&msg).map_err(TrySendError::Error)?;
+    fn try_send_upstream(&self, msg: Message) -> core::result::Result<(), TrySendError> {
         let (ack, _rx) = oneshot::channel();
-
-        let command = match command {
-            XSubRawCommand::Subscribe => SocketCommand::Subscribe { prefix, ack },
-            XSubRawCommand::Unsubscribe => SocketCommand::Unsubscribe { prefix, ack },
+        let command = match upstream_subscription(&msg) {
+            Some((true, prefix)) => SocketCommand::Subscribe { prefix, ack },
+            Some((false, prefix)) => SocketCommand::Unsubscribe { prefix, ack },
+            None => SocketCommand::SendUpstream(msg.clone()),
         };
 
         match self.inner.cmd_tx.try_send(command) {
@@ -470,35 +474,16 @@ impl Socket {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum XSubRawCommand {
-    Subscribe,
-    Unsubscribe,
-}
-
-fn xsub_raw_command(msg: &Message) -> Result<(XSubRawCommand, Bytes)> {
+/// The prefix that a message sent on XSUB subscribes to (`true`, a single
+/// frame with a leading 0x01) or unsubscribes from (`false`, 0x00).
+fn upstream_subscription(msg: &Message) -> Option<(bool, Bytes)> {
     if msg.len() != 1 {
-        return Err(Error::Protocol(
-            "XSUB raw command must be a single frame".into(),
-        ));
+        return None;
     }
 
-    let part = msg.part_bytes(0).unwrap_or_default();
-    let Some((&tag, prefix)) = part.split_first() else {
-        return Err(Error::Protocol("XSUB raw command cannot be empty".into()));
-    };
-
-    let command = match tag {
-        0x01 => XSubRawCommand::Subscribe,
-        0x00 => XSubRawCommand::Unsubscribe,
-        _ => {
-            return Err(Error::Protocol(
-                "XSUB raw command must start with 0x01 or 0x00".into(),
-            ));
-        }
-    };
-
-    Ok((command, Bytes::copy_from_slice(prefix)))
+    let part = msg.part_bytes(0)?;
+    let (&tag, prefix) = part.split_first()?;
+    matches!(tag, 0x00 | 0x01).then(|| (tag == 0x01, Bytes::copy_from_slice(prefix)))
 }
 
 /// REQ alternation and the connection selected for the outstanding request.

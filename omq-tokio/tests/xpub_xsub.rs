@@ -4,7 +4,8 @@
 //!   `XPUB.recv()`, CANCEL as `\x00<topic>`.
 //! - A subscriber that disconnects surfaces `\x00<topic>` for each
 //!   subscription it still held.
-//! - XSUB → XPUB: `XSUB.subscribe()` sends SUBSCRIBE commands upstream.
+//! - XSUB to XPUB: `XSUB.subscribe()` sends SUBSCRIBE commands upstream.
+//! - XSUB to XPUB: other messages reach every XPUB as they are.
 //! - ZMTP 3.0 compatibility: PUB accepts `\x01<topic>` data-frame subscriptions
 //!   from legacy peers that do not use the SUBSCRIBE command.
 
@@ -381,6 +382,43 @@ async fn xsub_send_raw_subscribe_commands() {
         .unwrap()
         .unwrap();
     assert_eq!(&msg.part_bytes(0).unwrap()[..], b"\x00topic");
+}
+
+/// XSUB sends a message that is no subscription to every publisher.
+#[tokio::test]
+async fn messages_of_an_xsub_reach_every_xpub() {
+    let options = || Options::default().linger(Duration::ZERO);
+    let first = Socket::new(SocketType::XPub, options());
+    let second = Socket::new(SocketType::XPub, options());
+    let xsub = Socket::new(SocketType::XSub, options());
+
+    let tcp = first.bind(tcp_loopback(0)).await.unwrap();
+    let inproc = "inproc://messages-of-an-xsub".parse::<Endpoint>().unwrap();
+    second.bind(inproc.clone()).await.unwrap();
+    xsub.connect(tcp).await.unwrap();
+    xsub.connect(inproc).await.unwrap();
+    xsub.wait_connected(2, Duration::from_secs(5))
+        .await
+        .unwrap();
+
+    let messages = [
+        Message::single("\x02single"),
+        Message::multipart(["header", "\x01body"]),
+        Message::single(""),
+    ];
+    xsub.send(messages[0].clone()).await.unwrap();
+    xsub.try_send(messages[1].clone()).unwrap();
+    xsub.send(messages[2].clone()).await.unwrap();
+
+    for xpub in [&first, &second] {
+        for message in &messages {
+            let received = tokio::time::timeout(Duration::from_secs(5), xpub.recv())
+                .await
+                .expect("a message is missing")
+                .unwrap();
+            assert_eq!(&received, message);
+        }
+    }
 }
 
 // Raw ZMTP bytes for a ZMTP 3.0 SUB greeting and READY command.

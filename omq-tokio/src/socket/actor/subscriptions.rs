@@ -1,12 +1,13 @@
 //! Subscriptions and groups: peer commands, local subscribe and join, and
 //! replay to new peers.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::{
-    Command, Error, Message, MonitorEvent, PeerCommandKind, Result, SocketDriver, SocketType,
-    oneshot, supports_groups, supports_subscribe,
+    Command, Error, Message, MonitorEvent, PeerCommandKind, PeerEntry, Result, SocketDriver,
+    SocketType, oneshot, supports_groups, supports_subscribe,
 };
 use crate::engine::control_inbox;
 use crate::engine::peer_events::SubscriptionGate;
@@ -321,6 +322,55 @@ impl SocketDriver {
             Command::Join(group) => self.apply_join(group, true),
             Command::Leave(group) => self.apply_join(group, false),
             _ => Err(Error::Protocol("not a subscription or group change".into())),
+        }
+    }
+
+    /// Send a message from XSUB to every publisher. One that is a whole send
+    /// HWM behind misses it.
+    pub(super) fn send_upstream(&mut self, msg: &Message) {
+        let mut dialed = 0;
+        for peer in self.peers.values().filter(|peer| peer.handshake.ready) {
+            self.send_to_publisher(peer, msg.clone());
+            dialed += usize::from(peer.origin.side.is_connect());
+        }
+
+        if dialed < self.endpoints.dialers.len() {
+            self.keep_for_dialing(msg);
+        }
+    }
+
+    fn send_to_publisher(&self, peer: &PeerEntry, msg: Message) {
+        let inbox = self.routing.upstream.bind(&peer.handle.data_inbox);
+        let _ = inbox.try_send(crate::engine::PeerDriverData::SendMessage(msg));
+    }
+
+    /// Keep a message for the connects that have no publisher yet.
+    #[cold]
+    fn keep_for_dialing(&mut self, msg: &Message) {
+        let ready = self.peers.values().filter(|peer| peer.handshake.ready);
+        let served: rustc_hash::FxHashSet<u64> = ready.map(|peer| peer.origin.route_id).collect();
+        for dialer in &mut self.endpoints.dialers {
+            if !served.contains(&dialer.route_id)
+                && dialer.upstream.len() < dialer.options.send_queue_capacity()
+            {
+                dialer.upstream.push_back(msg.clone());
+            }
+        }
+    }
+
+    pub(super) fn take_kept_upstream(&mut self, route_id: u64) -> VecDeque<Message> {
+        let dialer = self.endpoints.dialer_mut(route_id);
+        dialer.map_or_else(VecDeque::new, |dialer| std::mem::take(&mut dialer.upstream))
+    }
+
+    /// Send a publisher that is ready now what was kept for its route.
+    pub(super) fn send_kept_upstream(&mut self, peer_id: u64, route_id: u64) {
+        let kept = self.take_kept_upstream(route_id);
+        let Some(peer) = self.peers.get(&peer_id) else {
+            return;
+        };
+        for msg in kept {
+            self.send_to_publisher(peer, msg);
         }
     }
 

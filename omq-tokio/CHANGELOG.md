@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An XSUB sends a message that is no subscription to every XPUB, as in libzmq.
+  `send` failed with `Error::Protocol`, and a `Proxy` between an XPUB and an
+  XSUB ended with that error when a subscriber sent such a message.
 - A SUB or XSUB that subscribed to a prefix several times keeps it until its last
   `unsubscribe()`, also with a libzmq PUB or XPUB. It sent a CANCEL each time, and
   libzmq ends the prefix with the first one, so all later messages were lost. An

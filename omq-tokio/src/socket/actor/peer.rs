@@ -209,6 +209,7 @@ impl SocketDriver {
         let redial = !matches!(options.reconnect, ReconnectPolicy::Disabled);
         // Nothing took from the queue: the connection never became a peer.
         let queue = self.take_route_queue(route_id, redial);
+        let upstream = self.take_kept_upstream(route_id);
         self.endpoints.dialers.retain(|d| d.route_id != route_id);
         if redial {
             self.start_redial(
@@ -220,6 +221,7 @@ impl SocketDriver {
                     failed_attempts,
                     first_route,
                     queue,
+                    upstream,
                     contested,
                     lane_start,
                     ..Default::default()
@@ -305,6 +307,7 @@ impl SocketDriver {
             next_delay(&options.reconnect, failed_attempts)?.checked_add(head_start)
         });
         let queue = self.take_route_queue(route_id, keep_queue);
+        let upstream = self.take_kept_upstream(route_id);
         // Only this route: the endpoint may carry other connects.
         self.endpoints.dialers.retain(|d| d.route_id != route_id);
         self.start_redial(
@@ -317,6 +320,7 @@ impl SocketDriver {
                 first_delay,
                 first_route,
                 queue,
+                upstream,
                 contested,
                 lane_start,
                 ..Default::default()

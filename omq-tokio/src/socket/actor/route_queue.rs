@@ -145,6 +145,7 @@ impl SocketDriver {
     pub(super) fn sends_drained(&self) -> bool {
         self.routing.send_strategy.is_drained()
             && self.parked_producers().all(SendPipeProducer::is_empty)
+            && self.endpoints.dialers.iter().all(|d| d.upstream.is_empty())
     }
 
     /// Signal `close.progress` when a send queue drains.
@@ -174,10 +175,12 @@ impl SocketDriver {
     }
 
     fn route_holds_messages(&self, route_id: u64) -> bool {
-        let parked = self
-            .endpoints
-            .dialer(route_id)
-            .and_then(|dialer| dialer.queue.parked.as_ref());
+        let dialer = self.endpoints.dialer(route_id);
+        if dialer.is_some_and(|dialer| !dialer.upstream.is_empty()) {
+            return true;
+        }
+
+        let parked = dialer.and_then(|dialer| dialer.queue.parked.as_ref());
 
         match parked {
             Some(tx) => !tx.is_empty(),

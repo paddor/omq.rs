@@ -22,10 +22,7 @@ const ZMQ_LINGER: i32 = 17;
 const ZMQ_SNDHWM: i32 = 23;
 const ZMQ_DONTWAIT: i32 = 1;
 
-#[allow(dead_code)]
 const ZMQ_RCVMORE: i32 = 13;
-
-#[allow(dead_code)]
 const ZMQ_SNDMORE: i32 = 2;
 
 const ZMQ_TYPE: i32 = 16;
@@ -44,6 +41,14 @@ fn get_type(sock: *mut c_void) -> i32 {
     let mut v: i32 = 0;
     let mut sz = size_of::<i32>();
     zmq_getsockopt(sock, ZMQ_TYPE, (&mut v as *mut i32).cast(), &mut sz);
+
+    v
+}
+
+fn more_follows(sock: *mut c_void) -> i32 {
+    let mut v: i32 = 0;
+    let mut sz = size_of::<i32>();
+    zmq_getsockopt(sock, ZMQ_RCVMORE, (&mut v as *mut i32).cast(), &mut sz);
 
     v
 }
@@ -199,6 +204,68 @@ fn xpub_xsub_proxy_pattern() {
     zmq_close(xsub);
     zmq_close(pub_);
     zmq_ctx_term(ctx);
+}
+
+/// Only a first frame with a leading 0x01 or 0x00 is a subscription. All else
+/// that XSUB sends is a message, which a proxy forwards too.
+#[test]
+fn messages_of_an_xsub_pass_a_proxy() {
+    let ctx = zmq_ctx_new();
+    let xpub = zmq_socket(ctx, ZMQ_XPUB);
+    let frontend = zmq_socket(ctx, ZMQ_XPUB);
+    let backend = zmq_socket(ctx, ZMQ_XSUB);
+    let xsub = zmq_socket(ctx, ZMQ_XSUB);
+    for sock in [xpub, frontend, backend, xsub] {
+        set_linger_zero(sock);
+    }
+    helpers::set_rcvtimeo(xpub, 5000);
+
+    let upstream = helpers::bind_random_tcp(xpub);
+    let downstream = helpers::bind_random_tcp(frontend);
+    assert_eq!(zmq_connect(backend, upstream.as_ptr()), 0);
+    assert_eq!(zmq_connect(xsub, downstream.as_ptr()), 0);
+
+    let sockets = [frontend as usize, backend as usize];
+    let proxy = std::thread::spawn(move || {
+        let [frontend, backend] = sockets.map(|sock| sock as *mut c_void);
+        omq_zmq::zmq_proxy(frontend, backend, std::ptr::null_mut());
+        zmq_close(frontend);
+        zmq_close(backend);
+    });
+
+    let send = |frame: &[u8], flags| {
+        let rc = zmq_send(xsub, frame.as_ptr().cast(), frame.len(), flags);
+        assert_eq!(rc, i32::try_from(frame.len()).unwrap());
+    };
+    let recv = || {
+        let mut buf = [0u8; 64];
+        let rc = zmq_recv(xpub, buf.as_mut_ptr().cast(), buf.len(), 0);
+        assert!(rc >= 0, "a message is missing");
+        let more = more_follows(xpub);
+        (buf[..rc as usize].to_vec(), more)
+    };
+
+    // The subscription shows that both connections are up.
+    send(b"\x01topic", 0);
+    assert_eq!(recv(), (b"\x01topic".to_vec(), 0));
+
+    send(b"\x02single", 0);
+    send(b"", 0);
+    send(b"header", ZMQ_SNDMORE);
+    send(b"\x01body", 0);
+    for (frame, more) in [
+        (&b"\x02single"[..], 0),
+        (b"", 0),
+        (b"header", 1),
+        (b"\x01body", 0),
+    ] {
+        assert_eq!(recv(), (frame.to_vec(), more));
+    }
+
+    zmq_close(xsub);
+    zmq_close(xpub);
+    zmq_ctx_term(ctx);
+    proxy.join().unwrap();
 }
 
 /// Subscribes to the topic in `frame` (0x01 + topic). Returns the errno of a

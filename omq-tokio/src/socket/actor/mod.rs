@@ -161,6 +161,8 @@ struct DialerEntry {
     /// one.
     first_route: u64,
     queue: route_queue::RouteQueue,
+    /// What an XSUB sent while the route had no publisher.
+    upstream: std::collections::VecDeque<Message>,
     failed_attempts: Arc<std::sync::atomic::AtomicU32>,
     /// Set once another connection also claimed the identity of this route's
     /// peer.
@@ -377,6 +379,8 @@ struct Routing {
     joined_groups: JoinedGroups,
     /// Which XPUB subscription notifications reach the application.
     xpub_reports: xpub_reports::XpubReports,
+    /// Where XSUB queues messages for its publishers.
+    upstream: crate::engine::data_inbox::SenderLanes,
 }
 
 /// Runtime resources and receive sinks the actor hands to its peers.
@@ -446,6 +450,7 @@ impl SocketDriver {
                 subscriptions: std::collections::BTreeMap::new(),
                 joined_groups: new_joined_groups(),
                 xpub_reports: xpub_reports::XpubReports::new(&options),
+                upstream: crate::engine::data_inbox::SenderLanes::default(),
             },
             resources,
             #[cfg(feature = "dart")]
@@ -635,6 +640,7 @@ impl SocketDriver {
             SocketCommand::Join { group, ack } => self.change_topics(Command::Join(group), ack),
             SocketCommand::Leave { group, ack } => self.change_topics(Command::Leave(group), ack),
             SocketCommand::TryChangeTopics { change, ack } => self.try_change_topics(change, ack),
+            SocketCommand::SendUpstream(msg) => self.send_upstream(&msg),
             SocketCommand::Unbind { endpoint, ack } => {
                 let _ = ack.send(self.unbind(&endpoint).await);
             }

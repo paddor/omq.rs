@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `zmq_send` on a `ZMQ_XSUB` sends a message that starts with neither 0x01 nor
+  0x00 to every XPUB, as in libzmq. It became a subscription to the whole frame,
+  and an empty frame failed with `EPROTONOSUPPORT`. `zmq_proxy` ended with that
+  error when a subscriber sent an empty or multipart message.
 - A `ZMQ_SUB` or `ZMQ_XSUB` that subscribed to a topic several times keeps it
   until its last unsubscribe, also with a libzmq publisher, which lost it with
   the first one. An unsubscribe of an unknown topic sends nothing.

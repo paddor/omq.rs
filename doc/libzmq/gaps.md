@@ -124,6 +124,7 @@ down and reconnects.
 | Round-robin HWM exceeded | Blocks / EAGAIN to user | Block / DropNewest / DropOldest | **=** superset |
 | PUB/XPUB mute | Drop on HWM (`XPUB_NODROP` excepted) | Drop on HWM (`xpub_nodrop` excepted) | **=** |
 | Subscriptions far ahead of the publisher | Dropped above HWM, never blocks | Kept. A whole `ZMQ_SNDHWM` behind, `zmq_send` on XSUB, `ZMQ_SUBSCRIBE` and `zmq_join` wait for `ZMQ_SNDTIMEO`, then `EAGAIN` | **~** |
+| User messages on XSUB | To every connected XPUB, in order with the subscriptions | To every XPUB, dropped above HWM. A later subscription can overtake them. In a multipart message XSUB subscribes with the first frame only, and XPUB and PUB take no frame of it for a subscription | **~** |
 | PUB/XPUB subscription match | On send | Mostly in the fan-out lane. A new connection gets nothing older, but another subscription of a connected peer can match queued older messages | **~** |
 | Pipe termination FSM | 6-state machine with delimiter protocol | Channel close + CancellationToken | **~** simpler |
 | Multi-part rollback on pipe death | unwrite() loop, _dropping mode in lb | Whole messages are queued; no mid-message rollback | **N/A** |

@@ -55,7 +55,7 @@ public sealed class Context : IDisposable
             IntPtr raw = Native.zmq_socket(ctx, (int)type);
             if (raw == IntPtr.Zero) { int e = Native.zmq_errno(); throw new OmqException("socket", e, "socket creation failed"); }
             Errors.Check("allow_thread_migration", Native.omq_socket_allow_thread_migration(raw));
-            var socket = new Socket(this, type, new SafeSocket(raw));
+            var socket = new Socket(this, type, new SafeSocket(raw, handle!));
             // Connect reports a host name that does not resolve.
             try { socket.SetOption(SocketOption.ConnectResolve, 1); options.Apply(socket); sockets.Add(socket); return socket; }
             catch { socket.Dispose(); throw; }
@@ -112,7 +112,18 @@ public sealed class Context : IDisposable
 
     internal sealed class SafeSocket : SafeHandleZeroOrMinusOneIsInvalid
     {
-        public SafeSocket(IntPtr value) : base(true) => SetHandle(value);
+        /// Its termination waits for this socket, so it has to come later, also
+        /// when the finalizer thread releases both.
+        private readonly SafeContext context;
+
+        public SafeSocket(IntPtr value, SafeContext context) : base(true)
+        {
+            this.context = context;
+            bool added = false;
+            context.DangerousAddRef(ref added);
+            SetHandle(value);
+        }
+
         /// Registered with the native ready callback; unrooted once close returns.
         internal Readiness? Readiness { get; set; }
         protected override bool ReleaseHandle()
@@ -120,7 +131,11 @@ public sealed class Context : IDisposable
             // After a successful close no ready callback runs or follows. A
             // failed close keeps the callback state rooted.
             bool closed = Native.zmq_close(handle) == 0;
-            if (closed) Readiness?.Unroot();
+            if (closed)
+            {
+                Readiness?.Unroot();
+                context.DangerousRelease();
+            }
             return closed;
         }
     }

@@ -316,6 +316,24 @@ static async Task IdleReceivesDoNoWork()
     }
 }
 
+[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+static void Abandon(int number)
+{
+    var context = new Context();
+    var pull = context.CreateSocket(SocketType.Pull, new SocketOptions { Linger = 0 });
+    var push = context.CreateSocket(SocketType.Push, new SocketOptions { Linger = 0 });
+    pull.Bind($"inproc://dotnet-abandoned-{number}");
+    push.Connect($"inproc://dotnet-abandoned-{number}");
+}
+
+static void AbandonedSocketsAreFinalized()
+{
+    for (int i = 0; i < 10; i++) Abandon(i);
+    GC.Collect();
+    Task finalizers = Task.Run(GC.WaitForPendingFinalizers);
+    Check(finalizers.Wait(TimeSpan.FromSeconds(5)), "the finalizer thread waits for ever for a context");
+}
+
 static void RepeatedCreateDispose()
 {
     for (int i = 0; i < 100; i++)
@@ -369,6 +387,7 @@ await DisposeWakesPendingReceive();
 await IdleReceivesDoNoWork();
 await ConnectBeforeBind();
 await TryReceivePreservesMultipartAtomicity();
+AbandonedSocketsAreFinalized();
 RepeatedCreateDispose();
 SerializedThreadMigration();
 Console.WriteLine("OMQ.Net lifecycle: PASS");

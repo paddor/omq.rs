@@ -4,10 +4,15 @@
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use smallvec::SmallVec;
 
 use super::park::Parker;
+
+/// Naps of a blocking call inside a Tokio task, each twice as long as the last.
+const SHORTEST_NAP: Duration = Duration::from_micros(20);
+const LONGEST_NAP: Duration = Duration::from_millis(10);
 
 #[derive(Debug)]
 struct Unpark(Parker);
@@ -27,10 +32,41 @@ thread_local! {
     static BLOCKING_UNPARK: Arc<Unpark> = Arc::new(Unpark(Parker::current()));
 }
 
+#[derive(Debug, Default)]
+struct Woken(AtomicBool);
+
+impl std::task::Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+thread_local! {
+    /// Kept, so that a blocking call allocates nothing.
+    static YIELD_WOKEN: Arc<Woken> = Arc::default();
+}
+
+/// Whether the calling thread runs the tasks of a Tokio runtime. That runtime
+/// keeps the wake of a `yield_now` until the running task has returned.
+fn wakes_are_deferred() -> bool {
+    let woken = YIELD_WOKEN.try_with(Arc::clone).unwrap_or_default();
+    woken.0.store(false, Ordering::Relaxed);
+    let waker = std::task::Waker::from(woken.clone());
+    let mut cx = std::task::Context::from_waker(&waker);
+    let _ = std::pin::pin!(tokio::task::yield_now()).poll(&mut cx);
+
+    !woken.0.load(Ordering::Relaxed)
+}
+
 /// Poll `future` on the calling thread and park it between wakeups.
 ///
 /// Unlike a wait on a std channel, the thread may park again in a child
 /// forked after it parked here. omq-libzmq waits through it.
+///
+/// The caller may be a Tokio task that cannot return before this does. Its
+/// budget for channel operations would run out for good, so `future` is polled
+/// without one. Wakes that its runtime defers never come, so the thread looks
+/// again by itself after short naps.
 #[doc(hidden)]
 pub fn block_on<F: Future>(future: F) -> F::Output {
     let unpark = BLOCKING_UNPARK
@@ -46,14 +82,21 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
     let parker = unpark.0.clone();
     let waker = std::task::Waker::from(unpark);
     let mut cx = std::task::Context::from_waker(&waker);
-    let mut future = std::pin::pin!(future);
+    let mut future = std::pin::pin!(tokio::task::unconstrained(future));
+    let mut naps = None;
 
     loop {
         if let std::task::Poll::Ready(output) = future.as_mut().poll(&mut cx) {
             return output;
         }
 
-        parker.park();
+        let nap = naps.get_or_insert_with(|| wakes_are_deferred().then_some(SHORTEST_NAP));
+        if let Some(nap) = nap {
+            parker.park_timeout(*nap);
+            *nap = LONGEST_NAP.min(*nap * 2);
+        } else {
+            parker.park();
+        }
     }
 }
 
@@ -295,7 +338,7 @@ impl BlockingWaiter<'_> {
         }
     }
 
-    pub(crate) fn park_timeout(&self, timeout: std::time::Duration) {
+    pub(crate) fn park_timeout(&self, timeout: Duration) {
         if self.state.armed.load(Ordering::Acquire)
             && let WakeTarget::Thread(parker) = &self.state.target
         {

@@ -21,8 +21,10 @@ pub(crate) fn block_on<T>(ctx: &OmqContext, future: impl Future<Output = T>) -> 
         return Err(libc::EDEADLK);
     }
 
+    // Not `Handle::block_on`: it panics if the caller is a Tokio task.
     let handle = ctx.handle().ok_or(ETERM)?;
-    handle.block_on(race_shutdown(ctx, future))
+    let _entered = handle.enter();
+    omq_tokio::engine::block_on(race_shutdown(ctx, future))
 }
 
 /// Run `future` on the context runtime and wait for its result.

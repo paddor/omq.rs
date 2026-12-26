@@ -196,5 +196,9 @@ name = "omq_libzmq_ready_callback"
 path = "tests/ready_callback.rs"
 
 [[test]]
+name = "omq_libzmq_tokio_task"
+path = "tests/tokio_task.rs"
+
+[[test]]
 name = "omq_libzmq_recv_into"
 path = "tests/recv_into.rs"

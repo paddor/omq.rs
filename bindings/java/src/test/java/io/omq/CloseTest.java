@@ -1,10 +1,13 @@
 package io.omq;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import java.nio.ByteBuffer;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -82,6 +85,40 @@ final class CloseTest {
             }
             assertEquals("returned", closed.get(10, TimeUnit.SECONDS));
             sending.close();
+        }
+    }
+
+    @Test
+    void contextCloseEndsCallsWhileASocketLingers() throws Exception {
+        String endpoint = TestSupport.unboundTcpEndpoint();
+        try (Context receiving = OMQ.context(); Socket pull = receiving.socket(SocketType.PULL)) {
+            Context context = OMQ.context();
+            List<Socket> lingering = new ArrayList<>();
+            for (int i = 0; i < 3; i++) {
+                Socket push = context.socket(SocketType.PUSH).linger(LONG);
+                push.connect(endpoint);
+                push.send("lingers");
+                lingering.add(push);
+            }
+            List<CompletableFuture<String>> ends = new ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                Socket waiting = context.socket(SocketType.PULL);
+                ends.add(start(false, waiting::receive));
+            }
+
+            CompletableFuture<String> closed = start(false, context::close);
+
+            for (CompletableFuture<String> end : ends) {
+                assertEquals("ClosedException", end.get(10, TimeUnit.SECONDS));
+            }
+            assertFalse(closed.isDone());
+            pull.bind(endpoint);
+            for (int i = 0; i < 3; i++) {
+                assertEquals("lingers",
+                        pull.receive(Duration.ofSeconds(5)).map(Message::text).orElse("nothing"));
+            }
+            assertEquals("returned", closed.get(10, TimeUnit.SECONDS));
+            lingering.forEach(Socket::close);
         }
     }
 

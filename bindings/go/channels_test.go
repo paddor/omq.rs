@@ -54,6 +54,46 @@ func TestChannelsReportReceiveOverrun(t *testing.T) {
 	case <-runCtx.Done():
 		t.Fatal(runCtx.Err())
 	}
+	channels.Close()
+	assertRecvString(t, pull, "two")
+}
+
+func TestChannelsCloseReturnsMessageThatFoundRxFull(t *testing.T) {
+	ctx := openTestContext(t)
+	defer closeContext(t, ctx)
+	pull := newTestSocket(t, ctx, Pull)
+	defer closeSocket(t, pull)
+	push := newTestSocket(t, ctx, Push)
+	defer closeSocket(t, push)
+	bound, err := pull.Bind("inproc://go-channel-close-full")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := push.Connect(bound); err != nil {
+		t.Fatal(err)
+	}
+	channels, err := pull.Channels(context.Background(), ChannelOptions{Capacity: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 4 {
+		if err := push.SendTimeout(String(strconv.Itoa(i)), time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The worker holds the second message soon. Without that the test proves
+	// nothing, but passes.
+	time.Sleep(20 * time.Millisecond)
+	channels.Close()
+
+	for msg := range channels.Rx {
+		if got := msg.String(); got != "0" {
+			t.Fatalf("Rx has %q, want 0", got)
+		}
+	}
+	for i := 1; i < 4; i++ {
+		assertRecvString(t, pull, strconv.Itoa(i))
+	}
 }
 
 func TestChannelsCloseClosesErrors(t *testing.T) {

@@ -238,3 +238,50 @@ fn stream_connect_before_bind_applies_hwm_at_the_routing_frame() {
         assert_eq!(&received, b"beforeafter");
     }
 }
+
+/// A signal handler that returns ends the wait for room at the routing
+/// frame, as it ends every other blocking send.
+#[cfg(unix)]
+#[test]
+fn stream_send_waiting_at_the_routing_frame_returns_eintr() {
+    helpers::install_returning_signal_handler();
+    let socket = StreamSocket::new();
+    helpers::set_int_opt(socket.socket, 23, 1);
+    helpers::set_sndtimeo(socket.socket, -1);
+    // Nobody accepts, so the one message that fits stays in the queue.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let endpoint = CString::new(format!("tcp://{address}")).unwrap();
+    assert_eq!(zmq_connect(socket.socket, endpoint.as_ptr()), 0);
+    let identity = socket.identity();
+    assert_eq!(socket.send(&identity, SNDMORE, false), 5);
+    assert_eq!(socket.send(b"queued", 0, false), 6);
+
+    let (started, thread_id) = std::sync::mpsc::channel();
+    let handle = socket.socket as usize;
+    let frame = identity.clone();
+    let sender = std::thread::spawn(move || {
+        // SAFETY: pthread_self has no preconditions.
+        started
+            .send(unsafe { libc::pthread_self() } as usize)
+            .unwrap();
+        let data = frame.as_ptr().cast();
+        let rc = zmq_send(handle as *mut c_void, data, frame.len(), SNDMORE);
+        (rc, zmq_errno())
+    });
+    let thread = thread_id.recv().unwrap() as libc::pthread_t;
+    // Early signals can land before the send blocks, so keep sending.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !sender.is_finished() && Instant::now() < deadline {
+        // SAFETY: the thread is alive until it is joined below.
+        unsafe { libc::pthread_kill(thread, libc::SIGUSR1) };
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let interrupted = sender.is_finished();
+    // Ends the send in any case, so the test cannot hang.
+    zmq_ctx_shutdown(socket.context);
+    let result = sender.join().unwrap();
+    assert!(interrupted, "the signal did not end the send");
+    assert_eq!(result, (-1, libc::EINTR));
+}

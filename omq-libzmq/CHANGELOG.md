@@ -182,6 +182,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reported success and wrote nothing, so a missing CURVE key went unnoticed.
 - `zmq_strerror` has the text of libzmq for `EHOSTUNREACH`, which a mandatory
   ROUTER reports, and for `EMTHREAD`.
+- A blocking send of a STREAM identity frame returns `EINTR` when a signal
+  handler interrupts it, like every other blocking send.
+- `zmq_ctx_term` returns `EINTR` when a signal handler interrupts it, as
+  documented for libzmq. It went on waiting, so a program that catches Ctrl-C
+  could not leave while a message had no peer to go to.
 - `zmq_ctx_set` takes `ZMQ_IO_THREADS` and `ZMQ_THREAD_NAME_PREFIX` also once
   there are sockets, without effect, as in libzmq. It failed with `EINVAL`.
 - `ZMQ_HEARTBEAT_TTL` is cut to tenths of a second and refuses values above

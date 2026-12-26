@@ -76,3 +76,19 @@ pub(crate) fn set_rcvtimeo(sock: *mut c_void, ms: i32) {
 pub(crate) fn set_sndtimeo(sock: *mut c_void, ms: i32) {
     set_int_opt(sock, ZMQ_SNDTIMEO, ms);
 }
+
+/// Install a handler for SIGUSR1 that does nothing but return.
+#[cfg(unix)]
+pub(crate) fn install_returning_signal_handler() {
+    extern "C" fn on_signal(_signal: libc::c_int) {}
+    // SAFETY: the handler does nothing, which is async-signal-safe.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
+        libc::sigemptyset(&raw mut action.sa_mask);
+        assert_eq!(
+            libc::sigaction(libc::SIGUSR1, &raw const action, std::ptr::null_mut()),
+            0
+        );
+    }
+}

@@ -77,7 +77,8 @@ impl Drop for ContextShared {
     fn drop(&mut self) {
         // A forked child must not join the parent's IO threads.
         if self.owned_here() {
-            omq_zmq::zmq_ctx_term(self.as_ptr());
+            // A signal only interrupts the wait for the messages.
+            while omq_zmq::zmq_ctx_term(self.as_ptr()) != 0 && last_errno() == libc::EINTR {}
         }
     }
 }

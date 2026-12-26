@@ -97,20 +97,45 @@ fn blocking_recv_returns_eintr_when_a_signal_interrupts_it() {
     zmq_ctx_term(ctx);
 }
 
-/// Install a handler for SIGUSR1 that does nothing but return.
+/// A signal handler that returns ends `zmq_ctx_term` with `EINTR`, as in
+/// libzmq. A program can then leave although a message is not delivered, or
+/// call it again.
 #[cfg(unix)]
-fn install_returning_signal_handler() {
-    extern "C" fn on_signal(_signal: libc::c_int) {}
-    // SAFETY: the handler does nothing, which is async-signal-safe.
-    unsafe {
-        let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
-        libc::sigemptyset(&raw mut action.sa_mask);
-        assert_eq!(
-            libc::sigaction(libc::SIGUSR1, &raw const action, std::ptr::null_mut()),
-            0
-        );
+#[test]
+fn ctx_term_returns_eintr_when_a_signal_interrupts_it() {
+    helpers::install_returning_signal_handler();
+    let ctx = zmq_ctx_new();
+    let push = zmq_socket(ctx, ZMQ_PUSH);
+    let (started, thread_id) = std::sync::mpsc::channel();
+    let ctx_addr = ctx as usize;
+    let term = std::thread::spawn(move || {
+        // SAFETY: pthread_self has no preconditions.
+        started
+            .send(unsafe { libc::pthread_self() } as usize)
+            .unwrap();
+        (zmq_ctx_term(ctx_addr as *mut c_void), omq_zmq::zmq_errno())
+    });
+    let thread = thread_id.recv().unwrap() as libc::pthread_t;
+
+    // Early signals can land before the call blocks, so keep sending.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !term.is_finished() && Instant::now() < deadline {
+        // SAFETY: the thread is alive until it is joined below.
+        unsafe { libc::pthread_kill(thread, libc::SIGUSR1) };
+        std::thread::sleep(Duration::from_millis(1));
     }
+    let interrupted = term.is_finished();
+    // The context is terminated, but its handle is still valid.
+    if interrupted {
+        assert!(zmq_socket(ctx, ZMQ_PUSH).is_null());
+        assert_eq!(omq_zmq::zmq_errno(), ZMQ_ETERM);
+    }
+    // Ends the call in any case, so the test cannot hang.
+    assert_eq!(zmq_close(push), 0);
+    let result = term.join().unwrap();
+    assert!(interrupted, "the signal did not end zmq_ctx_term");
+    assert_eq!(result, (-1, libc::EINTR));
+    assert_eq!(zmq_ctx_term(ctx), 0);
 }
 
 /// What the sending thread of [`interrupted_send`] reports.
@@ -198,7 +223,7 @@ fn interrupted_send(
 #[cfg(unix)]
 #[test]
 fn blocking_send_without_a_peer_returns_eintr_when_a_signal_interrupts_it() {
-    install_returning_signal_handler();
+    helpers::install_returning_signal_handler();
     let ctx = zmq_ctx_new();
     let push = zmq_socket(ctx, ZMQ_PUSH);
     let addr = caddr("inproc://test-send-eintr-no-peer");
@@ -233,7 +258,7 @@ fn blocking_send_without_a_peer_returns_eintr_when_a_signal_interrupts_it() {
 fn blocking_send_on_a_full_queue_returns_eintr_and_keeps_staged_frames() {
     const ZMQ_SNDHWM: i32 = 23;
     const ZMQ_RCVHWM: i32 = 24;
-    install_returning_signal_handler();
+    helpers::install_returning_signal_handler();
     let ctx = zmq_ctx_new();
     let pull = zmq_socket(ctx, ZMQ_PULL);
     let push = zmq_socket(ctx, ZMQ_PUSH);

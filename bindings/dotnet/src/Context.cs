@@ -100,7 +100,15 @@ public sealed class Context : IDisposable
     internal sealed class SafeContext : SafeHandleZeroOrMinusOneIsInvalid
     {
         public SafeContext(IntPtr value) : base(true) => SetHandle(value);
-        protected override bool ReleaseHandle() => Native.zmq_ctx_term(handle) == 0;
+        protected override bool ReleaseHandle()
+        {
+            const int EINTR = 4;
+            // A signal only interrupts the wait for the messages.
+            int result;
+            do result = Native.zmq_ctx_term(handle);
+            while (result != 0 && Native.zmq_errno() == EINTR);
+            return result == 0;
+        }
     }
 
     internal sealed class SafeSocket : SafeHandleZeroOrMinusOneIsInvalid

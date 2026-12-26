@@ -252,14 +252,48 @@ fn prepare_stream_route(
 ) -> Result<(), c_int> {
     let inner = materialized(sock)?;
     match inner.check_stream_route(identity) {
-        Ok(()) => return Ok(()),
-        Err(omq_tokio::Error::WouldBlock) if !call.dontwait() => {}
-        Err(error) => return Err(map_omq_err(&error)),
+        Ok(()) => Ok(()),
+        Err(omq_tokio::Error::WouldBlock) if !call.dontwait() => {
+            wait_for_route(sock, inner, identity, call.timeout())
+        }
+        Err(error) => Err(map_omq_err(&error)),
     }
+}
 
+/// Wait up to `timeout` until the peer at `identity` has space. A signal
+/// handler ends the wait with `EINTR`.
+#[cfg(unix)]
+fn wait_for_route(
+    sock: &OmqSocket,
+    inner: &omq_tokio::Socket,
+    identity: &[u8],
+    timeout: Option<Duration>,
+) -> Result<(), c_int> {
+    let deadline = send_deadline(timeout);
+    let probe = omq_tokio::Message::from_slice(identity);
+    loop {
+        let waited = park_for_send(sock, deadline, || arm_progress_wake(sock, &probe));
+        if let Err(errno) = waited
+            && !matches!(errno, libc::EAGAIN | libc::EINTR)
+        {
+            return Err(errno);
+        }
+        // Also after a timeout or a signal: room may have appeared.
+        match inner.check_stream_route(identity) {
+            Err(omq_tokio::Error::WouldBlock) => waited?,
+            result => return result.map_err(|error| map_omq_err(&error)),
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn wait_for_route(
+    sock: &OmqSocket,
+    inner: &Arc<omq_tokio::Socket>,
+    identity: &[u8],
+    timeout: Option<Duration>,
+) -> Result<(), c_int> {
     let identity = Bytes::copy_from_slice(identity);
-    let timeout = call.timeout();
-
     run_on_socket(sock, inner, move |socket| async move {
         let ready = socket.wait_stream_route(identity);
         if let Some(timeout) = timeout {

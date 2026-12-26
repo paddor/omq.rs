@@ -118,8 +118,18 @@ impl ContextInner {
             state.raw = None;
             raw
         };
-        let rc = omq_zmq::zmq_ctx_term(raw as *mut c_void);
+        let rc = terminate_context(raw as *mut c_void);
         check_rc(rc)
+    }
+}
+
+/// End a context. A signal only interrupts the wait for its messages.
+fn terminate_context(ctx: *mut c_void) -> c_int {
+    loop {
+        let rc = omq_zmq::zmq_ctx_term(ctx);
+        if rc == 0 || omq_zmq::zmq_errno() != libc::EINTR {
+            return rc;
+        }
     }
 }
 
@@ -147,7 +157,7 @@ impl Drop for ContextInner {
         if let Ok(mut state) = self.state.lock()
             && let Some(raw) = state.raw.take()
         {
-            let _ = omq_zmq::zmq_ctx_term(raw as *mut c_void);
+            let _ = terminate_context(raw as *mut c_void);
         }
     }
 }

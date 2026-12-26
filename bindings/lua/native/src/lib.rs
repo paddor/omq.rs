@@ -421,13 +421,7 @@ impl UserData for NativeSocket {
                     LuaValue::String(payload) => {
                         this.send(payload.as_bytes().as_ref(), flags.unwrap_or(0))?;
                     }
-                    LuaValue::Table(parts) => {
-                        let mut out = Vec::new();
-                        for value in parts.sequence_values::<LuaString>() {
-                            out.push(value?.as_bytes().to_vec());
-                        }
-                        this.send_parts(&out, flags.unwrap_or(0))?;
-                    }
+                    LuaValue::Table(parts) => this.send_table(&parts, flags)?,
                     value => {
                         return Err(LuaError::external(format!(
                             "send payload must be string or table, got {}",
@@ -441,11 +435,7 @@ impl UserData for NativeSocket {
         methods.add_method(
             "send_parts",
             |_, this, (parts, flags): (Table, Option<i32>)| {
-                let mut out = Vec::new();
-                for value in parts.sequence_values::<LuaString>() {
-                    out.push(value?.as_bytes().to_vec());
-                }
-                this.send_parts(&out, flags.unwrap_or(0))?;
+                this.send_table(&parts, flags)?;
                 Ok(true)
             },
         );
@@ -590,21 +580,40 @@ impl NativeSocket {
         if rc < 0 { Err(last_error()) } else { Ok(()) }
     }
 
-    fn send_parts(&self, parts: &[Vec<u8>], flags: i32) -> LuaResult<()> {
+    fn send_table(&self, parts: &Table, flags: Option<i32>) -> LuaResult<()> {
+        let parts = parts
+            .sequence_values::<LuaString>()
+            .collect::<LuaResult<Vec<_>>>()?;
+        let bytes: Vec<_> = parts.iter().map(LuaString::as_bytes).collect();
+        let bytes: Vec<_> = bytes.iter().map(AsRef::as_ref).collect();
+        self.send_parts(&bytes, flags.unwrap_or(0))
+    }
+
+    /// Send all parts as one message, or none of them.
+    fn send_parts(&self, parts: &[&[u8]], flags: i32) -> LuaResult<()> {
         if parts.is_empty() {
             return Err(LuaError::external(
                 "multipart send requires at least one part",
             ));
         }
-        for (idx, part) in parts.iter().enumerate() {
-            let part_flags = if idx + 1 == parts.len() {
-                flags
-            } else {
-                flags | ZMQ_SNDMORE
-            };
-            self.send(part, part_flags)?;
+        if flags & ZMQ_SNDMORE != 0 {
+            // The caller sends the rest of this message later.
+            return parts.iter().try_for_each(|part| self.send(part, flags));
         }
-        Ok(())
+        let mut buffers: Vec<_> = parts
+            .iter()
+            .map(|part| omq_zmq::ZmqIovec {
+                iov_base: part.as_ptr().cast_mut().cast(),
+                iov_len: part.len(),
+            })
+            .collect();
+        let rc = omq_zmq::zmq_sendiov(
+            self.inner.ptr()?,
+            buffers.as_mut_ptr(),
+            buffers.len(),
+            flags | ZMQ_SNDMORE,
+        );
+        if rc < 0 { Err(last_error()) } else { Ok(()) }
     }
 
     fn send_routed(&self, routing_id: u32, payload: &[u8], flags: i32) -> LuaResult<()> {
@@ -1332,27 +1341,27 @@ fn raw_socket_send_parts_at(
         return Err("multipart send requires at least one part".to_owned());
     }
     let table_index = unsafe { ffi::lua_absindex(state, table_index) };
+    let mut parts = Vec::with_capacity(len);
     for idx in 1..=len {
+        let idx = idx.try_into().map_err(|_| "multipart index overflow")?;
+        // Raw access, so the table keeps the string that is popped here.
         unsafe {
-            ffi::lua_geti(
-                state,
-                table_index,
-                idx.try_into().map_err(|_| "multipart index overflow")?,
-            );
+            ffi::lua_rawgeti(state, table_index, idx);
         }
-        let payload = lua_string_bytes(state, -1);
-        let part_flags = if idx == len {
-            flags
-        } else {
-            flags | ZMQ_SNDMORE
-        };
-        let result = payload.and_then(|payload| raw_socket_send_bytes(socket, payload, part_flags));
+        let part = lua_string_bytes(state, -1).map_err(|_| {
+            format!(
+                "part {idx} must be string, got {}",
+                lua_type_name(state, -1)
+            )
+        });
         unsafe {
             ffi::lua_pop(state, 1);
         }
-        result?;
+        parts.push(part?);
     }
-    Ok(())
+    socket
+        .send_parts(&parts, flags)
+        .map_err(|err| err.to_string())
 }
 
 fn raw_socket_recv_bounded(

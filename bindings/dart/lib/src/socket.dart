@@ -28,6 +28,9 @@ final class Socket {
   Uint8List? _tail;
   bool _flushing = false;
 
+  /// The last waiting [send] for each destination.
+  final Map<Object, Future<void>> _waitingSends = {};
+
   /// Has an inproc endpoint, so sends may run a Dart ready callback inline
   /// and must not be leaf calls.
   bool _inproc = false;
@@ -268,15 +271,40 @@ final class Socket {
   }
 
   /// Sends [message] once the socket accepts it.
+  ///
+  /// Messages go out in the order of the calls, also when their futures are
+  /// not awaited in between. [trySend] and [sendSync] do not queue up behind
+  /// a send that waits.
   Future<void> send(Message message) async {
-    if (!_trySendNow(_require('send'), message)) return _sendLater(message);
+    final handle = _require('send');
+    final mustWait = _waitingSends.isNotEmpty && _waitingSends.containsKey(_destination(message));
+    if (mustWait || !_trySendNow(handle, message)) return _sendLater(message);
     if (_tail != null) await _finishTail();
   }
 
+  /// Messages with the same destination keep their order. One peer that is
+  /// full must not hold up the messages for the others.
+  Object _destination(Message message) => switch (type) {
+    SocketType.router || SocketType.stream => String.fromCharCodes(message.frames.first),
+    _ => message.routingId,
+  };
+
   Future<void> _sendLater(Message message) async {
-    var attempts = 0;
-    while (!_trySendNow(_require('send'), message)) {
-      await _waitFor(zmqPollout, attempts++);
+    final destination = _destination(message);
+    final before = _waitingSends[destination];
+    final turn = Completer<void>();
+    _waitingSends[destination] = turn.future;
+    try {
+      if (before != null) await before;
+      var attempts = 0;
+      while (!_trySendNow(_require('send'), message)) {
+        await _waitFor(zmqPollout, attempts++);
+      }
+    } finally {
+      if (identical(_waitingSends[destination], turn.future)) {
+        unawaited(_waitingSends.remove(destination));
+      }
+      turn.complete();
     }
     if (_tail != null) await _finishTail();
   }

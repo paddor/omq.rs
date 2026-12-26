@@ -79,6 +79,64 @@ void main() {
     expect((await pull.receive(timeout: wait)).text, 'first');
   });
 
+  test('sends that are not awaited keep the order of the calls', () async {
+    const count = 1000;
+    const options = SocketOptions(linger: Duration.zero, sendHwm: 5, receiveHwm: 5);
+    final context = testContext();
+    final push = context.socket(SocketType.push, options);
+    final pull = context.socket(SocketType.pull, options);
+    final endpoint = push.bind('tcp://127.0.0.1:*');
+    final sends = <Future<void>>[];
+    void sendSome(int some) {
+      for (var i = 0; i < some && sends.length < count; i++) {
+        final body = bytes('${sends.length}');
+        sends.add(push.send(sends.length.isEven ? Message(body) : Message.multipart([body, body])));
+      }
+    }
+
+    sendSome(100);
+    pull.connect(endpoint);
+    for (var i = 0; i < count; i++) {
+      // More sends while earlier ones wait.
+      sendSome(3);
+      final message = await pull.receive(timeout: wait);
+      expect(message.frames.first, bytes('$i'));
+    }
+    await Future.wait(sends).timeout(wait);
+  });
+
+  test('a send that waits for one peer does not hold up another', () async {
+    final context = testContext();
+    const options = SocketOptions(linger: Duration.zero, sendHwm: 1, receiveHwm: 1);
+    final (server, full) = pair(
+      context,
+      SocketType.server,
+      SocketType.client,
+      endpoint: inproc('full-peer'),
+      serverOptions: options,
+      clientOptions: options,
+    );
+    final free = context.socket(SocketType.client, options)..connect(server.lastEndpoint);
+    full.sendSync(Message.text('hello'));
+    final fullId = (await server.receive(timeout: wait)).routingId;
+    free.sendSync(Message.text('hello'));
+    final freeId = (await server.receive(timeout: wait)).routingId;
+
+    var sent = 0;
+    while (server.trySend(Message.text('x', routingId: fullId))) {
+      sent++;
+      if (sent > 100000) fail('server never blocked');
+    }
+    final waiting = server.send(Message.text('last', routingId: fullId));
+    await server.send(Message.text('y', routingId: freeId)).timeout(wait);
+    expect((await free.receive(timeout: wait)).text, 'y');
+    for (var i = 0; i < sent; i++) {
+      expect((await full.receive(timeout: wait)).text, 'x');
+    }
+    expect((await full.receive(timeout: wait)).text, 'last');
+    await waiting.timeout(wait);
+  });
+
   test('concurrent receives each get one message', () async {
     final (pull, push) = pair(testContext(), SocketType.pull, SocketType.push);
     final pending = [for (var index = 0; index < 10; index++) pull.receive(timeout: wait)];

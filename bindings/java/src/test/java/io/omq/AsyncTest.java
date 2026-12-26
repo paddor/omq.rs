@@ -285,6 +285,30 @@ final class AsyncTest {
     }
 
     @Test
+    void receiveAnyOnABusySocketHoldsUpNoOtherSocket() throws Exception {
+        try (Context context = OMQ.context();
+             Socket idle = context.socket(SocketType.PULL);
+             Socket pull = context.socket(SocketType.PULL);
+             Socket push = context.socket(SocketType.PUSH);
+             Socket busy = context.socket(SocketType.PULL)) {
+            push.connect(pull.bind(TestSupport.inprocEndpoint("java-receive-any-busy")));
+            CompletableFuture.runAsync(busy::receive);
+            Thread heldUp;
+            do {
+                // Waits for the receive, if that has begun.
+                heldUp = Thread.ofPlatform().daemon().start(() -> OMQ.receiveAny(idle, busy));
+                heldUp.join(100);
+            } while (!heldUp.isAlive());
+
+            CompletableFuture<ReceiveEvent> event =
+                    CompletableFuture.supplyAsync(() -> OMQ.receiveAny(pull).join());
+            push.send("message");
+            assertEquals("message", event.get(5, TimeUnit.SECONDS).message().text());
+            CompletableFuture.runAsync(idle::close).get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
     void receiveAnyDurationCompletesWithMessage() throws Exception {
         try (Context context = OMQ.context();
              Socket pull1 = context.socket(SocketType.PULL);

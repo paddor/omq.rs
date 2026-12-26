@@ -16,6 +16,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.LongConsumer;
 import java.util.function.LongFunction;
 import java.util.function.Predicate;
@@ -1759,14 +1760,16 @@ public final class Socket implements AutoCloseable {
         }
     }
 
-    long nativeHandle() {
-        synchronized (state) {
-            return state.handle();
-        }
+    /**
+     * Returns the native socket, which stays until {@link #endUse}. Unlike the monitor, this does
+     * not wait for other calls. Hold it only for a moment.
+     */
+    long use() {
+        return state.use();
     }
 
-    Object nativeMonitor() {
-        return state;
+    void endUse() {
+        state.freeing.readLock().unlock();
     }
 
     private void withHandleVoid(LongConsumer action) {
@@ -1796,11 +1799,14 @@ public final class Socket implements AutoCloseable {
         state.recvRing.leaveMessagesTo(receive);
     }
 
-    Optional<ReceiveEvent> tryReceiveCachedEvent() {
+    Optional<ReceiveEvent> takeCachedOrLeaveMessagesTo(NativeFuture<?> receive) {
         synchronized (state) {
             state.handle();
-            return state.recvRing.tryReceiveCachedMessage()
-                    .map(message -> new ReceiveEvent(this, message));
+            Optional<Message> cached = state.recvRing.tryReceiveCachedMessage();
+            if (cached.isEmpty()) {
+                leaveMessagesTo(receive);
+            }
+            return cached.map(message -> new ReceiveEvent(this, message));
         }
     }
 
@@ -1954,6 +1960,8 @@ public final class Socket implements AutoCloseable {
         private final Set<State> owner;
         private final SendRing sendRing = new SendRing();
         private final RecvRing recvRing = new RecvRing();
+        /** Write-locked to free the native socket. */
+        private final ReentrantReadWriteLock freeing = new ReentrantReadWriteLock();
 
         private State(long handle, Set<State> owner) {
             this.handle = new AtomicLong(handle);
@@ -1971,6 +1979,18 @@ public final class Socket implements AutoCloseable {
                 throw new ClosedException("socket closed");
             }
             return handle;
+        }
+
+        private long use() {
+            if (!freeing.readLock().tryLock()) {
+                throw new ClosedException("socket closed");
+            }
+            try {
+                return handle();
+            } catch (ClosedException closed) {
+                freeing.readLock().unlock();
+                throw closed;
+            }
         }
 
         void close() {
@@ -2012,7 +2032,12 @@ public final class Socket implements AutoCloseable {
                 synchronized (this) {
                     sendRing.close();
                     recvRing.close();
-                    Native.socketClose(handle);
+                    freeing.writeLock().lock();
+                    try {
+                        Native.socketClose(handle);
+                    } finally {
+                        freeing.writeLock().unlock();
+                    }
                 }
             }
             owner.remove(this);

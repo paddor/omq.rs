@@ -14,7 +14,8 @@ performance, or support for every draft/platform feature.
 - Transports: `inproc://`, `tcp://`, `ipc://`, `ws://`, and `wss://`.
   The optional `quic` feature adds `quic://` for native OMQ peers.
 - Security mechanisms: NULL, PLAIN, CURVE. GSSAPI option constants exist for
-  ABI compatibility but GSSAPI authentication is not implemented.
+  ABI compatibility. Setting one fails with `EINVAL`, as in a libzmq without
+  GSSAPI.
 - Socket types: PAIR, PUB/SUB, REQ/REP, DEALER/ROUTER, PULL/PUSH, XPUB/XSUB,
   STREAM, SERVER/CLIENT, RADIO/DISH, GATHER/SCATTER, PEER, CHANNEL.
 - C++ users should use upstream cppzmq directly. The staged compat package
@@ -51,8 +52,12 @@ Socket options fall into three groups:
 - State options, such as `ZMQ_TYPE`, `ZMQ_EVENTS`, `ZMQ_FD`, `ZMQ_RCVMORE`,
   `ZMQ_LAST_ENDPOINT`, and `ZMQ_MECHANISM`.
 - Compatibility defaults/no-ops for legacy or transport-specific options that
-  do not map to omq-tokio behavior, such as SOCKS, GSSAPI, VMCI, NORM,
-  multicast tuning, batch sizes, busy-poll, and most XPUB manual knobs.
+  do not map to omq-tokio behavior, such as VMCI, NORM, multicast tuning,
+  batch sizes, busy-poll, and most XPUB manual knobs.
+
+`zmq_setsockopt()` fails with `EINVAL` for the values and socket types that
+libzmq refuses. `ZMQ_SOCKS_PROXY` fails for every proxy, as OMQ would connect
+directly.
 
 Set the options before the first bind, connect, send or receive.
 Subscriptions, joins and `zmq_socket_monitor()` may come first. After that, only
@@ -76,8 +81,8 @@ These options are accepted without an error and have no effect:
 - Network and scheduling: `ZMQ_AFFINITY`, `ZMQ_TOS`, `ZMQ_PRIORITY`,
   `ZMQ_BINDTODEVICE`, `ZMQ_USE_FD`, `ZMQ_BUSY_POLL`, `ZMQ_IN_BATCH_SIZE`,
   `ZMQ_OUT_BATCH_SIZE`, `ZMQ_LOOPBACK_FASTPATH`, `ZMQ_RATE`,
-  `ZMQ_RECOVERY_IVL`, and all `ZMQ_MULTICAST_*`, `ZMQ_SOCKS_*`,
-  `ZMQ_GSSAPI_*`, `ZMQ_VMCI_*` and `ZMQ_NORM_*` options.
+  `ZMQ_RECOVERY_IVL`, and all `ZMQ_MULTICAST_*`, `ZMQ_VMCI_*` and
+  `ZMQ_NORM_*` options.
 
 A program that depends on one of the first three groups does not work with OMQ.
 

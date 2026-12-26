@@ -139,7 +139,6 @@ pub(super) const ZERO_I32: &[c_int] = &[
     ZMQ_GSSAPI_PLAINTEXT,
     ZMQ_XPUB_MANUAL,
     ZMQ_INVERT_MATCHING,
-    ZMQ_THREAD_SAFE,
     ZMQ_VMCI_CONNECT_TIMEOUT,
     ZMQ_GSSAPI_PRINCIPAL_NAMETYPE,
     ZMQ_GSSAPI_SERVICE_PRINCIPAL_NAMETYPE,
@@ -153,7 +152,6 @@ pub(super) const ZERO_I32: &[c_int] = &[
     ZMQ_PRIORITY,
     ZMQ_BUSY_POLL,
     ZMQ_XSUB_VERBOSE_UNSUBSCRIBE,
-    ZMQ_TOPICS_COUNT,
     ZMQ_NORM_MODE,
     ZMQ_NORM_UNICAST_NACK,
     ZMQ_NORM_BUFFER_SIZE,
@@ -195,6 +193,8 @@ pub(super) const EMPTY_BYTES: &[c_int] = &[
 
 /// Readable state that cannot be set.
 pub(super) const READ_ONLY: &[c_int] = &[
+    ZMQ_THREAD_SAFE,
+    ZMQ_TOPICS_COUNT,
     ZMQ_RCVMORE,
     ZMQ_FD,
     ZMQ_EVENTS,
@@ -204,20 +204,12 @@ pub(super) const READ_ONLY: &[c_int] = &[
 ];
 
 /// Whether `zmq_setsockopt` accepts `option` as a no-op: every fixed-value
-/// option (the lists above plus `ZMQ_MULTICAST_MAXTPDU` and `ZMQ_USE_FD`)
-/// and every read-only one.
+/// option (the lists above plus `ZMQ_MULTICAST_MAXTPDU` and `ZMQ_USE_FD`).
 pub(super) fn is_ignored_on_set(option: c_int) -> bool {
     matches!(option, ZMQ_MULTICAST_MAXTPDU | ZMQ_USE_FD)
-        || [
-            ONE_I32,
-            ZERO_I32,
-            ZERO_I64,
-            EMPTY_STRING,
-            EMPTY_BYTES,
-            READ_ONLY,
-        ]
-        .iter()
-        .any(|codes| codes.contains(&option))
+        || [ONE_I32, ZERO_I32, ZERO_I64, EMPTY_STRING, EMPTY_BYTES]
+            .iter()
+            .any(|codes| codes.contains(&option))
 }
 
 pub(super) const ZMQ_POLLIN: c_int = crate::consts::ZMQ_POLLIN;

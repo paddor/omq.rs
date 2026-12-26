@@ -230,18 +230,19 @@ fn getsockopt_rejects_too_small_or_null_outputs() {
 }
 
 #[test]
-fn read_only_options_accept_set_without_corrupting_state() {
+fn read_only_options_refuse_a_value() {
     let ctx = zmq_ctx_new();
     let sock = zmq_socket(ctx, ZMQ_PUSH);
 
     assert_eq!(get_i32(sock, ZMQ_TYPE), ZMQ_PUSH);
-    assert_eq!(set_i32(sock, ZMQ_TYPE, ZMQ_PULL), 0);
+    assert_eq!(set_i32(sock, ZMQ_TYPE, ZMQ_PULL), -1);
+    assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
     assert_eq!(get_i32(sock, ZMQ_TYPE), ZMQ_PUSH);
 
     // Like libzmq, a PUSH without a pipe is not writable.
     let events = get_i32(sock, ZMQ_EVENTS);
     assert_eq!(events & ZMQ_POLLOUT, 0);
-    assert_eq!(set_i32(sock, ZMQ_EVENTS, 0), 0);
+    assert_eq!(set_i32(sock, ZMQ_EVENTS, 0), -1);
     assert_eq!(get_i32(sock, ZMQ_EVENTS), events);
 
     zmq_close(sock);

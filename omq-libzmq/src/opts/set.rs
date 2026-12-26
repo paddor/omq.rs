@@ -61,6 +61,8 @@ pub extern "C" fn zmq_setsockopt(
 }
 
 fn set_option(sock_arc: &Arc<OmqSocket>, option: c_int, optval: OptIn) -> Result<(), c_int> {
+    super::check::check(sock_arc.socket_type, option, optval)?;
+
     #[cfg(feature = "quic")]
     if quic::set(sock_arc, option, optval)? {
         return Ok(());
@@ -292,6 +294,12 @@ fn set_reconnect_option(
     Ok(true)
 }
 
+/// The TTL as a PING carries it: 16 bits that count tenths of a second.
+fn heartbeat_ttl(optval: OptIn) -> Result<Option<Duration>, c_int> {
+    let deciseconds = u16::try_from(optval.i32()? / 100).map_err(|_| libc::EINVAL)?;
+    Ok((deciseconds > 0).then(|| Duration::from_millis(u64::from(deciseconds) * 100)))
+}
+
 /// ZMTP heartbeat timing.
 fn set_heartbeat_option(
     sock_arc: &Arc<OmqSocket>,
@@ -303,7 +311,7 @@ fn set_heartbeat_option(
             overlay(sock_arc)?.heartbeat.ivl = optval.millis()?;
         }
         ZMQ_HEARTBEAT_TTL => {
-            overlay(sock_arc)?.heartbeat.ttl = optval.millis()?;
+            overlay(sock_arc)?.heartbeat.ttl = heartbeat_ttl(optval)?;
         }
         ZMQ_HEARTBEAT_TIMEOUT => {
             overlay(sock_arc)?.heartbeat.timeout = optval.millis()?;

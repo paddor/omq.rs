@@ -116,9 +116,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reaches another client after a broker has started again.
 - `ZMQ_ROUTING_ID` takes every identity of at most 255 bytes. One of nine bytes
   with a leading zero byte failed with `EINVAL`.
+- `zmq_setsockopt` fails with `EINVAL` where libzmq does: for values out of range
+  or of the wrong size, read-only options, and options of another socket type.
+  It returned 0 and ignored them, or took a timeout of -2 as no timeout.
+  `ZMQ_SUBSCRIBE` on such a socket failed with `EPROTONOSUPPORT`.
+- The `ZMQ_GSSAPI_*` options and `ZMQ_SOCKS_PROXY` fail with `EINVAL`. OMQ has
+  neither, and accepted them: a program that asked for this security ran
+  without any, and one that asked for a proxy connected directly.
 - Messages of 2 GiB and more can be sent and received. A send failed with
   `EMSGSIZE`, and so did a receive, which lost the message. As in libzmq, the
   calls return `INT_MAX` for them; `zmq_msg_size` has the length.
+- `ZMQ_HEARTBEAT_TTL` is cut to tenths of a second and refuses values above
+  6553599 with `EINVAL`, as documented by libzmq. Such a value was accepted, and
+  `zmq_bind` or `zmq_connect` then failed.
+- `ZMQ_SNDBUF` and `ZMQ_RCVBUF` read back as -1 while they are not set, as in
+  libzmq, not 0.
 
 ## [0.19.0] - 2026-12-24
 

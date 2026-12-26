@@ -275,7 +275,7 @@ fn fixed_option_lists_are_disjoint() {
     let mut seen = std::collections::HashSet::new();
     for code in lists.iter().flat_map(|list| list.iter()) {
         assert!(seen.insert(*code), "option {code} listed twice");
-        assert!(is_ignored_on_set(*code));
+        assert_ne!(is_ignored_on_set(*code), READ_ONLY.contains(code));
     }
 
     assert_eq!(seen.len(), 60);

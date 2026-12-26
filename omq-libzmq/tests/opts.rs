@@ -570,6 +570,30 @@ fn heartbeat_roundtrip() {
     zmq_ctx_term(ctx);
 }
 
+/// A PING carries the TTL as 16 bits that count tenths of a second.
+#[test]
+fn heartbeat_ttl_is_what_a_ping_can_carry() {
+    let ctx = zmq_ctx_new();
+    let s = zmq_socket(ctx, ZMQ_PUSH);
+
+    for (set, get) in [(3299, 3200), (99, 0), (6_553_599, 6_553_500)] {
+        assert_eq!(set_i32(s, ZMQ_HEARTBEAT_TTL, set), 0);
+        assert_eq!(get_i32(s, ZMQ_HEARTBEAT_TTL), get);
+    }
+
+    for refused in [6_553_600, -100] {
+        assert_eq!(set_i32(s, ZMQ_HEARTBEAT_TTL, refused), -1);
+        assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
+    }
+
+    assert_eq!(get_i32(s, ZMQ_HEARTBEAT_TTL), 6_553_500);
+    let endpoint = std::ffi::CString::new("tcp://127.0.0.1:*").unwrap();
+    assert_eq!(omq_zmq::zmq_bind(s, endpoint.as_ptr()), 0);
+
+    zmq_close(s);
+    zmq_ctx_term(ctx);
+}
+
 #[test]
 fn handshake_ivl_roundtrip() {
     let ctx = zmq_ctx_new();
@@ -974,6 +998,10 @@ fn sndbuf_rcvbuf_roundtrip() {
     let ctx = zmq_ctx_new();
     let s = zmq_socket(ctx, ZMQ_PUSH);
 
+    // -1 leaves the size to the operating system.
+    assert_eq!(get_i32(s, ZMQ_SNDBUF), -1);
+    assert_eq!(get_i32(s, ZMQ_RCVBUF), -1);
+
     set_i32(s, ZMQ_SNDBUF, 65_536);
     assert_eq!(get_i32(s, ZMQ_SNDBUF), 65_536);
 
@@ -1147,29 +1175,78 @@ fn backlog_defaults_to_1024_and_rejects_negative() {
 }
 
 #[test]
-fn compat_noop_options_roundtrip() {
+fn flags_and_connect_timeout_roundtrip() {
     let ctx = zmq_ctx_new();
-    let s = zmq_socket(ctx, ZMQ_PUSH);
+    for (kind, option, value) in [
+        (ZMQ_PUSH, ZMQ_IMMEDIATE, 1),
+        (ZMQ_PUSH, ZMQ_CONNECT_TIMEOUT, 5000),
+        (ZMQ_REQ, ZMQ_PROBE_ROUTER, 1),
+        (ZMQ_REQ, ZMQ_REQ_CORRELATE, 1),
+        (ZMQ_REQ, ZMQ_REQ_RELAXED, 1),
+        (ZMQ_XPUB, ZMQ_XPUB_NODROP, 1),
+    ] {
+        let s = zmq_socket(ctx, kind);
+        assert_eq!(set_i32(s, option, value), 0);
+        assert_eq!(get_i32(s, option), value);
+        zmq_close(s);
+    }
+    zmq_ctx_term(ctx);
+}
 
-    assert_eq!(set_i32(s, ZMQ_IMMEDIATE, 1), 0);
-    assert_eq!(get_i32(s, ZMQ_IMMEDIATE), 1);
+/// Each with `EINVAL`, as in libzmq.
+#[test]
+fn options_of_other_sockets_and_bad_values_are_refused() {
+    fn refuse(socket: *mut c_void, option: i32, value: &[u8]) {
+        let rc = set_bytes(socket, option, value);
+        let refused = (rc, omq_zmq::zmq_errno());
+        assert_eq!(refused, (-1, libc::EINVAL), "option {option}: {value:?}");
+    }
 
-    assert_eq!(set_i32(s, ZMQ_CONNECT_TIMEOUT, 5000), 0);
-    assert_eq!(get_i32(s, ZMQ_CONNECT_TIMEOUT), 5000);
+    let ctx = zmq_ctx_new();
+    let push = zmq_socket(ctx, ZMQ_PUSH);
+    let one = 1_i32.to_ne_bytes();
 
-    assert_eq!(set_i32(s, ZMQ_PROBE_ROUTER, 1), 0);
-    assert_eq!(get_i32(s, ZMQ_PROBE_ROUTER), 1);
+    // Read-only, or of another socket type or the context.
+    let state = [13, 14, 15, ZMQ_TYPE, 32, ZMQ_MECHANISM, 81, 116];
+    let types = [6, 7, 33, 40, 41, 51, 52, 53, 56, 61, 69, 70, 71, 72, 73, 78];
+    // GSSAPI, which this library does not have.
+    let gssapi = [62, 63, 64, 65, 90, 91];
+    for option in state.iter().chain(&types).chain(&gssapi) {
+        refuse(push, *option, &one);
+    }
 
-    assert_eq!(set_i32(s, ZMQ_REQ_CORRELATE, 1), 0);
-    assert_eq!(get_i32(s, ZMQ_REQ_CORRELATE), 1);
+    // The traffic would not go through this proxy.
+    refuse(push, 68, b"127.0.0.1:1080");
+    assert_eq!(set_bytes(push, 68, b""), 0);
 
-    assert_eq!(set_i32(s, ZMQ_REQ_RELAXED, 1), 0);
-    assert_eq!(get_i32(s, ZMQ_REQ_RELAXED), 1);
+    for (option, values) in [
+        (ZMQ_LINGER, [-2, i32::MIN]),
+        (ZMQ_SNDTIMEO, [-2, i32::MIN]),
+        (ZMQ_RCVTIMEO, [-2, i32::MIN]),
+        (ZMQ_RECONNECT_IVL, [-2, i32::MIN]),
+        (ZMQ_RECONNECT_IVL_MAX, [-1, i32::MIN]),
+        (ZMQ_HANDSHAKE_IVL, [-1, i32::MIN]),
+        (ZMQ_HEARTBEAT_IVL, [-1, i32::MIN]),
+        (ZMQ_HEARTBEAT_TIMEOUT, [-1, i32::MIN]),
+        (ZMQ_HEARTBEAT_TTL, [-100, 6_553_600]),
+        (ZMQ_CONNECT_TIMEOUT, [-1, i32::MIN]),
+        (ZMQ_IMMEDIATE, [-1, 2]),
+        (ZMQ_CONFLATE, [-1, 2]),
+        (ZMQ_CURVE_SERVER, [-1, 2]),
+        (ZMQ_PLAIN_SERVER, [-1, 2]),
+        (ZMQ_TCP_KEEPALIVE, [-2, 2]),
+        (ZMQ_SNDBUF, [-2, i32::MIN]),
+    ] {
+        let before = get_i32(push, option);
+        for value in values {
+            refuse(push, option, &value.to_ne_bytes());
+        }
+        refuse(push, option, &1_i64.to_ne_bytes());
+        refuse(push, option, &[1]);
+        assert_eq!(get_i32(push, option), before);
+    }
 
-    assert_eq!(set_i32(s, ZMQ_XPUB_NODROP, 1), 0);
-    assert_eq!(get_i32(s, ZMQ_XPUB_NODROP), 1);
-
-    zmq_close(s);
+    zmq_close(push);
     zmq_ctx_term(ctx);
 }
 
@@ -1216,11 +1293,12 @@ fn wss_options_roundtrip() {
 #[test]
 fn silent_noop_options_accepted() {
     let ctx = zmq_ctx_new();
-    let s = zmq_socket(ctx, ZMQ_PUSH);
+    let s = zmq_socket(ctx, ZMQ_ROUTER);
 
-    for opt in [4, 8, 9, 25, 57, 61, 68, 74, 80, 92, 96, 97] {
+    for opt in [8, 9, 25, 57, 61, 74, 80, 92, 96, 97] {
         assert_eq!(set_i32(s, opt, 1), 0, "option {opt} should be accepted");
     }
+    assert_eq!(set_bytes(s, 4, &1_u64.to_ne_bytes()), 0);
 
     zmq_close(s);
     zmq_ctx_term(ctx);

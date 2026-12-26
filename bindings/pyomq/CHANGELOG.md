@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A forked child no longer connects a synchronous socket to an endpoint that the
+  parent had left with `disconnect()`, nor binds one it had left with `unbind()`.
 - `Poller` and `select()` watch descriptors and objects with `fileno()` next to
   sockets, as in pyzmq, except on Windows. They raised `AttributeError`.
   `sock in poller` works.

@@ -520,7 +520,11 @@ module OMQ
       # @raise [IO::TimeoutError] if timeout expires
       def wait_readable(timeout: @recv_timeout)
         ensure_materialized
-        wait_for(@recv_io, timeout, "receive timed out")
+        as_waiter(:recv_waiting) do
+          raise IOError, "socket closed" if closed?
+
+          wait_for(@recv_io, timeout, "receive timed out")
+        end
         true
       end
 
@@ -604,9 +608,10 @@ module OMQ
         return self if @peer_connected
 
         ensure_materialized
-        wait_for_native_fd(@native.peer_connected_fd, timeout, "peer connection timed out")
-        raise IOError, "socket closed" if closed?
-
+        @peer_io ||= signal_io(@native.peer_connected_fd)
+        wait_until(:peer_waiting, @peer_io, timeout, "peer connection timed out") do
+          @native.peer_connected?
+        end
         @peer_connected = true
         self
       end
@@ -622,9 +627,10 @@ module OMQ
         return self if @subscriber_joined
 
         ensure_materialized
-        wait_for_native_fd(@native.subscriber_joined_fd, timeout, "subscriber timed out")
-        raise IOError, "socket closed" if closed?
-
+        @subscriber_io ||= signal_io(@native.subscriber_joined_fd)
+        wait_until(:subscriber_waiting, @subscriber_io, timeout, "subscriber timed out") do
+          @native.subscriber_joined?
+        end
         @subscriber_joined = true
         self
       end
@@ -656,20 +662,14 @@ module OMQ
         return if closed?
 
         ensure_materialized
-        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout if timeout
-
-        loop do
-          return if closed?
-
-          fd = @native.monitor_fd
-          event = @native.try_recv_monitor
-          return event if event
-
-          remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC) if deadline
-          raise IO::TimeoutError, "monitor receive timed out" if remaining && remaining <= 0
-
-          wait_for_native_fd(fd, remaining, "monitor receive timed out")
+        @monitor_io ||= signal_io(@native.monitor_fd)
+        wait_until(:monitor_waiting, @monitor_io, timeout, "monitor receive timed out") do
+          # Asks for a signal. An event that comes after this poll gives one.
+          @native.monitor_fd
+          @native.try_recv_monitor
         end
+      rescue IOError
+        raise unless closed?
       end
 
       # Attempts to receive monitor event without blocking.
@@ -697,8 +697,6 @@ module OMQ
 
           fd = @native.close_start(linger)
           wait_for_close(fd) if fd
-          close_wrapper(@recv_io)
-          close_wrapper(@send_io)
         end
         nil
       end
@@ -720,8 +718,8 @@ module OMQ
           raise IOError, "socket closed" if closed?
 
           @native.materialize
-          @recv_io = IO.for_fd(@native.recv_fd, autoclose: false)
-          @send_io = IO.for_fd(@native.send_fd, autoclose: false)
+          @recv_io = signal_io(@native.recv_fd)
+          @send_io = signal_io(@native.send_fd)
           @materialized = true
         end
       end
@@ -791,16 +789,38 @@ module OMQ
         end
       end
 
-      # Waits for signals until the block returns a value. One signal wakes
+      # Wraps a descriptor of the native socket. The wrapper is never closed:
+      # Ruby would raise in all threads that wait on that descriptor number,
+      # which may belong to another file by then.
+      def signal_io(fd)
+        IO.for_fd(fd, autoclose: false)
+      rescue Errno::EBADF
+        raise unless closed?
+
+        raise IOError, "socket closed"
+      end
+
+      # Counts the caller among those that wait for a signal. One signal wakes
       # one of the threads and fibers that wait, so each passes it on when it
-      # leaves.
-      def wait_until(waiting, io, timeout, message)
-        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout if timeout
+      # leaves. The descriptors stay open until all have left.
+      def as_waiter(waiting)
         signal_due = @native.public_send(waiting, true)
         begin
+          yield signal_due
+        ensure
+          @native.public_send(waiting, false)
+        end
+      end
+
+      # Waits for signals until the block returns a value.
+      def wait_until(waiting, io, timeout, message)
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout if timeout
+        as_waiter(waiting) do |signal_due|
           loop do
             if signal_due
-              remaining = [deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC), 0].max if deadline
+              remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC) if deadline
+              raise IO::TimeoutError, message if remaining && remaining <= 0
+
               wait_for(io, remaining, message)
             end
             raise IOError, "socket closed" if closed?
@@ -810,34 +830,18 @@ module OMQ
 
             signal_due = true
           end
-        ensure
-          @native.public_send(waiting, false)
         end
       end
 
       def wait_for(io, timeout, message)
-        ready = io.wait_readable(timeout)
-        raise IO::TimeoutError, message unless ready
+        raise IO::TimeoutError, message unless io.wait_readable(timeout)
 
         drain(io)
-      rescue Errno::EBADF
-        raise IOError, "socket closed" if closed?
-
-        raise
-      end
-
-      def wait_for_native_fd(fd, timeout, message)
-        io = IO.for_fd(fd, autoclose: false)
-        wait_for(io, timeout, message)
-      ensure
-        close_wrapper(io)
       end
 
       def wait_for_close(fd)
-        io = IO.for_fd(fd, autoclose: false)
+        io = signal_io(fd)
         io.wait_readable until @native.close_done?
-      ensure
-        close_wrapper(io)
       end
 
       def drain(io)
@@ -845,11 +849,6 @@ module OMQ
           result = io.read_nonblock(256, exception: false)
           break if result == :wait_readable || result.nil? || result.empty?
         end
-      end
-
-      def close_wrapper(io)
-        io.close if io && !io.closed?
-      rescue IOError, SystemCallError
       end
     end
 

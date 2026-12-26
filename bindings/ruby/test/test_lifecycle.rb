@@ -49,6 +49,39 @@ class LifecycleTest < Minitest::Spec
       end
     end
 
+    # Another file gets the number of a descriptor that the socket had.
+    it "leaves threads alone that wait on other files" do
+      pull = OMQ.rs(:pull, linger: 0)
+      pull.bind("inproc://ruby-reused-descriptor")
+      number = pull.instance_variable_get(:@recv_io).fileno
+      pipes = []
+      waiter = nil
+      find_pipe = lambda do
+        Timeout.timeout(5) do
+          pipes << IO.pipe until pipes.any? { |reader, _| reader.fileno == number }
+        end
+        pipes.find { |reader, _| reader.fileno == number }
+      end
+      pull.define_singleton_method(:wait_for_close) do |fd|
+        super(fd)
+        reader, = find_pipe.call
+        waiter = Thread.new do
+          reader.wait_readable(5)
+        rescue IOError => error
+          error
+        end
+        sleep 0.01 until waiter.status == "sleep"
+      end
+
+      pull.close
+      _, writer = find_pipe.call
+      writer.write("x")
+
+      assert_kind_of IO, waiter.value
+    ensure
+      pipes&.flatten&.each(&:close)
+    end
+
     it "releases file descriptors on GC" do
       assert_fd_growth_at_most(2) do
         20.times { abandon_socket }

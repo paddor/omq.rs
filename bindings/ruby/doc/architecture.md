@@ -61,7 +61,8 @@ Ruby string pointers after conversion.
 Blocking waits release the GVL while waiting for runtime jobs. Receive and send
 readiness use pipe fds, so MRI fiber schedulers can suspend only the current
 fiber. Without a scheduler, waits block the calling Ruby thread. A signal wakes
-one of several waiters, and each one passes it on when it leaves.
+one of several waiters, and each one passes it on when it leaves. The pipes stay
+open until the last waiter has left, even if the socket closes meanwhile.
 
 TruffleRuby currently lacks Ruby's `Fiber.scheduler` API, so concurrent waits
 there should use threads.

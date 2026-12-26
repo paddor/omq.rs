@@ -10,7 +10,7 @@ use omq_tokio::engine::LatestReceiver;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 
-use crate::notify::PipeNotify;
+use crate::notify::Signals;
 
 struct RuntimeState {
     pid: u32,
@@ -113,15 +113,10 @@ pub struct Materialized {
     /// A conflating socket keeps its messages itself, where newer ones replace
     /// them. The ring stays empty.
     pub latest: Option<LatestReceiver>,
-    pub recv_notify: Arc<PipeNotify>,
-    pub send_notify: Arc<PipeNotify>,
+    pub signals: Arc<Signals>,
     pub recv_space: Arc<tokio::sync::Notify>,
 
     pub monitor_rx: flume::Receiver<MonitorEventData>,
-    pub monitor_notify: Arc<PipeNotify>,
-    pub peer_connected_notify: Arc<PipeNotify>,
-    pub all_peers_gone_notify: Arc<PipeNotify>,
-    pub subscriber_joined_notify: Arc<PipeNotify>,
     pub tasks: SocketTasks,
 }
 
@@ -309,22 +304,13 @@ async fn push_to_ring(
     }
 }
 
-/// Pump ends and wake signals between the Ruby-facing rings and the socket.
+/// Pump ends and wake signals between the Ruby-facing queues and the socket.
 pub struct PumpChannels {
     pub send_cons: yring::AsyncConsumer<omq_tokio::Message>,
-    pub send_notify: Arc<PipeNotify>,
     pub recv_prod: yring::Producer<omq_tokio::Message>,
-    pub recv_notify: Arc<PipeNotify>,
     pub recv_space: Arc<tokio::sync::Notify>,
-}
-
-/// Where the monitor pump reports events and one-shot peer milestones.
-pub struct MonitorSinks {
-    pub events: flume::Sender<MonitorEventData>,
-    pub notify: Arc<PipeNotify>,
-    pub peer_connected: Arc<PipeNotify>,
-    pub all_peers_gone: Arc<PipeNotify>,
-    pub subscriber_joined: Arc<PipeNotify>,
+    pub monitor_events: flume::Sender<MonitorEventData>,
+    pub signals: Arc<Signals>,
 }
 
 /// Background tasks owned by one materialized socket.
@@ -341,7 +327,6 @@ pub fn materialize(
     socket_type: omq_tokio::SocketType,
     options: omq_tokio::Options,
     pumps: PumpChannels,
-    monitor: MonitorSinks,
 ) -> (Arc<InnerSocket>, Option<LatestReceiver>, SocketTasks) {
     // Construction only spawns tasks. Keep the GVL while the caller holds
     // its materialization lock; waiting without it would let close take
@@ -349,21 +334,24 @@ pub fn materialize(
     let handle = ensure_runtime(io_threads);
     let _guard = handle.enter();
     let sock = Arc::new(InnerSocket::new(socket_type, options));
+    let signals = pumps.signals;
 
     let send_pump = (socket_type != omq_tokio::SocketType::Rep).then(|| {
         tokio::spawn(run_send_pump(
             sock.clone(),
             pumps.send_cons,
-            pumps.send_notify,
+            signals.clone(),
         ))
     });
-    let signal = pumps.recv_notify.clone();
-    let latest = sock.latest_receiver(Arc::new(move || signal.force_wake()));
+    let latest = sock.latest_receiver({
+        let signals = signals.clone();
+        Arc::new(move || signals.recv.force_wake())
+    });
     let recv_pump = latest.is_none().then(|| {
         tokio::spawn(run_recv_pump(
             sock.clone(),
             pumps.recv_prod,
-            pumps.recv_notify,
+            signals.clone(),
             pumps.recv_space,
         ))
     });
@@ -371,7 +359,12 @@ pub fn materialize(
     // Subscribe here, not inside the task: the broadcast receiver keeps
     // events emitted before the task first runs.
     let stream = sock.monitor();
-    let monitor_pump = tokio::spawn(run_monitor_pump(sock.clone(), stream, monitor));
+    let monitor_pump = tokio::spawn(run_monitor_pump(
+        sock.clone(),
+        stream,
+        pumps.monitor_events,
+        signals,
+    ));
 
     let tasks = SocketTasks {
         send: send_pump,
@@ -385,7 +378,7 @@ pub fn materialize(
 async fn run_send_pump(
     s: Arc<InnerSocket>,
     mut send_cons: yring::AsyncConsumer<omq_tokio::Message>,
-    sn: Arc<PipeNotify>,
+    signals: Arc<Signals>,
 ) {
     let mut budget = omq_proto::flow::DrainBudget::new(256, 1024 * 1024);
     while let Some(msg) = futures::StreamExt::next(&mut send_cons).await {
@@ -393,14 +386,14 @@ async fn run_send_pump(
         // Release the ring slot before the send so Ruby can refill while
         // this message is in flight.
         send_cons.release();
-        sn.notify();
+        signals.send.notify();
         let _ = s.send(msg).await;
         if !budget.account(byte_len) {
             budget.reset();
             tokio::task::yield_now().await;
         }
     }
-    sn.notify();
+    signals.send.notify();
 }
 
 /// Move received messages into the Ruby ring in budgeted batches, waking
@@ -408,7 +401,7 @@ async fn run_send_pump(
 async fn run_recv_pump(
     s: Arc<InnerSocket>,
     mut recv_prod: yring::Producer<omq_tokio::Message>,
-    rn: Arc<PipeNotify>,
+    signals: Arc<Signals>,
     rs: Arc<tokio::sync::Notify>,
 ) {
     loop {
@@ -429,7 +422,7 @@ async fn run_recv_pump(
                 }
 
                 recv_prod.flush();
-                rn.force_wake();
+                signals.recv.force_wake();
                 if !more {
                     tokio::task::yield_now().await;
                 }
@@ -444,7 +437,8 @@ async fn run_recv_pump(
 async fn run_monitor_pump(
     peer_ready_sock: Arc<InnerSocket>,
     mut stream: omq_tokio::MonitorStream,
-    sinks: MonitorSinks,
+    events: flume::Sender<MonitorEventData>,
+    signals: Arc<Signals>,
 ) {
     let mut peer_count: u32 = 0;
     let mut had_peers = false;
@@ -461,13 +455,13 @@ async fn run_monitor_pump(
                         if !peer_connected_fired {
                             peer_connected_fired = true;
                             let _ = peer_ready_sock.connections().await;
-                            sinks.peer_connected.force_wake();
+                            signals.peer_connected.fire();
                         }
                     }
                     omq_tokio::MonitorEvent::Disconnected { .. } => {
                         peer_count = peer_count.saturating_sub(1);
                         if had_peers && peer_count == 0 {
-                            sinks.all_peers_gone.force_wake();
+                            signals.all_peers_gone.force_wake();
                         }
                     }
                     omq_tokio::MonitorEvent::SubscribeReceived { .. }
@@ -475,14 +469,14 @@ async fn run_monitor_pump(
                         if !subscriber_joined_fired =>
                     {
                         subscriber_joined_fired = true;
-                        sinks.subscriber_joined.force_wake();
+                        signals.subscriber_joined.fire();
                     }
                     _ => {}
                 }
 
                 let data = convert_monitor_event(&event);
-                let _ = sinks.events.try_send(data);
-                sinks.notify.notify();
+                let _ = events.try_send(data);
+                signals.monitor.notify();
             }
             Err(omq_tokio::MonitorRecvError::Lagged(_)) => {}
             Err(_) => break,

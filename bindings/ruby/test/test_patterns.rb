@@ -3,33 +3,6 @@
 require_relative "test_helper"
 
 class PatternsTest < Minitest::Spec
-  # Starts two threads that run the block and stop right before they wait.
-  # Returns a callable for each that lets it go on and returns its result.
-  def waiting_threads(socket)
-    waiting = Queue.new
-    socket.define_singleton_method(:wait_for) do |*args|
-      gate = Thread.current[:gate]
-      unless gate.closed?
-        waiting << true
-        gate.pop
-      end
-      super(*args)
-    end
-    2.times.map do
-      gate = Queue.new
-      thread = Thread.new do
-        Thread.current.report_on_exception = false
-        Thread.current[:gate] = gate
-        yield
-      end
-      waiting.pop
-      lambda do
-        gate.close
-        thread.value
-      end
-    end
-  end
-
   describe "socket patterns" do
     it "runs PUSH/PULL with single and multipart messages" do
       pull = socket(:pull, recv_timeout: 2)
@@ -374,6 +347,40 @@ class PatternsTest < Minitest::Spec
       first.call
       second.call
       2.times { assert_equal ["late"], pull.recv }
+    end
+
+    it "leaves the signal of a message to a thread that receives it" do
+      pull = socket(:pull, recv_timeout: 2)
+      endpoint = tcp_endpoint(pull)
+      push = socket(:push)
+      push.connect(endpoint).wait_for_peer(timeout: 2)
+      calls = Queue.new << -> { pull.wait_readable } << -> { pull.recv }
+      first, second = waiting_threads(pull) { calls.pop.call }
+
+      push << "message"
+
+      assert_equal true, first.call
+      assert_equal ["message"], second.call
+    end
+
+    it "wakes every thread that waits for a peer" do
+      push = socket(:push)
+      endpoint = tcp_endpoint(push)
+      first, second = waiting_threads(push) { push.wait_for_peer(timeout: 2) }
+
+      socket(:pull).connect(endpoint)
+
+      assert_equal [push, push], [first.call, second.call]
+    end
+
+    it "wakes every thread that waits for a subscriber" do
+      pub = socket(:pub)
+      endpoint = tcp_endpoint(pub)
+      first, second = waiting_threads(pub) { pub.wait_for_subscriber(timeout: 2) }
+
+      socket(:sub).subscribe.connect(endpoint)
+
+      assert_equal [pub, pub], [first.call, second.call]
     end
 
     it "times out a receive" do

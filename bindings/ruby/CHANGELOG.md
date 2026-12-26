@@ -14,6 +14,14 @@
   although its queue had space again.
 - When several threads or fibers waited in `send` or `recv` on one socket, one
   of them could sleep forever although there was space or a message.
+- Closing a socket could raise `IOError` ("stream closed in another thread") in
+  threads that waited on other files, sockets included, and in a `close` that
+  ran at the same time.
+- A fiber in `recv` or `send` could sleep forever after another fiber closed the
+  socket.
+- When several threads waited in `wait_for_peer`, `wait_for_subscriber`, or for a
+  monitor event, only one of them went on. The others raised `IOError` or slept
+  on. `wait_readable` could take the signal of a thread in `recv`.
 - `conflate: true` on a receiving socket keeps only the last message of each
   peer. The socket kept all of them, up to its HWM, unless they arrived together.
 

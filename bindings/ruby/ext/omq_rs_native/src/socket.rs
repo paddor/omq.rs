@@ -8,7 +8,7 @@ use bytes::Bytes;
 use rb_sys::{VALUE, rb_data_type_struct__bindgen_ty_1, rb_data_type_t, size_t};
 
 use crate::error::map_err;
-use crate::notify::PipeNotify;
+use crate::notify::{PipeNotify, Signals};
 use crate::rb::{self, RbResult, RubyErr};
 use crate::runtime::{self, Materialized};
 
@@ -26,6 +26,9 @@ pub struct RustSocket {
     socket_type: omq_tokio::SocketType,
     options: Mutex<Option<omq_tokio::Options>>,
     materialized: RwLock<Option<Materialized>>,
+    /// From the materialization on, until the socket is closed and the last
+    /// waiter has left.
+    signals: Mutex<Option<Arc<Signals>>>,
     closed: AtomicBool,
     closing: Mutex<Option<Arc<CloseWait>>>,
     linger: Mutex<Option<std::time::Duration>>,
@@ -145,6 +148,7 @@ fn rust_socket_new_impl(class: VALUE, type_str: VALUE) -> RbResult<VALUE> {
                 socket_type: st,
                 options: Mutex::new(None),
                 materialized: RwLock::new(None),
+                signals: Mutex::new(None),
                 closed: AtomicBool::new(false),
                 closing: Mutex::new(None),
                 linger: Mutex::new(None),
@@ -354,7 +358,9 @@ fn rust_socket_materialize_impl(rb_self: &RustSocket) -> RbResult<()> {
     ensure_plain_auth_configured(rb_self)?;
 
     let opts = rb_self.options.lock().unwrap().take().unwrap_or_default();
-    *slot = Some(spawn_materialized(rb_self.socket_type, opts));
+    let materialized = spawn_materialized(rb_self.socket_type, opts);
+    *rb_self.signals.lock().unwrap() = Some(materialized.signals.clone());
+    *slot = Some(materialized);
     Ok(())
 }
 
@@ -391,46 +397,27 @@ fn spawn_materialized(
     let recv_cap = opts.recv_hwm.max(1) as usize;
     let (send_prod, send_cons) = yring::async_spsc(send_cap);
     let (recv_prod, recv_cons) = yring::spsc(recv_cap);
-    let recv_notify = Arc::new(PipeNotify::new());
-    let send_notify = Arc::new(PipeNotify::new());
     let recv_space = Arc::new(tokio::sync::Notify::new());
-
-    let (monitor_tx, monitor_rx) = flume::bounded(64);
-    let monitor_notify = Arc::new(PipeNotify::new());
-    let peer_connected_notify = Arc::new(PipeNotify::new());
-    let all_peers_gone_notify = Arc::new(PipeNotify::new());
-    let subscriber_joined_notify = Arc::new(PipeNotify::new());
+    let (monitor_events, monitor_rx) = flume::bounded(64);
+    let signals = Arc::new(Signals::new());
 
     let pumps = runtime::PumpChannels {
         send_cons,
-        send_notify: send_notify.clone(),
         recv_prod,
-        recv_notify: recv_notify.clone(),
         recv_space: recv_space.clone(),
+        monitor_events,
+        signals: signals.clone(),
     };
-    let monitor = runtime::MonitorSinks {
-        events: monitor_tx,
-        notify: monitor_notify.clone(),
-        peer_connected: peer_connected_notify.clone(),
-        all_peers_gone: all_peers_gone_notify.clone(),
-        subscriber_joined: subscriber_joined_notify.clone(),
-    };
-    let (socket, latest, tasks) =
-        runtime::materialize(io_threads(), socket_type, opts, pumps, monitor);
+    let (socket, latest, tasks) = runtime::materialize(io_threads(), socket_type, opts, pumps);
 
     Materialized {
         socket,
         send_prod: Mutex::new(send_prod),
         recv_cons: Mutex::new(recv_cons),
         latest,
-        recv_notify,
-        send_notify,
+        signals,
         recv_space,
         monitor_rx,
-        monitor_notify,
-        peer_connected_notify,
-        all_peers_gone_notify,
-        subscriber_joined_notify,
         tasks,
     }
 }
@@ -622,9 +609,9 @@ fn receive_message(
         let message = if let Some(message) = next_message(mat, cons) {
             message
         } else {
-            mat.recv_notify.park_begin();
+            mat.signals.recv.park_begin();
             let message = next_message(mat, cons)?;
-            mat.recv_notify.cancel_park();
+            mat.signals.recv.cancel_park();
             message
         };
         mat.recv_space.notify_one();
@@ -633,7 +620,7 @@ fn receive_message(
             return Some(message);
         }
         if !more {
-            mat.recv_notify.force_wake();
+            mat.signals.recv.force_wake();
             return None;
         }
     }
@@ -701,12 +688,12 @@ fn rust_socket_try_recv_batch_impl(rb_self: &RustSocket) -> RbResult<VALUE> {
     }
     let mut count = cons.prefetch();
     if count == 0 {
-        mat.recv_notify.park_begin();
+        mat.signals.recv.park_begin();
         count = cons.prefetch();
         if count == 0 {
             return Ok(rb::qnil());
         }
-        mat.recv_notify.cancel_park();
+        mat.signals.recv.cancel_park();
     }
 
     let batch = rb::array_new_capa(count)?;
@@ -716,7 +703,7 @@ fn rust_socket_try_recv_batch_impl(rb_self: &RustSocket) -> RbResult<VALUE> {
         rb::array_push(batch, message_to_ruby_parts(&msg)?)?;
         popped += 1;
         if !budget.account(msg.byte_len()) {
-            mat.recv_notify.force_wake();
+            mat.signals.recv.force_wake();
             break;
         }
     }
@@ -740,7 +727,7 @@ unsafe extern "C" fn rust_socket_try_recv_batch(rb_self: VALUE) -> VALUE {
 fn rust_socket_wake_recv_impl(rb_self: &RustSocket) {
     let mat_guard = rb_self.materialized.read().unwrap();
     if let Some(mat) = mat_guard.as_ref() {
-        mat.recv_notify.force_wake();
+        mat.signals.recv.force_wake();
     }
 }
 
@@ -752,141 +739,155 @@ unsafe extern "C" fn rust_socket_wake_recv(rb_self: VALUE) -> VALUE {
     })
 }
 
-/// Join or leave the receive waiters. The caller has to look for a message
-/// after joining: the receive pump doesn't use the parking flag.
-fn rust_socket_recv_waiting_impl(rb_self: &RustSocket, waiting: VALUE) -> RbResult<VALUE> {
+/// Join or leave the waiters for a signal. Returns whether a caller that joined
+/// can wait right away, because a signal is still to come. The descriptors stay
+/// open for as long as somebody waits, even if the socket is closed meanwhile.
+fn rust_socket_waiting_impl(
+    rb_self: &RustSocket,
+    waiting: VALUE,
+    signal: fn(&Signals) -> &PipeNotify,
+) -> RbResult<bool> {
     let waiting = rb::value_to_bool(waiting)?;
-    if let Some(mat) = rb_self.materialized.read().unwrap().as_ref() {
-        if waiting {
-            mat.recv_notify.wait_begin();
-        } else {
-            mat.recv_notify.wait_end();
-        }
+    let mut slot = rb_self.signals.lock().unwrap();
+    let Some(signals) = slot.as_ref() else {
+        return Ok(false);
+    };
+    if waiting {
+        return Ok(signal(signals).wait_begin());
     }
-    Ok(rb::bool_value(false))
+
+    signal(signals).wait_end();
+    if rb_self.closed.load(Ordering::Acquire) && !signals.has_waiters() {
+        *slot = None;
+    }
+    Ok(false)
 }
 
+/// The caller has to look for a message after joining: the receive pump doesn't
+/// use the parking flag.
 unsafe extern "C" fn rust_socket_recv_waiting(rb_self: VALUE, waiting: VALUE) -> VALUE {
     rb::wrap(|| {
         let rb_self = unsafe { rust_socket_ref(rb_self)? };
-        rust_socket_recv_waiting_impl(rb_self, waiting)
+        rust_socket_waiting_impl(rb_self, waiting, |signals| &signals.recv)?;
+        Ok(rb::bool_value(false))
     })
-}
-
-/// Join or leave the send waiters. Returns whether a caller that joined can
-/// wait right away, because a signal for its failed send is still to come.
-fn rust_socket_send_waiting_impl(rb_self: &RustSocket, waiting: VALUE) -> RbResult<VALUE> {
-    let waiting = rb::value_to_bool(waiting)?;
-    let mut signal_due = false;
-    if let Some(mat) = rb_self.materialized.read().unwrap().as_ref() {
-        // Keeps another sender from cancelling the signal meanwhile.
-        let _prod = mat.send_prod.lock().unwrap();
-        if waiting {
-            signal_due = mat.send_notify.wait_begin();
-        } else {
-            mat.send_notify.wait_end();
-        }
-    }
-    Ok(rb::bool_value(signal_due))
 }
 
 unsafe extern "C" fn rust_socket_send_waiting(rb_self: VALUE, waiting: VALUE) -> VALUE {
     rb::wrap(|| {
         let rb_self = unsafe { rust_socket_ref(rb_self)? };
-        rust_socket_send_waiting_impl(rb_self, waiting)
+        let slot = rb_self.materialized.read().unwrap();
+        // Keeps another sender from cancelling the signal meanwhile.
+        let _prod = slot.as_ref().map(|mat| mat.send_prod.lock().unwrap());
+        rust_socket_waiting_impl(rb_self, waiting, |signals| &signals.send).map(rb::bool_value)
     })
 }
 
-fn rust_socket_recv_fd_impl(rb_self: &RustSocket) -> RbResult<VALUE> {
-    let mat_guard = rb_self.materialized.read().unwrap();
-    let mat = mat_guard
+unsafe extern "C" fn rust_socket_monitor_waiting(rb_self: VALUE, waiting: VALUE) -> VALUE {
+    rb::wrap(|| {
+        let rb_self = unsafe { rust_socket_ref(rb_self)? };
+        rust_socket_waiting_impl(rb_self, waiting, |signals| &signals.monitor)?;
+        Ok(rb::bool_value(false))
+    })
+}
+
+unsafe extern "C" fn rust_socket_peer_waiting(rb_self: VALUE, waiting: VALUE) -> VALUE {
+    rb::wrap(|| {
+        let rb_self = unsafe { rust_socket_ref(rb_self)? };
+        rust_socket_waiting_impl(rb_self, waiting, |signals| &signals.peer_connected)?;
+        Ok(rb::bool_value(false))
+    })
+}
+
+unsafe extern "C" fn rust_socket_subscriber_waiting(rb_self: VALUE, waiting: VALUE) -> VALUE {
+    rb::wrap(|| {
+        let rb_self = unsafe { rust_socket_ref(rb_self)? };
+        rust_socket_waiting_impl(rb_self, waiting, |signals| &signals.subscriber_joined)?;
+        Ok(rb::bool_value(false))
+    })
+}
+
+/// The descriptor to wait on for a signal. It is valid while the socket is open
+/// and while somebody waits.
+fn rust_socket_signal_fd_impl(
+    rb_self: &RustSocket,
+    signal: fn(&Signals) -> &PipeNotify,
+) -> RbResult<VALUE> {
+    let slot = rb_self.signals.lock().unwrap();
+    let signals = slot
         .as_ref()
         .ok_or_else(|| RubyErr::runtime("socket not materialized"))?;
-    mat.recv_notify.park_begin();
-    Ok(rb::int_value(mat.recv_notify.read_fd()))
+    let signal = signal(signals);
+    signal.park_begin();
+    Ok(rb::int_value(signal.read_fd()))
 }
 
 unsafe extern "C" fn rust_socket_recv_fd(rb_self: VALUE) -> VALUE {
     rb::wrap(|| {
         let rb_self = unsafe { rust_socket_ref(rb_self)? };
-        rust_socket_recv_fd_impl(rb_self)
+        rust_socket_signal_fd_impl(rb_self, |signals| &signals.recv)
     })
-}
-
-fn rust_socket_send_fd_impl(rb_self: &RustSocket) -> RbResult<VALUE> {
-    let mat_guard = rb_self.materialized.read().unwrap();
-    let mat = mat_guard
-        .as_ref()
-        .ok_or_else(|| RubyErr::runtime("socket not materialized"))?;
-    mat.send_notify.park_begin();
-    Ok(rb::int_value(mat.send_notify.read_fd()))
 }
 
 unsafe extern "C" fn rust_socket_send_fd(rb_self: VALUE) -> VALUE {
     rb::wrap(|| {
         let rb_self = unsafe { rust_socket_ref(rb_self)? };
-        rust_socket_send_fd_impl(rb_self)
+        rust_socket_signal_fd_impl(rb_self, |signals| &signals.send)
     })
-}
-
-fn rust_socket_peer_connected_fd_impl(rb_self: &RustSocket) -> RbResult<VALUE> {
-    let mat_guard = rb_self.materialized.read().unwrap();
-    let mat = mat_guard
-        .as_ref()
-        .ok_or_else(|| RubyErr::runtime("socket not materialized"))?;
-    Ok(rb::int_value(mat.peer_connected_notify.read_fd()))
 }
 
 unsafe extern "C" fn rust_socket_peer_connected_fd(rb_self: VALUE) -> VALUE {
     rb::wrap(|| {
         let rb_self = unsafe { rust_socket_ref(rb_self)? };
-        rust_socket_peer_connected_fd_impl(rb_self)
+        rust_socket_signal_fd_impl(rb_self, |signals| &signals.peer_connected)
     })
 }
 
-fn rust_socket_all_peers_gone_fd_impl(rb_self: &RustSocket) -> RbResult<VALUE> {
-    let mat_guard = rb_self.materialized.read().unwrap();
-    let mat = mat_guard
-        .as_ref()
-        .ok_or_else(|| RubyErr::runtime("socket not materialized"))?;
-    Ok(rb::int_value(mat.all_peers_gone_notify.read_fd()))
+fn rust_socket_has_fired(rb_self: &RustSocket, signal: fn(&Signals) -> &PipeNotify) -> VALUE {
+    let signals = rb_self.signals.lock().unwrap();
+    rb::bool_value(
+        signals
+            .as_ref()
+            .is_some_and(|signals| signal(signals).has_fired()),
+    )
+}
+
+unsafe extern "C" fn rust_socket_peer_connected(rb_self: VALUE) -> VALUE {
+    rb::wrap(|| {
+        let rb_self = unsafe { rust_socket_ref(rb_self)? };
+        Ok(rust_socket_has_fired(rb_self, |signals| {
+            &signals.peer_connected
+        }))
+    })
+}
+
+unsafe extern "C" fn rust_socket_subscriber_joined(rb_self: VALUE) -> VALUE {
+    rb::wrap(|| {
+        let rb_self = unsafe { rust_socket_ref(rb_self)? };
+        Ok(rust_socket_has_fired(rb_self, |signals| {
+            &signals.subscriber_joined
+        }))
+    })
 }
 
 unsafe extern "C" fn rust_socket_all_peers_gone_fd(rb_self: VALUE) -> VALUE {
     rb::wrap(|| {
         let rb_self = unsafe { rust_socket_ref(rb_self)? };
-        rust_socket_all_peers_gone_fd_impl(rb_self)
+        rust_socket_signal_fd_impl(rb_self, |signals| &signals.all_peers_gone)
     })
-}
-
-fn rust_socket_subscriber_joined_fd_impl(rb_self: &RustSocket) -> RbResult<VALUE> {
-    let mat_guard = rb_self.materialized.read().unwrap();
-    let mat = mat_guard
-        .as_ref()
-        .ok_or_else(|| RubyErr::runtime("socket not materialized"))?;
-    Ok(rb::int_value(mat.subscriber_joined_notify.read_fd()))
 }
 
 unsafe extern "C" fn rust_socket_subscriber_joined_fd(rb_self: VALUE) -> VALUE {
     rb::wrap(|| {
         let rb_self = unsafe { rust_socket_ref(rb_self)? };
-        rust_socket_subscriber_joined_fd_impl(rb_self)
+        rust_socket_signal_fd_impl(rb_self, |signals| &signals.subscriber_joined)
     })
-}
-
-fn rust_socket_monitor_fd_impl(rb_self: &RustSocket) -> RbResult<VALUE> {
-    let mat_guard = rb_self.materialized.read().unwrap();
-    let mat = mat_guard
-        .as_ref()
-        .ok_or_else(|| RubyErr::runtime("socket not materialized"))?;
-    mat.monitor_notify.park_begin();
-    Ok(rb::int_value(mat.monitor_notify.read_fd()))
 }
 
 unsafe extern "C" fn rust_socket_monitor_fd(rb_self: VALUE) -> VALUE {
     rb::wrap(|| {
         let rb_self = unsafe { rust_socket_ref(rb_self)? };
-        rust_socket_monitor_fd_impl(rb_self)
+        rust_socket_signal_fd_impl(rb_self, |signals| &signals.monitor)
     })
 }
 
@@ -1010,7 +1011,8 @@ fn take_for_close(
     wait_for_auth_worker: bool,
     linger: CloseLinger,
 ) -> Option<runtime::Teardown> {
-    rb_self.closed.store(true, Ordering::Relaxed);
+    // Before the waiters wake, so that they see it.
+    rb_self.closed.store(true, Ordering::Release);
     #[cfg(any(feature = "curve", feature = "plain"))]
     {
         let worker = rb_self.auth_worker.lock().unwrap().take();
@@ -1023,12 +1025,12 @@ fn take_for_close(
         }
     }
     let m = rb_self.materialized.write().unwrap().take()?;
-    m.recv_notify.force_wake();
-    m.send_notify.force_wake();
-    m.peer_connected_notify.force_wake();
-    m.all_peers_gone_notify.force_wake();
-    m.subscriber_joined_notify.force_wake();
-    m.monitor_notify.force_wake();
+    m.signals.wake_all();
+    let mut signals = rb_self.signals.lock().unwrap();
+    if !m.signals.has_waiters() {
+        *signals = None;
+    }
+    drop(signals);
     Some(runtime::Teardown {
         sock: m.socket,
         send_prod: m.send_prod,
@@ -1199,10 +1201,10 @@ fn enqueue_message(rb_self: &RustSocket, msg: omq_tokio::Message) -> RbResult<VA
         Err(returned) => returned,
     };
 
-    mat.send_notify.park_begin();
+    mat.signals.send.park_begin();
     match prod.push(returned) {
         Ok(()) => {
-            mat.send_notify.cancel_park();
+            mat.signals.send.cancel_park();
             prod.flush();
             rb::symbol("ok")
         }
@@ -1305,9 +1307,14 @@ fn register_io_methods(class: VALUE) -> RbResult<()> {
         rb::define_method_0(class, c"wake_recv", rust_socket_wake_recv)?;
         rb::define_method_1(class, c"recv_waiting", rust_socket_recv_waiting)?;
         rb::define_method_1(class, c"send_waiting", rust_socket_send_waiting)?;
+        rb::define_method_1(class, c"monitor_waiting", rust_socket_monitor_waiting)?;
+        rb::define_method_1(class, c"peer_waiting", rust_socket_peer_waiting)?;
+        rb::define_method_1(class, c"subscriber_waiting", rust_socket_subscriber_waiting)?;
         rb::define_method_0(class, c"recv_fd", rust_socket_recv_fd)?;
         rb::define_method_0(class, c"send_fd", rust_socket_send_fd)?;
         rb::define_method_0(class, c"peer_connected_fd", rust_socket_peer_connected_fd)?;
+        rb::define_method_0(class, c"peer_connected?", rust_socket_peer_connected)?;
+        rb::define_method_0(class, c"subscriber_joined?", rust_socket_subscriber_joined)?;
         rb::define_method_0(class, c"all_peers_gone_fd", rust_socket_all_peers_gone_fd)?;
         rb::define_method_0(
             class,

@@ -129,7 +129,8 @@ Materialization:
 
 This lets Python code do `setsockopt` freely before the socket exists
 on the tokio thread. Subscriptions and groups wait in `SocketInner::topics`
-and are replayed before the first endpoint.
+and are replayed before the first endpoint. A poll that only looks does not
+build the socket, but one that waits does.
 
 ## Fallback queue workers
 

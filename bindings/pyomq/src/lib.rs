@@ -39,17 +39,37 @@ use pyo3::types::PyBytes;
 
 /// Extractor that accepts either a sync `Socket` or an `AsyncSocket`,
 /// yielding the shared `SocketInner`.
-struct AnySocket(Arc<socket::SocketInner>);
+struct AnySocket {
+    inner: Arc<socket::SocketInner>,
+    asyncio: bool,
+}
 
-impl<'py> FromPyObject<'py, 'py> for AnySocket {
+impl AnySocket {
+    /// What wakes a wait. Without one, `poll()` only looks.
+    fn build(&self) -> PyResult<()> {
+        if self.asyncio && self.inner.blocking_socket_in_use().is_none() {
+            self.inner.materialize()
+        } else {
+            self.inner.materialize_blocking()
+        }
+    }
+}
+
+impl<'py> FromPyObject<'_, 'py> for AnySocket {
     type Error = PyErr;
 
     fn extract(obj: pyo3::Borrowed<'_, 'py, PyAny>) -> PyResult<Self> {
         if let Ok(s) = obj.cast::<socket::Socket>() {
-            return Ok(Self(s.borrow().inner.clone()));
+            return Ok(Self {
+                inner: s.borrow().inner.clone(),
+                asyncio: false,
+            });
         }
         if let Ok(s) = obj.cast::<socket_async::AsyncSocket>() {
-            return Ok(Self(s.borrow().inner.clone()));
+            return Ok(Self {
+                inner: s.borrow().inner.clone(),
+                asyncio: true,
+            });
         }
         Err(pyo3::exceptions::PyTypeError::new_err(
             "expected a Socket or AsyncSocket",
@@ -119,19 +139,11 @@ fn rust_thread_send_via_share_key(
 #[pyo3(signature = (sockets, timeout_ms=None))]
 fn wait_any(
     py: Python<'_>,
-    sockets: &Bound<'_, pyo3::types::PySequence>,
+    sockets: Vec<AnySocket>,
     timeout_ms: Option<u64>,
-) -> PyResult<Vec<u64>> {
-    let mut entries = Vec::with_capacity(sockets.len()?);
-    for item in sockets.try_iter()? {
-        let s = item?.extract::<AnySocket>()?;
-        let id = s.0.ensure_id()?;
-        entries.push((id, s.0.clone()));
-    }
-    let ready = interrupt::wait(py, timeout_ms.map(Duration::from_millis), |timeout| {
-        finished(poll::wait_any(&entries, timeout))
-    })?;
-    ready.unwrap_or(Ok(vec![])).map_err(error::map_err)
+) -> PyResult<Vec<i64>> {
+    let ready = wait_ready(py, sockets, vec![], timeout_ms, None)?;
+    Ok(ready.into_iter().map(|(id, _)| id).collect())
 }
 
 /// Wait until a socket in `pollin` can receive or one in `pollout` can send.
@@ -141,25 +153,26 @@ fn wait_any(
 #[pyo3(signature = (pollin, pollout, timeout_ms=None, cancel=None))]
 fn wait_ready(
     py: Python<'_>,
-    pollin: &Bound<'_, pyo3::types::PySequence>,
-    pollout: &Bound<'_, pyo3::types::PySequence>,
+    pollin: Vec<AnySocket>,
+    pollout: Vec<AnySocket>,
     timeout_ms: Option<u64>,
     cancel: Option<&Bound<'_, poll_cancel::PollCancel>>,
-) -> PyResult<Vec<(u64, i32)>> {
-    let entries = |sockets: &Bound<'_, pyo3::types::PySequence>| -> PyResult<Vec<_>> {
-        let mut entries = Vec::with_capacity(sockets.len()?);
-        for item in sockets.try_iter()? {
-            let s = item?.extract::<AnySocket>()?;
-            let id = s.0.ensure_id()?;
-            entries.push((id, s.0.clone()));
-        }
-        Ok(entries)
+) -> PyResult<Vec<(i64, i32)>> {
+    if timeout_ms != Some(0) {
+        pollin
+            .iter()
+            .chain(&pollout)
+            .try_for_each(AnySocket::build)?;
+    }
+    let inner = |sockets: Vec<AnySocket>| sockets.into_iter().map(|socket| socket.inner).collect();
+    let set = poll::PollSet {
+        pollin: inner(pollin),
+        pollout: inner(pollout),
     };
-    let (pollin, pollout) = (entries(pollin)?, entries(pollout)?);
     let cancel = cancel.map(Bound::get);
     let canceled = || cancel.is_some_and(poll_cancel::PollCancel::is_canceled);
     let ready = interrupt::wait(py, timeout_ms.map(Duration::from_millis), |timeout| {
-        let ready = poll::wait_ready(&pollin, &pollout, timeout, cancel);
+        let ready = poll::wait_ready(&set, timeout, cancel);
         if canceled() {
             Some(ready)
         } else {
@@ -185,24 +198,8 @@ fn native_proxy(
 ) -> PyResult<()> {
     let fe = frontend.borrow().inner.clone();
     let be = backend.borrow().inner.clone();
-    fe.ensure_blocking_id()?;
-    be.ensure_blocking_id()?;
-    let cap = match capture {
-        Some(c) => {
-            let inner = c.borrow().inner.clone();
-            inner.ensure_blocking_id()?;
-            Some(inner)
-        }
-        None => None,
-    };
-    let ctrl = match control {
-        Some(c) => {
-            let inner = c.borrow().inner.clone();
-            inner.ensure_blocking_id()?;
-            Some(inner)
-        }
-        None => None,
-    };
+    let cap = capture.map(|c| c.borrow().inner.clone());
+    let ctrl = control.map(|c| c.borrow().inner.clone());
     let fe_sock = fe.ensure_blocking_socket()?;
     let be_sock = be.ensure_blocking_socket()?;
     let cap_sock = cap

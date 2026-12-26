@@ -165,8 +165,8 @@ impl AsyncSocket {
 
 #[pymethods]
 impl AsyncSocket {
-    fn socket_id(&self) -> PyResult<u64> {
-        self.inner.ensure_id()
+    fn socket_id(&self) -> u64 {
+        self.inner.id
     }
 
     fn bind(&self, py: Python<'_>, endpoint: &str) -> PyResult<String> {

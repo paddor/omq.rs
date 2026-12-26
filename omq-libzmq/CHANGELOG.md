@@ -72,6 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only once there is room. The same goes, with `ZMQ_SNDTIMEO`, for
   `zmq_join`, `zmq_leave`, and `ZMQ_SUBSCRIBE` and `ZMQ_UNSUBSCRIBE` on a
   `ZMQ_SUB`.
+- A `ZMQ_DISH` with a `ZMQ_ZAP_DOMAIN` receives datagrams over `udp://`. It got
+  none of them.
 
 ## [0.19.0] - 2026-12-24
 

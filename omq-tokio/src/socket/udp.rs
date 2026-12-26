@@ -21,7 +21,9 @@ use tokio::net::UdpSocket;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::engine::{PeerDriverCommand, PeerDriverData, SendPipeConsumer};
+use crate::engine::{
+    AuthenticatedRecvItem, AuthenticatedSender, PeerDriverCommand, PeerDriverData, SendPipeConsumer,
+};
 use crate::socket::recv::latest::{Lane, LatestMessage};
 use crate::socket::recv::{ConflateRecvSlot, SharedRecvPipe};
 use crate::transport::setup::ip_admitted;
@@ -42,6 +44,9 @@ pub(crate) struct DishDelivery {
     pub(crate) recv_tx: Arc<SharedRecvPipe>,
     /// Takes the messages instead, if the socket keeps only the latest ones.
     pub(crate) latest: Option<Arc<ConflateRecvSlot>>,
+    /// Takes the messages instead, if the socket receives each one with the
+    /// properties of its peer.
+    pub(crate) authenticated: Option<AuthenticatedSender>,
     /// Groups this socket joined. Other datagrams are dropped here.
     pub(crate) joined: JoinedGroups,
     pub(crate) pool: Option<crate::PayloadPool>,
@@ -52,16 +57,23 @@ pub(crate) struct DishDelivery {
 impl DishDelivery {
     /// Returns whether the socket is still open.
     async fn deliver(&self, message: Message, from: SocketAddr) -> bool {
-        let Some(latest) = &self.latest else {
-            return self.recv_tx.send(message).await.is_ok();
-        };
+        if let Some(latest) = &self.latest {
+            let message = LatestMessage {
+                message,
+                properties: None,
+                connection: 0,
+            };
+            return latest.send_latest(Lane::Datagrams(from), message);
+        }
 
-        let message = LatestMessage {
-            message,
-            properties: None,
-            connection: 0,
-        };
-        latest.send_latest(Lane::Datagrams(from), message)
+        if let Some(sender) = &self.authenticated {
+            let permit = sender.reserve().await;
+            return permit
+                .map(|permit| permit.send(AuthenticatedRecvItem::without_peer(message)))
+                .is_ok();
+        }
+
+        self.recv_tx.send(message).await.is_ok()
     }
 }
 

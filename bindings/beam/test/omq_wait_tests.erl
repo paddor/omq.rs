@@ -139,6 +139,38 @@ poll_on_closed_socket_times_out_test() ->
     ?assertEqual({ok, []}, omq:poll([{Pull, omq:pollin()}], 20)),
     ok = omq:term(Ctx).
 
+conflating_poll_leaves_the_message_to_newer_ones_test() ->
+    {ok, Ctx} = omq:context(),
+    Endpoint = endpoint(<<"conflating-poll">>),
+    {ok, Pull} = omq:socket(Ctx, pull),
+    {ok, Push} = omq:socket(Ctx, push),
+    ok = omq:set(Pull, conflate, true),
+    {ok, Endpoint} = omq:bind(Pull, Endpoint),
+    ok = omq:connect(Push, Endpoint),
+    ?assertEqual(newest, newest_after_poll(Pull, Push, 10)),
+    Parent = self(),
+    Receiver = spawn(fun() -> Parent ! {received, omq:recv(Pull)} end),
+    await_waiting([Receiver]),
+    ok = omq:send(Push, <<"woken">>),
+    ?assertEqual({ok, <<"woken">>}, await_reply(received)),
+    ok = omq:term(Ctx).
+
+%% The newer message may take a moment to arrive.
+newest_after_poll(_Pull, _Push, 0) ->
+    oldest;
+newest_after_poll(Pull, Push, Tries) ->
+    ok = omq:send(Push, <<"old">>),
+    ?assertEqual({ok, [{Pull, omq:pollin()}]}, omq:poll([{Pull, omq:pollin()}], 2000)),
+    ok = omq:send(Push, <<"new">>),
+    timer:sleep(5),
+    case omq:recv(Pull, 1000) of
+        {ok, <<"new">>} ->
+            newest;
+        {ok, <<"old">>} ->
+            _ = omq:recv(Pull, 100),
+            newest_after_poll(Pull, Push, Tries - 1)
+    end.
+
 monitor_recv_waits_for_the_next_event_test() ->
     {ok, Ctx} = omq:context(),
     {ok, Pull} = omq:socket(Ctx, pull),

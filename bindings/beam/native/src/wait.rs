@@ -189,6 +189,12 @@ pub(crate) fn recv_ready_now(socket: &NativeSocket, failed_ready: bool) -> bool 
         return true;
     }
 
+    // A conflating socket replaces its message with each newer one. In the
+    // buffer it would be old by the time of the receive.
+    if let Some(waits) = materialized.as_ref().latest_waits() {
+        return waits;
+    }
+
     match materialized.try_recv() {
         Ok(message) => {
             buffer.push_back(message);

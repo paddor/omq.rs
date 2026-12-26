@@ -7,6 +7,9 @@
 - A PUB, XPUB or RADIO over `ws://`, or over `tcp://` with CURVE, sends in order
   and keeps up to its send HWM of messages for a subscriber. A burst could
   arrive out of order, and drop messages although the queue had space.
+- With `conflate`, `poll/2` and `select/4` leave the message in the socket, so
+  the next receive returns the newest one. It returned the message that the
+  poll had seen, however many came after it.
 
 ## [0.4.4] - 2026-12-06
 

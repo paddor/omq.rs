@@ -690,6 +690,12 @@ impl SocketInner {
         drop((parts, received, messages));
     }
 
+    /// A forked child does not take up an endpoint that the socket has left.
+    fn forget_endpoint(&self, left: &omq_tokio::Endpoint, is_bind: bool) {
+        let mut endpoints = self.endpoints.lock().unwrap();
+        endpoints.retain(|(endpoint, bound)| *bound != is_bind || endpoint != left);
+    }
+
     /// Whether an asyncio socket dials an endpoint.
     pub fn dials(&self) -> bool {
         !self.dialed.lock().unwrap().is_empty()
@@ -983,12 +989,18 @@ impl Socket {
 
     fn unbind(&self, py: Python<'_>, endpoint: &str) -> PyResult<()> {
         let ep = SocketInner::parse_endpoint(endpoint)?;
-        dispatch::blocking_unit(&self.inner, py, move |s| s.unbind(ep))
+        let left = ep.clone();
+        dispatch::blocking_unit(&self.inner, py, move |s| s.unbind(ep))?;
+        self.inner.forget_endpoint(&left, true);
+        Ok(())
     }
 
     fn disconnect(&self, py: Python<'_>, endpoint: &str) -> PyResult<()> {
         let ep = SocketInner::parse_endpoint(endpoint)?;
-        dispatch::blocking_unit(&self.inner, py, move |s| s.disconnect(ep))
+        let left = ep.clone();
+        dispatch::blocking_unit(&self.inner, py, move |s| s.disconnect(ep))?;
+        self.inner.forget_endpoint(&left, false);
+        Ok(())
     }
 
     #[expect(clippy::too_many_arguments, reason = "Python signature mirrors pyzmq")]

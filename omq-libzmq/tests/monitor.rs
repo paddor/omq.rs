@@ -193,6 +193,82 @@ fn monitor_event_filter() {
     zmq_ctx_term(ctx);
 }
 
+/// A program joins its monitor thread once `ZMQ_EVENT_MONITOR_STOPPED` came.
+#[test]
+fn stopped_or_replaced_monitor_reports_its_end_and_nothing_later() {
+    const ZMQ_EVENT_CLOSED: u16 = 0x0080;
+    const ZMQ_EVENT_MONITOR_STOPPED: u16 = 0x0400;
+    let ctx = zmq_ctx_new();
+    let pull = zmq_socket(ctx, ZMQ_PULL);
+    let monitor = |addr: &std::ffi::CStr| {
+        assert_eq!(zmq_socket_monitor(pull, addr.as_ptr(), ZMQ_EVENT_ALL), 0);
+        let mon = zmq_socket(ctx, ZMQ_PAIR);
+        assert_eq!(zmq_connect(mon, addr.as_ptr()), 0);
+        helpers::set_timeouts(mon, 2000);
+        mon
+    };
+    let next = |mon| recv_monitor_event(mon).map(|(event, _)| event);
+
+    let first = monitor(c"inproc://monitor-first");
+    helpers::bind_random_tcp(pull);
+    assert_eq!(next(first), Some(ZMQ_EVENT_LISTENING));
+
+    let second = monitor(c"inproc://monitor-second");
+    assert_eq!(next(first), Some(ZMQ_EVENT_MONITOR_STOPPED), "replaced");
+    helpers::bind_random_tcp(pull);
+    assert_eq!(next(second), Some(ZMQ_EVENT_LISTENING));
+
+    assert_eq!(zmq_socket_monitor(pull, std::ptr::null(), 0), 0);
+    assert_eq!(next(second), Some(ZMQ_EVENT_MONITOR_STOPPED), "stopped");
+    helpers::bind_random_tcp(pull);
+    for mon in [first, second] {
+        helpers::set_timeouts(mon, 100);
+        assert_eq!(next(mon), None, "an event after the end");
+    }
+
+    // The address is free again, and closing the socket ends the monitor too.
+    zmq_close(first);
+    let third = monitor(c"inproc://monitor-first");
+    zmq_close(pull);
+    let last = std::iter::from_fn(|| next(third)).find(|event| *event != ZMQ_EVENT_CLOSED);
+    assert_eq!(last, Some(ZMQ_EVENT_MONITOR_STOPPED), "closed");
+    zmq_close(second);
+    zmq_close(third);
+    zmq_ctx_term(ctx);
+}
+
+/// The options that follow still apply, and closing a socket that was never
+/// bound or connected ends its monitor too.
+#[test]
+fn an_early_monitor_fixes_no_options() {
+    const ZMQ_PLAIN_USERNAME: i32 = 45;
+    let ctx = zmq_ctx_new();
+    for connects in [false, true] {
+        let push = zmq_socket(ctx, ZMQ_PUSH);
+        let addr = c"inproc://monitor-early".as_ptr();
+        assert_eq!(zmq_socket_monitor(push, addr, ZMQ_EVENT_ALL), 0);
+        let mon = zmq_socket(ctx, ZMQ_PAIR);
+        assert_eq!(zmq_connect(mon, addr), 0);
+        // Windows takes 2 seconds to find out that a port refuses.
+        helpers::set_timeouts(mon, 10_000);
+        let user = c"user".as_ptr().cast();
+        let rc = omq_zmq::zmq_setsockopt(push, ZMQ_PLAIN_USERNAME, user, 4);
+        assert_eq!(rc, 0, "errno {}", omq_zmq::zmq_errno());
+        if connects {
+            assert_eq!(zmq_connect(push, c"tcp://127.0.0.1:1".as_ptr()), 0);
+            assert!(recv_monitor_event(mon).is_some(), "events of the socket");
+        }
+        zmq_close(push);
+        let events = std::iter::from_fn(|| recv_monitor_event(mon));
+        assert_eq!(
+            events.map(|(event, _)| event).find(|e| *e == 0x0400),
+            Some(0x0400)
+        );
+        zmq_close(mon);
+    }
+    zmq_ctx_term(ctx);
+}
+
 #[test]
 fn monitor_null_addr_stops() {
     let ctx = zmq_ctx_new();

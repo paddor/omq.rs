@@ -74,6 +74,8 @@ pub(crate) struct OmqSocket {
     pub notify: Arc<PlatformNotifyHandle>,
     /// True for the REP socket bound to the reserved ZAP endpoint.
     pub(crate) zap_handler: AtomicBool,
+    /// Set by `zmq_socket_monitor`.
+    monitor: Mutex<Option<monitor::RunningMonitor>>,
 }
 
 impl OmqSocket {
@@ -177,6 +179,7 @@ pub extern "C" fn zmq_socket(ctx_ptr: *mut c_void, type_int: c_int) -> *mut c_vo
         endpoints: EndpointState::new(),
         notify,
         zap_handler: AtomicBool::new(false),
+        monitor: Mutex::new(None),
     });
 
     sock.ctx.socket_opened();

@@ -84,7 +84,8 @@ impl SocketDriver {
                         .xpub_reports
                         .report(data.peer_id, data.message.part_slice(0).unwrap_or_default())
                 {
-                    self.stage_receive(data.peer_id, data.message);
+                    let message = self.name_subscriber(Some(data.peer_id), data.message);
+                    self.stage_receive(data.peer_id, message);
                 }
             }
 
@@ -351,6 +352,7 @@ impl SocketDriver {
             };
             if report {
                 let notice = crate::engine::peer_events::xpub_unsubscribe(&prefix);
+                let notice = self.name_subscriber(None, notice);
                 self.stage_receive_from(peer_id, properties.cloned(), notice);
             }
             if !budget.account(prefix.len() + size_of::<crate::Message>()) {

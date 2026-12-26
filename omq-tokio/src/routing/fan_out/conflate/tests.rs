@@ -6,6 +6,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use omq_proto::message::Message;
+use omq_proto::options::LibzmqOptions;
 use omq_proto::{Error, TrySendError};
 
 use super::{ConflatingFanOut, FanOutMode};
@@ -38,7 +39,7 @@ fn add_peer(send: &ConflatingFanOut, peer_id: u64, any_groups: bool) -> SendPipe
 }
 
 fn publisher() -> ConflatingFanOut {
-    ConflatingFanOut::new(FanOutMode::SubscriptionPrefix)
+    ConflatingFanOut::new(FanOutMode::SubscriptionPrefix, &LibzmqOptions::default())
 }
 
 fn subscribed(send: &ConflatingFanOut, peer_id: u64, prefix: &[u8]) -> SendPipeConsumer {
@@ -98,7 +99,7 @@ fn subscription_changes_apply_to_the_next_message() {
 
 #[test]
 fn groups_match_exactly_unless_the_peer_filters() {
-    let send = ConflatingFanOut::new(FanOutMode::Group);
+    let send = ConflatingFanOut::new(FanOutMode::Group, &LibzmqOptions::default());
     let mut joined = add_peer(&send, 1, false);
     let mut unfiltered = add_peer(&send, 2, true);
     let message = |group: &'static str| Message::multipart([group, "body"]);

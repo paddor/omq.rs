@@ -13,6 +13,8 @@ pub(crate) enum FanOutMode {
     SubscriptionPrefix,
     /// PUB / XPUB: every peer without a matching subscription.
     InvertedPrefix,
+    /// XPUB: one peer if a subscription of it matches. Inverted, all but it.
+    OnlyPeer { peer_id: u64, inverted: bool },
     /// RADIO: exact-match against peer joined groups.
     Group,
 }
@@ -26,6 +28,12 @@ impl FanOutMode {
             Self::SubscriptionPrefix
         }
     }
+
+    /// The same for a publication that is for one peer.
+    pub(super) const fn only(self, peer_id: u64) -> Self {
+        let inverted = matches!(self, Self::InvertedPrefix);
+        Self::OnlyPeer { peer_id, inverted }
+    }
 }
 
 pub(super) fn prepare(
@@ -33,8 +41,8 @@ pub(super) fn prepare(
     msg: &Message,
 ) -> core::result::Result<Option<&[u8]>, Error> {
     match mode {
-        FanOutMode::SubscriptionPrefix | FanOutMode::InvertedPrefix => Ok(None),
         FanOutMode::Group => validate_group(msg),
+        _ => Ok(None),
     }
 }
 
@@ -114,7 +122,7 @@ impl PeerFilterState {
 #[inline]
 pub(super) fn peer_matches(
     mode: FanOutMode,
-    peer: &PeerFilterState,
+    (peer_id, peer): (u64, &PeerFilterState),
     topic: &[u8],
     group: Option<&[u8]>,
 ) -> bool {
@@ -122,6 +130,13 @@ pub(super) fn peer_matches(
         (FanOutMode::Group, Some(grp)) => peer.any_groups || peer.groups.contains(grp),
         (FanOutMode::SubscriptionPrefix, _) => peer.subscriptions.matches(topic),
         (FanOutMode::InvertedPrefix, _) => !peer.subscriptions.matches(topic),
+        (
+            FanOutMode::OnlyPeer {
+                peer_id: only,
+                inverted,
+            },
+            _,
+        ) => (peer_id == only && peer.subscriptions.matches(topic)) != inverted,
         (FanOutMode::Group, None) => false,
     }
 }

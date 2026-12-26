@@ -13,6 +13,13 @@ impl SocketDriver {
             send_strategy.set_inverted(options.invert_matching);
         }
 
+        if options.xpub_manual != self.options.libzmq.xpub_manual
+            || options.xpub_last_value != self.options.libzmq.xpub_last_value
+        {
+            self.routing.xpub_reports.set_manual(options.xpub_manual);
+            self.routing.send_strategy.set_manual(&options);
+        }
+
         self.options.libzmq = options;
     }
 }

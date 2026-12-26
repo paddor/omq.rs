@@ -126,7 +126,7 @@ Socket options fall into three groups:
   `ZMQ_LAST_ENDPOINT`, and `ZMQ_MECHANISM`.
 - Compatibility defaults/no-ops for legacy or transport-specific options that
   do not map to omq-tokio behavior, such as VMCI, NORM, multicast tuning,
-  batch sizes, busy-poll, and most XPUB manual knobs.
+  batch sizes, and busy-poll.
 
 `zmq_setsockopt()` fails with `EINVAL` for the values and socket types that
 libzmq refuses. `ZMQ_SOCKS_PROXY` fails for every proxy, as OMQ would connect
@@ -151,8 +151,7 @@ options, so each endpoint can have its own mechanism. These differ:
 
 These options are accepted without an error and have no effect:
 
-- Routing and subscriptions: `ZMQ_ROUTER_RAW`, `ZMQ_XPUB_MANUAL`,
-  `ZMQ_XPUB_MANUAL_LAST_VALUE`, `ZMQ_ONLY_FIRST_SUBSCRIBE`,
+- Routing and subscriptions: `ZMQ_ROUTER_RAW`, `ZMQ_ONLY_FIRST_SUBSCRIBE`,
   `ZMQ_XSUB_VERBOSE_UNSUBSCRIBE`, `ZMQ_STREAM_NOTIFY` (always on).
 - Connection metadata: `ZMQ_METADATA`.
 - Network and scheduling: `ZMQ_AFFINITY`, `ZMQ_TOS`, `ZMQ_PRIORITY`,

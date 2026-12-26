@@ -144,6 +144,13 @@ impl Socket {
 
                 Some(body)
             }
+            // Only the notifications of the manual mode name their peer.
+            SocketType::XPub if message.routing_id().is_some() => {
+                let peer = message.take_routing_id()?.checked_sub(1);
+                self.send_submitter.note_subscriber(peer.map(u64::from));
+
+                Some(message)
+            }
             _ => Some(message),
         }
     }

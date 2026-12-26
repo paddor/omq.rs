@@ -7,7 +7,9 @@ use super::access::set_access_option;
     reason = "option code table; the lint skips test builds"
 )]
 use super::codes::*;
-use super::live::{set_connection_message, set_peer_routing_option, set_publisher_option};
+use super::live::{
+    change_subscriber, set_connection_message, set_peer_routing_option, set_publisher_option,
+};
 #[cfg(feature = "quic")]
 use super::quic;
 use super::raw::OptIn;
@@ -543,6 +545,10 @@ fn do_subscribe(sock_arc: &Arc<OmqSocket>, optval: OptIn, subscribe: bool) -> Re
         None if optval.len == 0 => Bytes::new(),
         None => return Err(libc::EFAULT),
     };
+
+    if change_subscriber(sock_arc, &prefix, subscribe)? {
+        return Ok(());
+    }
 
     let change = if subscribe {
         Command::Subscribe(prefix)

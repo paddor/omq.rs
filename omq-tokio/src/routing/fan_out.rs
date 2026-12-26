@@ -16,6 +16,7 @@ mod conflate;
 mod fallback;
 mod filter;
 mod lane;
+mod manual;
 #[cfg(feature = "dart")]
 mod native;
 #[cfg(all(test, feature = "lz4", feature = "zstd"))]
@@ -128,6 +129,35 @@ impl FanOutShared {
         self.changed.notify_changed();
     }
 
+    /// Change a peer's filter and publish the change. `update` also gets the
+    /// count of peers subscribed to everything. Returns the peer's lane, whose
+    /// own filter must follow.
+    fn update_filter(
+        &self,
+        peer_id: u64,
+        update: impl FnOnce(&mut filter::PeerFilterState, &mut usize),
+    ) -> Option<usize> {
+        let mut guard = self.inner.lock().expect("fanout inner poisoned");
+        let inner = &mut *guard;
+        let peer = inner.peers.get_mut(&peer_id)?;
+
+        update(&mut peer.filter, &mut inner.subscribe_all_count);
+        let lane = peer.lane;
+        self.bump_generation();
+
+        lane
+    }
+
+    fn change_subscription(&self, peer_id: u64, prefix: &[u8], subscribe: bool) -> Option<usize> {
+        self.update_filter(peer_id, |filter, subscribe_all| {
+            if subscribe {
+                *subscribe_all += usize::from(filter.subscribe(prefix));
+            } else {
+                *subscribe_all = subscribe_all.saturating_sub(usize::from(filter.cancel(prefix)));
+            }
+        })
+    }
+
     fn deactivate_target(&self, target: &PeerOutbound, policy: &MutePolicy) {
         let PeerOutbound::Wire { slot, .. } = target else {
             return;
@@ -187,6 +217,7 @@ pub(crate) struct FanOutSend {
 struct FanOutInner {
     /// [`FanOutConfig::mode`], unless the application inverted it.
     mode: FanOutMode,
+    manual: manual::Manual,
     peers: FxHashMap<u64, FanOutPeer>,
     subscribe_all_count: usize,
 }
@@ -268,6 +299,7 @@ impl FanOutSend {
             fallback_peer_count: AtomicUsize::new(0),
             inner: Mutex::new(FanOutInner {
                 mode,
+                manual: manual::Manual::new(&options.libzmq),
                 peers: FxHashMap::default(),
                 subscribe_all_count: 0,
             }),
@@ -303,6 +335,13 @@ impl FanOutSend {
         self.lanes.set_mode(mode);
     }
 
+    /// Take the options for the manual mode of an XPUB.
+    pub(super) fn set_manual(&self, options: &omq_proto::options::LibzmqOptions) {
+        let mut inner = self.shared.inner.lock().expect("fanout inner poisoned");
+        self.shared
+            .update_manual(&mut inner, |manual| manual.set(options));
+    }
+
     pub(super) fn set_compatibility(&mut self, compatibility: super::Compatibility) {
         self.config.compatibility = compatibility;
     }
@@ -325,6 +364,8 @@ impl FanOutSend {
 
     pub(crate) fn connection_removed(&mut self, peer_id: u64) {
         let mut g = self.shared.inner.lock().expect("fanout inner poisoned");
+        self.shared
+            .update_manual(&mut g, |manual| manual.forget(peer_id));
         if let Some(peer) = g.peers.remove(&peer_id) {
             if peer.filter.is_subscribe_all() {
                 g.subscribe_all_count = g.subscribe_all_count.saturating_sub(1);
@@ -347,33 +388,12 @@ impl FanOutSend {
         }
     }
 
-    /// Change a peer's filter and publish the change. `update` also gets the
-    /// count of peers subscribed to everything. Returns the peer's lane, whose
-    /// own filter must follow.
-    fn update_filter(
-        &self,
-        peer_id: u64,
-        update: impl FnOnce(&mut filter::PeerFilterState, &mut usize),
-    ) -> Option<usize> {
-        let mut guard = self.shared.inner.lock().expect("fanout inner poisoned");
-        let inner = &mut *guard;
-        let peer = inner.peers.get_mut(&peer_id)?;
-
-        update(&mut peer.filter, &mut inner.subscribe_all_count);
-        let lane = peer.lane;
-        self.bump_generation();
-
-        lane
-    }
-
     pub(crate) fn peer_subscribe(
         &self,
         peer_id: u64,
         prefix: Bytes,
     ) -> Option<oneshot::Receiver<()>> {
-        let lane = self.update_filter(peer_id, |filter, subscribe_all| {
-            *subscribe_all += usize::from(filter.subscribe(&prefix));
-        })?;
+        let lane = self.shared.change_subscription(peer_id, &prefix, true)?;
 
         self.lanes.send_subscribe(lane, peer_id, prefix)
     }
@@ -398,11 +418,7 @@ impl FanOutSend {
     }
 
     pub(crate) fn peer_cancel(&self, peer_id: u64, prefix: &[u8]) {
-        let lane = self.update_filter(peer_id, |filter, subscribe_all| {
-            *subscribe_all = subscribe_all.saturating_sub(usize::from(filter.cancel(prefix)));
-        });
-
-        if let Some(lane) = lane {
+        if let Some(lane) = self.shared.change_subscription(peer_id, prefix, false) {
             self.lanes
                 .send_cancel(lane, peer_id, Bytes::copy_from_slice(prefix));
         }
@@ -410,7 +426,8 @@ impl FanOutSend {
 
     pub(crate) fn peer_join(&self, peer_id: u64, group: &[u8]) {
         let group = Bytes::copy_from_slice(group);
-        let lane = self.update_filter(peer_id, |filter, _| filter.join(group.clone()));
+        let join = |filter: &mut filter::PeerFilterState, _: &mut usize| filter.join(group.clone());
+        let lane = self.shared.update_filter(peer_id, join);
 
         if let Some(lane) = lane {
             self.lanes.send_join(lane, peer_id, group);
@@ -418,7 +435,8 @@ impl FanOutSend {
     }
 
     pub(crate) fn peer_leave(&self, peer_id: u64, group: &[u8]) {
-        let lane = self.update_filter(peer_id, |filter, _| filter.leave(group));
+        let leave = |filter: &mut filter::PeerFilterState, _: &mut usize| filter.leave(group);
+        let lane = self.shared.update_filter(peer_id, leave);
 
         if let Some(lane) = lane {
             self.lanes
@@ -431,6 +449,7 @@ impl FanOutSend {
 
         let mut g = self.shared.inner.lock().expect("fanout inner poisoned");
         let peers = std::mem::take(&mut g.peers);
+        g.manual = manual::Manual::default();
         g.subscribe_all_count = 0;
         self.bump_generation();
         drop(g);

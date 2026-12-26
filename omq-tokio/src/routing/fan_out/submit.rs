@@ -14,7 +14,7 @@ use omq_proto::message::Message;
 use super::lane::{FanOutLanes, LaneAdmission};
 #[cfg(feature = "dart")]
 use super::native;
-use super::{FanOutConfig, FanOutMutePolicy, FanOutShared, fallback, filter};
+use super::{FanOutConfig, FanOutMode, FanOutMutePolicy, FanOutShared, fallback, filter};
 use crate::engine::drop_later::DropLater;
 use crate::routing::Compatibility;
 use crate::routing::peer_outbound::PeerOutbound;
@@ -63,6 +63,22 @@ impl FallbackTargets {
             Self::Native(snapshot) => &snapshot.targets,
         }
     }
+}
+
+/// Where a publication goes.
+struct Targets {
+    /// The matching peers without a lane.
+    fallback: FallbackTargets,
+    has_lane_peers: bool,
+    /// The one for all of them.
+    policy: FanOutMutePolicy,
+    /// Set if it is for one peer. The lanes have to select that one too.
+    for_one: Option<ModeChange>,
+}
+
+struct ModeChange {
+    during: FanOutMode,
+    after: FanOutMode,
 }
 
 impl Clone for Submitter {
@@ -143,34 +159,43 @@ impl Submitter {
             .deactivate_target(target, &self.lanes.mute_policy);
     }
 
-    /// The fallback peers for a message, whether other peers have lanes, and
-    /// the policy for all of them.
-    fn fallback_targets(
-        &self,
-        topic: &[u8],
-        group: Option<&[u8]>,
-    ) -> (FallbackTargets, bool, FanOutMutePolicy) {
+    fn select_targets(&self, topic: &[u8], group: Option<&[u8]>) -> Targets {
         let g = self.shared.inner.lock().expect("fanout inner poisoned");
         let policy = self.mute_policy();
         #[cfg(feature = "dart")]
-        if let Some((targets, has_lanes)) = self.native_targets(&g) {
-            return (FallbackTargets::Native(targets), has_lanes, policy);
+        if let Some((targets, has_lane_peers)) = self.native_targets(&g) {
+            return Targets {
+                fallback: FallbackTargets::Native(targets),
+                has_lane_peers,
+                policy,
+                for_one: None,
+            };
         }
 
+        let for_one = g.manual.next_mode(g.mode);
+        let mode = for_one.unwrap_or(g.mode);
         let all_subscribe_all =
-            filter::all_peers_subscribe_all(g.mode, g.subscribe_all_count, g.peers.len());
+            filter::all_peers_subscribe_all(mode, g.subscribe_all_count, g.peers.len());
 
         let mut targets = SmallVec::new();
-        for peer in g.peers.values() {
+        for (peer_id, peer) in &g.peers {
             if peer.is_active_fallback()
-                && (all_subscribe_all || filter::peer_matches(g.mode, &peer.filter, topic, group))
+                && (all_subscribe_all
+                    || filter::peer_matches(mode, (*peer_id, &peer.filter), topic, group))
             {
                 targets.push(peer.target.bind(&self.data_lanes));
             }
         }
 
-        let has_lane_peers = g.peers.values().any(|peer| peer.lane.is_some());
-        (FallbackTargets::Inline(targets), has_lane_peers, policy)
+        Targets {
+            fallback: FallbackTargets::Inline(targets),
+            has_lane_peers: g.peers.values().any(|peer| peer.lane.is_some()),
+            policy,
+            for_one: for_one.map(|only| ModeChange {
+                during: only,
+                after: g.mode,
+            }),
+        }
     }
 
     fn try_dispatch_raw(
@@ -180,8 +205,42 @@ impl Submitter {
         admission: LaneAdmission,
     ) -> core::result::Result<(), omq_proto::error::TrySendError> {
         let topic = filter::first_frame_slice(msg);
-        let (targets, has_lane_peers, policy) = self.fallback_targets(topic, group);
-        let fallback_targets = targets.as_slice();
+        let targets = self.select_targets(topic, group);
+        match &targets.for_one {
+            Some(mode) => self.try_dispatch_to_one(msg, &targets, mode, admission),
+            None => self.try_dispatch_to(msg, &targets, admission),
+        }
+    }
+
+    #[cold]
+    fn try_dispatch_to_one(
+        &self,
+        msg: &Message,
+        targets: &Targets,
+        mode: &ModeChange,
+        admission: LaneAdmission,
+    ) -> core::result::Result<(), omq_proto::error::TrySendError> {
+        self.lanes.set_mode(mode.during);
+        let result = self.try_dispatch_to(msg, targets, admission);
+        self.lanes.set_mode(mode.after);
+
+        if result.is_ok() {
+            let mut inner = self.shared.inner.lock().expect("fanout inner poisoned");
+            self.shared
+                .update_manual(&mut inner, super::manual::Manual::published);
+        }
+
+        result
+    }
+
+    fn try_dispatch_to(
+        &self,
+        msg: &Message,
+        targets: &Targets,
+        admission: LaneAdmission,
+    ) -> core::result::Result<(), omq_proto::error::TrySendError> {
+        let has_lane_peers = targets.has_lane_peers;
+        let fallback_targets = targets.fallback.as_slice();
 
         #[cfg(feature = "dart")]
         for target in fallback_targets {
@@ -190,8 +249,8 @@ impl Submitter {
                 .map_err(omq_proto::TrySendError::Error)?;
         }
 
-        if policy == FanOutMutePolicy::Block {
-            return self.try_dispatch_blocking(msg, &targets, has_lane_peers, admission);
+        if targets.policy == FanOutMutePolicy::Block {
+            return self.try_dispatch_blocking(msg, &targets.fallback, has_lane_peers, admission);
         }
 
         // A failed lane admission must leave fallback peers untouched so the
@@ -201,7 +260,7 @@ impl Submitter {
         }
 
         if !fallback_targets.is_empty() {
-            self.publish_fallback_lossy(fallback_targets, msg, policy);
+            self.publish_fallback_lossy(fallback_targets, msg, targets.policy);
         }
 
         Ok(())
@@ -275,7 +334,16 @@ impl Submitter {
         }
 
         let topic = filter::first_frame_slice(msg);
-        let (targets, has_lane_peers, policy) = self.fallback_targets(topic, group);
+        let Targets {
+            fallback: targets,
+            has_lane_peers,
+            policy,
+            for_one,
+        } = self.select_targets(topic, group);
+        if for_one.is_some() {
+            return self.dispatch_to_one(msg).await;
+        }
+
         let fallback_targets = targets.as_slice();
 
         #[cfg(feature = "dart")]
@@ -296,6 +364,16 @@ impl Submitter {
 
         let accepted = !has_lane_peers || lanes.dispatch(msg.clone()).await;
         accepted.then_some(()).ok_or(omq_proto::Error::Closed)
+    }
+
+    /// Wait for space as often as it takes to publish to one peer at once.
+    #[cold]
+    async fn dispatch_to_one(&self, msg: &Message) -> Result<()> {
+        while crate::routing::unsent(self.try_send_for_send(msg.clone()))?.is_some() {
+            self.wait_send_ready().await;
+        }
+
+        Ok(())
     }
 
     /// Every fallback peer usually has space. Publish to them at once and

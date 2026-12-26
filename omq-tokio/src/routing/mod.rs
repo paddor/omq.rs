@@ -164,6 +164,25 @@ pub(crate) enum SendSubmitter {
 }
 
 impl SendSubmitter {
+    /// An XPUB in manual mode received a notification of `peer`, or of one that
+    /// is gone.
+    pub(crate) fn note_subscriber(&self, peer: Option<u64>) {
+        match self {
+            Self::FanOut(sender) => sender.note_subscriber(peer),
+            Self::Conflate(sender) => sender.note_subscriber(peer),
+            _ => {}
+        }
+    }
+
+    /// Subscribe the peer of that notification to `prefix`, or cancel that.
+    pub(crate) fn change_subscriber(&self, prefix: &[u8], subscribe: bool) {
+        match self {
+            Self::FanOut(sender) => sender.change_subscriber(prefix, subscribe),
+            Self::Conflate(sender) => sender.change_subscriber(prefix, subscribe),
+            _ => {}
+        }
+    }
+
     pub(crate) fn try_send_request(
         &self,
         message: Message,
@@ -400,7 +419,7 @@ impl SendStrategy {
                 };
 
                 if options.conflate {
-                    Self::Conflate(ConflatingFanOut::new(mode))
+                    Self::Conflate(ConflatingFanOut::new(mode, &options.libzmq))
                 } else {
                     Self::FanOut(FanOutSend::new(t, options, mode, io_pool))
                 }
@@ -594,6 +613,16 @@ impl SendStrategy {
         match self {
             Self::FanOut(s) => s.set_inverted(inverted),
             Self::Conflate(s) => s.set_inverted(inverted),
+            _ => {}
+        }
+    }
+
+    /// Take the options for the manual mode of an XPUB. No-op except for PUB and
+    /// XPUB.
+    pub(crate) fn set_manual(&self, options: &omq_proto::options::LibzmqOptions) {
+        match self {
+            Self::FanOut(s) => s.set_manual(options),
+            Self::Conflate(s) => s.set_manual(options),
             _ => {}
         }
     }

@@ -833,15 +833,11 @@ const SOCKET_OPTION_MATRIX: &[SocketOptionEntry] = &[
         SetStatus::RoundTrip,
         GetStatus::RoundTrip,
     ),
-    opt(
-        "ZMQ_XPUB_MANUAL",
-        SetStatus::AcceptedNoop,
-        GetStatus::CompatDefault,
-    ),
+    opt("ZMQ_XPUB_MANUAL", SetStatus::Command, GetStatus::WriteOnly),
     opt(
         "ZMQ_XPUB_MANUAL_LAST_VALUE",
-        SetStatus::AcceptedNoop,
-        GetStatus::CompatDefault,
+        SetStatus::Command,
+        GetStatus::WriteOnly,
     ),
     opt(
         "ZMQ_XPUB_NODROP",
@@ -1116,7 +1112,7 @@ fn option_status_counts_are_stable() {
     }
 
     assert_eq!(counts.get("RoundTrip/RoundTrip"), Some(&50));
-    assert_eq!(counts.get("AcceptedNoop/CompatDefault"), Some(&44));
+    assert_eq!(counts.get("AcceptedNoop/CompatDefault"), Some(&42));
     assert_eq!(counts.get("AcceptedNoop/State"), Some(&8));
-    assert_eq!(counts.get("Command/WriteOnly"), Some(&7));
+    assert_eq!(counts.get("Command/WriteOnly"), Some(&9));
 }

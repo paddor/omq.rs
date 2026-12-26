@@ -574,9 +574,9 @@ impl SocketDriver {
                     return;
                 }
 
-                if self.handle_legacy_subscribe(peer_id, &msg) {
+                let Some(msg) = self.handle_legacy_subscribe(peer_id, msg) else {
                     return;
-                }
+                };
 
                 if self
                     .socket_type

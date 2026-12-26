@@ -40,8 +40,9 @@ fn is_for(socket_type: SocketType, option: c_int) -> bool {
         ZMQ_CONNECT_ROUTING_ID => &[Router, Rep, Stream],
         ZMQ_PROBE_ROUTER => &[Router, Rep, Dealer, Req],
         ZMQ_REQ_CORRELATE | ZMQ_REQ_RELAXED => &[Req],
-        // XSUB is an extension of OMQ. In libzmq it has only messages for it.
-        ZMQ_SUBSCRIBE | ZMQ_UNSUBSCRIBE => &[Sub, XSub],
+        // XSUB is an extension of OMQ. In libzmq it has only messages for it. A
+        // publisher needs its manual mode, which the setter looks for.
+        ZMQ_SUBSCRIBE | ZMQ_UNSUBSCRIBE => &[Sub, XSub, Pub, XPub],
         ZMQ_XPUB_VERBOSE
         | ZMQ_XPUB_VERBOSER
         | ZMQ_XPUB_MANUAL

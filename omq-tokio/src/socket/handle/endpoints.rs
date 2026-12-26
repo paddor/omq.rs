@@ -141,6 +141,14 @@ impl Socket {
             .await
     }
 
+    /// In the manual mode of the C API's `ZMQ_XPUB_MANUAL`: subscribe the peer
+    /// of the notification that was received last to `prefix`, or cancel that.
+    /// Counts for what is sent from now on. No-op if the peer is gone.
+    #[doc(hidden)]
+    pub fn change_subscriber(&self, prefix: &[u8], subscribe: bool) {
+        self.send_submitter.change_subscriber(prefix, subscribe);
+    }
+
     /// Whether the endpoints of later `connect` calls take sends only while
     /// they are connected, not while they are still dialed. Not for inproc
     /// names, whose sends always wait for the bind. The C API's

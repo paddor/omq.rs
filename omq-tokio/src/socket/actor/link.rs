@@ -153,6 +153,8 @@ pub(crate) enum SocketCommand {
     QueryStreamRoutingId {
         ack: oneshot::Sender<Option<bytes::Bytes>>,
     },
+    /// Count the distinct prefixes that this socket or its peers subscribed to.
+    QueryTopicsCount { ack: oneshot::Sender<usize> },
     Close {
         ack: Option<oneshot::Sender<Result<()>>>,
         linger: CloseLinger,

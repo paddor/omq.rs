@@ -164,8 +164,10 @@ These options are accepted without an error and have no effect:
   `ZMQ_MULTICAST_*`, `ZMQ_VMCI_*` and `ZMQ_NORM_*` options.
 
 A program that depends on one of the first two groups does not work with OMQ.
-`ZMQ_METADATA` takes strings that libzmq refuses. `ZMQ_TOPICS_COUNT` always
-reads 0.
+`ZMQ_METADATA` takes strings that libzmq refuses.
+
+`ZMQ_TOPICS_COUNT` of a PUB or XPUB goes down when a subscriber is lost. libzmq
+goes on counting the topics of that peer.
 
 `ZMQ_SNDHWM` and `ZMQ_RCVHWM` count messages. libzmq reads 0 as no limit; OMQ
 bounds every queue, so 0 sets the largest bound, 1,048,576 messages. Queues grow

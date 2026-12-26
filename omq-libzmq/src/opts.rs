@@ -23,6 +23,7 @@ mod access;
 mod check;
 mod codes;
 mod get;
+mod pubsub;
 mod raw;
 mod set;
 mod set_security;

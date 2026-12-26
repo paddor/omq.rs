@@ -50,7 +50,7 @@ impl PendingSend {
     fn retry(&mut self) -> PyResult<Option<Py<PyAny>>> {
         self.inner.materialize()?;
         let (socket, queue) = {
-            let guard = self.inner.materialized.read().unwrap();
+            let guard = self.inner.materialized.read();
             let state = guard.as_ref().ok_or_else(|| map_err(PError::Closed))?;
             (state.socket.clone(), state.send_queue.clone())
         };
@@ -101,7 +101,7 @@ fn submit(
         )));
     }
     let (socket, queue) = {
-        let guard = inner.materialized.read().unwrap();
+        let guard = inner.materialized.read();
         let state = guard.as_ref().ok_or_else(|| map_err(PError::Closed))?;
         (state.socket.clone(), state.send_queue.clone())
     };
@@ -390,7 +390,7 @@ impl AsyncSocket {
     #[pyo3(name = "_recv_fd")]
     fn recv_fd(&self) -> PyResult<i32> {
         self.inner.materialize()?;
-        let materialized_guard = self.inner.materialized.read().unwrap();
+        let materialized_guard = self.inner.materialized.read();
         let materialized = materialized_guard
             .as_ref()
             .ok_or_else(|| crate::error::map_err(PError::Closed))?;
@@ -415,7 +415,7 @@ impl AsyncSocket {
     #[pyo3(name = "_send_fd")]
     fn send_fd(&self) -> PyResult<i32> {
         self.inner.materialize()?;
-        let materialized_guard = self.inner.materialized.read().unwrap();
+        let materialized_guard = self.inner.materialized.read();
         let materialized = materialized_guard
             .as_ref()
             .ok_or_else(|| crate::error::map_err(PError::Closed))?;
@@ -518,11 +518,9 @@ impl AsyncSocket {
     fn connections<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let sock = self.inner.ensure_socket()?;
         let ctx = self.inner.ctx.clone();
-        let statuses: Vec<omq_tokio::ConnectionStatus> = py.detach(|| {
-            ctx.with_socket(&sock, |s| async move {
-                s.connections().await.unwrap_or_default()
-            })
-        });
+        let statuses: Vec<omq_tokio::ConnectionStatus> = py
+            .detach(|| ctx.with_socket(&sock, |s| async move { s.connections().await }))
+            .unwrap_or_default();
         // Temporary allocation to be able to propagate errors
         let temp = statuses
             .iter()
@@ -538,11 +536,14 @@ impl AsyncSocket {
     ) -> PyResult<Bound<'py, PyAny>> {
         let sock = self.inner.ensure_socket()?;
         let ctx = self.inner.ctx.clone();
-        let status: Option<omq_tokio::ConnectionStatus> = py.detach(|| {
-            ctx.with_socket(&sock, move |s| async move {
-                s.connection_info(connection_id).await.ok().flatten()
+        let status: Option<omq_tokio::ConnectionStatus> = py
+            .detach(|| {
+                ctx.with_socket(&sock, move |s| async move {
+                    s.connection_info(connection_id).await
+                })
             })
-        });
+            .ok()
+            .flatten();
         match status {
             Some(cs) => crate::socket::connection_status_to_dict(py, &cs).map(|d| d.into_any()),
             None => Ok(py.None().bind(py).clone()),
@@ -552,7 +553,9 @@ impl AsyncSocket {
     fn monitor(&self, py: Python<'_>) -> PyResult<crate::socket::Monitor> {
         let sock = self.inner.ensure_socket()?;
         let ctx = self.inner.ctx.clone();
-        let stream = py.detach(|| ctx.with_socket(&sock, |s| async move { s.monitor() }));
+        let stream = py
+            .detach(|| ctx.with_socket(&sock, |s| async move { Ok(s.monitor()) }))
+            .map_err(map_err)?;
         Ok(crate::socket::Monitor::from_stream(&self.inner.ctx, stream))
     }
 

@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Threads that use a new socket at the same time no longer hang the process.
+- `Context.term()` and `destroy()` no longer hang the process while a PLAIN,
+  CURVE or `pyomq.auth` callback runs, nor while a message sent with
+  `copy=False` is freed. When the context ends during a proxy or another call in
+  a second thread, that call raises `ContextTerminated` instead of a
+  `PanicException`.
 - PAIR and CHANNEL sockets of `pyomq.asyncio` return the messages of successive
   connections in order. When the application read late, the messages of the
   third and later connections came mixed with those of earlier ones.

@@ -436,3 +436,67 @@ fn receive_on_a_socket_that_only_sends_fails_at_once() {
         assert_eq!(recv_errno(socket, 1), libc::ENOTSUP, "type {kind}");
     }
 }
+
+fn set_rules(req: *mut c_void, relaxed: i32, correlate: i32) {
+    for (option, value) in [(53, relaxed), (52, correlate)] {
+        assert_eq!(
+            zmq_setsockopt(req, option, (&raw const value).cast(), size_of::<i32>()),
+            0
+        );
+    }
+}
+
+/// A client that got no reply in time sends again. The late reply to its first
+/// request is not the answer to the second one.
+#[test]
+fn relaxed_req_sends_again_and_correlate_drops_the_late_reply() {
+    for transport in ["tcp", "inproc"] {
+        let mut sockets = Sockets::new();
+        let req = sockets.socket(3);
+        let router = sockets.socket(6);
+        set_rules(req, 1, 1);
+        let endpoint = bind(router, transport);
+        assert_eq!(zmq_connect(req, endpoint.as_ptr()), 0);
+
+        send(req, b"one");
+        send_parts(req, &[b"two", b"more"]);
+        let first = recv_parts(router);
+        let second = recv_parts(router);
+        assert_eq!((first.len(), second.len()), (4, 5));
+        assert_eq!(second[1].len(), 4, "the request ID");
+        assert_ne!(first[1], second[1]);
+        assert_eq!(second[2..], [&b""[..], b"two", b"more"]);
+
+        send_parts(router, &[&first[0], b"", b"no ID"]);
+        send_parts(router, &[&first[0], &first[1], b"", b"to one"]);
+        send_parts(router, &[&second[0], &second[1], b"", b"to two"]);
+        assert_eq!(recv(req), b"to two");
+
+        set_rules(req, 0, 0);
+        send(req, b"three");
+        assert_eq!(recv_parts(router).len(), 3);
+        assert_eq!(zmq_send(req, b"x".as_ptr().cast(), 1, 0), -1);
+        assert_eq!(zmq_errno(), ZMQ_EFSM, "strict again");
+    }
+}
+
+#[test]
+fn correlating_req_talks_to_a_rep_without_a_peer_at_first() {
+    let mut sockets = Sockets::new();
+    let probe = sockets.socket(4);
+    let endpoint = helpers::bind_random_tcp(probe);
+    zmq_close(sockets.sockets.pop().unwrap());
+
+    let req = sockets.socket(3);
+    set_rules(req, 1, 1);
+    assert_eq!(zmq_connect(req, endpoint.as_ptr()), 0);
+    send(req, b"one");
+    send(req, b"two");
+    let rep = sockets.socket(4);
+    assert_eq!(zmq_bind(rep, endpoint.as_ptr()), 0);
+    for request in [b"one", b"two"] {
+        assert_eq!(recv(rep), request);
+        send(rep, request);
+    }
+    assert_eq!(recv(req), b"two");
+}

@@ -371,7 +371,7 @@ fn materialize(sock: &Arc<OmqSocket>) -> Result<(), c_int> {
 
         super::monitor::attach_monitor(sock, &inner)?;
         let _ = sock.inner.set(inner);
-        Ok(())
+        crate::opts::apply_req_rules(sock)
     })
 }
 

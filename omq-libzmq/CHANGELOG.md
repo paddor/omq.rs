@@ -107,6 +107,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ZMQ_PUSH`, `ZMQ_PUB`, `ZMQ_RADIO` or `ZMQ_SCATTER` with `ENOTSUP`, as in
   libzmq. A blocking call waited for ever, a nonblocking one said `EAGAIN`. A
   second reply to a request no longer makes `zmq_poll` report `ZMQ_POLLIN`.
+- `ZMQ_REQ_RELAXED` and `ZMQ_REQ_CORRELATE` work, as in libzmq. They were stored
+  and read back, but a second `zmq_send` before the reply failed with `EFSM`,
+  and a late reply to an earlier request counted as the reply to the next one.
 
 ## [0.19.0] - 2026-12-24
 

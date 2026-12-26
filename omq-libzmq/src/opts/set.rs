@@ -424,15 +424,27 @@ fn set_routing_option(
         ZMQ_REQ_CORRELATE => {
             let v = optval.i32()?;
             overlay(sock_arc)?.req_correlate = v != 0;
+            apply_req_rules(sock_arc)?;
         }
         ZMQ_REQ_RELAXED => {
             let v = optval.i32()?;
             overlay(sock_arc)?.req_relaxed = v != 0;
+            apply_req_rules(sock_arc)?;
         }
         _ => return Ok(false),
     }
 
     Ok(true)
+}
+
+/// Pass the REQ options on to the backend socket, once there is one. They
+/// apply at any time, as in libzmq.
+pub(crate) fn apply_req_rules(sock_arc: &OmqSocket) -> Result<(), c_int> {
+    if let Some(inner) = sock_arc.inner.get() {
+        let options = overlay(sock_arc)?;
+        inner.set_req_rules(options.req_relaxed, options.req_correlate);
+    }
+    Ok(())
 }
 
 /// Subscriptions and XPUB behavior.

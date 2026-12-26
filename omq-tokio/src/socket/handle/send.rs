@@ -10,7 +10,7 @@ use omq_proto::{
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use tokio::sync::mpsc;
 
 impl Socket {
@@ -151,7 +151,7 @@ impl Socket {
                     awaiting_reply: &self.inner.shared.req_awaiting_reply,
                     sent: false,
                 };
-                let msg = Message::with_prefix(Bytes::new(), msg);
+                let msg = self.inner.shared.req_awaiting_reply.envelope(msg);
                 let result = self
                     .send_submitter
                     .send_request(msg, &self.inner.shared.req_awaiting_reply)
@@ -234,7 +234,7 @@ impl Socket {
                     )));
                 }
 
-                let msg = Message::with_prefix(Bytes::new(), msg);
+                let msg = self.inner.shared.req_awaiting_reply.envelope(msg);
                 let result = self
                     .send_submitter
                     .try_send_request(msg, &self.inner.shared.req_awaiting_reply);
@@ -246,8 +246,9 @@ impl Socket {
                 match result {
                     Err(TrySendError::Full(mut returned)) => {
                         // Full returns the original application message so
-                        // retrying never prepends a second REQ delimiter.
-                        let _ = returned.pop_front();
+                        // retrying never prepends a second REQ envelope.
+                        let request = &self.inner.shared.req_awaiting_reply;
+                        let _ = request.take_envelope(&mut returned);
 
                         Err(TrySendError::Full(returned))
                     }
@@ -366,7 +367,8 @@ impl Socket {
     pub fn send_ready(&self) -> bool {
         match self.inner.socket_type {
             SocketType::Req => {
-                !self.inner.shared.req_awaiting_reply.is_set() && self.send_submitter.send_ready()
+                self.inner.shared.req_awaiting_reply.admits_request()
+                    && self.send_submitter.send_ready()
             }
             SocketType::Rep => self.has_request(),
             SocketType::XSub => {
@@ -507,6 +509,11 @@ pub(crate) struct ReqAwaitingReply {
     waiters: AtomicUsize,
     cleared: crate::engine::signal::StateSignal,
     routes: Mutex<ReqRoutes>,
+    /// A new request may replace the open one.
+    relaxed: AtomicBool,
+    /// Requests carry an ID, which their reply has to repeat.
+    correlate: AtomicBool,
+    request_id: AtomicU32,
 }
 
 #[derive(Debug, Default)]
@@ -531,12 +538,49 @@ impl ReqAwaitingReply {
         self.is_set() || self.routes.lock().expect("REQ routes").selected.is_some()
     }
 
+    fn admits_request(&self) -> bool {
+        !self.is_set() || self.relaxed.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_rules(&self, relaxed: bool, correlate: bool) {
+        self.relaxed.store(relaxed, Ordering::Relaxed);
+        if !self.correlate.swap(correlate, Ordering::Relaxed) && correlate {
+            // Late replies to a socket of the past must not fit by accident.
+            self.request_id.store(rand::random(), Ordering::Relaxed);
+        }
+    }
+
+    /// The request as it goes on the wire: an ID if requested, an empty frame
+    /// and the body.
+    fn envelope(&self, body: Message) -> Message {
+        let message = Message::with_prefix(Bytes::new(), body);
+        if !self.correlate.load(Ordering::Relaxed) {
+            return message;
+        }
+        let id = self.request_id.fetch_add(1, Ordering::Relaxed);
+        let id = id.wrapping_add(1);
+        Message::with_prefix(Bytes::copy_from_slice(&id.to_ne_bytes()), message)
+    }
+
+    /// Remove the envelope of a request or a reply. `None` when it is not that
+    /// of the last request.
+    pub(crate) fn take_envelope(&self, message: &mut Message) -> Option<()> {
+        if self.correlate.load(Ordering::Relaxed) {
+            let id = self.request_id.load(Ordering::Relaxed).to_ne_bytes();
+            if message.len() < 2 || message.pop_front()? != id[..] {
+                return None;
+            }
+        }
+        (message.len() >= 2 && message.pop_front()?.is_empty()).then_some(())
+    }
+
     fn claim(&self) -> bool {
         let mut routes = self.routes.lock().expect("REQ routes");
         let claimed = self
             .awaiting
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok();
+            .is_ok()
+            || self.relaxed.load(Ordering::Relaxed);
 
         if claimed {
             routes.selected = None;
@@ -656,7 +700,7 @@ impl ReqAwaitingReply {
 
         loop {
             let seen = self.cleared.generation();
-            if !self.awaiting.load(Ordering::SeqCst) {
+            if !self.awaiting.load(Ordering::SeqCst) || self.relaxed.load(Ordering::Relaxed) {
                 return;
             }
 

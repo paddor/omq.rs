@@ -442,6 +442,23 @@ static void AbandonedSocketsAreFinalized()
     Check(finalizers.Wait(TimeSpan.FromSeconds(5)), "the finalizer thread waits for ever for a context");
 }
 
+[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+static void AbandonWithUnsentMessage()
+{
+    // Lingers for ever, which is the default: nobody listens there.
+    var push = new Context().CreateSocket(SocketType.Push);
+    push.Connect("tcp://127.0.0.1:1");
+    push.SendText("unsent");
+}
+
+static void AbandonedMessagesDoNotStopTheFinalizer()
+{
+    AbandonWithUnsentMessage();
+    GC.Collect();
+    Task finalizers = Task.Run(GC.WaitForPendingFinalizers);
+    Check(finalizers.Wait(TimeSpan.FromSeconds(5)), "the finalizer thread waits for ever for a peer");
+}
+
 static void RepeatedCreateDispose()
 {
     for (int i = 0; i < 100; i++)
@@ -501,6 +518,7 @@ await IdleReceivesDoNoWork();
 await ConnectBeforeBind();
 await TryReceivePreservesMultipartAtomicity();
 AbandonedSocketsAreFinalized();
+AbandonedMessagesDoNotStopTheFinalizer();
 RepeatedCreateDispose();
 SerializedThreadMigration();
 Console.WriteLine("OMQ.Net lifecycle: PASS");

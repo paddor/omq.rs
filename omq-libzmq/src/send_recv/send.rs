@@ -52,6 +52,9 @@ pub(crate) fn send_bytes(sock: &Arc<OmqSocket>, data: &[u8], flags: c_int) -> c_
     // staged ones, and the final submit reports a missing peer: it keeps
     // the staged frames and marks the message for a retry or a restart.
     if accum.is_empty() {
+        if call.more() && sends_one_frame(sock.socket_type) {
+            return fail(libc::EINVAL);
+        }
         c_try!(ensure_libzmq_send_route(sock, call));
     }
 
@@ -117,6 +120,20 @@ fn join_frames(mut staged: Vec<Bytes>, last: &[u8]) -> omq_tokio::Message {
 
     staged.push(Bytes::copy_from_slice(last));
     omq_tokio::Message::multipart(staged)
+}
+
+/// Whether messages of this type have no second frame, as in libzmq. A PEER
+/// takes the routing ID of its peer as the first one.
+fn sends_one_frame(socket_type: omq_tokio::SocketType) -> bool {
+    use omq_tokio::SocketType;
+    matches!(
+        socket_type,
+        SocketType::Client
+            | SocketType::Server
+            | SocketType::Radio
+            | SocketType::Scatter
+            | SocketType::Channel
+    )
 }
 
 /// XSUB data frames are subscription commands: a leading 0x01 subscribes,
@@ -214,6 +231,11 @@ fn admit_first_frame(sock: &Arc<OmqSocket>, data: &[u8], call: SendCall) -> Resu
         return Ok(());
     };
     match sock.socket_type {
+        // Without a request there is nothing to reply to, whatever follows.
+        SocketType::Rep if !inner.send_ready() => return Err(crate::error::EFSM),
+        SocketType::Pull | SocketType::Sub | SocketType::Dish | SocketType::Gather => {
+            return Err(crate::error::ENOTSUP);
+        }
         SocketType::Router => return prepare_route(sock, data, call),
         SocketType::Push | SocketType::Dealer | SocketType::Req | SocketType::Pair => {}
         _ => return Ok(()),
@@ -353,14 +375,16 @@ pub(crate) fn send_message(
 }
 
 pub(crate) fn map_send_err(sock: &OmqSocket, error: &omq_tokio::Error) -> c_int {
-    if matches!(
-        sock.socket_type,
-        omq_tokio::SocketType::Req | omq_tokio::SocketType::Rep
-    ) && matches!(error, omq_tokio::Error::Protocol(_))
-    {
-        crate::error::EFSM
-    } else {
-        map_omq_err(error)
+    use omq_tokio::SocketType;
+    match (sock.socket_type, error) {
+        (SocketType::Req | SocketType::Rep, omq_tokio::Error::Protocol(_)) => crate::error::EFSM,
+        (
+            SocketType::Pull | SocketType::Sub | SocketType::Dish | SocketType::Gather,
+            omq_tokio::Error::Protocol(_),
+        ) => crate::error::ENOTSUP,
+        // No routing ID.
+        (SocketType::Server, omq_tokio::Error::Protocol(_)) => libc::EHOSTUNREACH,
+        _ => map_omq_err(error),
     }
 }
 

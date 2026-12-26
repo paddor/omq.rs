@@ -853,6 +853,97 @@ fn ctx_shutdown_wakes_send_blocked_on_a_full_pipe() {
     assert_eq!(zmq_ctx_term(ctx), 0);
 }
 
+#[cfg(unix)]
+fn errno_of(result: i32) -> i32 {
+    assert_eq!(result, -1);
+    omq_zmq::zmq_errno()
+}
+
+/// A socket whose type does not fit the transport, or not in this direction,
+/// says so, and is as good as new.
+#[test]
+fn a_transport_that_does_not_fit_the_socket_type_is_told_apart() {
+    const ENOCOMPATPROTO: i32 = 156_384_764;
+    const PUB: i32 = 1;
+    const STREAM: i32 = 11;
+    const RADIO: i32 = 14;
+    const DISH: i32 = 15;
+    let ctx = zmq_ctx_new();
+    let errno = |rc| if rc < 0 { omq_zmq::zmq_errno() } else { 0 };
+    let bind = |kind, endpoint: &std::ffi::CStr| {
+        let sock = zmq_socket(ctx, kind);
+        let result = errno(zmq_bind(sock, endpoint.as_ptr()));
+        zmq_close(sock);
+        result
+    };
+    let connect = |kind, endpoint: &std::ffi::CStr| {
+        let sock = zmq_socket(ctx, kind);
+        let result = errno(zmq_connect(sock, endpoint.as_ptr()));
+        zmq_close(sock);
+        result
+    };
+
+    let udp = c"udp://127.0.0.1:5555";
+    assert_eq!(bind(RADIO, udp), ENOCOMPATPROTO);
+    assert_eq!(connect(DISH, udp), ENOCOMPATPROTO);
+    assert_eq!(bind(PUB, udp), ENOCOMPATPROTO);
+    assert_eq!(connect(PUB, udp), ENOCOMPATPROTO);
+    assert_eq!(bind(STREAM, udp), ENOCOMPATPROTO);
+    assert_eq!(bind(STREAM, c"inproc://no-stream"), ENOCOMPATPROTO);
+    assert_eq!(connect(STREAM, c"inproc://no-stream"), ENOCOMPATPROTO);
+
+    assert_eq!(bind(DISH, c"udp://127.0.0.1:*"), 0);
+    assert_eq!(connect(RADIO, udp), 0);
+    assert_eq!(bind(STREAM, c"tcp://127.0.0.1:*"), 0);
+    zmq_ctx_term(ctx);
+}
+
+/// Programs written for libzmq tell these cases apart by errno.
+#[cfg(unix)]
+#[test]
+fn endpoint_and_direction_errors_have_the_errno_of_libzmq() {
+    let ctx = zmq_ctx_new();
+    let sock = zmq_socket(ctx, 5);
+    let unknown = c"tcp://127.0.0.1:1".as_ptr();
+    for _ in 0..2 {
+        // The second time with a backend socket.
+        assert_eq!(errno_of(omq_zmq::zmq_unbind(sock, unknown)), libc::ENOENT);
+        assert_eq!(
+            errno_of(omq_zmq::zmq_disconnect(sock, unknown)),
+            libc::ENOENT
+        );
+        let _ = zmq_bind(sock, c"inproc://errno-in-use".as_ptr());
+    }
+    assert_eq!(
+        errno_of(zmq_bind(sock, c"inproc://errno-in-use".as_ptr())),
+        libc::EADDRINUSE
+    );
+    assert_eq!(
+        errno_of(zmq_connect(sock, c"foo://x".as_ptr())),
+        libc::EPROTONOSUPPORT
+    );
+    assert_eq!(
+        errno_of(zmq_connect(sock, c"tcp://x".as_ptr())),
+        libc::EINVAL
+    );
+    zmq_close(sock);
+
+    for (kind, errno) in [
+        (2, libc::ENOTSUP),
+        (7, libc::ENOTSUP),
+        (16, libc::ENOTSUP),
+        (4, 156_384_763),
+    ] {
+        let sock = zmq_socket(ctx, kind);
+        for flags in [ZMQ_DONTWAIT, ZMQ_DONTWAIT | ZMQ_SNDMORE] {
+            let sent = zmq_send(sock, b"x".as_ptr().cast(), 1, flags);
+            assert_eq!(errno_of(sent), errno, "type {kind}, flags {flags}");
+        }
+        zmq_close(sock);
+    }
+    zmq_ctx_term(ctx);
+}
+
 /// A thread that only sends with `zmq_msg_send` must learn that the context
 /// ends. Otherwise it never closes its socket, and `zmq_ctx_term` waits for it.
 #[test]

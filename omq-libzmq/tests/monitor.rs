@@ -31,6 +31,10 @@ const ZMQ_CURRENT_EVENT_VERSION_DRAFT: i32 = 2;
 const ZMQ_ENOTSUP: i32 = libc::ENOTSUP;
 #[cfg(not(unix))]
 const ZMQ_ENOTSUP: i32 = 156_384_713;
+#[cfg(unix)]
+const ZMQ_EPROTONOSUPPORT: i32 = libc::EPROTONOSUPPORT;
+#[cfg(not(unix))]
+const ZMQ_EPROTONOSUPPORT: i32 = 156_384_714;
 
 fn recv_monitor_event(mon: *mut c_void) -> Option<(u16, String)> {
     let mut header = [0u8; 64];
@@ -276,5 +280,28 @@ fn monitor_null_addr_stops() {
     let rc = zmq_socket_monitor(s, std::ptr::null(), 0);
     assert_eq!(rc, 0, "null addr should succeed (stop monitoring)");
     zmq_close(s);
+    zmq_ctx_term(ctx);
+}
+
+#[test]
+fn a_monitor_publishes_over_inproc_only() {
+    let ctx = zmq_ctx_new();
+    let pull = zmq_socket(ctx, ZMQ_PULL);
+
+    for address in ["tcp://127.0.0.1:*", "nonsense://x"] {
+        let address = CString::new(address).unwrap();
+        assert_eq!(
+            zmq_socket_monitor(pull, address.as_ptr(), ZMQ_EVENT_ALL),
+            -1
+        );
+        assert_eq!(omq_zmq::zmq_errno(), ZMQ_EPROTONOSUPPORT);
+    }
+
+    // The frames have 16 bits for the event.
+    let address = c"inproc://unknown-events".as_ptr();
+    assert_eq!(zmq_socket_monitor(pull, address, 0x1_0000), -1);
+    assert_eq!(omq_zmq::zmq_errno(), libc::EINVAL);
+
+    zmq_close(pull);
     zmq_ctx_term(ctx);
 }

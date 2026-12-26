@@ -17,11 +17,11 @@ mod repr;
 
 pub use recv_into::{OmqFrameInfo, omq_recv_into};
 pub use repr::OmqMsgRepr;
-pub(crate) use repr::ZMQ_MSG_T_SIZE;
+pub(crate) use repr::{GROUP_MAX, ZMQ_MSG_T_SIZE};
 
 use repr::{
-    GROUP_MAX, KIND_BYTES, KIND_BYTES_METADATA, KIND_EXTERNAL, KIND_HEAP, KIND_HEAP_SHARED,
-    MsgFields, ReceivedFrame, repr, repr_ref,
+    KIND_BYTES, KIND_BYTES_METADATA, KIND_EXTERNAL, KIND_HEAP, KIND_HEAP_SHARED, MsgFields,
+    ReceivedFrame, repr, repr_ref,
 };
 
 const LARGE_MSG_SHARED_THRESHOLD: usize = 64;

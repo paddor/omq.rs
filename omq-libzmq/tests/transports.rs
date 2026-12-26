@@ -102,6 +102,22 @@ fn ipc_test_endpoint(name: &str) -> String {
 
 // --- IPC (cross-platform) ---
 
+#[cfg(unix)]
+#[test]
+fn an_ipc_path_that_no_socket_address_holds_is_refused() {
+    let ctx = zmq_ctx_new();
+    let push = zmq_socket(ctx, ZMQ_PUSH);
+    let long = CString::new(format!("ipc:///tmp/{}", "x".repeat(200))).unwrap();
+
+    assert_eq!(zmq_bind(push, long.as_ptr()), -1);
+    assert_eq!(omq_zmq::zmq_errno(), libc::ENAMETOOLONG);
+    assert_eq!(zmq_connect(push, long.as_ptr()), -1);
+    assert_eq!(omq_zmq::zmq_errno(), libc::ENAMETOOLONG);
+
+    zmq_close(push);
+    zmq_ctx_term(ctx);
+}
+
 #[test]
 fn ipc_push_pull() {
     let ctx = zmq_ctx_new();

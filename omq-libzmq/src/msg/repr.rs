@@ -35,7 +35,7 @@ const OFF_GROUP: usize = OFF_RESERVED + 4;
 /// Longest group that fits in the group area next to its terminator.
 const INLINE_GROUP_MAX: usize = RESERVED_LEN - 4 - 1;
 /// `ZMQ_GROUP_MAX_LENGTH`.
-pub(super) const GROUP_MAX: usize = 255;
+pub(crate) const GROUP_MAX: usize = 255;
 
 #[derive(Clone, Debug)]
 pub(super) struct ReceivedFrame {

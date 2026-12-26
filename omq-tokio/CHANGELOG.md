@@ -307,6 +307,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   peer also when that peer has a small `recv_hwm`, or when `send_hwm` is above
   2048. Messages that the peer had already received still took up places, so the
   ROUTER dropped some too early.
+- Binding an inproc name in use fails with `Error::Io` of kind `AddrInUse`, like
+  a TCP port in use. It was `Error::InvalidEndpoint`.
 - A message for a client of an earlier ROUTER no longer reaches another client.
   Generated routing IDs started at 0 in each socket, so a late reply could go to
   whoever got the same ID after a broker had started again. They start at a

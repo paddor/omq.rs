@@ -15,7 +15,7 @@ use omq_tokio::endpoint::{Endpoint, Host};
 use omq_tokio::proto::Command;
 
 use super::{OmqSocket, materialized, run_on_socket};
-use crate::error::{ETERM, c_try, fail, set_errno};
+use crate::error::{ETERM, c_try, fail, map_omq_err, set_errno};
 use crate::opts::SocketOverlay;
 use crate::send_recv::change_topics;
 
@@ -48,6 +48,21 @@ fn ipv6_rewrite_wildcard(ep: Endpoint) -> Endpoint {
         },
         other => other,
     }
+}
+
+/// Fail with `ENOCOMPATPROTO` if this type of socket cannot use the transport,
+/// or not in this direction: a DISH binds `udp://`, a RADIO connects.
+fn check_transport(
+    sock: &OmqSocket,
+    endpoint: &Endpoint,
+    udp_socket: SocketType,
+) -> Result<(), c_int> {
+    let fits = match sock.socket_type {
+        SocketType::Stream => endpoint.is_tcp_family(),
+        other => other == udp_socket || !matches!(endpoint, Endpoint::Udp { .. }),
+    };
+
+    fits.then_some(()).ok_or(crate::error::ENOCOMPATPROTO)
 }
 
 /// Validate `sock_ptr` and `addr`, parse `addr` as a `CStr` and then as an
@@ -86,37 +101,70 @@ unsafe fn parse_endpoint_args<'a>(
         return Err(libc::EINVAL);
     }
 
-    let Ok(endpoint) = omq_tokio::Endpoint::from_str(&bracket_bare_ipv6(&addr_str)) else {
-        return Err(libc::EINVAL);
-    };
+    // An unknown transport is `EPROTONOSUPPORT`, anything else `EINVAL`.
+    let endpoint = omq_tokio::Endpoint::from_str(&bracket_bare_ipv6(&addr_str))
+        .map_err(|error| map_omq_err(&error))?;
 
     Ok((sock, addr_str, endpoint))
 }
 
-/// Validate `sock_ptr` and `cstr`, parse `cstr` as a UTF-8 `CStr`.
-/// Does **not** parse an endpoint or check the terminated flag (join/leave
-/// operate on group names, not transport addresses).
+/// Refuse a Unix socket path that no socket address can hold. Without this
+/// check, a connect would try it for ever.
+#[cfg_attr(
+    not(unix),
+    expect(clippy::unnecessary_wraps, reason = "only Unix has socket files")
+)]
+fn check_path_length(endpoint: &Endpoint) -> Result<(), c_int> {
+    #[cfg(unix)]
+    if let Endpoint::Ipc(path) | Endpoint::Shm(path) = endpoint {
+        use omq_tokio::endpoint::IpcPath;
+
+        const CAPACITY: usize =
+            size_of::<libc::sockaddr_un>() - std::mem::offset_of!(libc::sockaddr_un, sun_path);
+        // Either form has one more byte: a leading or a final zero.
+        let length = match path {
+            IpcPath::Filesystem(path) => path.as_os_str().len(),
+            IpcPath::Abstract(name) => name.len(),
+            _ => 0,
+        };
+
+        if length >= CAPACITY {
+            return Err(libc::ENAMETOOLONG);
+        }
+    }
+
+    #[cfg(not(unix))]
+    let _ = endpoint;
+    Ok(())
+}
+
+/// Validate `sock_ptr` and `group`. Does **not** check the terminated flag.
 ///
 /// # Safety
 ///
 /// `sock_ptr` must be null or readable for a handle tag.
-/// `cstr` must be a valid C string pointer or null.
+/// `group` must be a valid C string pointer or null.
 unsafe fn parse_group_args<'a>(
     sock_ptr: *mut c_void,
-    cstr: *const c_char,
+    group: *const c_char,
 ) -> Result<(&'a Arc<OmqSocket>, Bytes), c_int> {
     // SAFETY: C callers pass null or a pointer from this API.
     let sock = unsafe { crate::handle::socket(sock_ptr) }?;
-    if cstr.is_null() {
+    if group.is_null() {
         return Err(libc::EFAULT);
     }
 
-    // SAFETY: cstr is non-null (checked above); caller guarantees a valid C string.
-    let Ok(g) = unsafe { CStr::from_ptr(cstr) }.to_str() else {
-        return Err(libc::EINVAL);
-    };
+    if sock.socket_type != SocketType::Dish {
+        return Err(crate::error::ENOTSUP);
+    }
 
-    Ok((sock, Bytes::copy_from_slice(g.as_bytes())))
+    // SAFETY: group is non-null (checked above); caller guarantees a valid C string.
+    let group = unsafe { CStr::from_ptr(group) }.to_bytes();
+    if group.len() > crate::msg::GROUP_MAX {
+        return Err(libc::EINVAL);
+    }
+
+    Ok((sock, Bytes::copy_from_slice(group)))
 }
 
 /// Read codec parameters for this operation even after backend materialization.
@@ -161,6 +209,8 @@ pub extern "C" fn zmq_bind(sock_ptr: *mut c_void, addr: *const libc::c_char) -> 
         return fail(libc::EINVAL);
     }
 
+    c_try!(check_transport(sock, &endpoint, SocketType::Dish));
+
     // ZMQ_IPV6: rewrite wildcard bind to IPv6 unspecified (dual-stack).
     let Ok(ov) = sock.overlay.lock() else {
         return fail(ETERM);
@@ -170,6 +220,7 @@ pub extern "C" fn zmq_bind(sock_ptr: *mut c_void, addr: *const libc::c_char) -> 
         endpoint = ipv6_rewrite_wildcard(endpoint);
     }
 
+    c_try!(check_path_length(&endpoint));
     let compression = c_try!(compression_options_for_endpoint(&ov, &endpoint));
     drop(ov);
 
@@ -204,6 +255,9 @@ pub extern "C" fn zmq_connect(sock_ptr: *mut c_void, addr: *const libc::c_char) 
         return fail(libc::EINVAL);
     }
 
+    c_try!(check_transport(sock, &endpoint, SocketType::Radio));
+    c_try!(check_path_length(&endpoint));
+
     let compression = {
         let Ok(overlay) = sock.overlay.lock() else {
             return fail(ETERM);
@@ -236,6 +290,15 @@ pub extern "C" fn zmq_connect(sock_ptr: *mut c_void, addr: *const libc::c_char) 
     0
 }
 
+/// libzmq's errno for an endpoint that the socket does not have.
+fn unknown_endpoint(errno: c_int) -> c_int {
+    if errno == libc::EHOSTUNREACH {
+        libc::ENOENT
+    } else {
+        errno
+    }
+}
+
 /// Remove a bound endpoint by its null-terminated URI; return zero or -1 with errno.
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_unbind(sock_ptr: *mut c_void, addr: *const libc::c_char) -> c_int {
@@ -255,12 +318,15 @@ pub extern "C" fn zmq_unbind(sock_ptr: *mut c_void, addr: *const libc::c_char) -
     }
 
     let Some(inner) = sock.inner.get() else {
-        return fail(ETERM);
+        return fail(libc::ENOENT);
     };
 
-    c_try!(run_on_socket(sock, inner, move |s| async move {
-        s.unbind(endpoint).await
-    }));
+    let unbound = run_on_socket(
+        sock,
+        inner,
+        move |s| async move { s.unbind(endpoint).await },
+    );
+    c_try!(unbound.map_err(unknown_endpoint));
 
     0
 }
@@ -271,12 +337,15 @@ pub extern "C" fn zmq_disconnect(sock_ptr: *mut c_void, addr: *const libc::c_cha
     let (sock, _addr_str, endpoint) = c_try!(unsafe { parse_endpoint_args(sock_ptr, addr) });
 
     let Some(inner) = sock.inner.get() else {
-        return fail(ETERM);
+        return fail(libc::ENOENT);
     };
 
-    c_try!(run_on_socket(sock, inner, move |s| async move {
-        s.disconnect(endpoint).await
-    }));
+    let ended = run_on_socket(
+        sock,
+        inner,
+        move |s| async move { s.disconnect(endpoint).await },
+    );
+    c_try!(ended.map_err(unknown_endpoint));
     // Atomic::try_update is unstable on MSRV 1.92.
     #[allow(deprecated)]
     let _ = sock
@@ -331,20 +400,38 @@ pub extern "C" fn zmq_disconnect_peer(sock_ptr: *mut c_void, routing_id: u32) ->
     0
 }
 
-/// Join a null-terminated DISH group; return zero or -1 with errno.
+/// Join a null-terminated DISH group; return zero or -1 with errno. A group
+/// that the socket has joined already fails with EINVAL.
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_join(sock_ptr: *mut c_void, group: *const libc::c_char) -> c_int {
-    let (sock, g) = c_try!(unsafe { parse_group_args(sock_ptr, group) });
-    c_try!(change_topics(sock, Command::Join(g), 0));
+    let (sock, group) = c_try!(unsafe { parse_group_args(sock_ptr, group) });
+    let Ok(mut joined) = sock.endpoints.joined_groups.lock() else {
+        return fail(ETERM);
+    };
+    if joined.contains(&group) {
+        return fail(libc::EINVAL);
+    }
+
+    c_try!(change_topics(sock, Command::Join(group.clone()), 0));
+    joined.insert(group);
 
     0
 }
 
-/// Leave a null-terminated DISH group; return zero or -1 with errno.
+/// Leave a null-terminated DISH group; return zero or -1 with errno. A group
+/// that the socket has not joined fails with EINVAL.
 #[unsafe(no_mangle)]
 pub extern "C" fn zmq_leave(sock_ptr: *mut c_void, group: *const libc::c_char) -> c_int {
-    let (sock, g) = c_try!(unsafe { parse_group_args(sock_ptr, group) });
-    c_try!(change_topics(sock, Command::Leave(g), 0));
+    let (sock, group) = c_try!(unsafe { parse_group_args(sock_ptr, group) });
+    let Ok(mut joined) = sock.endpoints.joined_groups.lock() else {
+        return fail(ETERM);
+    };
+    if !joined.contains(&group) {
+        return fail(libc::EINVAL);
+    }
+
+    c_try!(change_topics(sock, Command::Leave(group.clone()), 0));
+    joined.remove(&group);
 
     0
 }

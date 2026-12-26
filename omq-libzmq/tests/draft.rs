@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 
 use omq_zmq::{
     zmq_bind, zmq_close, zmq_connect, zmq_connect_peer, zmq_ctx_new, zmq_ctx_term,
-    zmq_disconnect_peer, zmq_getsockopt, zmq_join, zmq_msg_close, zmq_msg_data, zmq_msg_group,
-    zmq_msg_init, zmq_msg_init_buffer, zmq_msg_recv, zmq_msg_routing_id, zmq_msg_send,
-    zmq_msg_set_group, zmq_msg_set_routing_id, zmq_msg_size, zmq_recv, zmq_send, zmq_setsockopt,
-    zmq_socket,
+    zmq_disconnect_peer, zmq_getsockopt, zmq_join, zmq_leave, zmq_msg_close, zmq_msg_data,
+    zmq_msg_group, zmq_msg_init, zmq_msg_init_buffer, zmq_msg_recv, zmq_msg_routing_id,
+    zmq_msg_send, zmq_msg_set_group, zmq_msg_set_routing_id, zmq_msg_size, zmq_recv, zmq_send,
+    zmq_setsockopt, zmq_socket,
 };
 
 const ZMQ_SERVER: i32 = 12;
@@ -174,6 +174,35 @@ fn server_client_roundtrip() {
     assert_eq!(&buf[..5], b"reply");
 
     zmq_close(client);
+    zmq_close(server);
+    zmq_ctx_term(ctx);
+}
+
+/// A SERVER message without a routing ID has no peer, as one with the routing ID
+/// of a peer that is not there.
+#[test]
+fn server_message_without_a_peer_fails_with_ehostunreach() {
+    let ctx = zmq_ctx_new();
+    let server = zmq_socket(ctx, ZMQ_SERVER);
+    let addr = CString::new("inproc://test-server-no-peer").unwrap();
+    assert_eq!(zmq_bind(server, addr.as_ptr()), 0);
+
+    assert_eq!(zmq_send(server, b"reply".as_ptr().cast(), 5, 0), -1);
+    assert_eq!(omq_zmq::zmq_errno(), libc::EHOSTUNREACH);
+
+    let mut reply = ZmqMsg::zeroed();
+    let msg = reply.0.as_mut_ptr().cast();
+    assert_eq!(zmq_msg_init_buffer(msg, b"reply".as_ptr().cast(), 5), 0);
+    for routing_id in [0, 1234] {
+        if routing_id != 0 {
+            assert_eq!(zmq_msg_set_routing_id(msg, routing_id), 0);
+        }
+        assert_eq!(zmq_msg_send(msg, server, 0), -1);
+        assert_eq!(omq_zmq::zmq_errno(), libc::EHOSTUNREACH);
+        assert_eq!(zmq_msg_size(msg), 5, "the message is kept");
+    }
+    assert_eq!(zmq_msg_close(msg), 0);
+
     zmq_close(server);
     zmq_ctx_term(ctx);
 }
@@ -461,6 +490,91 @@ fn msg_set_group_accepts_255_bytes_and_rejects_more() {
         255
     );
     assert_eq!(zmq_msg_close(msg), 0);
+}
+
+/// A DISH joins a group once and leaves only what it joined, before and after
+/// its first bind. A refused call changes nothing.
+#[test]
+fn join_and_leave_refuse_what_changes_nothing() {
+    let ctx = zmq_ctx_new();
+    let radio = zmq_socket(ctx, ZMQ_RADIO);
+    let dish = zmq_socket(ctx, ZMQ_DISH);
+    let result = |rc| (rc, if rc < 0 { omq_zmq::zmq_errno() } else { 0 });
+    let refused = (-1, libc::EINVAL);
+
+    // A group name is bytes, not text.
+    helpers::set_timeouts(dish, 100);
+    let group = c"Gr\xfcn";
+    let longest = CString::new([b'g'; 255]).unwrap();
+    let too_long = CString::new([b'g'; 256]).unwrap();
+    for bound in [false, true] {
+        if bound {
+            assert_eq!(zmq_bind(dish, c"inproc://join-errors".as_ptr()), 0);
+            assert_eq!(zmq_connect(radio, c"inproc://join-errors".as_ptr()), 0);
+        }
+
+        for name in [group, &longest] {
+            assert_eq!(result(zmq_leave(dish, name.as_ptr())), refused);
+            assert_eq!(result(zmq_join(dish, name.as_ptr())), (0, 0));
+            assert_eq!(result(zmq_join(dish, name.as_ptr())), refused);
+            assert_eq!(result(zmq_leave(dish, name.as_ptr())), (0, 0));
+            assert_eq!(result(zmq_leave(dish, name.as_ptr())), refused);
+        }
+        assert_eq!(result(zmq_join(dish, too_long.as_ptr())), refused);
+        assert_eq!(result(zmq_leave(dish, too_long.as_ptr())), refused);
+        assert_eq!(result(zmq_join(radio, group.as_ptr())), (-1, ZMQ_ENOTSUP));
+        assert_eq!(result(zmq_leave(radio, group.as_ptr())), (-1, ZMQ_ENOTSUP));
+    }
+
+    assert_eq!(zmq_join(dish, group.as_ptr()), 0);
+    assert_eq!(result(zmq_join(dish, group.as_ptr())), refused);
+    assert_eq!(recv_in_group(radio, dish, group), b"body");
+
+    zmq_close(radio);
+    zmq_close(dish);
+    zmq_ctx_term(ctx);
+}
+
+/// These types send single frames only. The refused frame is not kept, so it
+/// is not in front of the next message.
+#[test]
+fn sndmore_is_refused_where_messages_have_one_frame() {
+    let pairs = [
+        (ZMQ_CLIENT, ZMQ_SERVER),
+        (ZMQ_SERVER, ZMQ_CLIENT),
+        (ZMQ_SCATTER, ZMQ_GATHER),
+        (ZMQ_CHANNEL, ZMQ_CHANNEL),
+        (ZMQ_RADIO, ZMQ_DISH),
+    ];
+    for (kind, peer_kind) in pairs {
+        let ctx = zmq_ctx_new();
+        let sender = zmq_socket(ctx, kind);
+        let peer = zmq_socket(ctx, peer_kind);
+        helpers::set_timeouts(sender, 2000);
+        helpers::set_timeouts(peer, 2000);
+
+        // Without a peer too, where a send would otherwise wait for one.
+        let refused = || {
+            let rc = zmq_send(sender, b"part".as_ptr().cast(), 4, ZMQ_SNDMORE);
+            assert_eq!((rc, omq_zmq::zmq_errno()), (-1, libc::EINVAL), "{kind}");
+        };
+        refused();
+        let addr = helpers::bind_random_tcp(peer);
+        assert_eq!(zmq_connect(sender, addr.as_ptr()), 0);
+        refused();
+
+        if matches!(kind, ZMQ_CLIENT | ZMQ_SCATTER | ZMQ_CHANNEL) {
+            assert_eq!(zmq_send(sender, b"whole".as_ptr().cast(), 5, 0), 5);
+            let mut buf = [0u8; 16];
+            assert_eq!(zmq_recv(peer, buf.as_mut_ptr().cast(), buf.len(), 0), 5);
+            assert_eq!(&buf[..5], b"whole");
+            assert!(!rcvmore(peer));
+        }
+
+        zmq_close(sender);
+        zmq_close(peer);
+        zmq_ctx_term(ctx);
+    }
 }
 
 /// CHANNEL: bidirectional, like PAIR.

@@ -2,6 +2,7 @@ package io.omq;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -11,6 +12,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -80,6 +82,24 @@ final class ContextTest {
         UUID key = owner.shareKey();
         owner.close();
         assertTrue(Context.fromShareKey(key).isEmpty());
+    }
+
+    @Test
+    void closeEndsAllWaitingFutures() throws Exception {
+        List<CompletableFuture<Message>> waiting = new ArrayList<>();
+        try (Context context = OMQ.context()) {
+            Socket pull = context.socket(SocketType.PULL);
+            // More than the I/O thread looks at in one go.
+            for (int i = 0; i < 1000; i++) {
+                waiting.add(pull.receiveAsync());
+            }
+        }
+
+        for (CompletableFuture<Message> future : waiting) {
+            ExecutionException error = assertThrows(
+                    ExecutionException.class, () -> future.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(ClosedException.class, error.getCause());
+        }
     }
 
     @Test

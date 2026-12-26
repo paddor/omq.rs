@@ -39,6 +39,10 @@
   for handles from `fromShareKey` too. Their calls failed with "native OMQ
   panic" and their waiting futures never completed. The native context now
   ends with its last handle.
+- `Context.close()` left futures of `receiveAsync`, `recvFromAsync` and
+  `OMQ.receiveAny` open forever, and blocking receives on virtual threads
+  waiting, when many of them waited. They now all end with a
+  `ClosedException`.
 - A `Context` and its sockets that were dropped without `close` could print a
   native panic when they were collected.
 - Closing dropped messages of `Socket.send(byte[])` and `send(String)` on

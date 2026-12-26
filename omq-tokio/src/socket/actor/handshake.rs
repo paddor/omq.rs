@@ -345,11 +345,12 @@ impl SocketDriver {
             .then_some("routing identity in use by another principal")
     }
 
-    fn reject_handshake(&self, peer_id: u64, reason: &str) {
-        let Some(peer) = self.peers.get(&peer_id) else {
+    fn reject_handshake(&mut self, peer_id: u64, reason: &str) {
+        let Some(peer) = self.peers.get_mut(&peer_id) else {
             return;
         };
 
+        peer.handshake.refused = true;
         self.link.monitor.publish(peer.handshake_failed(reason));
 
         // Let the driver report closure through the ordinary lifecycle.
@@ -386,6 +387,7 @@ impl SocketDriver {
             ready: true,
             ready_since: Some(std::time::Instant::now()),
             admission: None,
+            refused: false,
             identity: identity.clone(),
             info: Some(info.clone()),
         };

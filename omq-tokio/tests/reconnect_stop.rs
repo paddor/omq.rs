@@ -52,6 +52,29 @@ async fn reconnect_stop_conn_refused_stops_dial() {
     assert!(result.is_err(), "expected no ConnectDelayed events");
 }
 
+/// Nothing else says that such a connect never succeeds.
+#[tokio::test]
+async fn a_dial_that_is_not_repeated_reports_connect_stopped() {
+    for options in [
+        Options::default().reconnect(ReconnectPolicy::Disabled),
+        Options::default().reconnect_stop_conn_refused(true),
+    ] {
+        let endpoint = grab_and_release_port();
+        let push = Socket::new(SocketType::Push, options);
+        let mut monitor = push.monitor();
+        push.connect(endpoint.clone()).await.unwrap();
+
+        let event = tokio::time::timeout(Duration::from_secs(5), monitor.recv())
+            .await
+            .expect("no event")
+            .unwrap();
+        assert!(
+            matches!(&event, MonitorEvent::ConnectStopped { endpoint: stopped, .. } if *stopped == endpoint),
+            "{event:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn reconnect_stop_default_retries() {
     let ep = grab_and_release_port();

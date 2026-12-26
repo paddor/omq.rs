@@ -794,7 +794,7 @@ impl AsyncRead for EndlessReader {
 const TEST_WRITE_COST_PER_BYTE: Duration = Duration::from_nanos(5);
 
 #[derive(Debug)]
-struct CountingWriter(Arc<AtomicUsize>);
+pub(super) struct CountingWriter(pub(super) Arc<AtomicUsize>);
 
 impl AsyncWrite for CountingWriter {
     fn poll_write(

@@ -2,6 +2,7 @@ mod closed_queue;
 mod control;
 mod delivery;
 mod heartbeat;
+mod inbox;
 mod lifecycle;
 mod read;
 mod replaced;

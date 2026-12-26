@@ -84,3 +84,17 @@ $push->sendMulti(['e', 'f']);
 $device = new ZMQDevice($frontend, $backend, $capture);
 $device->setIdleCallback(fn() => false, 200);
 same('ZMQDeviceException', raised(fn() => $device->run()), 'a device reports a message that it cannot capture');
+
+// A signal ends the wait for a peer. PHP calls its handler after run().
+$push->sendMulti(['g', 'h']);
+$backend = socket($ctx, ZMQ::SOCKET_PUSH);
+$backend->bind('inproc://device-signal');
+$device = new ZMQDevice($frontend, $backend);
+pcntl_signal(SIGALRM, fn() => null);
+pcntl_alarm(1);
+same('ZMQDeviceException', raised(fn() => $device->run()), 'a signal ends a device that waits');
+$worker = socket($ctx, ZMQ::SOCKET_PULL);
+$worker->connect('inproc://device-signal');
+$device->setIdleCallback(fn() => false, 200);
+$device->run();
+same(['g', 'h'], $worker->recvMulti(), 'the device goes on with the message it had');

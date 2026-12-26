@@ -31,16 +31,7 @@ class LifecycleTest < Minitest::Spec
           raise "socket stayed open" unless socket.closed?
         end
       RUBY
-      pid = Process.spawn(RbConfig.ruby, "-I", File.expand_path("../lib", __dir__),
-                          "-romq/rs", "-e", script)
-      _, status = Timeout.timeout(10) { Process.wait2(pid) }
-      pid = nil
-      assert status.success?, "close during materialization failed"
-    ensure
-      if pid
-        Process.kill("KILL", pid)
-        Process.wait(pid)
-      end
+      assert_equal "", run_script(script)
     end
 
     it "releases file descriptors on close" do
@@ -111,16 +102,7 @@ class LifecycleTest < Minitest::Spec
         allocator.kill
         raise "no socket was collected" if refs.all?(&:weakref_alive?)
       RUBY
-      pid = Process.spawn(RbConfig.ruby, "-I", File.expand_path("../lib", __dir__),
-                          "-romq/rs", "-e", script)
-      _, status = Timeout.timeout(10) { Process.wait2(pid) }
-      pid = nil
-      assert status.success?, "collecting lingering sockets failed: #{status.inspect}"
-    ensure
-      if pid
-        Process.kill("KILL", pid)
-        Process.wait(pid)
-      end
+      assert_equal "", run_script(script)
     end
 
     it "stops CURVE callback workers on close" do
@@ -207,7 +189,103 @@ class LifecycleTest < Minitest::Spec
       pull&.close
     end
 
+    it "raises IOError on a closed socket" do
+      pair = socket(:pair)
+      pair.bind("inproc://omq-rs-closed")
+      pair.close
+
+      calls = [-> { pair << "message" }, -> { pair.recv }, -> { pair.bind("inproc://omq-rs-again") }]
+      calls.each do |call|
+        error = assert_raises(IOError, &call)
+        assert_equal "socket closed", error.message
+      end
+    end
+
+    it "keeps a forked child from waking the parent" do
+      skip "fork unavailable" unless Process.respond_to?(:fork)
+
+      assert_equal "nobody\nnobody\n", run_script(<<~'RUBY')
+        pub = OMQ.rs(:pub, linger: 0)
+        pub.bind("tcp://127.0.0.1:0")
+        Process.wait(fork {})
+        %i[wait_for_peer wait_for_subscriber].each do |wait|
+          pub.public_send(wait, timeout: 0.2)
+          puts "somebody"
+        rescue IO::TimeoutError
+          puts "nobody"
+        end
+      RUBY
+    end
+
+    it "closes the parent's sockets in a forked child" do
+      skip "fork unavailable" unless Process.respond_to?(:fork)
+
+      assert_equal <<~TEXT, run_script(<<~'RUBY')
+        true
+        socket closed
+        socket closed
+        socket closed
+        ["child"]
+        ["parent"]
+      TEXT
+        $stdout.sync = true
+        pull = OMQ.rs(:pull)
+        push = OMQ.rs(:push, linger: Float::INFINITY)
+        push.connect(pull.bind("tcp://127.0.0.1:0")).wait_for_peer
+        pull.bind("inproc://worker")
+        Process.wait(fork do
+          puts push.closed?
+          [-> { push << "lost" }, -> { pull.recv }, -> { push.bind("tcp://127.0.0.1:0") }].each do |call|
+            call.call
+            puts "open"
+          rescue IOError => error
+            puts error.message
+          end
+          push.close
+
+          pull = OMQ.rs(:pull)
+          push = OMQ.rs(:push)
+          push.connect(pull.bind("inproc://worker"))
+          push << "child"
+          p pull.recv
+        end)
+        push << "parent"
+        p pull.recv
+      RUBY
+    end
+
+    it "asks an authenticator of the parent in a forked child" do
+      skip "fork unavailable" unless Process.respond_to?(:fork)
+
+      assert_equal "alice\n[\"hello\"]\n", run_script(<<~'RUBY')
+        $stdout.sync = true
+        pull = OMQ.rs(:pull, plain_server: true, plain_auth: ->(peer) { puts peer.username; true })
+        Process.wait(fork do
+          push = OMQ.rs(:push, plain_username: "alice", plain_password: "secret")
+          push.connect(pull.bind("tcp://127.0.0.1:0"))
+          push << "hello"
+          p pull.recv
+        end)
+      RUBY
+    end
+
     private
+
+    # Runs a script in a process of its own and returns its output.
+    def run_script(script)
+      library = $LOADED_FEATURES.grep(%r{/omq/rs\.rb\z}).first
+      output = IO.popen([RbConfig.ruby, "-W0", "-r", library, "-e", script], err: %i[child out], pgroup: true)
+      text = Timeout.timeout(60) { output.read }
+      output.close
+      assert $?.success?, "script failed: #{$?.inspect} #{text}"
+      text
+    ensure
+      if output && !output.closed?
+        # With the children of the script.
+        Process.kill("KILL", -output.pid)
+        output.close
+      end
+    end
 
     def auth_workers
       Thread.list.select { |thread| thread.name == "omq-auth" }

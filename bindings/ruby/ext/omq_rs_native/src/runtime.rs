@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -15,13 +15,39 @@ use crate::notify::Signals;
 struct RuntimeState {
     pid: u32,
     handle: Handle,
+    /// The `inproc://` names of this process. A forked child starts with none.
+    context: omq_tokio::Context,
     _keepalive: flume::Sender<()>,
 }
 
 static RUNTIME: Mutex<Option<RuntimeState>> = Mutex::new(None);
 static TERMINATED: AtomicBool = AtomicBool::new(false);
 
-pub fn ensure_runtime(io_threads: usize) -> Handle {
+/// How many forks lie between this process and the one that loaded the binding.
+static GENERATION: AtomicU32 = AtomicU32::new(0);
+
+extern "C" fn count_fork() {
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Notice forks. To be called once.
+pub fn watch_forks() {
+    unsafe {
+        libc::pthread_atfork(None, None, Some(count_fork));
+    }
+}
+
+/// Changes in a forked child. The IO threads and the threads of the sockets
+/// stay with the parent.
+pub fn generation() -> u32 {
+    GENERATION.load(Ordering::Relaxed)
+}
+
+fn ensure_runtime(io_threads: usize) -> Handle {
+    ensure_context(io_threads).0
+}
+
+fn ensure_context(io_threads: usize) -> (Handle, omq_tokio::Context) {
     assert!(
         !TERMINATED.load(Ordering::Acquire),
         "omq-rs: runtime terminated"
@@ -31,7 +57,7 @@ pub fn ensure_runtime(io_threads: usize) -> Handle {
     if let Some(ref rt) = *guard
         && rt.pid == pid
     {
-        return rt.handle.clone();
+        return (rt.handle.clone(), rt.context.clone());
     }
     let (tx, rx) = flume::bounded::<()>(1);
     let (handle_tx, handle_rx) = flume::bounded::<Handle>(1);
@@ -58,12 +84,19 @@ pub fn ensure_runtime(io_threads: usize) -> Handle {
         })
         .expect("omq-rs: spawn tokio thread");
     let handle = handle_rx.recv().expect("omq-rs: runtime handle");
+    let context = {
+        let _guard = handle.enter();
+        omq_tokio::Context::current()
+    };
+    // Dropping it would wake the IO threads of the parent.
+    std::mem::forget(guard.take());
     *guard = Some(RuntimeState {
         pid,
         handle: handle.clone(),
+        context: context.clone(),
         _keepalive: tx,
     });
-    handle
+    (handle, context)
 }
 
 fn recv_blocking<T>(rx: flume::Receiver<T>, missing: &'static str) -> T {
@@ -106,6 +139,8 @@ where
 }
 
 pub struct Materialized {
+    /// See [`generation`].
+    pub generation: u32,
     pub socket: Arc<InnerSocket>,
 
     pub send_prod: Mutex<yring::AsyncProducer<omq_tokio::Message>>,
@@ -118,6 +153,13 @@ pub struct Materialized {
 
     pub monitor_rx: flume::Receiver<MonitorEventData>,
     pub tasks: SocketTasks,
+}
+
+impl Materialized {
+    /// Whether a parent process opened the socket.
+    pub fn is_foreign(&self) -> bool {
+        self.generation != generation()
+    }
 }
 
 #[derive(Clone)]
@@ -331,9 +373,9 @@ pub fn materialize(
     // Construction only spawns tasks. Keep the GVL while the caller holds
     // its materialization lock; waiting without it would let close take
     // the GVL and block on that same lock.
-    let handle = ensure_runtime(io_threads);
+    let (handle, context) = ensure_context(io_threads);
     let _guard = handle.enter();
-    let sock = Arc::new(InnerSocket::new(socket_type, options));
+    let sock = Arc::new(context.socket(socket_type, options));
     let signals = pumps.signals;
 
     let send_pump = (socket_type != omq_tokio::SocketType::Rep).then(|| {

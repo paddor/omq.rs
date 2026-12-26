@@ -7,6 +7,8 @@
 - REP drops a reply when `send_hwm` replies already wait for that client, as in
   libzmq. `send` waited instead, so a client that read no replies kept all
   others waiting.
+- `send`, `bind`, `connect`, and `subscribe` on a closed socket raise `IOError`
+  like `recv`. They raised `RuntimeError` ("socket not materialized").
 
 ### Fixed
 
@@ -22,6 +24,12 @@
 - When several threads waited in `wait_for_peer`, `wait_for_subscriber`, or for a
   monitor event, only one of them went on. The others raised `IOError` or slept
   on. `wait_readable` could take the signal of a thread in `recv`.
+- In a forked child, the sockets that the parent has used are closed. `send` lost
+  its message there, `recv` and `close` hung, and `inproc://` names of the parent
+  were taken. When such a child exited, `wait_for_peer` and `wait_for_subscriber`
+  of the parent returned although nobody was there.
+- An authenticator that was set before a fork is asked in the child, too. Its
+  clients waited forever.
 - `conflate: true` on a receiving socket keeps only the last message of each
   peer. The socket kept all of them, up to its HWM, unless they arrived together.
 

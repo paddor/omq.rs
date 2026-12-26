@@ -339,10 +339,22 @@ unsafe extern "C" fn rust_socket_clear_curve_auth(rb_self: VALUE) -> VALUE {
     })
 }
 
+/// The native socket while it is open. In a forked child, the sockets of the
+/// parent count as closed.
+fn live(slot: Option<&Materialized>) -> Option<&Materialized> {
+    slot.filter(|mat| !mat.is_foreign())
+}
+
+fn open(slot: Option<&Materialized>) -> RbResult<&Materialized> {
+    live(slot).ok_or_else(|| RubyErr::io("socket closed"))
+}
+
 fn rust_socket_materialize_impl(rb_self: &RustSocket) -> RbResult<()> {
-    if rb_self.closed.load(Ordering::Relaxed) {
+    if rust_socket_closed_impl(rb_self) {
         return Err(RubyErr::io("socket closed"));
     }
+    #[cfg(any(feature = "curve", feature = "plain"))]
+    revive_auth_worker(rb_self)?;
     {
         let slot = rb_self.materialized.read().unwrap();
         if slot.is_some() {
@@ -361,6 +373,39 @@ fn rust_socket_materialize_impl(rb_self: &RustSocket) -> RbResult<()> {
     let materialized = spawn_materialized(rb_self.socket_type, opts);
     *rb_self.signals.lock().unwrap() = Some(materialized.signals.clone());
     *slot = Some(materialized);
+    Ok(())
+}
+
+/// A forked child has the callback of an authenticator, but not the thread that
+/// calls it.
+#[cfg(any(feature = "curve", feature = "plain"))]
+fn revive_auth_worker(rb_self: &RustSocket) -> RbResult<()> {
+    let callback = rb_self
+        .auth_worker
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|worker| worker.is_foreign())
+        .map(crate::auth::AuthWorker::callback);
+    let Some(callback) = callback else {
+        return Ok(());
+    };
+
+    let (revived, worker) = crate::auth::callback(callback)?;
+    match rb_self.options.lock().unwrap().as_mut() {
+        #[cfg(feature = "curve")]
+        Some(omq_tokio::Options {
+            mechanism: omq_proto::MechanismSetup::CurveServer { options, .. },
+            ..
+        }) => options.authenticator = Some(revived),
+        #[cfg(feature = "plain")]
+        Some(omq_tokio::Options {
+            mechanism: omq_proto::MechanismSetup::PlainServer { authenticator },
+            ..
+        }) => *authenticator = revived,
+        _ => {}
+    }
+    std::mem::forget(rb_self.auth_worker.lock().unwrap().replace(worker));
     Ok(())
 }
 
@@ -411,6 +456,7 @@ fn spawn_materialized(
     let (socket, latest, tasks) = runtime::materialize(io_threads(), socket_type, opts, pumps);
 
     Materialized {
+        generation: runtime::generation(),
         socket,
         send_prod: Mutex::new(send_prod),
         recv_cons: Mutex::new(recv_cons),
@@ -628,7 +674,7 @@ fn receive_message(
 
 fn rust_socket_try_recv_impl(rb_self: &RustSocket) -> RbResult<VALUE> {
     let mat_guard = rb_self.materialized.read().unwrap();
-    let Some(mat) = mat_guard.as_ref() else {
+    let Some(mat) = live(mat_guard.as_ref()) else {
         return Ok(rb::qnil());
     };
 
@@ -648,7 +694,7 @@ unsafe extern "C" fn rust_socket_try_recv(rb_self: VALUE) -> VALUE {
 
 fn rust_socket_try_recv_routed_impl(rb_self: &RustSocket) -> RbResult<VALUE> {
     let mat_guard = rb_self.materialized.read().unwrap();
-    let Some(mat) = mat_guard.as_ref() else {
+    let Some(mat) = live(mat_guard.as_ref()) else {
         return Ok(rb::qnil());
     };
 
@@ -668,7 +714,7 @@ unsafe extern "C" fn rust_socket_try_recv_routed(rb_self: VALUE) -> VALUE {
 
 fn rust_socket_try_recv_batch_impl(rb_self: &RustSocket) -> RbResult<VALUE> {
     let mat_guard = rb_self.materialized.read().unwrap();
-    let Some(mat) = mat_guard.as_ref() else {
+    let Some(mat) = live(mat_guard.as_ref()) else {
         return Ok(rb::qnil());
     };
 
@@ -726,7 +772,7 @@ unsafe extern "C" fn rust_socket_try_recv_batch(rb_self: VALUE) -> VALUE {
 
 fn rust_socket_wake_recv_impl(rb_self: &RustSocket) {
     let mat_guard = rb_self.materialized.read().unwrap();
-    if let Some(mat) = mat_guard.as_ref() {
+    if let Some(mat) = live(mat_guard.as_ref()) {
         mat.signals.recv.force_wake();
     }
 }
@@ -814,9 +860,7 @@ fn rust_socket_signal_fd_impl(
     signal: fn(&Signals) -> &PipeNotify,
 ) -> RbResult<VALUE> {
     let slot = rb_self.signals.lock().unwrap();
-    let signals = slot
-        .as_ref()
-        .ok_or_else(|| RubyErr::runtime("socket not materialized"))?;
+    let signals = slot.as_ref().ok_or_else(|| RubyErr::io("socket closed"))?;
     let signal = signal(signals);
     signal.park_begin();
     Ok(rb::int_value(signal.read_fd()))
@@ -893,7 +937,7 @@ unsafe extern "C" fn rust_socket_monitor_fd(rb_self: VALUE) -> VALUE {
 
 fn rust_socket_try_recv_monitor_impl(rb_self: &RustSocket) -> RbResult<VALUE> {
     let mat_guard = rb_self.materialized.read().unwrap();
-    let Some(mat) = mat_guard.as_ref() else {
+    let Some(mat) = live(mat_guard.as_ref()) else {
         return Ok(rb::qnil());
     };
 
@@ -1004,6 +1048,20 @@ impl Drop for CloseSignal {
     }
 }
 
+/// Forget the socket if it belongs to a parent process. The pipes are shared,
+/// so that waking somebody here would wake the parent.
+fn disown(rb_self: &RustSocket) -> bool {
+    let foreign = |mat: &mut Materialized| mat.is_foreign();
+    let Some(mat) = rb_self.materialized.write().unwrap().take_if(foreign) else {
+        return false;
+    };
+
+    std::mem::forget(mat);
+    std::mem::forget(rb_self.signals.lock().unwrap().take());
+    rb_self.closed.store(true, Ordering::Release);
+    true
+}
+
 /// Marks the socket closed and takes what closing it needs, waking every
 /// waiter.
 fn take_for_close(
@@ -1011,6 +1069,10 @@ fn take_for_close(
     wait_for_auth_worker: bool,
     linger: CloseLinger,
 ) -> Option<runtime::Teardown> {
+    if disown(rb_self) {
+        return None;
+    }
+
     // Before the waiters wake, so that they see it.
     rb_self.closed.store(true, Ordering::Release);
     #[cfg(any(feature = "curve", feature = "plain"))]
@@ -1123,7 +1185,13 @@ unsafe extern "C" fn rust_socket_close_done(rb_self: VALUE) -> VALUE {
 }
 
 fn rust_socket_closed_impl(rb_self: &RustSocket) -> bool {
-    rb_self.closed.load(Ordering::Relaxed)
+    rb_self.closed.load(Ordering::Acquire)
+        || rb_self
+            .materialized
+            .read()
+            .unwrap()
+            .as_ref()
+            .is_some_and(Materialized::is_foreign)
 }
 
 unsafe extern "C" fn rust_socket_closed(rb_self: VALUE) -> VALUE {
@@ -1146,9 +1214,7 @@ unsafe extern "C" fn rust_socket_type_name(rb_self: VALUE) -> VALUE {
 
 fn ensure_socket(rb_self: &RustSocket) -> RbResult<Arc<omq_tokio::Socket>> {
     let slot = rb_self.materialized.read().unwrap();
-    slot.as_ref()
-        .map(|m| m.socket.clone())
-        .ok_or_else(|| RubyErr::runtime("socket not materialized"))
+    Ok(open(slot.as_ref())?.socket.clone())
 }
 
 fn ruby_parts_to_message(parts: VALUE) -> RbResult<omq_tokio::Message> {
@@ -1170,9 +1236,7 @@ fn ruby_parts_to_message(parts: VALUE) -> RbResult<omq_tokio::Message> {
 
 fn enqueue_message(rb_self: &RustSocket, msg: omq_tokio::Message) -> RbResult<VALUE> {
     let mat_guard = rb_self.materialized.read().unwrap();
-    let mat = mat_guard
-        .as_ref()
-        .ok_or_else(|| RubyErr::runtime("socket not materialized"))?;
+    let mat = open(mat_guard.as_ref())?;
 
     if rb_self.socket_type == omq_tokio::SocketType::Rep {
         // Answer the request before Ruby can receive another one. The send pump

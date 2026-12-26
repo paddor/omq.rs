@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `Poller.register()` watches `POLLIN | POLLOUT` by default, as in pyzmq. It was
+  `POLLIN`, so a poll of a sender never returned. Pass `POLLIN` for sockets that
+  you only want to receive from.
+- `Poller.register(sock, 0)` removes the socket, `modify()` adds it, `unregister()`
+  raises `KeyError` for one that is not there, and a poll without any socket
+  sleeps for its timeout.
 - `LINGER` is -1 by default, as in pyzmq, except on SUB, XSUB and DISH. It was 0,
   so `close()` dropped the messages that the peer had not taken yet, and a program
   that sent, closed and ended lost most of them. `Context.term()` now waits for

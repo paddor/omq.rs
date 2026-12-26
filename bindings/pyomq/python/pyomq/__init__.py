@@ -1965,9 +1965,16 @@ class _PollerBase[S: _BaseSocket[Any, Any]]:
     def __contains__(self, socket: S | int | SupportsFileno) -> bool:
         return self._key(socket) in self._sockets
 
-    def register(self, socket: S | int | SupportsFileno, flags: int = POLLIN) -> None:
+    def register(
+        self, socket: S | int | SupportsFileno, flags: int = POLLIN | POLLOUT
+    ) -> None:
+        """Watch a socket or descriptor, or change its flags. 0 removes it."""
         key = self._key(socket)
         self._wanted = None
+        if not flags:
+            self._sockets.pop(key, None)
+            self._files.pop(key, None)
+            return
         if key >= 0:
             self._sockets[key] = (socket, flags)  # type: ignore[ty:invalid-assignment]
             return
@@ -1976,16 +1983,16 @@ class _PollerBase[S: _BaseSocket[Any, Any]]:
             self._files[key] = cast(SupportsFileno, socket)
 
     def unregister(self, socket: S | int | SupportsFileno) -> None:
+        """Raises ``KeyError`` if the socket is not registered."""
         key = self._key(socket)
         self._wanted = None
-        self._sockets.pop(key, None)
+        del self._sockets[key]
         self._files.pop(key, None)
 
-    def modify(self, socket: S | int | SupportsFileno, flags: int) -> None:
-        key = self._key(socket)
-        self._wanted = None
-        if key in self._sockets:
-            self._sockets[key] = (self._sockets[key][0], flags)
+    def modify(
+        self, socket: S | int | SupportsFileno, flags: int = POLLIN | POLLOUT
+    ) -> None:
+        self.register(socket, flags)
 
     @property
     def sockets(self) -> list[tuple[S, int]]:
@@ -2025,6 +2032,7 @@ class Poller(_PollerBase[Socket]):
 
     def poll(self, timeout: int | None = None) -> list[tuple[Socket, int]]:
         if not self._sockets:
+            time.sleep(max(timeout or 0, 0) / 1000)
             return []
         pollin, pollout, fds = self._interest()
         t = None if (timeout is None or timeout < 0) else int(timeout)

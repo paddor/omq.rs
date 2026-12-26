@@ -33,6 +33,10 @@ src/
   options.rs        setsockopt/getsockopt: Overlay cache, option dispatch
   fd.rs             FD and EVENTS options of synchronous sockets
   poll_cancel.rs    ends the readiness wait of an asyncio poll
+  interrupt.rs      blocking waits that a signal can end
+  linger.rs         closed sockets that still send
+  slot.rs           holds a built socket; waits for its lock without the GIL
+  topics.rs         subscriptions and groups before the socket is built
   dispatch.rs       shared bind/connect/subscribe dispatch helpers
   constants.rs      libzmq-compatible socket type + option constants
   conversions.rs    zero-copy PyBytes via PyBytesOwner + Bytes::from_owner
@@ -271,7 +275,7 @@ them outside binding locks.
 
 The Python wrapper arms send readiness before each retry. Releasing a fallback
 slot wakes registered senders. Close forces wakeups, releases unaccepted pending
-values, and drains accepted sends within linger.
+values, and drains accepted sends within linger (see [Closing](#closing)).
 
 ### Waiting tasks
 
@@ -295,6 +299,21 @@ one itself.
 `poll()` waits in a thread of a separate pool instead, because it can watch
 several sockets. A `PollCancel` ends that wait when the task is canceled or a
 socket closes.
+
+## Closing
+
+`close()` returns once the endpoints of the socket are free. A task on the
+runtime (`linger.rs`) then goes on for up to LINGER: it lets the send pump hand
+over the fallback queue, and closes the native socket. `Lingering` counts these
+tasks. `Context.term()` waits until there are none and only then ends the
+runtime. A context that is dropped without `term()` leaves that to a thread.
+Contexts from `from_share_key()` count for the owner of the runtime. If no
+PyOMQ context owns it, `close()` itself waits.
+
+A message ends with its last possible peer, as in libzmq. A closed socket goes
+on dialing, but does not listen any more. One exception: an asyncio socket
+accepts messages before it has any peer. If it closes with those, its endpoints
+stay bound until a peer has come for them.
 
 ## Zero-copy conversions
 

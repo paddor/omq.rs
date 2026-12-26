@@ -83,11 +83,11 @@ impl Context {
     }
 
     /// pyzmq calls this `term`; older code calls `destroy`.
-    fn term(&self, py: Python<'_>) {
-        py.detach(|| self.ctx.term());
+    fn term(&self, py: Python<'_>) -> PyResult<()> {
+        self.ctx.term(py)
     }
-    fn destroy(&self, py: Python<'_>) {
-        self.term(py);
+    fn destroy(&self, py: Python<'_>) -> PyResult<()> {
+        self.term(py)
     }
 
     fn __enter__<'py>(slf: Bound<'py, Self>) -> Bound<'py, Self> {
@@ -101,9 +101,9 @@ impl Context {
         _exc_type: Option<Bound<'_, PyType>>,
         _exc_val: Option<Bound<'_, PyAny>>,
         _exc_tb: Option<Bound<'_, PyAny>>,
-    ) -> bool {
-        self.term(py);
-        false
+    ) -> PyResult<bool> {
+        self.term(py)?;
+        Ok(false)
     }
 }
 
@@ -150,11 +150,11 @@ impl AsyncContext {
         ))
     }
 
-    fn term(&self, py: Python<'_>) {
-        py.detach(|| self.ctx.term());
+    fn term(&self, py: Python<'_>) -> PyResult<()> {
+        self.ctx.term(py)
     }
-    fn destroy(&self, py: Python<'_>) {
-        self.term(py);
+    fn destroy(&self, py: Python<'_>) -> PyResult<()> {
+        self.term(py)
     }
 
     fn __enter__<'py>(slf: Bound<'py, Self>) -> Bound<'py, Self> {
@@ -168,8 +168,8 @@ impl AsyncContext {
         _exc_type: Option<Bound<'_, PyType>>,
         _exc_val: Option<Bound<'_, PyAny>>,
         _exc_tb: Option<Bound<'_, PyAny>>,
-    ) -> bool {
-        self.term(py);
-        false
+    ) -> PyResult<bool> {
+        self.term(py)?;
+        Ok(false)
     }
 }

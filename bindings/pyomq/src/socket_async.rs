@@ -178,7 +178,10 @@ impl AsyncSocket {
 
     fn connect(&self, py: Python<'_>, endpoint: &str) -> PyResult<()> {
         let ep = SocketInner::parse_endpoint(endpoint)?;
-        dispatch::sync_unit(&self.inner, py, |s| async move { s.connect(ep).await })
+        let dialed = ep.clone();
+        dispatch::sync_unit(&self.inner, py, |s| async move { s.connect(ep).await })?;
+        self.inner.dialed.lock().unwrap().push(dialed);
+        Ok(())
     }
 
     fn unbind(&self, py: Python<'_>, endpoint: &str) -> PyResult<()> {
@@ -188,7 +191,10 @@ impl AsyncSocket {
 
     fn disconnect(&self, py: Python<'_>, endpoint: &str) -> PyResult<()> {
         let ep = SocketInner::parse_endpoint(endpoint)?;
-        dispatch::sync_unit(&self.inner, py, |s| async move { s.disconnect(ep).await })
+        let left = ep.clone();
+        dispatch::sync_unit(&self.inner, py, |s| async move { s.disconnect(ep).await })?;
+        self.inner.dialed.lock().unwrap().retain(|to| *to != left);
+        Ok(())
     }
 
     // ── Send (sync push into yring) ─────────────────────────────────
@@ -615,9 +621,8 @@ impl AsyncSocket {
             return Ok(());
         };
         let ctx = self.inner.ctx.clone();
-        py.detach(|| {
-            ctx.destroy_socket(m, linger);
-        });
+        let dials = self.inner.dials();
+        py.detach(|| ctx.destroy_socket(m, dials, linger));
         Ok(())
     }
 

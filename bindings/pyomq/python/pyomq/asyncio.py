@@ -35,7 +35,6 @@ from typing import Any, Final, Literal, Self, cast, overload
 
 from . import (
     _TYPE_NAMES,
-    LINGER,
     NOBLOCK,
     POLLIN,
     POLLOUT,
@@ -52,7 +51,6 @@ from . import (
     _next_ctx_id,
     _retry_after_wake,
     _wait_readable,
-    _zap,
     error,
 )
 from . import Context as _SyncContext
@@ -995,10 +993,6 @@ class Context(_SyncContext[Socket]):
             _shadow_ctx._ctx_id if _shadow_ctx is not None else next(_next_ctx_id)
         )
 
-    @property
-    def closed(self) -> bool:
-        return self._closed
-
     def _new_socket(self, socket_type, socket_class):
         native = cast(_native.AsyncContext, self._ctx).socket(socket_type)
         cls = socket_class or Socket
@@ -1022,41 +1016,6 @@ class Context(_SyncContext[Socket]):
         obj._sockets = weakref.WeakSet()
         obj._ctx_id = next(_next_ctx_id)
         return obj
-
-    def term(self) -> None:
-        self._closed = True
-        for s in list(self._sockets):
-            if not s.closed:
-                s.close()
-        self._sockets.clear()
-        if not self._is_shadow:
-            _zap.forget(self)
-            self._ctx.term()
-
-    def destroy(self, linger: int | None = None) -> None:
-        for s in list(self._sockets):
-            if not s.closed:
-                if linger is not None:
-                    s.setsockopt(LINGER, linger)
-                s.close()
-        self._sockets.clear()
-        self.term()
-
-    def __del__(self) -> None:
-        if not self._closed:
-            self.term()
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_value: BaseException | None,
-        traceback: types.TracebackType | None,
-    ) -> bool:
-        self.term()
-        return False
 
 
 __all__ = ["Context", "Poller", "Socket"]

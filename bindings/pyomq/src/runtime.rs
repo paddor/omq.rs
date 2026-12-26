@@ -20,6 +20,7 @@ use pyo3::prelude::*;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 
+use crate::linger::{LingerGuard, Lingering, Relay};
 use crate::notify::ReadinessSignal;
 use crate::poll_cancel::PollCancel;
 use crate::slot::detached;
@@ -27,6 +28,8 @@ use crate::slot::detached;
 struct RuntimeState {
     pid: u32,
     ctx: omq_tokio::Context,
+    /// `None` if no PyOMQ context owns the runtime.
+    lingering: Option<Arc<Lingering>>,
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -73,11 +76,13 @@ impl ContextInner {
 
     pub fn from_shared_context(ctx: omq_tokio::Context) -> Arc<Self> {
         let io_threads = ctx.io_threads().max(1);
+        let lingering = Lingering::of_shared(ctx.share_key());
         Arc::new(Self {
             io_threads,
             state: Mutex::new(Some(RuntimeState {
                 pid: std::process::id(),
                 ctx,
+                lingering,
             })),
             terminated: AtomicBool::new(false),
             owns_runtime: false,
@@ -120,19 +125,24 @@ impl ContextInner {
             // exist. Do not drop the context and try to join them.
             std::mem::forget(stale);
         }
-        *guard = Some(RuntimeState { pid, ctx });
+        let lingering = Some(Lingering::of_owner(ctx.share_key()));
+        *guard = Some(RuntimeState {
+            pid,
+            ctx,
+            lingering,
+        });
         Ok(handle)
     }
 
-    pub fn can_drive_runtime(&self) -> bool {
-        if self.terminated.load(Ordering::Acquire) {
-            return false;
-        }
-        self.state
-            .lock()
-            .unwrap()
+    /// Begin to close a socket: the runtime, and what keeps `term()` waiting.
+    /// `None` once the runtime has ended.
+    pub fn begin_close(&self) -> Option<(Handle, Option<LingerGuard>)> {
+        let state = self.state.lock().unwrap();
+        let live = state
             .as_ref()
-            .is_some_and(|rt| rt.pid == std::process::id() && !rt.ctx.is_terminated())
+            .filter(|rt| rt.pid == std::process::id() && !rt.ctx.is_terminated())?;
+        let guard = live.lingering.as_ref().map(Lingering::begin);
+        Some((live.ctx.handle().clone(), guard))
     }
 
     pub(crate) fn is_terminated(&self) -> bool {
@@ -249,17 +259,16 @@ impl ContextInner {
         detached(|| orx.recv()).map_err(|_| crate::error::map_err(PError::Closed))
     }
 
-    /// Close a socket: drain the send yring, then close with linger.
-    ///
-    /// If the context is already terminated, the runtime is gone and
-    /// spawned tasks were aborted. Just drop the socket.
+    /// Close an asyncio socket. If the context has ended, its tasks are gone:
+    /// just drop the socket.
     pub fn destroy_socket(
         &self,
         materialized: crate::socket::Materialized,
+        dials: bool,
         linger: Option<Duration>,
     ) {
         let crate::socket::Materialized {
-            socket: sock,
+            socket,
             send_queue,
             send_pump,
             recv_pump,
@@ -269,53 +278,24 @@ impl ContextInner {
             recv_space,
             ..
         } = materialized;
-        // The queued sends below may wait for a peer that waits for us to read.
-        // From here on the connections discard their input.
-        sock.close_external_recv();
+        // The queued sends may wait for a peer that waits for us to read. From
+        // here on the connections discard their input.
+        socket.close_external_recv();
         drop(recv_cons);
         recv_space.notify_changed();
-        if let Some(pump) = &recv_pump {
-            pump.abort();
-        }
-        if let Some(wakeup) = recv_wakeup {
-            wakeup.abort();
-        }
-        if let Some(wakeup) = send_wakeup {
-            wakeup.abort();
+        let tasks = [&recv_pump, &recv_wakeup, &send_wakeup];
+        for task in tasks.into_iter().flatten() {
+            task.abort();
         }
         send_queue.close();
-        let handle = match self.runtime_handle() {
-            Ok(h) => h,
-            Err(_) => return,
+        let socket = Arc::try_unwrap(socket).unwrap_or_else(|shared| shared.clone_shared());
+        let relay = Relay {
+            send_queue,
+            send_pump,
+            recv_pump,
+            dials,
         };
-        let (otx, orx) = flume::bounded(1);
-        handle.spawn(async move {
-            let started = tokio::time::Instant::now();
-            if let Some(pump) = recv_pump {
-                let _ = pump.await;
-            }
-            let mut send_pump = send_pump;
-            match linger {
-                Some(Duration::ZERO) => {
-                    send_pump.abort();
-                    let _ = send_pump.await;
-                }
-                Some(limit) => {
-                    if tokio::time::timeout(limit, &mut send_pump).await.is_err() {
-                        send_pump.abort();
-                        let _ = send_pump.await;
-                    }
-                }
-                None => {
-                    let _ = send_pump.await;
-                }
-            }
-            let linger = linger.map(|limit| limit.saturating_sub(started.elapsed()));
-            let s = Arc::try_unwrap(sock).unwrap_or_else(|arc| (*arc).clone_shared());
-            let _ = s.close_with_linger(linger).await;
-            let _ = otx.send(());
-        });
-        let _ = orx.recv();
+        self.close_socket(socket, Some(relay), linger);
     }
 
     /// Run an async op against a socket, for callers that released the GIL.
@@ -328,19 +308,48 @@ impl ContextInner {
         self.run_detached(op(sock.clone()))
     }
 
-    /// Shut down this context's runtime. Delegates to
-    /// `omq_tokio::Context::term()` which cancels the runtime's
-    /// shutdown token and joins the background thread. That one may run
-    /// Python code, so the caller releases the GIL.
-    pub fn term(&self) {
+    /// Shut down this context's runtime. Waits for closed sockets that still
+    /// send, without the GIL. If a signal handler raises, the caller can call
+    /// this again.
+    pub fn term(&self, py: Python<'_>) -> PyResult<()> {
         self.terminated.store(true, Ordering::Release);
-        let state = self.state.lock().unwrap().take();
-        if let Some(s) = state {
-            if self.owns_runtime && s.pid == std::process::id() {
-                s.ctx.term();
-            } else {
-                drop_or_forget_foreign(s);
+        let state = loop {
+            let Some((ctx, lingering)) = self.owned_runtime() else {
+                break self.state.lock().unwrap().take();
+            };
+            // As in libzmq, messages for an inproc name that nobody bound end here.
+            ctx.end_inproc_waits();
+            crate::interrupt::wait(py, None, |timeout| {
+                let timeout = timeout.unwrap_or(Duration::MAX);
+                lingering.wait(timeout).then_some(())
+            })?;
+            let mut state = self.state.lock().unwrap();
+            // Another thread may have begun to close a socket meanwhile.
+            if lingering.wait(Duration::ZERO) {
+                break state.take();
             }
+        };
+        if let Some(state) = state {
+            py.detach(|| self.end_runtime(state));
+        }
+        Ok(())
+    }
+
+    fn owned_runtime(&self) -> Option<(omq_tokio::Context, Arc<Lingering>)> {
+        let state = self.state.lock().unwrap();
+        let owned = state
+            .as_ref()
+            .filter(|rt| self.owns_runtime && rt.pid == std::process::id())?;
+        Some((owned.ctx.clone(), owned.lingering.clone()?))
+    }
+
+    /// Joins the IO threads. One of them may run Python code, so the caller
+    /// releases the GIL.
+    fn end_runtime(&self, state: RuntimeState) {
+        if state.pid != std::process::id() {
+            std::mem::forget(state);
+        } else if self.owns_runtime {
+            state.ctx.term();
         }
     }
 
@@ -514,21 +523,22 @@ async fn run_recv_pump(
 
 impl Drop for ContextInner {
     fn drop(&mut self) {
-        if let Some(s) = self.state.get_mut().unwrap().take() {
-            if self.owns_runtime && s.pid == std::process::id() {
-                detached(|| s.ctx.term());
-            } else {
-                drop_or_forget_foreign(s);
+        let owned = self.owned_runtime();
+        let Some(state) = self.state.get_mut().unwrap().take() else {
+            return;
+        };
+        match owned {
+            // No `term()` waits for the closed sockets. Whoever dropped the
+            // last reference should not either.
+            Some((ctx, lingering)) if !lingering.wait(Duration::ZERO) => {
+                std::thread::spawn(move || {
+                    ctx.end_inproc_waits();
+                    lingering.wait(Duration::MAX);
+                    ctx.term();
+                });
             }
+            _ => detached(|| self.end_runtime(state)),
         }
-    }
-}
-
-fn drop_or_forget_foreign(state: RuntimeState) {
-    if state.pid == std::process::id() {
-        drop(state);
-    } else {
-        std::mem::forget(state);
     }
 }
 

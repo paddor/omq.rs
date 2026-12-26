@@ -122,6 +122,8 @@ pub(crate) struct SocketInner {
     /// What to receive, for the backends that the first use or a fork builds.
     pub topics: Mutex<Topics>,
     pub endpoints: Mutex<Vec<(omq_tokio::Endpoint, bool)>>,
+    /// What an asyncio socket is connected to.
+    pub dialed: Mutex<Vec<omq_tokio::Endpoint>>,
     pub sndbuf: Mutex<SendBuffer>,
     pub rxbuf: Mutex<Vec<Payload>>,
     pub rxmsgs: Mutex<Vec<omq_tokio::Message>>,
@@ -144,6 +146,7 @@ impl SocketInner {
             overlay: Mutex::new(overlay),
             topics: Mutex::new(Topics::default()),
             endpoints: Mutex::new(Vec::new()),
+            dialed: Mutex::new(Vec::new()),
             sndbuf: Mutex::new(SendBuffer::default()),
             rxbuf: Mutex::new(Vec::new()),
             rxmsgs: Mutex::new(Vec::new()),
@@ -676,6 +679,11 @@ impl SocketInner {
             }
         }
         drop((parts, received, messages));
+    }
+
+    /// Whether an asyncio socket dials an endpoint.
+    pub fn dials(&self) -> bool {
+        !self.dialed.lock().unwrap().is_empty()
     }
 
     pub fn close_linger(&self, linger: Option<i64>) -> Option<Duration> {
@@ -1306,15 +1314,13 @@ impl Socket {
     #[pyo3(signature = (linger=None))]
     fn close(&self, py: Python<'_>, linger: Option<i64>) -> PyResult<()> {
         let linger = self.inner.close_linger(linger);
-        if let Some(m) = self.inner.take_blocking_materialized()
-            && self.inner.ctx.can_drive_runtime()
-        {
-            py.detach(|| m.socket.close_with_linger(linger))
-                .map_err(map_err)?;
+        let ctx = &self.inner.ctx;
+        if let Some(m) = self.inner.take_blocking_materialized() {
+            py.detach(|| ctx.close_socket(m.socket.into_async(), None, linger));
         }
         if let Some(m) = self.inner.take_materialized() {
-            let ctx = self.inner.ctx.clone();
-            py.detach(|| ctx.destroy_socket(m, linger));
+            let dials = self.inner.dials();
+            py.detach(|| ctx.destroy_socket(m, dials, linger));
         }
         Ok(())
     }

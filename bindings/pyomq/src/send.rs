@@ -145,6 +145,11 @@ impl SendQueue {
         self.queued.fetch_sub(1, Ordering::Release);
     }
 
+    /// Whether the socket has accepted all messages.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.queued.load(Ordering::Acquire) == 0
+    }
+
     pub(crate) fn close(&self) {
         let producer = self.producer.lock().unwrap().take();
         drop(producer);

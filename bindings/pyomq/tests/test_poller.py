@@ -316,7 +316,7 @@ def test_poll_ends_when_another_thread_closes_the_socket(wait, end):
     ended = queue.Queue()
 
     def poll():
-        with pytest.raises(zmq.ZMQError):
+        with pytest.raises(zmq.ContextTerminated):
             wait(sock)
         ended.put(True)
 

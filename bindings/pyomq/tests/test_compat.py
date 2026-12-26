@@ -1,5 +1,7 @@
 """pyzmq-compatible API surface tests."""
 
+import contextlib
+
 import pyomq as zmq
 import pyomq.asyncio as zmq_async
 import pytest
@@ -831,6 +833,11 @@ def test_zmq_version_error():
 # ── proxy ────────────────────────────────────────────────────────────
 
 
+def _proxy_until_term(*sockets):
+    with contextlib.suppress(zmq.ContextTerminated):
+        zmq.proxy(*sockets)
+
+
 def test_proxy_req_rep(tcp_endpoint):
     import threading
     import time
@@ -852,7 +859,7 @@ def test_proxy_req_rep(tcp_endpoint):
         client.connect(fe_ep)
 
         proxy_thread = threading.Thread(
-            target=zmq.proxy,
+            target=_proxy_until_term,
             args=(frontend, backend),
             daemon=True,
         )
@@ -895,7 +902,7 @@ def test_proxy_req_rep_two_clients_preserves_routes(tcp_endpoint):
         client_b.connect(fe_ep)
 
         proxy_thread = threading.Thread(
-            target=zmq.proxy,
+            target=_proxy_until_term,
             args=(frontend, backend),
             daemon=True,
         )
@@ -947,7 +954,7 @@ def test_proxy_with_capture(tcp_endpoint):
         client.connect(fe_ep)
 
         proxy_thread = threading.Thread(
-            target=zmq.proxy,
+            target=_proxy_until_term,
             args=(frontend, backend, capture),
             daemon=True,
         )

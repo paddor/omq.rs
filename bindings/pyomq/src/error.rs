@@ -4,6 +4,8 @@ use omq_proto::error::Error;
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyDict, PyType};
 
 create_exception!(
     _native,
@@ -52,30 +54,40 @@ pub fn map_err(e: Error) -> PyErr {
         ),
         _ => (libc::EIO, "internal error".into()),
     };
-    let py_err = ZMQError::new_err(msg);
-    Python::attach(|py| {
-        let inst = py_err.value(py);
-        let _ = inst.setattr("errno", errno);
-    });
-    py_err
+    with_errno(errno, msg)
 }
 
 pub fn timeout_err() -> PyErr {
-    let e = ZMQError::new_err("operation would block");
-    Python::attach(|py| {
-        let inst = e.value(py);
-        let _ = inst.setattr("errno", libc::EAGAIN);
-    });
-    e
+    with_errno(libc::EAGAIN, "operation would block".into())
 }
 
 pub fn not_implemented(name: &str) -> PyErr {
-    let e = ZMQError::new_err(format!("option {name} is not implemented in pyomq v0.1"));
+    with_errno(
+        libc::ENOSYS,
+        format!("option {name} is not implemented in pyomq v0.1"),
+    )
+}
+
+fn with_errno(errno: i32, msg: String) -> PyErr {
     Python::attach(|py| {
-        let inst = e.value(py);
-        let _ = inst.setattr("errno", libc::ENOSYS);
-    });
-    e
+        let err = PyErr::from_type(class_of(py, errno), msg);
+        let _ = err.value(py).setattr("errno", errno);
+        err
+    })
+}
+
+/// The subclass of `ZMQError` for `errno`, such as `Again`.
+fn class_of(py: Python<'_>, errno: i32) -> Bound<'_, PyType> {
+    static BY_ERRNO: PyOnceLock<Py<PyDict>> = PyOnceLock::new();
+    let class = || -> PyResult<Bound<'_, PyType>> {
+        let classes = BY_ERRNO.get_or_try_init(py, || -> PyResult<_> {
+            let classes = py.import("pyomq.error")?.getattr("_BY_ERRNO")?;
+            Ok(classes.cast_into::<PyDict>()?.unbind())
+        })?;
+        let class = classes.bind(py).as_any().get_item(errno)?;
+        Ok(class.cast_into::<PyType>()?)
+    };
+    class().unwrap_or_else(|_| py.get_type::<ZMQError>())
 }
 
 pub fn register(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {

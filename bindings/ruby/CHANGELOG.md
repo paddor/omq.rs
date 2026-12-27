@@ -38,7 +38,7 @@
   were taken. When such a child exited, `wait_for_peer` and `wait_for_subscriber`
   of the parent returned although nobody was there.
 - A forked child could crash or hang when it opened a socket, if
-  `OMQ::Rust.io_threads` was greater than 1.
+  `OMQ::Rust.io_threads` was greater than 1. On macOS it crashed always.
 - An authenticator that was set before a fork is asked in the child, too. Its
   clients waited forever.
 - `connect` and `bind` end on `Timeout.timeout`, `Thread#kill`, and Ctrl-C while
@@ -67,7 +67,8 @@
   queued. A finite linger could take twice its time. A closing socket did not
   take messages meanwhile, so it waited in vain for a peer that had to send its
   own messages first.
-- A process that ended while a CURVE or PLAIN authenticator ran hung forever.
+- A process that ended while a CURVE or PLAIN authenticator ran hung forever. On
+  TruffleRuby it still does.
 - `close` waits only for the authenticator call that runs. It let the socket ask
   for all clients that waited, and ignored a `Timeout.timeout` or a `Thread#kill`
   meanwhile.

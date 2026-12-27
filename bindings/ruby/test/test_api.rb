@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "tmpdir"
 require_relative "test_helper"
 
 class ApiTest < Minitest::Spec
@@ -104,11 +105,12 @@ class ApiTest < Minitest::Spec
       [0, 1_000_000_000, 4_294_967_295].each do |hwm|
         pull = track(OMQ.rs(:pull, linger: 0, recv_hwm: hwm, recv_timeout: 5))
         push = track(OMQ.rs(:push, linger: 0, send_hwm: hwm))
-        push.connect("ipc://@omq-rs-hwm-#{$$}-#{hwm}")
+        endpoint = "ipc://#{Dir.tmpdir}/omq-rs-hwm-#{$$}-#{hwm}"
+        push.connect(endpoint)
 
         # More than the queues start with, and nobody takes them out.
         5_000.times { |number| assert push.try_send(number.to_s), "full at #{number}" }
-        pull.bind("ipc://@omq-rs-hwm-#{$$}-#{hwm}")
+        pull.bind(endpoint)
 
         assert_equal (0...5_000).map(&:to_s), 5_000.times.map { pull.recv.first }
       end

@@ -15,6 +15,7 @@ use tokio::task::JoinHandle;
 use crate::error::map_err;
 use crate::notify::Signals;
 use crate::rb::{self, RbResult, RubyErr};
+use crate::reply::{self, Outcome, Receiver};
 
 struct RuntimeState {
     pid: u32,
@@ -81,21 +82,20 @@ pub fn ensure_context(io_threads: usize) -> io::Result<(Handle, omq_tokio::Conte
 
 /// A single IO thread, which runs until the process ends.
 fn start_io_thread() -> io::Result<omq_tokio::Context> {
-    let (handle_tx, handle_rx) = flume::bounded::<io::Result<Handle>>(1);
+    let (started, start) = reply::channel::<io::Result<Handle>>();
     thread::Builder::new()
         .name("omq-rust-tokio".into())
         .spawn(move || match build_runtime() {
             Ok(runtime) => {
-                let _ = handle_tx.send(Ok(runtime.handle().clone()));
+                started.send(Ok(runtime.handle().clone()));
                 runtime.block_on(std::future::pending::<()>());
             }
-            Err(error) => {
-                let _ = handle_tx.send(Err(error));
-            }
+            Err(error) => started.send(Err(error)),
         })?;
-    let handle = handle_rx
-        .recv()
-        .unwrap_or_else(|_| Err(io::Error::other("omq-rs: the IO thread ended")))?;
+    let Outcome::Value(handle) = start.wait() else {
+        return Err(io::Error::other("omq-rs: the IO thread ended"));
+    };
+    let handle = handle?;
     let _guard = handle.enter();
     Ok(omq_tokio::Context::current())
 }
@@ -123,44 +123,40 @@ fn build_runtime() -> io::Result<tokio::runtime::Runtime> {
 
 /// Wait for a job on the IO threads without the GVL. An exception or a kill
 /// from another thread ends the wait, while the job goes on.
-fn recv_blocking<T>(job: &flume::Receiver<T>) -> RbResult<T> {
+fn recv_blocking<T>(job: &Receiver<T>) -> RbResult<T> {
     struct Wait<'a, T> {
-        job: &'a flume::Receiver<T>,
-        interrupts: flume::Receiver<()>,
-        result: Option<Result<T, flume::RecvError>>,
+        job: &'a Receiver<T>,
+        outcome: Outcome<T>,
     }
 
     extern "C" fn wait<T>(data: *mut c_void) -> *mut c_void {
         let wait = unsafe { &mut *data.cast::<Wait<'_, T>>() };
-        wait.result = flume::Selector::new()
-            .recv(wait.job, Some)
-            .recv(&wait.interrupts, |_| None)
-            .wait();
+        wait.outcome = wait.job.wait();
         std::ptr::null_mut()
     }
 
-    extern "C" fn interrupt(data: *mut c_void) {
-        let _ = unsafe { &*data.cast::<flume::Sender<()>>() }.try_send(());
+    extern "C" fn interrupt<T>(job: *mut c_void) {
+        unsafe { &*job.cast::<Receiver<T>>() }.interrupt();
     }
 
-    let (interrupter, interrupts) = flume::bounded::<()>(1);
-    let mut data = Wait {
-        job,
-        interrupts,
-        result: None,
-    };
     loop {
+        let mut data = Wait {
+            job,
+            outcome: Outcome::Interrupted,
+        };
         rb::protect_unit(|| unsafe {
             rb_sys::rb_thread_call_without_gvl(
                 Some(wait::<T>),
                 (&raw mut data).cast::<c_void>(),
-                Some(interrupt),
-                (&raw const interrupter).cast_mut().cast::<c_void>(),
+                Some(interrupt::<T>),
+                std::ptr::from_ref(job).cast_mut().cast::<c_void>(),
             );
         })?;
-        // Without a result, the interrupt was for a signal handler.
-        if let Some(result) = data.result.take() {
-            return result.map_err(|_| RubyErr::runtime("omq-rs: the IO threads ended"));
+        match data.outcome {
+            Outcome::Value(value) => return Ok(value),
+            Outcome::Ended => return Err(RubyErr::runtime("omq-rs: the IO threads ended")),
+            // For a signal handler, which has run by now.
+            Outcome::Interrupted => {}
         }
     }
 }
@@ -171,13 +167,10 @@ where
     T: Send + 'static,
 {
     let handle = ensure_runtime(io_threads);
-    let (otx, orx) = flume::bounded(1);
-    handle.spawn(async move {
-        let out = fut.await;
-        let _ = otx.send(out);
-    });
+    let (result, job) = reply::channel();
+    handle.spawn(async move { result.send(fut.await) });
 
-    recv_blocking(&orx)?.map_err(map_err)
+    recv_blocking(&job)?.map_err(map_err)
 }
 
 pub struct Materialized {
@@ -660,12 +653,10 @@ pub struct Teardown {
 /// flush: at least 10 ms, and any time without a linger. Blocks the calling
 /// thread until the socket is closed.
 pub fn destroy_socket(io_threads: usize, teardown: Teardown) -> RbResult<()> {
-    let (otx, orx) = flume::bounded::<()>(1);
-    spawn_destroy_socket(io_threads, teardown, move || {
-        let _ = otx.send(());
-    });
+    let (closed, job) = reply::channel::<()>();
+    spawn_destroy_socket(io_threads, teardown, move || closed.send(()));
 
-    recv_blocking(&orx)
+    recv_blocking(&job)
 }
 
 /// Stop the pumps and close the socket on the IO runtime, as

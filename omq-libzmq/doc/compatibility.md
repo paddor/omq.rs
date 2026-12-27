@@ -90,6 +90,21 @@ with `EINTR`.
   the latter.
 - PUSH, DEALER, REQ, CLIENT and SCATTER send to their peers in turn, but in a
   random order. In libzmq it is the one in which they connected.
+- A REQ whose peer is lost before the reply may send its next request. In libzmq
+  it can fail with `EFSM` until the socket is closed.
+- With a `ZMQ_RECONNECT_IVL` of -1, OMQ gives up on an endpoint that it cannot
+  reach, and sends find no peer (`EAGAIN`). libzmq queues messages that never
+  leave.
+- An inproc socket that connected keeps its endpoint. When the bound socket is
+  closed and another one binds the name, it connects to that, as over `tcp://`.
+  libzmq forgets the endpoint.
+- A SERVER that connects gives its CLIENT a new routing ID after each reconnect.
+  Until then a send with the old one fails with `EHOSTUNREACH`; libzmq keeps the
+  ID and queues the message.
+- An XPUB that connects reports the unsubscriptions of a peer that it lost, as
+  one that binds does. In libzmq it keeps quiet about them.
+- `ZMQ_PROBE_ROUTER` sends its empty message after each reconnect, too. libzmq
+  sends it once for each `zmq_connect()`.
 - NULL and CURVE servers with a `ZMQ_ZAP_DOMAIN` let nobody in while no ZAP
   handler is bound, and clients keep trying. libzmq needs
   `ZMQ_ZAP_ENFORCE_DOMAIN` for that and lets everybody in without it.

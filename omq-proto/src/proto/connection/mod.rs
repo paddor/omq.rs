@@ -85,6 +85,9 @@ pub struct ConnectionConfig {
     /// slot per part. Commands use this limit too, except fixed-size heartbeats.
     /// `None` = no limit.
     pub max_message_size: Option<usize>,
+    /// Compare that limit with the body of each frame alone, for omq-libzmq.
+    #[doc(hidden)]
+    pub limits_each_frame: bool,
     /// Override the data framer's body-plus-payload-slot limit for a message
     /// transform. Commands retain `max_message_size`; the transform must
     /// enforce that logical limit after decoding. `None` uses the ordinary
@@ -124,6 +127,7 @@ impl ConnectionConfig {
             socket_type,
             identity: bytes::Bytes::new(),
             max_message_size: None,
+            limits_each_frame: false,
             max_wire_message_size: None,
             max_message_parts: Some(crate::options::DEFAULT_MAX_MESSAGE_PARTS),
             mechanism: MechanismSetup::Null,
@@ -147,6 +151,14 @@ impl ConnectionConfig {
     #[must_use]
     pub fn max_message_size(mut self, n: usize) -> Self {
         self.max_message_size = Some(n);
+        self
+    }
+
+    /// Set [`Self::limits_each_frame`].
+    #[doc(hidden)]
+    #[must_use]
+    pub fn limits_each_frame(mut self, each: bool) -> Self {
+        self.limits_each_frame = each;
         self
     }
 
@@ -177,8 +189,19 @@ impl ConnectionConfig {
         limit
     }
 
+    /// The limit for body bytes plus payload slots.
+    fn logical_size_limit(&self) -> Option<usize> {
+        // The slot of the frame itself does not count then.
+        let slot = if self.limits_each_frame {
+            size_of::<crate::message::Payload>()
+        } else {
+            0
+        };
+        self.max_message_size.map(|max| max.saturating_add(slot))
+    }
+
     fn data_size_limit(&self) -> Option<usize> {
-        self.max_wire_message_size.or(self.max_message_size)
+        self.max_wire_message_size.or(self.logical_size_limit())
     }
 
     fn frame_size_limit(&self, command: bool) -> Option<usize> {
@@ -187,7 +210,7 @@ impl ConnectionConfig {
             // Other commands retain the configured limit after decoding.
             const HEARTBEAT_SIZE: usize = 1 + 4 + 2 + super::command::PING_CONTEXT_MAX;
 
-            self.max_message_size
+            self.logical_size_limit()
                 .map(|max| max.max(size_of::<crate::message::Payload>() + HEARTBEAT_SIZE))
         } else {
             self.data_size_limit()

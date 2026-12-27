@@ -232,6 +232,10 @@ name = "omq_libzmq_request_order"
 path = "tests/request_order.rs"
 
 [[test]]
+name = "omq_libzmq_size_limit"
+path = "tests/size_limit.rs"
+
+[[test]]
 name = "omq_libzmq_ready_callback"
 path = "tests/ready_callback.rs"
 

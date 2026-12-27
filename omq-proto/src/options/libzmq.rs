@@ -39,4 +39,10 @@ pub struct LibzmqOptions {
     /// `ZMQ_ROUTER_NOTIFY`: 1 to receive an empty message from each peer that
     /// connects over a wire, 2 from each one that is lost, 3 for both.
     pub router_notify: i32,
+    /// How `ZMQ_MAXMSGSIZE` counts: [`Options::max_message_size`] limits the
+    /// bytes of each frame and not those of a message, and there is no limit
+    /// over inproc. Not an option in libzmq: the C library always sets it.
+    ///
+    /// [`Options::max_message_size`]: crate::Options::max_message_size
+    pub limits_each_frame: bool,
 }

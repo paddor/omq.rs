@@ -678,6 +678,31 @@ fn poll_128_sockets_fairness() {
     zmq_ctx_term(ctx);
 }
 
+/// Windows waits for at most 64 events at once.
+#[test]
+#[serial]
+fn a_poll_of_many_sockets_wakes_for_the_last_one() {
+    let (ctx, pairs, _addrs) = create_n_socket_pairs(70);
+    let mut items = create_poll_items(&pairs);
+    let last = pairs[69].0 as usize;
+
+    let begin = std::time::Instant::now();
+    let sender = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        zmq_send(last as *mut c_void, b"x".as_ptr().cast(), 1, 0)
+    });
+    assert_eq!(zmq_poll(items.as_mut_ptr().cast(), 70, 10_000), 1);
+    assert!(begin.elapsed() < Duration::from_secs(5));
+    assert_eq!(items[69].revents, ZMQ_POLLIN);
+    assert_eq!(sender.join().unwrap(), 1);
+
+    for (push, pull) in pairs {
+        zmq_close(push);
+        zmq_close(pull);
+    }
+    zmq_ctx_term(ctx);
+}
+
 #[test]
 #[serial]
 fn poll_both_events_counts_as_one_item() {

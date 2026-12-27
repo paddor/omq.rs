@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use super::{NotifyHandle, ReadyCallback, SignalState};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Threading::{CreateEventW, ResetEvent, SetEvent};
@@ -167,9 +169,9 @@ impl NotifyHandle for WindowsNotifyHandle {
     }
 }
 
-/// `WaitForMultipleObjects` accepts at most 64 handles per call.
-/// Batch 0 blocks with the user's timeout; batches 1+ poll non-blocking.
-/// After the blocking wait, every handle is individually checked with
+/// `WaitForMultipleObjects` accepts at most 64 handles per call, and only
+/// batch 0 blocks. With more batches, it blocks for [`Self::SLICE`] at a time.
+/// After each blocking wait, every handle is individually checked with
 /// `WaitForSingleObject(h, 0)` so all signaled handles are reported.
 pub(crate) struct PollWaiter {
     batches: Vec<Vec<HANDLE>>,
@@ -178,6 +180,9 @@ pub(crate) struct PollWaiter {
 
 impl PollWaiter {
     const BATCH_SIZE: usize = 64;
+
+    /// How long an event of a later batch can go unnoticed.
+    const SLICE: Duration = Duration::from_millis(10);
 
     pub(crate) fn new(
         items: &[crate::poll::ZmqPollItem],
@@ -240,55 +245,68 @@ impl PollWaiter {
         timeout_ms: libc::c_long,
         items: &mut [crate::poll::ZmqPollItem],
     ) -> std::os::raw::c_int {
-        use windows::Win32::Foundation::WAIT_OBJECT_0;
-        use windows::Win32::System::Threading::{WaitForMultipleObjects, WaitForSingleObject};
-
         if self.batches.is_empty() {
             return 0;
         }
 
-        // Block on the first batch with the user's timeout to sleep
-        // until at least one event fires (or timeout expires).
-        let wait_timeout = if timeout_ms < 0 {
-            u32::MAX
-        } else {
-            timeout_ms as u32
-        };
+        let deadline = u64::try_from(timeout_ms)
+            .ok()
+            .map(|ms| Instant::now() + Duration::from_millis(ms));
+        loop {
+            let left = deadline.map(|end| end.saturating_duration_since(Instant::now()));
+            let block = if self.batches.len() > 1 {
+                Some(left.map_or(Self::SLICE, |left| left.min(Self::SLICE)))
+            } else {
+                left
+            };
+            let woken = self.block(block);
 
+            let ready = self.scan(items);
+            let ended = deadline.is_some_and(|end| Instant::now() >= end);
+            // Another thread can have reset the event. The caller looks again.
+            if ready > 0 || woken || ended {
+                return ready;
+            }
+        }
+    }
+
+    /// Sleep until an event of the first batch fires; `None` has no timeout.
+    /// False when the time is over.
+    fn block(&self, timeout: Option<Duration>) -> bool {
+        use windows::Win32::Foundation::WAIT_TIMEOUT;
+        use windows::Win32::System::Threading::{INFINITE, WaitForMultipleObjects};
+
+        // Rounded up, so that the last wait reaches the deadline.
+        let wait_ms = timeout.map_or(INFINITE, |timeout| {
+            u32::try_from(timeout.as_micros().div_ceil(1000)).unwrap_or(INFINITE - 1)
+        });
         // SAFETY: the slice is borrowed for the call and holds 1 to 64
         // (MAXIMUM_WAIT_OBJECTS) open events of sockets in the poll items;
         // the caller keeps those sockets open for the whole poll.
-        unsafe {
-            WaitForMultipleObjects(&self.batches[0], false, wait_timeout);
-        }
+        let rc = unsafe { WaitForMultipleObjects(&self.batches[0], false, wait_ms) };
+        rc != WAIT_TIMEOUT
+    }
 
-        // Scan every handle individually to find all signaled ones.
+    /// Mark the items whose events are signaled, and count them.
+    fn scan(&self, items: &mut [crate::poll::ZmqPollItem]) -> std::os::raw::c_int {
+        use windows::Win32::Foundation::WAIT_OBJECT_0;
+        use windows::Win32::System::Threading::WaitForSingleObject;
+
         for item in items.iter_mut() {
             item.revents = 0;
         }
 
-        let mut ready_count = 0i32;
-        let mut map_idx = 0;
-
-        for batch in &self.batches {
-            for handle in batch {
-                let (item_idx, event_type) = self.handle_map[map_idx];
-                map_idx += 1;
-                // SAFETY: open event, as above; a zero
-                // timeout only tests the state.
-                let rc = unsafe { WaitForSingleObject(*handle, 0) };
-
-                if rc == WAIT_OBJECT_0 {
-                    if items[item_idx].revents == 0 {
-                        ready_count += 1;
-                    }
-
-                    items[item_idx].revents |= event_type;
-                }
+        let mut ready = 0;
+        let handles = self.batches.iter().flatten();
+        for (handle, &(index, kind)) in handles.zip(&self.handle_map) {
+            // SAFETY: open event, as in `block`; a zero timeout only tests
+            // the state.
+            if unsafe { WaitForSingleObject(*handle, 0) } == WAIT_OBJECT_0 {
+                ready += i32::from(items[index].revents == 0);
+                items[index].revents |= kind;
             }
         }
-
-        ready_count
+        ready
     }
 }
 

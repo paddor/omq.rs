@@ -4,6 +4,7 @@ mod error;
 mod notify;
 mod options;
 mod rb;
+mod reply;
 mod runtime;
 mod socket;
 

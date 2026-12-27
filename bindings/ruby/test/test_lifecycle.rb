@@ -160,6 +160,8 @@ class LifecycleTest < Minitest::Spec
     end
 
     it "exits while an authenticator runs" do
+      skip "TruffleRuby does not end the thread" if RUBY_ENGINE == "truffleruby"
+
       assert_equal "asked\n", run_script(<<~'RUBY')
         asked = Queue.new
         authenticator = lambda do |_peer|

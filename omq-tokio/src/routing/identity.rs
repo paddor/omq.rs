@@ -113,7 +113,9 @@ impl Submitter {
             return;
         }
 
-        drop(self.inner.lock().expect("identity inner poisoned").close());
+        // In one statement, the lock would last until the messages are dropped.
+        let peers = self.inner.lock().expect("identity inner poisoned").close();
+        drop(peers);
     }
 
     pub(crate) fn try_send(

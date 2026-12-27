@@ -114,19 +114,28 @@ impl SocketDriver {
     }
 
     /// A generated identity that no peer has. Another one can have declared it,
-    /// and the numbers repeat after 2^32 connections.
+    /// and the numbers repeat after 2^32 connections. A peer that this socket
+    /// dialed keeps its identity when it reconnects.
     fn unused_identity(&self, peer_id: u64) -> bytes::Bytes {
         /// Leads through all numbers, and away from those of the next peers.
         const STEP: u64 = 0x9e37_79b1;
 
-        let mut identity = self.generated_identity(peer_id);
-        let mut id = peer_id;
+        let mut id = self.first_route(peer_id).unwrap_or(peer_id);
+        let mut identity = self.generated_identity(id);
         while self.identity_holder(peer_id, &identity).is_some() {
             id = id.wrapping_add(STEP);
             identity = self.generated_identity(id);
         }
 
         identity
+    }
+
+    /// The ID that the connect route of a peer had at `connect()`.
+    fn first_route(&self, peer_id: u64) -> Option<u64> {
+        let route_id = self.peers.get(&peer_id)?.origin.route_id;
+        self.endpoints
+            .dialer(route_id)
+            .map(|dialer| dialer.first_route)
     }
 
     /// Whether a peer that declared `identity` finds it generated for another

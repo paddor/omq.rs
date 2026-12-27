@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `AddrInUse`, almost always with more than one IO thread on Linux.
 - What a peer sends right behind its handshake arrives also if invalid input
   follows at once, as an oversized message. It was lost with the connection.
+- A peer without an identity keeps the one that a connecting ROUTER generated for
+  it when it reconnects, as in libzmq. It got a new one with each connection, and
+  what the ROUTER sent to the old one was lost.
 
 ## [0.45.1] - 2026-12-26
 

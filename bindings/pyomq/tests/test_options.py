@@ -112,6 +112,29 @@ def test_router_mandatory():
         ctx.term()
 
 
+@pytest.mark.parametrize("module", [zmq, zmq_async], ids=["sync", "asyncio"])
+async def test_maxmsgsize_limits_each_frame(tcp_endpoint, module):
+    limit = 100
+    fits, too_long = b"x" * limit, b"x" * (limit + 1)
+    with module.Context() as ctx, ctx.socket(zmq.PULL) as pull:
+        pull.maxmsgsize = limit
+        pull.rcvtimeo = 5000
+        pull.bind(tcp_endpoint)
+        with ctx.socket(zmq.PUSH) as push, ctx.socket(zmq.PUSH) as other:
+            for sock in (push, other):
+                sock.linger = 0
+                sock.connect(pull.getsockopt_string(zmq.LAST_ENDPOINT))
+
+            for message in ([fits], [fits, fits]):
+                push.send_multipart(message)
+                received = pull.recv_multipart()
+                assert (await received if module is zmq_async else received) == message
+
+            other.send(too_long)
+            ready = pull.poll(100)
+            assert not (await ready if module is zmq_async else ready)
+
+
 def test_type_is_readonly():
     ctx, s = _push()
     try:

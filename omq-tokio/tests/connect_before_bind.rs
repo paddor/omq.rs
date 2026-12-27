@@ -231,19 +231,14 @@ async fn pub_sub_connect_before_bind(ep: Endpoint) {
         .await
         .expect("subscription did not arrive");
 
-    let deadline = std::time::Instant::now() + TIMEOUT;
-    loop {
-        pub_.send(Message::single("x.hit")).await.unwrap();
-        if let Ok(Ok(m)) = tokio::time::timeout(Duration::from_millis(200), sub.recv()).await {
-            assert_eq!(m, Message::single("x.hit"));
-            break;
-        }
-
-        assert!(
-            std::time::Instant::now() < deadline,
-            "subscription never propagated"
-        );
-    }
+    // Once, as the subscription is there: a second one would only hide that the
+    // first one got stuck.
+    pub_.send(Message::single("x.hit")).await.unwrap();
+    let m = tokio::time::timeout(TIMEOUT, sub.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(m, Message::single("x.hit"));
 
     pub_.send(Message::single("y.miss")).await.unwrap();
     pub_.send(Message::single("x.second")).await.unwrap();

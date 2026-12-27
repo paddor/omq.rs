@@ -38,6 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `OnMute::DropOldest` no longer hangs when it drops a message because an I/O
   thread is behind, and the owner of the payload uses the same socket when it is
   dropped. All other users of the socket hung, too.
+- `close()` of a ROUTER, REP, SERVER, or STREAM without linger time no longer
+  hangs, in rare cases, when messages still wait for a lost connection and the
+  owner of a payload uses the same socket when it is dropped.
 
 ## [0.45.1] - 2026-12-26
 

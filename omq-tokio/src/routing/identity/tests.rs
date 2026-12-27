@@ -126,28 +126,54 @@ async fn stream_blocked_send_completes_in_order_once_its_lane_drains() {
     ));
 }
 
+/// A payload that needs the routing table when it is dropped.
+struct Export {
+    bytes: [u8; 128],
+    routes: Arc<Mutex<IdentityInner>>,
+}
+
+impl AsRef<[u8]> for Export {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl Drop for Export {
+    fn drop(&mut self) {
+        assert!(
+            self.routes.try_lock().is_ok(),
+            "payload drop must allow reentrant routing"
+        );
+    }
+}
+
+/// The socket handle and the actor both shut the routes down, whichever is first.
+#[test]
+fn shutdown_releases_queued_messages_outside_routing_lock() {
+    for by_handle in [true, false] {
+        let mut send = IdentitySend::new(SocketType::Router, &Options::default());
+        let (producer, consumer) = send_pipe(1);
+        let id = Bytes::from_static(b"id");
+        add_peer(&mut send, 7, peer_handle(producer), id);
+        let submitter = send.submitter();
+        let message = Message::single(Bytes::from_owner(Export {
+            bytes: [0; 128],
+            routes: send.inner.clone(),
+        }));
+        submitter.try_send_to_message(b"id", message).unwrap();
+        // The connection has ended. The ring goes with its producer.
+        drop(consumer);
+
+        if by_handle {
+            submitter.shutdown();
+        } else {
+            send.shutdown();
+        }
+    }
+}
+
 #[test]
 fn default_router_releases_full_messages_outside_routing_lock() {
-    struct Export {
-        bytes: [u8; 128],
-        routes: Arc<Mutex<IdentityInner>>,
-    }
-
-    impl AsRef<[u8]> for Export {
-        fn as_ref(&self) -> &[u8] {
-            &self.bytes
-        }
-    }
-
-    impl Drop for Export {
-        fn drop(&mut self) {
-            assert!(
-                self.routes.try_lock().is_ok(),
-                "payload drop must allow reentrant routing"
-            );
-        }
-    }
-
     let mut send = IdentitySend::new(SocketType::Router, &Options::default());
     let (producer, _consumer) = send_pipe(1);
     add_peer(

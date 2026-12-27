@@ -305,9 +305,17 @@ impl RecvSinkConfig {
         capacity: usize,
     ) -> Option<RecvSink> {
         let mut slot = self.slot.lock().unwrap();
+        let earlier = slot.berth(dialed);
         if let Some(RecvSink::Authenticated(sink)) = slot.sink.as_ref() {
+            // An endpoint from before the socket kept properties goes on without
+            // them while it may have messages. These come first.
+            let direct = dialed.is_some() && slot.dialed == dialed;
+            if !slot.one_peer && (direct || earlier.is_some()) {
+                return self.take_after(&mut slot, peer_id, earlier, capacity);
+            }
+
             let mut peer = sink.clone();
-            peer.sender = sink.registration.register(peer_id, capacity);
+            peer.sender = sink.registration.register(peer_id, dialed, capacity);
             return Some(RecvSink::Authenticated(peer));
         }
 
@@ -323,8 +331,7 @@ impl RecvSinkConfig {
             return Some(self.open_ring(peer_id, capacity));
         }
 
-        let berth = slot.berth(dialed);
-        if berth.is_none()
+        if earlier.is_none()
             && slot.owner_peer.is_none()
             && let Some(sink) = self.take_direct(&mut slot, dialed, capacity)
         {
@@ -336,9 +343,31 @@ impl RecvSinkConfig {
         // An inproc peer's `capacity` includes its send HWM. The consumed
         // slots that the ring still holds must leave room for that.
         let others = self.others.as_ref()?;
-        let (sink, berth) = others.open(berth, capacity, self.cap);
+        let (sink, berth) = others.open(earlier, capacity, self.cap);
         slot.keep_berth(dialed, Some(berth));
         Some(RecvSink::Yring(sink))
+    }
+
+    /// Take a sink for the next connection to an endpoint whose earlier ones have
+    /// rings: in their `berth`, or else as the direct one.
+    fn take_after(
+        &self,
+        slot: &mut SinkSlot,
+        peer_id: Option<u64>,
+        berth: Option<Arc<Berth>>,
+        capacity: usize,
+    ) -> Option<RecvSink> {
+        if berth.is_some() {
+            let (sink, _) = self.others.as_ref()?.open(berth, capacity, self.cap);
+            return Some(RecvSink::Yring(sink));
+        }
+
+        // The application goes through the direct rings in order.
+        slot.owner_peer = peer_id;
+        let (sink, consumer) = self.new_ring(capacity);
+        let mut pending = self.pending.lock().unwrap();
+        pending.push(consumer, peer_id, Stage::Ready);
+        Some(sink)
     }
 
     /// Take the direct sink, which has no owner. Earlier owners can have left
@@ -466,7 +495,12 @@ impl RecvSinkConfig {
     pub(crate) fn is_unread(&self, dialed: u64) -> bool {
         let slot = self.slot.lock().unwrap();
         let berth = slot.berths.get(&dialed);
-        slot.dialed == Some(dialed) || berth.is_some_and(|berth| !berth.is_vacant())
+        let in_lane = match &slot.sink {
+            Some(RecvSink::Authenticated(sink)) => sink.registration.is_unread(dialed),
+            _ => false,
+        };
+        let in_berth = berth.is_some_and(|berth| !berth.is_vacant());
+        slot.dialed == Some(dialed) || in_berth || in_lane
     }
 
     /// Take the next ring consumer, if one is pending. The application asks

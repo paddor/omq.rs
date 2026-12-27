@@ -88,10 +88,16 @@ impl Registration {
     pub(super) fn departed_lanes(&self) -> usize {
         self.lanes.upgrade().map_or(0, |lanes| {
             let lanes = &lanes.lock().lanes;
-            lanes
-                .iter()
-                .filter(|lane| lane.is_closed() && !lane.is_empty())
-                .count()
+            lanes.iter().map(lane::Receiver::departed).sum()
+        })
+    }
+
+    /// Whether a connection to this endpoint may have left messages.
+    pub(super) fn is_unread(&self, dialed: u64) -> bool {
+        self.lanes.upgrade().is_some_and(|lanes| {
+            let lanes = &mut lanes.lock().lanes;
+            let mut lanes = lanes.iter_mut().filter(|lane| lane.is_dialed_to(dialed));
+            lanes.any(lane::Receiver::advance)
         })
     }
 
@@ -115,13 +121,29 @@ impl Registration {
         }
     }
 
-    pub(super) fn register(&self, peer_id: Option<u64>, capacity: usize) -> Sender {
-        let (sender, receiver) = lane::channel(peer_id, capacity, self.signal.clone());
-        if let Some(lanes) = self.lanes.upgrade() {
-            let lanes = &mut lanes.lock().lanes;
+    /// Add a lane for one more connection, to the endpoint `dialed` if the
+    /// socket dialed it.
+    pub(super) fn register(
+        &self,
+        peer_id: Option<u64>,
+        dialed: Option<u64>,
+        capacity: usize,
+    ) -> Sender {
+        let (sender, receiver) = lane::channel(peer_id, dialed, capacity, self.signal.clone());
+        if let Some(queue) = self.lanes.upgrade() {
+            let queue = &mut *queue.lock();
             // Churn without application receives must not retain empty dead lanes.
-            lanes.retain(|lane| !lane.is_finished());
-            lanes.push_back(receiver);
+            queue.lanes.retain_mut(lane::Receiver::advance);
+            // The lanes of a PAIR or CHANNEL are in the order of the peers anyway.
+            let dialed = dialed.filter(|_| !queue.one_peer);
+            let earlier = dialed.and_then(|dialed| {
+                let mut lanes = queue.lanes.iter_mut();
+                lanes.find(|lane| lane.is_dialed_to(dialed))
+            });
+            match earlier {
+                Some(earlier) => earlier.add_later(receiver),
+                None => queue.lanes.push_back(receiver),
+            }
         }
         // If the application receiver is gone, receiver drops here and the new
         // sender is closed, just like every existing peer's sender.
@@ -131,6 +153,7 @@ impl Registration {
 
 /// Single-consumer receive queues retaining each peer's authenticated metadata.
 /// Ready peers are served round-robin; each peer has its own bounded capacity.
+/// The connections to an endpoint that the socket dialed count as one peer.
 /// A PAIR or CHANNEL socket empties the queues of earlier peers first.
 #[derive(Debug)]
 pub struct AuthenticatedRecvReceiver {
@@ -193,7 +216,7 @@ pub(super) fn channel(
         lanes: Arc::downgrade(&lanes),
         signal,
     };
-    let sender = registration.register(None, capacity);
+    let sender = registration.register(None, None, capacity);
     (
         RecvSink::Authenticated(AuthenticatedRecvSink {
             registration,

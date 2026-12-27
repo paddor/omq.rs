@@ -9,6 +9,7 @@ use omq_tokio::engine::StateSignal;
 
 use crate::context::WorkGuard;
 use crate::error::{ETERM, fail};
+use crate::notify::NotifyHandle;
 use crate::send_recv::{send_errno, send_when_connected, waits_for_ready_peer};
 
 const ROUTED_MESSAGE_MAGIC: &[u8; 8] = b"OMQROUTE";
@@ -152,6 +153,9 @@ pub extern "C" fn omq_socket_send_async(
     let context = socket.ctx.clone();
     let socket_type = socket.socket_type;
     let gated = waits_for_ready_peer(&socket);
+    // The next request becomes input with the reply.
+    let replies = socket.socket_type == omq_tokio::SocketType::Rep;
+    let notify = (replies && socket.notify.is_watched()).then(|| socket.notify.clone());
     let mut completion = Completion {
         callback,
         userdata: userdata as usize,
@@ -169,6 +173,9 @@ pub extern "C" fn omq_socket_send_async(
             },
         };
 
+        if let Some(notify) = notify {
+            notify.recv_notifier().signal();
+        }
         completion.finish(status);
     });
 

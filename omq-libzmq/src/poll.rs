@@ -133,7 +133,7 @@ pub(crate) fn input_ready(sock: &OmqSocket) -> bool {
     if drain_nonempty || crate::send_recv::authenticated_recv_has_more(sock) {
         return true;
     }
-    if crate::send_recv::discard_unexpected_replies(sock) {
+    if crate::send_recv::owes_reply(sock) || crate::send_recv::discard_unexpected_replies(sock) {
         return false;
     }
     sock.recv_has_data() || crate::send_recv::authenticated_recv_has_data(sock)

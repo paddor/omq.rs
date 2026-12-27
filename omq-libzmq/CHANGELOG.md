@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On Windows, `zmq_poll` with more than 64 sockets and events wakes for each of
+  them. A message for one of the later ones went unnoticed until the timeout, or
+  for ever without one.
 - A process that forks while it has an open context no longer breaks the sockets
   of its child, which could hang or crash in its own, new contexts.
 - `omq_socket_send_async` before the first `zmq_bind` or `zmq_connect` waits for a

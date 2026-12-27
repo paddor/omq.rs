@@ -84,6 +84,13 @@ pub fn no_request_err() -> PyErr {
     )
 }
 
+pub fn no_reply_err() -> PyErr {
+    with_errno(
+        EFSM,
+        "REP socket must send its reply before receiving".to_string(),
+    )
+}
+
 pub fn timeout_err() -> PyErr {
     with_errno(libc::EAGAIN, "operation would block".into())
 }

@@ -39,6 +39,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `sock.mechanism` tells `PLAIN` and `CURVE`. It was always `NULL`.
 - `recv()` on a REQ without an open request raises `ZMQError` with `zmq.EFSM`, and
   on a type that only sends with `zmq.ENOTSUP`. It waited for ever.
+- A REP replies before it receives the next request, as in libzmq: `recv()` raises
+  `ZMQError` with `zmq.EFSM` until then, and `poll()` and `EVENTS` report no input.
+  It returned the next request, so the reply went to that client, and the first
+  one waited for ever.
+- A REQ drops what it has received when it sends a request. It took a second reply
+  to an earlier request, or one that came late with `REQ_RELAXED`, for the reply to
+  the new one. With `REQ_RELAXED`, it can also send while parts of a reply are left.
 - `MAXMSGSIZE` limits the bytes of each frame, as in libzmq, and has no effect over
   inproc. It limited a whole message and counted some bytes more for each frame, so
   a message of just that size ended the connection.

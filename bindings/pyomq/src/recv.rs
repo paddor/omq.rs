@@ -33,6 +33,12 @@ impl RecvConsumers {
         (message, wake)
     }
 
+    /// As [`Self::has_data`], without asking for a signal if there is nothing.
+    pub(crate) fn has_message(&self) -> bool {
+        let latest = self.latest.as_ref();
+        self.rings.has_message() || latest.is_some_and(|latest| !latest.is_empty())
+    }
+
     pub(crate) fn has_data(&mut self) -> bool {
         let latest = self.latest.as_ref();
         !self.rings.is_empty() || latest.is_some_and(|latest| !latest.is_empty())

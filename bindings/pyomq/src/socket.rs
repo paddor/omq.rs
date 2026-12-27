@@ -21,7 +21,7 @@ use tokio::task::JoinHandle;
 
 use crate::conversions;
 use crate::dispatch;
-use crate::error::{cannot_recv_err, map_err, no_request_err, send_err, timeout_err};
+use crate::error::{cannot_recv_err, map_err, no_reply_err, no_request_err, send_err, timeout_err};
 use crate::fd::{self, SocketFd};
 use crate::frame::Frame;
 use crate::interrupt;
@@ -116,6 +116,25 @@ impl Materialized {
     /// Whether this process built it. A forked child cannot use it.
     pub(crate) fn is_current(&self) -> bool {
         self.fork_gen == fork_gen()
+    }
+
+    /// For a send without the lock around this: a Python buffer that it frees
+    /// can close the socket.
+    pub(crate) fn sender(&self) -> crate::send::Sender {
+        let input = sends_and_receives_in_turn(self.socket_type()).then(|| crate::send::Input {
+            consumers: self.recv_cons.clone(),
+            config: self.recv_config.clone(),
+            ready: self.recv_ready.clone(),
+        });
+        crate::send::Sender {
+            socket: self.socket.clone(),
+            queue: self.send_queue.clone(),
+            input,
+        }
+    }
+
+    fn socket_type(&self) -> omq_tokio::SocketType {
+        self.socket.socket_type()
     }
 }
 
@@ -329,8 +348,11 @@ impl SocketInner {
                     self.socket_type,
                     omq_tokio::SocketType::Req | omq_tokio::SocketType::Rep
                 );
-                if request_reply && state.send_queue.protocol_pending.load(Ordering::Acquire) {
-                    return Ok(None);
+                if request_reply {
+                    if state.send_queue.protocol_pending.load(Ordering::Acquire) {
+                        return Ok(None);
+                    }
+                    check_receivable(self.socket_type, Some(&state.socket))?;
                 }
                 let (popped, wake) = {
                     let mut consumers = state.recv_cons.lock().unwrap();
@@ -366,6 +388,38 @@ impl SocketInner {
             ready.force_wake();
         }
         Ok(None)
+    }
+
+    /// Whether a REQ or REP has to read the rest of a message before it sends. A
+    /// relaxed REQ drops it, as in libzmq.
+    pub(crate) fn has_parts_to_read(&self) -> bool {
+        sends_and_receives_in_turn(self.socket_type)
+            && !self.rxbuf.lock().unwrap().is_empty()
+            && !self.overlay.lock().unwrap().req_relaxed
+    }
+
+    /// Drop what a REQ has taken out of its queues: nothing of it is the reply
+    /// to the request that it sends now.
+    pub(crate) fn drop_taken_replies(&self) {
+        if self.socket_type != omq_tokio::SocketType::Req {
+            return;
+        }
+        // Freed without the locks, as the buffers can belong to Python.
+        let parts = std::mem::take(&mut *self.rxbuf.lock().unwrap());
+        let messages = std::mem::take(&mut *self.rxmsgs.lock().unwrap());
+        drop((parts, messages));
+    }
+
+    /// Whether a REQ or REP has to send before it receives.
+    pub(crate) fn sends_next(&self) -> bool {
+        if !sends_and_receives_in_turn(self.socket_type) {
+            return false;
+        }
+        if let Some(state) = self.materialized.read().as_ref().filter(|m| m.is_current()) {
+            return sends_next(&state.socket);
+        }
+        let socket = self.blocking_socket_in_use();
+        socket.is_some_and(|socket| sends_next(socket.as_ref()))
     }
 
     /// The blocking socket if there is something to poll: it is built, or a
@@ -1430,8 +1484,24 @@ impl From<Unsent> for PyErr {
     }
 }
 
-/// Fail as pyzmq does if no message can come, for a call that found none.
-fn check_receivable(
+pub(crate) fn sends_and_receives_in_turn(socket_type: omq_tokio::SocketType) -> bool {
+    matches!(
+        socket_type,
+        omq_tokio::SocketType::Req | omq_tokio::SocketType::Rep
+    )
+}
+
+/// Whether a REQ or REP has to send before it receives, as in libzmq.
+pub(crate) fn sends_next(socket: &omq_tokio::Socket) -> bool {
+    match socket.socket_type() {
+        omq_tokio::SocketType::Req => !socket.req_expects_reply(),
+        omq_tokio::SocketType::Rep => socket.send_ready(),
+        _ => false,
+    }
+}
+
+/// Fail as pyzmq does if no message can come.
+pub(crate) fn check_receivable(
     socket_type: omq_tokio::SocketType,
     socket: Option<&omq_tokio::Socket>,
 ) -> PyResult<()> {
@@ -1440,9 +1510,8 @@ fn check_receivable(
         SocketType::Push | SocketType::Pub | SocketType::Radio | SocketType::Scatter => {
             Err(cannot_recv_err())
         }
-        SocketType::Req if !socket.is_some_and(omq_tokio::Socket::req_expects_reply) => {
-            Err(no_request_err())
-        }
+        SocketType::Req if socket.is_none_or(sends_next) => Err(no_request_err()),
+        SocketType::Rep if socket.is_some_and(sends_next) => Err(no_reply_err()),
         _ => Ok(()),
     }
 }
@@ -1502,11 +1571,7 @@ impl Socket {
         msg: omq_tokio::Message,
         flags: i32,
     ) -> Result<(), Unsent> {
-        if matches!(
-            self.inner.socket_type,
-            omq_tokio::SocketType::Req | omq_tokio::SocketType::Rep
-        ) && !self.inner.rxbuf.lock().unwrap().is_empty()
-        {
+        if self.inner.has_parts_to_read() {
             let error =
                 PError::Protocol("receive remaining multipart frames before sending".into());
             return Err(Unsent::from(send_err(self.inner.socket_type, error)));
@@ -1514,8 +1579,14 @@ impl Socket {
         let no_block = flags & crate::constants::NOBLOCK != 0;
         let sock = self.inner.ensure_blocking_socket()?;
         let timeout = self.inner.overlay.lock().unwrap().sndtimeo;
+        if sock.as_ref().req_admits_request() {
+            self.inner.drop_taken_replies();
+        }
         let result = match sock.try_send(msg) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                fd::sent(&self.inner);
+                return Ok(());
+            }
             Err(TrySendError::Closed) => Err(Unsent::from(map_err(PError::Closed))),
             Err(TrySendError::Error(e)) => Err(Unsent::from(send_err(self.inner.socket_type, e))),
             Err(TrySendError::Full(msg)) if no_block => Err(Unsent {
@@ -1530,18 +1601,26 @@ impl Socket {
         result
     }
 
+    /// The socket for a receive, unless it is a REP that owes a reply. The
+    /// request that waits is for the receive after that.
+    fn receiving_socket(&self) -> PyResult<omq_tokio::blocking::Socket> {
+        let sock = self.inner.ensure_blocking_socket()?;
+        if sock.socket_type() == omq_tokio::SocketType::Rep && sends_next(sock.as_ref()) {
+            return Err(no_reply_err());
+        }
+        Ok(sock)
+    }
+
     /// The next message staged by an earlier poll, if it is still valid.
-    fn take_staged(&self) -> PyResult<Option<omq_tokio::Message>> {
+    fn take_staged(&self, sock: &omq_tokio::Socket) -> Option<omq_tokio::Message> {
         let staged = {
             let mut messages = self.inner.rxmsgs.lock().unwrap();
             if messages.is_empty() {
-                return Ok(None);
+                return None;
             }
             messages.remove(0)
         };
-
-        let socket = self.inner.ensure_blocking_socket()?;
-        Ok(socket.into_async().prepare_external_recv(staged))
+        sock.prepare_external_recv(staged)
     }
 
     /// Receive a message, without waiting under `NOBLOCK`.
@@ -1560,10 +1639,10 @@ impl Socket {
     }
 
     fn recv_message(&self, py: Python<'_>) -> PyResult<omq_tokio::Message> {
-        if let Some(msg) = self.take_staged()? {
+        let sock = self.receiving_socket()?;
+        if let Some(msg) = self.take_staged(sock.as_ref()) {
             return Ok(msg);
         }
-        let sock = self.inner.ensure_blocking_socket()?;
         let timeout = self.inner.overlay.lock().unwrap().rcvtimeo;
         // Probe the backend pipe while holding the GIL. This is safe for
         // sockets with any mix of inproc, ipc, and tcp endpoints.
@@ -1591,10 +1670,10 @@ impl Socket {
             check_receivable(self.inner.socket_type, None)?;
             return Err(timeout_err());
         }
-        if let Some(msg) = self.take_staged()? {
+        let sock = self.receiving_socket()?;
+        if let Some(msg) = self.take_staged(sock.as_ref()) {
             return Ok(msg);
         }
-        let sock = self.inner.ensure_blocking_socket()?;
         sock.try_recv().map_err(|error| {
             match (
                 &error,

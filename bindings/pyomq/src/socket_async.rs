@@ -50,16 +50,16 @@ pub(crate) struct PendingSend {
 impl PendingSend {
     fn retry(&mut self) -> PyResult<Option<Py<PyAny>>> {
         self.inner.materialize()?;
-        let (socket, queue) = {
+        let sender = {
             let guard = self.inner.materialized.read();
             let state = guard.as_ref().ok_or_else(|| map_err(PError::Closed))?;
-            (state.socket.clone(), state.send_queue.clone())
+            state.sender()
         };
         let message =
             self.message.lock().unwrap().take().ok_or_else(|| {
                 pyo3::exceptions::PyRuntimeError::new_err("send already completed")
             })?;
-        match queue.try_send(&socket, message) {
+        match sender.try_send(message) {
             Ok(()) => Ok(self.tracker.take()),
             Err(omq_tokio::TrySendError::Full(message)) => {
                 *self.message.lock().unwrap() = Some(message);
@@ -94,20 +94,19 @@ fn submit(
     tracker: Option<Py<PyAny>>,
 ) -> PyResult<Option<Py<PyAny>>> {
     inner.materialize()?;
-    if matches!(
-        inner.socket_type,
-        omq_tokio::SocketType::Req | omq_tokio::SocketType::Rep
-    ) && !inner.rxbuf.lock().unwrap().is_empty()
-    {
+    if inner.has_parts_to_read() {
         let error = PError::Protocol("receive remaining multipart frames before sending".into());
         return Err(send_err(inner.socket_type, error));
     }
-    let (socket, queue) = {
+    let sender = {
         let guard = inner.materialized.read();
         let state = guard.as_ref().ok_or_else(|| map_err(PError::Closed))?;
-        (state.socket.clone(), state.send_queue.clone())
+        state.sender()
     };
-    match queue.try_send(&socket, message) {
+    if sender.socket.req_admits_request() {
+        inner.drop_taken_replies();
+    }
+    match sender.try_send(message) {
         Ok(()) => Ok(tracker),
         Err(omq_tokio::TrySendError::Full(message)) => {
             let message = Arc::new(Mutex::new(Some(message)));

@@ -648,6 +648,10 @@ name = "omq_reconnect_identity"
 path = "tests/reconnect_identity.rs"
 
 [[test]]
+name = "omq_router_connect"
+path = "tests/router_connect.rs"
+
+[[test]]
 name = "omq_reconnect_stop"
 path = "tests/reconnect_stop.rs"
 

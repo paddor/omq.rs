@@ -237,7 +237,13 @@ impl Case {
         for number in 0..MESSAGES {
             let owned = |bytes| Owner::payload(bytes, &sockets, alive);
             let len = [100, 3000, 20_000][number % 3];
-            let _ = sender.try_send(message(self.sender, len, owned));
+            let message = message(self.sender, len, owned);
+            if self.setup == Setup::DropsOldest {
+                // A `try_send` would leave the message to the caller instead.
+                let _ = sender.send(message).await;
+            } else {
+                let _ = sender.try_send(message);
+            }
 
             if number % 50 == 0 {
                 tokio::task::yield_now().await;

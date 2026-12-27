@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Messages of a peer to which the socket connected stay in their order when that
   peer restarts, also on sockets that use ZAP. When several connections had
   messages waiting there, `zmq_recv` took one from each in turn.
+- `zmq_proxy` forwards the rest of a message whose first parts the application has
+  read, also from a socket that uses ZAP. It left these parts out.
 - Several threads may use one `ZMQ_CLIENT`, `ZMQ_SERVER`, `ZMQ_RADIO`,
   `ZMQ_DISH`, `ZMQ_SCATTER`, `ZMQ_GATHER`, `ZMQ_PEER` or `ZMQ_CHANNEL` at once,
   as in libzmq, and `ZMQ_THREAD_SAFE` reads 1 for them. Threads that received on

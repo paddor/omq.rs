@@ -459,3 +459,39 @@ fn messages_stay_in_order_when_their_sender_restarts() {
     receives_in_order_after_restarts(false);
     receives_in_order_after_restarts(true);
 }
+
+/// The proxy takes over in the middle of a message.
+#[test]
+fn a_proxy_forwards_the_rest_of_an_authenticated_message() {
+    let ctx = zmq_ctx_new();
+    let handler = socket(ctx, ZMQ_REP);
+    assert_eq!(zmq_bind(handler, ZAP.as_ptr()), 0);
+    let running = run_handler(handler);
+
+    let (pull, endpoint) = server(ctx);
+    let source = client(ctx, &endpoint);
+    let [push, sink] = [ZMQ_PUSH, ZMQ_PULL].map(|kind| socket(ctx, kind));
+    let endpoint = helpers::bind_random_tcp(push);
+    assert_eq!(zmq_connect(sink, endpoint.as_ptr()), 0);
+    send(source, &[b"1", b"2", b"3"]);
+    send(source, &[b"next"]);
+    let mut first = [0; 8];
+    assert_eq!(zmq_recv(pull, first.as_mut_ptr().cast(), first.len(), 0), 1);
+
+    let sides = (Handed(pull), Handed(push));
+    let proxy = std::thread::spawn(move || {
+        let (pull, push) = (sides.0.take(), sides.1.take());
+        zmq_proxy(pull, push, std::ptr::null_mut());
+        zmq_close(pull);
+        zmq_close(push);
+    });
+    assert_eq!(receive(sink), Some(vec![b"2".to_vec(), b"3".to_vec()]));
+    assert_eq!(receive(sink), Some(vec![b"next".to_vec()]));
+
+    zmq_close(source);
+    zmq_close(sink);
+    zmq_ctx_shutdown(ctx);
+    proxy.join().unwrap();
+    running.join().unwrap();
+    zmq_ctx_term(ctx);
+}

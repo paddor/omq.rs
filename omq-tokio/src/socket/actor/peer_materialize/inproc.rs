@@ -11,6 +11,7 @@ use crate::socket::actor::inproc_driver::{
 use crate::socket::actor::lifecycle::PeerLifecycle;
 use crate::socket::actor::{InprocConn, SocketDriver, SocketType};
 use crate::socket::recv::latest::Lane;
+use omq_proto::options::Options;
 use omq_proto::proto::command::PeerProperties;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -55,6 +56,15 @@ impl InprocSource {
     fn capacity(self) -> usize {
         self.recv_hwm.saturating_add(self.peer_send_hwm)
     }
+}
+
+/// The limit for the messages of an inproc peer. libzmq has none there.
+fn inproc_size_limit(options: &Options) -> Option<usize> {
+    if options.libzmq.limits_each_frame {
+        return None;
+    }
+
+    options.max_message_size
 }
 
 /// Receive sink for an inproc peer that has no receive port. Its
@@ -153,7 +163,7 @@ fn register_inproc_peer(
         lane: peer.lane,
         peer_send_hwm: conn.peer_send_hwm,
         recv_hwm: peer.options.recv_queue_capacity(),
-        max_message_size: peer.options.max_message_size,
+        max_message_size: inproc_size_limit(&peer.options),
     };
     let (recv_sink, inproc_inbound) =
         inproc_receive_path(socket, source, conn.inbound.as_ref(), &cancel);

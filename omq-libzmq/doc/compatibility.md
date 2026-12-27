@@ -184,6 +184,10 @@ when there is space for the hiccup message.
 bounds every queue, so 0 sets the largest bound, 1,048,576 messages. Queues grow
 with the backlog, not up front. The option reads back as 0.
 
+`ZMQ_MAXMSGSIZE` limits the bytes of each frame, and has no effect over inproc, as
+in libzmq. On the compressed transports, such as `lz4+tcp://`, it limits the
+whole decompressed message, and each frame counts for some bytes more.
+
 An inproc pipe holds the sender's `ZMQ_SNDHWM` plus the receiver's `ZMQ_RCVHWM`,
 rounded up to a power of two. DEALER to ROUTER can hold more.
 

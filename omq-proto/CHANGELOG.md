@@ -9,8 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
-- `Options` has a new hidden field for the C library. Exhaustive struct literals
-  need `..Options::default()`.
+- `Options` and `ConnectionConfig` have a new hidden field for the C library.
+  Exhaustive struct literals need `..Options::default()`, and a
+  `ConnectionConfig` comes from `ConnectionConfig::new()`.
 
 ## [0.47.1] - 2026-12-26
 

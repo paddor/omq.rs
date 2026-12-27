@@ -104,6 +104,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   later sent the reply to the wrong client, and the first one waited for ever.
 - `ZMQ_POLLOUT` of a REQ or REP waits until all parts of the last message are
   received, as in libzmq. A send fails with `EFSM` before that.
+- `ZMQ_MAXMSGSIZE` limits the bytes of each frame, as in libzmq, and has no effect
+  over inproc. OMQ added up all frames and some bytes for each, so messages of
+  exactly that size, and larger ones in several frames, ended the connection.
 
 ## [0.19.1] - 2026-12-26
 

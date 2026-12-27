@@ -410,6 +410,7 @@ impl Default for SocketOverlay {
             wss: WssOverlay::default(),
             libzmq: LibzmqOptions {
                 xpub_unknown_cancels: true,
+                limits_each_frame: true,
                 ..LibzmqOptions::default()
             },
             #[cfg(feature = "quic")]

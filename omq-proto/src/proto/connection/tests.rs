@@ -418,6 +418,28 @@ fn max_message_size_accounts_for_overhead_plus_content() {
     );
 }
 
+/// As `ZMQ_MAXMSGSIZE` in libzmq: neither the sum of the frames nor their
+/// payload slots count.
+#[test]
+fn max_message_size_can_limit_each_frame_alone() {
+    let limited = || {
+        let config = ConnectionConfig::new(Role::Server, SocketType::Pull);
+        ready_connection_with(config.max_message_size(100).limits_each_frame(true))
+    };
+    let full = [7; 100];
+    let mut c = limited();
+    feed_data_frames(&mut c, &[(false, &full)]).unwrap();
+    feed_data_frames(&mut c, &[(true, &full), (true, &full), (false, &full)]).unwrap();
+    assert_eq!(c.poll_message().unwrap().byte_len(), 100);
+    assert_eq!(c.poll_message().unwrap().byte_len(), 300);
+
+    let large = [7; 101];
+    for frames in [&[(false, &large[..])][..], &[(true, b"a"), (false, &large)]] {
+        let refused = feed_data_frames(&mut limited(), frames);
+        assert!(matches!(refused, Err(Error::MessageTooLarge { .. })));
+    }
+}
+
 #[test]
 fn multipart_header_admission_is_shared_by_every_receive_path() {
     for path in 0..5 {

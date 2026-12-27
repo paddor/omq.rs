@@ -419,7 +419,7 @@ impl Connection {
         let command = command::decode(payload)?;
 
         if !matches!(command, Command::Ping { .. } | Command::Pong { .. })
-            && let Some(max) = self.config.max_message_size
+            && let Some(max) = self.config.logical_size_limit()
             && size > max
         {
             return Err(Error::MessageTooLarge { size, max });
@@ -454,15 +454,16 @@ impl Connection {
         }
 
         let size = payload.len() + size_of::<Payload>();
-        self.assembly.size = self.assembly.size.saturating_add(size);
-
+        let size = self.assembly.size.saturating_add(size);
         if let Some(max) = self.config.data_size_limit()
-            && self.assembly.size > max
+            && size > max
         {
-            return Err(Error::MessageTooLarge {
-                size: self.assembly.size,
-                max,
-            });
+            return Err(Error::MessageTooLarge { size, max });
+        }
+
+        // Without a sum, the next frame starts from zero.
+        if !self.config.limits_each_frame {
+            self.assembly.size = size;
         }
 
         if more {

@@ -558,11 +558,14 @@ fn build_codec(
         cfg = cfg.max_message_size(n);
     }
 
-    // A separate wire cap only when transforms enlarge the wire form.
+    // A separate wire cap only when transforms enlarge the wire form. Their
+    // decoders and SHM limit the whole message.
     if receive_wire_limit != options.max_message_size
         && let Some(n) = receive_wire_limit
     {
         cfg = cfg.max_wire_message_size(n);
+    } else {
+        cfg = cfg.limits_each_frame(options.libzmq.limits_each_frame);
     }
 
     #[cfg(feature = "ws")]

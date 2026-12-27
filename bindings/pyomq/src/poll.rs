@@ -47,7 +47,13 @@ const POLLPRI: i32 = 8;
 /// moves one message into `rxmsgs`, where the next receive takes it. With
 /// `CONFLATE`, it stays where a newer one can replace it.
 pub(crate) fn recv_ready(inner: &SocketInner) -> bool {
-    if !inner.rxbuf.lock().unwrap().is_empty() || !inner.rxmsgs.lock().unwrap().is_empty() {
+    if !inner.rxbuf.lock().unwrap().is_empty() {
+        return true;
+    }
+    if inner.sends_next() {
+        return false;
+    }
+    if !inner.rxmsgs.lock().unwrap().is_empty() {
         return true;
     }
     let materialized_guard = inner.materialized.read();
@@ -76,9 +82,7 @@ pub(crate) fn recv_ready(inner: &SocketInner) -> bool {
 /// libzmq `POLLOUT`: whether a nonblocking send of a complete message
 /// would be accepted now. REQ/REP cannot send with frames left to read.
 pub(crate) fn send_ready(inner: &SocketInner) -> bool {
-    if matches!(inner.socket_type, SocketType::Req | SocketType::Rep)
-        && !inner.rxbuf.lock().unwrap().is_empty()
-    {
+    if inner.has_parts_to_read() {
         return false;
     }
     let materialized_guard = inner.materialized.read();

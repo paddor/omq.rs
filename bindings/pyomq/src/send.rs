@@ -4,7 +4,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Wake, Waker};
 
+use omq_tokio::engine::RecvSinkConfig;
 use omq_tokio::{Message, Socket, SocketType, TrySendError};
+
+use crate::notify::ReadinessSignal;
+use crate::recv::RecvConsumers;
 
 /// Slots a send queue starts with. It grows to its HWM under backlog.
 const INITIAL_SLOTS: usize = 1024;
@@ -153,6 +157,66 @@ impl SendQueue {
     pub(crate) fn close(&self) {
         let producer = self.producer.lock().unwrap().take();
         drop(producer);
+    }
+}
+
+/// The sending side of an asyncio socket.
+pub(crate) struct Sender {
+    pub(crate) socket: Arc<Socket>,
+    pub(crate) queue: Arc<SendQueue>,
+    /// Of a REQ or REP.
+    pub(crate) input: Option<Input>,
+}
+
+pub(crate) struct Input {
+    pub(crate) consumers: Arc<Mutex<RecvConsumers>>,
+    pub(crate) config: Option<Arc<RecvSinkConfig>>,
+    pub(crate) ready: Arc<ReadinessSignal>,
+}
+
+impl Sender {
+    pub(crate) fn try_send(&self, message: Message) -> Result<(), TrySendError> {
+        let Some(input) = &self.input else {
+            return self.queue.try_send(&self.socket, message);
+        };
+
+        // As in libzmq, nothing that came before a request is its reply.
+        let req = self.socket.socket_type() == SocketType::Req;
+        if req && self.socket.req_admits_request() {
+            input.clear();
+        }
+        self.queue.try_send(&self.socket, message)?;
+        if !req {
+            input.announce();
+        }
+        Ok(())
+    }
+}
+
+impl Input {
+    fn clear(&self) {
+        loop {
+            let (message, _) = {
+                let mut consumers = self.consumers.lock().unwrap();
+                if !consumers.has_message() {
+                    return;
+                }
+                consumers.refresh(self.config.as_ref());
+                consumers.try_pop()
+            };
+            // Freed without the lock, as its buffer can belong to Python.
+            if message.is_none() {
+                return;
+            }
+        }
+    }
+
+    /// A request that waited for the reply to the last one is input now.
+    fn announce(&self) {
+        if self.consumers.lock().unwrap().has_message() {
+            self.ready.signal();
+            crate::runtime::global_recv_signal().signal();
+        }
     }
 }
 

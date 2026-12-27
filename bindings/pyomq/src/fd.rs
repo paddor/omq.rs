@@ -159,7 +159,22 @@ pub(crate) fn recv_blocked(inner: &SocketInner) -> Option<Message> {
     // Without a socket there is no message, and this must not build one.
     fd.recv.get()?;
 
-    inner.ensure_blocking_socket().ok()?.try_recv().ok()
+    let socket = inner.ensure_blocking_socket().ok()?;
+    if crate::socket::sends_next(socket.as_ref()) {
+        return None;
+    }
+    socket.try_recv().ok()
+}
+
+/// A REP has sent its reply. A request that waited is input now, and the
+/// descriptor told of it before.
+pub(crate) fn sent(inner: &SocketInner) {
+    if inner.socket_type == SocketType::Rep
+        && let Some(fd) = inner.blocking_fd()
+        && poll::recv_ready(inner)
+    {
+        fd.wake.signal.force_wake();
+    }
 }
 
 /// A send would block, and the application may wait on the descriptor next.

@@ -72,7 +72,23 @@ def _resolved_future(result: Any) -> FutureResult[Any]:
 
 
 _EAGAIN: Final[int] = _errno.EAGAIN
+_EFSM: Final[int] = 156384763
 _MISSING: Final[object] = object()
+
+
+def _wait_for_turn[T](try_fn: Callable[[], T | None]) -> Callable[[], T | None]:
+    """For a receive that waits already. It goes on when another one of the same
+    REQ or REP takes the message. A new receive fails then."""
+
+    def try_in_turn() -> T | None:
+        try:
+            return try_fn()
+        except _native.ZMQError as e:
+            if e.errno == _EFSM:
+                return None
+            raise
+
+    return try_in_turn
 
 
 class _DoneFuture:
@@ -793,14 +809,19 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
         def _add_recv_event(
             self, try_fn: Callable[[], Any], flags: int
         ) -> FutureResult[Any]:
+            wait_for_turn = _wait_for_turn(try_fn)
+
             def safe_try() -> Any:
                 try:
-                    return try_fn()
+                    return wait_for_turn()
                 except _native.ZMQError as e:
                     raise error.from_native(e) from None
 
             self._claim_loop()
-            result = safe_try()
+            try:
+                result = try_fn()
+            except _native.ZMQError as e:
+                raise error.from_native(e) from None
             if result is not None:
                 return _resolved_future(result)
             self._register_wakeup_hooks()
@@ -853,7 +874,8 @@ class Socket(_BaseSocket[_native.AsyncSocket, "Context"]):
                 return _resolved_future(result)
 
             deadline = _deadline(flags, self._sock.getsockopt(RCVTIMEO))
-            future = _RecvFuture(try_fn, self._recv_waits, deadline)
+            waits = _wait_for_turn(try_fn)
+            future = _RecvFuture(waits, self._recv_waits, deadline)
             if flags & NOBLOCK:
                 future.done()
             return future

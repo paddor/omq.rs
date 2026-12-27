@@ -2,8 +2,11 @@
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-27
+
 ### Changed
 
+- Bundle `omq-libzmq` 0.20.0 on `omq-tokio` 0.46.0, with all fixes since 0.14.0.
 - `SendAsync(Message)` costs about as much as `SendAsync` of one frame when the
   socket has room. It always went through a task of the native library.
 

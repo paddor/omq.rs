@@ -3,13 +3,13 @@
 
 /// The omq-libzmq release whose prebuilt libraries the build hook downloads;
 /// empty while none is pinned.
-const libomqZmqVersion = '0.19.1';
+const libomqZmqVersion = '0.20.0';
 
 /// SHA-256 of each prebuilt library of that release, by Rust target triple.
 const libomqZmqSha256 = <String, String>{
-  'x86_64-unknown-linux-gnu': 'de1de5afc9f57fa33a97cfc9de620abbf3f9006dec05a5d8e1ddb1e251591caf',
-  'aarch64-unknown-linux-gnu': '9c6e7bfee0713de147b611ea533bd9d27df72b712ccbce3155e418426ec64290',
-  'x86_64-apple-darwin': '3914cc18b3e12aad1c80fc47d0692a7cafea5f32e529aa96ca8a6ae307e685f1',
-  'aarch64-apple-darwin': '95819e8ede3b171f27b4e2c1881e6e83b6ec106bc9f11a5193849b7451b4a9f1',
-  'x86_64-pc-windows-msvc': '3c72227d9e28fcaad50807baa5f1da08a8b176d39e2b09f2bbba8c8258d6a4aa',
+  'x86_64-unknown-linux-gnu': '0e35f62455ebb0eb0ec25bd91adabc7b82ccca2e5b5b4963a690b9ffeb527496',
+  'aarch64-unknown-linux-gnu': 'eae87794d249c24556ee88bc12f96f0d28e0eb4de7ced4fbda48f750cb5c6e17',
+  'x86_64-apple-darwin': '90d5ea8b26cd8abc6ba3d6e932b9588f259a1cc502dc31bbc39bbce6c488d2bf',
+  'aarch64-apple-darwin': 'a2be5e0cb4d7f17bc3891b4b6e4693f91b3dcf684d16061dbb976d7592015310',
+  'x86_64-pc-windows-msvc': 'a836b5abcacdc171fbd942de3d7273dcb894c09278b6a8dea64ec20de1714bf8',
 };

@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-27
+
+### Changed
+
+- Bundle `omq-tokio` 0.46.0 with lz4rip 0.12.23 and zrip 0.8.38, with all fixes
+  since 0.42.0.
+
 ### Fixed
 
 - `Socket.Send` and `SendTimeout` could return `ErrTimeout` or `ErrCanceled`

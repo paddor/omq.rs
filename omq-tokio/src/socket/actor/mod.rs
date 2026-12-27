@@ -183,6 +183,9 @@ struct DialerEntry {
     /// The ID that the route had at `connect()`. Each redial gives it a new
     /// one.
     first_route: u64,
+    /// The identity under which a ROUTER or STREAM sends into the queue. A
+    /// ROUTER knows it from the first connection on.
+    peer_identity: Option<bytes::Bytes>,
     queue: route_queue::RouteQueue,
     /// What an XSUB sent while the route had no publisher.
     upstream: std::collections::VecDeque<Message>,

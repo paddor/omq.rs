@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A peer without an identity keeps the one that a connecting ROUTER generated for
   it when it reconnects, as in libzmq. It got a new one with each connection, and
   what the ROUTER sent to the old one was lost.
+- What a ROUTER sends to a peer that it is connected to waits while the
+  connection is lost, and goes out with the next one, as in libzmq and as with
+  the other socket types. It was dropped, or failed with `Error::Unroutable`.
+  `close()` with a linger time waits for these messages too. If the peer comes
+  back through another connection instead, they are lost as before. A ROUTER with
+  `WorkloadProfile::Latency` still has no such queue.
 
 ## [0.45.1] - 2026-12-26
 

@@ -176,6 +176,12 @@ only with `ZMQ_IMMEDIATE`.
 `ZMQ_CONNECT_ROUTING_ID`, where libzmq aborts the process. No other peer can take
 that ID later. The ID also counts with `ZMQ_IMMEDIATE`; libzmq ignores it then.
 
+A ROUTER that connects keeps the ID of its peer, and what it sends there, while the
+connection is lost, as in libzmq. If a peer with another ID answers at the
+endpoint later, messages come with that one; libzmq stays with the first. A peer
+that connects to the ROUTER itself in the meantime takes its ID along, and what
+waited for it is lost; libzmq refuses that peer.
+
 The hiccup and the disconnect message arrive behind the messages of the lost
 connection. If the receive queue is full, a lost connection is dialed again only
 when there is space for the hiccup message.

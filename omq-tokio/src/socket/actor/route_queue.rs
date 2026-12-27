@@ -4,9 +4,16 @@
 //! connection borrows its read end and gives it back when it ends, so the
 //! redial sends what is still queued. A connection lost before READY took
 //! nothing; one lost after READY loses only what it took out, as in libzmq.
+//!
+//! The queue of a ROUTER is for one peer identity. It takes sends from the
+//! first connection on, and as long as no other connection has the identity.
 
 use std::sync::atomic::Ordering;
 
+use bytes::Bytes;
+use omq_proto::Options;
+
+use super::endpoints::DialStart;
 use super::{DialerEntry, Endpoint, PeerEntry, SocketDriver, SocketType};
 use crate::engine::{SendPipeConsumer, SendPipeHome, SendPipeLease, SendPipeProducer};
 use crate::routing::ConnectPipe;
@@ -39,6 +46,15 @@ impl RouteQueue {
     }
 }
 
+/// How messages get into the queue of a connect route.
+struct RouteSends<'a> {
+    /// The identity of its peer. A ROUTER can know it only once the route had a
+    /// connection.
+    identity: Option<&'a Bytes>,
+    /// Only once the route has a connection.
+    held: bool,
+}
+
 /// Both ends of a queue on their way to the route that redials it.
 pub(super) struct CarriedQueue {
     from_route: u64,
@@ -53,6 +69,74 @@ impl CarriedQueue {
 }
 
 impl SocketDriver {
+    /// The queue of the new connect route `route_id`, and in `start` the identity
+    /// of its peer, if that is known.
+    pub(super) fn route_queue(
+        &mut self,
+        route_id: u64,
+        endpoint: &Endpoint,
+        options: &Options,
+        start: &mut DialStart,
+    ) -> RouteQueue {
+        let kept = start.peer_identity.take();
+        start.peer_identity = kept.or_else(|| self.connect_identity(route_id, options));
+        let needs_connection = start
+            .needs_connection
+            .unwrap_or_else(|| self.new_route_needs_connection(endpoint));
+        let sends = RouteSends {
+            identity: start.peer_identity.as_ref(),
+            held: needs_connection,
+        };
+        let pipe = self.route_send_pipe(route_id, start.queue.take(), options, sends);
+
+        RouteQueue::new(pipe, needs_connection)
+    }
+
+    /// The send pipe of a new connect route: a carried queue, or a new one.
+    fn route_send_pipe(
+        &mut self,
+        route_id: u64,
+        queue: Option<CarriedQueue>,
+        options: &Options,
+        RouteSends { identity, held }: RouteSends<'_>,
+    ) -> Option<ConnectPipe> {
+        let by_identity = matches!(self.socket_type, SocketType::Router | SocketType::Stream);
+        // The latency profile sends to its peers without a queue.
+        if by_identity && (identity.is_some() || self.routing.send_strategy.needs_peer_send_pipe())
+        {
+            if self.socket_type == SocketType::Stream && options.libzmq.connect_routing_id.is_none()
+            {
+                self.last_stream_routing_id = identity.cloned();
+            }
+
+            let (tx, rx) = queue.map_or_else(
+                || crate::engine::send_pipe(options.send_queue_capacity()),
+                CarriedQueue::into_ends,
+            );
+            // Sends to a STREAM peer wait for it anyway.
+            let held = held && self.socket_type == SocketType::Router;
+            let Some(identity) = identity.filter(|_| !held) else {
+                return Some(ConnectPipe { rx, held: Some(tx) });
+            };
+
+            let routes = &mut self.routing.send_strategy;
+            routes.insert_named_pipe(route_id, identity.clone(), tx);
+            return Some(ConnectPipe { rx, held: None });
+        }
+
+        if let Some(queue) = queue {
+            return Some(self.register_carried_queue(route_id, queue, held));
+        }
+
+        self.routing.send_strategy.make_connect_pipe(
+            route_id,
+            options,
+            held,
+            #[cfg(feature = "dart")]
+            None,
+        )
+    }
+
     /// Lend a route's queue to its new connection.
     pub(super) fn lend_route_queue(&self, route_id: u64) -> Option<SendPipeLease> {
         self.endpoints.dialer(route_id)?.queue.home.lend()
@@ -60,13 +144,26 @@ impl SocketDriver {
 
     /// Whether a lost peer's route keeps its queue for the redial. A ready
     /// REQ peer may have sent the request, and its loss ends the wait for the
-    /// reply; a kept copy would arrive as a second request.
+    /// reply; a kept copy would arrive as a second request. What a ROUTER sent
+    /// to a peer is not for another one.
     pub(super) fn keeps_route_queue(&self, peer: &PeerEntry) -> bool {
-        let may_have_sent_request = self.socket_type == SocketType::Req
-            && peer.handshake.ready
-            && !self.returned_request(peer);
+        let drops = match self.socket_type {
+            SocketType::Req => peer.handshake.ready && !self.returned_request(peer),
+            SocketType::Router => self
+                .endpoints
+                .dialer(peer.origin.route_id)
+                .is_some_and(|dialer| dialer.peer_identity.is_none()),
+            _ => false,
+        };
 
-        peer.origin.side.is_connect() && !may_have_sent_request
+        peer.origin.side.is_connect() && !drops
+    }
+
+    /// The identity that a route's peer has also after the redial. That of a
+    /// STREAM names one connection.
+    pub(super) fn kept_identity(&self, dialer: &DialerEntry) -> Option<Bytes> {
+        let identity = dialer.peer_identity.clone();
+        identity.filter(|_| self.socket_type == SocketType::Router)
     }
 
     /// Whether a lost inproc connection left the request in its route's
@@ -119,13 +216,6 @@ impl SocketDriver {
         self.link.shared.req_awaiting_reply.route_removed(route_id);
     }
 
-    /// The connect route if it takes sends only while it is connected.
-    fn route_without_early_sends(&mut self, route_id: u64) -> Option<&mut DialerEntry> {
-        self.endpoints
-            .dialer_mut(route_id)
-            .filter(|dialer| dialer.queue.needs_connection)
-    }
-
     /// Whether early sends to a new route wait for
     /// [`Self::release_route_producer`], as the socket's setting says now.
     pub(super) fn new_route_needs_connection(&self, endpoint: &Endpoint) -> bool {
@@ -133,21 +223,47 @@ impl SocketDriver {
         !inproc && self.link.shared.connections_only.load(Ordering::Relaxed)
     }
 
-    /// Route sends to a held queue, as the connection is ready.
-    pub(super) fn release_route_producer(&mut self, route_id: u64) {
-        let Some(dialer) = self.route_without_early_sends(route_id) else {
-            return;
-        };
-        let Some(tx) = dialer.queue.parked.take() else {
+    /// Route sends to a held queue, as the connection to the peer `identity` is
+    /// ready.
+    pub(super) fn release_route_producer(&mut self, route_id: u64, identity: &Bytes) {
+        let routes = &mut self.routing.send_strategy;
+        let by_identity = self.socket_type == SocketType::Router;
+        let Some(dialer) = self.endpoints.dialer_mut(route_id) else {
             return;
         };
 
-        let options = dialer.options.clone();
-        let identity = self.connect_identity(route_id, &options);
+        let held = dialer.queue.needs_connection || by_identity;
+        let held = held.then(|| dialer.queue.parked.take()).flatten();
+        // Without a queue, the route of a ROUTER ends with its connection.
+        if by_identity && (held.is_some() || dialer.peer_identity.is_some()) {
+            dialer.peer_identity = Some(identity.clone());
+        }
+
+        match held {
+            Some(tx) if by_identity => routes.insert_named_pipe(route_id, identity.clone(), tx),
+            Some(tx) => routes.redial_connect_pipe(route_id, route_id, Some(tx)),
+            None => {}
+        }
+    }
+
+    /// The connection of route `route_id` has the peer `identity` now. Other
+    /// connect routes to it have lost it, and with it what they queued.
+    pub(super) fn drop_queues_for(&mut self, identity: &Bytes, route_id: u64) {
+        if self.socket_type != SocketType::Router {
+            return;
+        }
+
         let routes = &mut self.routing.send_strategy;
-        match identity {
-            Some(identity) => routes.insert_named_pipe(route_id, identity, tx),
-            None => routes.redial_connect_pipe(route_id, route_id, Some(tx)),
+        for dialer in &mut self.endpoints.dialers {
+            if dialer.route_id == route_id || dialer.peer_identity.as_ref() != Some(identity) {
+                continue;
+            }
+
+            dialer.peer_identity = None;
+            // `None` if the route has a connection, which goes on for now.
+            let waiting = routes.connection_removed(dialer.route_id, dialer.route_id, false);
+            let borrowed = dialer.queue.home.take().is_none();
+            dialer.queue.parked = waiting.filter(|_| borrowed);
         }
     }
 

@@ -19,8 +19,12 @@ fn endpoints() -> [Endpoint; 2] {
     ]
 }
 
+/// It closes only once every message is sent.
 fn router() -> Socket {
-    let options = Options::default().router_mandatory(true);
+    let options = Options {
+        linger: None,
+        ..Options::default().router_mandatory(true)
+    };
     Socket::new(
         SocketType::Router,
         options.reconnect(ReconnectPolicy::Fixed(Duration::from_millis(20))),
@@ -90,4 +94,77 @@ async fn a_peer_without_an_identity_keeps_the_generated_one() {
         send(&router, &identity, "hi").await;
         assert_eq!(recv(&second).await, ["hi"], "{endpoint}");
     }
+}
+
+#[tokio::test]
+async fn messages_wait_for_a_peer_that_is_away() {
+    for endpoint in endpoints() {
+        for name in ["", "peer"] {
+            let (first, endpoint) = dealer(name, &endpoint).await;
+            let router = router();
+            router.connect(endpoint.clone()).await.unwrap();
+            let identity = identity_from(&router, &first).await;
+            close_and_wait(first, &router).await;
+
+            send(&router, &identity, "1").await;
+            send(&router, &identity, "2").await;
+            let (second, _) = dealer(name, &endpoint).await;
+            assert_eq!(recv(&second).await, ["1"], "{endpoint} {name}");
+            assert_eq!(recv(&second).await, ["2"], "{endpoint} {name}");
+            assert_eq!(identity_from(&router, &second).await, identity);
+            send(&router, &identity, "3").await;
+            assert_eq!(recv(&second).await, ["3"], "{endpoint} {name}");
+        }
+    }
+}
+
+/// The peer moved: it left the endpoint and connects to the ROUTER itself.
+#[tokio::test]
+async fn a_peer_that_is_away_can_come_back_through_another_connection() {
+    let (first, endpoint) = dealer("peer", &test_support::tcp_loopback(0)).await;
+    let router = router();
+    let bound = router.bind(test_support::tcp_loopback(0)).await.unwrap();
+    router.connect(endpoint).await.unwrap();
+    let identity = identity_from(&router, &first).await;
+    close_and_wait(first, &router).await;
+    send(&router, &identity, "for the old connection").await;
+
+    let options = Options::default().identity(identity.clone());
+    let moved = Socket::new(SocketType::Dealer, options);
+    moved.connect(bound).await.unwrap();
+    assert_eq!(identity_from(&router, &moved).await, identity);
+    send(&router, &identity, "hi").await;
+    assert_eq!(recv(&moved).await, ["hi"]);
+
+    // What the old connection has not sent keeps nobody waiting.
+    let closing = router.close();
+    let closed = tokio::time::timeout(Duration::from_secs(2), closing).await;
+    closed.expect("close waits for a lost queue").unwrap();
+}
+
+/// Nobody else can have a name that the ROUTER made up.
+#[tokio::test]
+async fn a_generated_identity_stays_with_its_endpoint() {
+    let (first, endpoint) = dealer("", &test_support::tcp_loopback(0)).await;
+    let router = router();
+    let bound = router.bind(test_support::tcp_loopback(0)).await.unwrap();
+    router.connect(endpoint.clone()).await.unwrap();
+    let identity = identity_from(&router, &first).await;
+    close_and_wait(first, &router).await;
+
+    let mut monitor = router.monitor();
+    let options = Options::default().identity(identity.clone());
+    let thief = Socket::new(SocketType::Dealer, options);
+    thief.connect(bound).await.unwrap();
+    let refused = async {
+        while !matches!(
+            monitor.recv().await.unwrap(),
+            MonitorEvent::HandshakeFailed { .. }
+        ) {}
+    };
+    tokio::time::timeout(TIMEOUT, refused).await.unwrap();
+
+    send(&router, &identity, "secret").await;
+    let (second, _) = dealer("", &endpoint).await;
+    assert_eq!(recv(&second).await, ["secret"]);
 }

@@ -5,13 +5,12 @@ use std::sync::Arc;
 use super::dialer::FirstAttempt;
 use super::endpoint_options::setup_timeout;
 use super::handover::ContestedIdentity;
-use super::route_queue::{CarriedQueue, RouteQueue};
+use super::route_queue::CarriedQueue;
 use super::{
     ConnectionStatus, DialerEntry, DisconnectReason, Endpoint, EndpointOverrides, EndpointTask,
     Error, MonitorEvent, PeerInfo, Result, Side, SocketDriver, SocketType, bind_any,
     reject_encrypted_inproc,
 };
-use crate::routing::ConnectPipe;
 use crate::socket::actor::lifecycle::PeerLifecycle;
 
 /// How a dial loop starts.
@@ -25,6 +24,8 @@ pub(super) struct DialStart {
     pub(super) first_delay: Option<std::time::Duration>,
     /// The first of the routes that this one continues.
     pub(super) first_route: Option<u64>,
+    /// The identity of the peer that the queue is for.
+    pub(super) peer_identity: Option<Bytes>,
     /// The queue of the route this dial loop replaces.
     pub(super) queue: Option<CarriedQueue>,
     /// Whether that route needs a connection to take sends. A new route does
@@ -598,8 +599,12 @@ impl SocketDriver {
         &mut self,
         endpoint: Endpoint,
         options: Arc<Options>,
-        start: DialStart,
+        mut start: DialStart,
     ) {
+        let Some(route_id) = self.alloc_id() else {
+            return;
+        };
+        let queue = self.route_queue(route_id, &endpoint, &options, &mut start);
         let DialStart {
             #[cfg(feature = "iroh")]
             iroh_node,
@@ -607,18 +612,12 @@ impl SocketDriver {
             failed_attempts,
             first_delay,
             first_route,
-            queue,
-            needs_connection,
+            peer_identity,
             upstream,
             contested,
             lane_start,
+            ..
         } = start;
-        let Some(route_id) = self.alloc_id() else {
-            return;
-        };
-        let needs_connection =
-            needs_connection.unwrap_or_else(|| self.new_route_needs_connection(&endpoint));
-        let pipe = self.route_send_pipe(route_id, queue, &options, needs_connection);
         let first_route = first_route.or_else(|| self.endpoints.take_unread_route(&endpoint));
 
         let cancel = self.link.cancel.child_token();
@@ -655,7 +654,8 @@ impl SocketDriver {
             options,
             route_id,
             first_route: first_route.unwrap_or(route_id),
-            queue: RouteQueue::new(pipe, needs_connection),
+            peer_identity,
+            queue,
             upstream,
             failed_attempts,
             contested,
@@ -708,48 +708,6 @@ impl SocketDriver {
             timeout: dial_setup_timeout(endpoint, options),
             cancel,
         }
-    }
-
-    /// The send pipe of a new connect route: a carried queue, or a new one. If it
-    /// is `held`, sends go there only once the route has a connection.
-    fn route_send_pipe(
-        &mut self,
-        route_id: u64,
-        queue: Option<CarriedQueue>,
-        options: &Options,
-        held: bool,
-    ) -> Option<ConnectPipe> {
-        if let Some(identity) = self.connect_identity(route_id, options) {
-            if self.socket_type == SocketType::Stream && options.libzmq.connect_routing_id.is_none()
-            {
-                self.last_stream_routing_id = Some(identity.clone());
-            }
-
-            let (tx, rx) = queue.map_or_else(
-                || crate::engine::send_pipe(options.send_queue_capacity()),
-                CarriedQueue::into_ends,
-            );
-            // Sends to a STREAM peer wait for it anyway.
-            if held && self.socket_type == SocketType::Router {
-                return Some(ConnectPipe { rx, held: Some(tx) });
-            }
-
-            let routes = &mut self.routing.send_strategy;
-            routes.insert_named_pipe(route_id, identity, tx);
-            return Some(ConnectPipe { rx, held: None });
-        }
-
-        if let Some(queue) = queue {
-            return Some(self.register_carried_queue(route_id, queue, held));
-        }
-
-        self.routing.send_strategy.make_connect_pipe(
-            route_id,
-            options,
-            held,
-            #[cfg(feature = "dart")]
-            None,
-        )
     }
 }
 

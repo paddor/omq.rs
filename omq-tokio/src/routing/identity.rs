@@ -23,9 +23,9 @@ use bytes::Bytes;
 use crate::engine::drop_later::DropLater;
 use crate::engine::send_pipe::SendPreparation;
 use crate::engine::signal::StateSignal;
-use crate::engine::{ActorPeerDriverHandle, SendPipeError, SendPipeProducer};
+use crate::engine::{SendPipeError, SendPipeProducer};
 use crate::routing::peer_outbound::PeerOutbound;
-use crate::routing::{RepEnvelope, rep_reply_with_envelope};
+use crate::routing::{AddedPeer, RepEnvelope, rep_reply_with_envelope};
 use omq_proto::error::{Error, Result, TrySendError};
 use omq_proto::message::{MAX_INLINE_PAYLOAD, Message};
 use omq_proto::options::Options;
@@ -478,18 +478,6 @@ impl IdentityInner {
         self.identity_to_peer.get(identity).copied()
     }
 
-    /// The connect route that has `identity`, if it waits for a connection. A
-    /// ROUTER keys only those by their route.
-    fn take_waiting_route(
-        &mut self,
-        identity: &[u8],
-        socket_type: SocketType,
-    ) -> Option<IdentityPeer> {
-        let id = self.route_id(identity)?;
-        let waits = socket_type == SocketType::Stream || self.peers.get(&id)?.route == Some(id);
-        waits.then(|| self.peers.remove(&id)).flatten()
-    }
-
     /// Returns the peer, to be dropped without the lock. Its messages end with
     /// it, which can run code of the application.
     #[must_use]
@@ -515,8 +503,7 @@ impl IdentityInner {
 struct IdentityPeer {
     identity: Bytes,
     target: PeerTarget,
-    /// The connect route of a ROUTER that has its identity from the
-    /// application. Its queue outlives the connection.
+    /// The connect route of a ROUTER. Its queue outlives the connection.
     route: Option<u64>,
 }
 
@@ -618,14 +605,15 @@ impl IdentitySend {
         self.peer.is_none()
     }
 
-    #[expect(clippy::needless_pass_by_value)]
-    pub(crate) fn connection_added(
-        &mut self,
-        peer_id: u64,
-        handle: ActorPeerDriverHandle,
-        identity: Bytes,
-        is_inproc: bool,
-    ) -> Option<SendPipeProducer> {
+    pub(crate) fn connection_added(&mut self, peer: AddedPeer<'_>) -> Option<SendPipeProducer> {
+        let AddedPeer {
+            peer_id,
+            route_id,
+            handle,
+            identity,
+            is_inproc,
+            ..
+        } = peer;
         let direct = handle.routes.inproc.is_some();
         let mut target = if self.latency_profile && self.peer.is_none() {
             PeerTarget::Direct(PeerOutbound::from_handle(&handle))
@@ -652,7 +640,7 @@ impl IdentitySend {
         // A connect route that has a pipe already owns its producer. Its queued
         // prefix and capacity must survive attachment to the driver. A direct
         // inproc connection has taken over what the pipe holds.
-        let pending = g.take_waiting_route(&identity, self.socket_type);
+        let pending = g.remove_peer(route_id);
         let route = pending.as_ref().and_then(|pending| pending.route);
         let mut replaced = pending.map(|pending| pending.target);
         if !direct && let Some(pending) = replaced.take() {

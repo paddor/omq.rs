@@ -100,17 +100,26 @@ impl SocketDriver {
             .cloned()
     }
 
-    /// Whether the application chose `identity` for another connect route. That
-    /// route keeps it, also without a connection.
+    /// Whether the application chose `identity` for another connect route, or
+    /// it was generated for one. That route keeps it, also without a connection.
     fn identity_chosen_for_other(&self, peer_id: u64, identity: &bytes::Bytes) -> bool {
         let routes = &self.routing.send_strategy;
         let Some(holder) = routes.peer_for_identity(identity) else {
             return false;
         };
 
-        let chosen =
-            self.endpoints.dialer(holder).is_some() || self.chosen_identity(holder).is_some();
-        chosen && self.chosen_identity(peer_id).is_none()
+        let chosen = match self.endpoints.dialer(holder) {
+            Some(route) => {
+                route.options.libzmq.connect_routing_id.is_some()
+                    || omq_proto::is_generated_identity(identity)
+            }
+            None => self.chosen_identity(holder).is_some(),
+        };
+        let own_route = self
+            .peers
+            .get(&peer_id)
+            .is_some_and(|peer| peer.origin.route_id == holder);
+        chosen && !own_route && self.chosen_identity(peer_id).is_none()
     }
 
     /// A generated identity that no peer has. Another one can have declared it,
@@ -311,6 +320,7 @@ impl SocketDriver {
         };
 
         self.add_ready_routes(peer_id, &ready, identity.clone(), sender);
+        self.drop_queues_for(&identity, ready.route_id);
         // The new route owns the identity now. Evicting the old connection
         // first would leave a moment without a route, and a send from
         // another thread would find the identity unroutable.
@@ -474,7 +484,7 @@ impl SocketDriver {
                 ready.io_thread,
             );
         } else {
-            self.release_route_producer(ready.route_id);
+            self.release_route_producer(ready.route_id, &identity);
             let route = self.endpoints.dialer_mut(ready.route_id);
             let replaced = self.routing.send_strategy.connection_added(AddedPeer {
                 peer_id,

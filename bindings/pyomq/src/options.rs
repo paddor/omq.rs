@@ -231,6 +231,10 @@ impl Overlay {
             ip_allowlist: self.ip_allowlist.clone(),
             #[cfg(feature = "quic")]
             quic: self.quic.clone(),
+            libzmq: omq_proto::options::LibzmqOptions {
+                limits_each_frame: true,
+                ..Default::default()
+            },
             ..Default::default()
         };
         #[cfg(feature = "plain")]

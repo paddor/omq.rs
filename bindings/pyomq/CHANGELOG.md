@@ -39,6 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `sock.mechanism` tells `PLAIN` and `CURVE`. It was always `NULL`.
 - `recv()` on a REQ without an open request raises `ZMQError` with `zmq.EFSM`, and
   on a type that only sends with `zmq.ENOTSUP`. It waited for ever.
+- `MAXMSGSIZE` limits the bytes of each frame, as in libzmq, and has no effect over
+  inproc. It limited a whole message and counted some bytes more for each frame, so
+  a message of just that size ended the connection.
 - Errors have the `errno` of pyzmq: `zmq.ETERM` for a closed socket or context,
   `zmq.EFSM` for a send of a REQ or REP in the wrong state, and `ENOTSUP` for a
   send on a type that only receives. A worker that ends on

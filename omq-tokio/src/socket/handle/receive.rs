@@ -162,6 +162,19 @@ impl Socket {
         self.inner.shared.req_awaiting_reply.expects_reply()
     }
 
+    /// Whether a REQ can send a request now. Then no message that it has
+    /// received is the reply.
+    #[doc(hidden)]
+    pub fn req_admits_request(&self) -> bool {
+        self.inner.shared.req_awaiting_reply.admits_request()
+    }
+
+    /// Whether a REQ may send a request before the last one is answered.
+    #[doc(hidden)]
+    pub fn req_is_relaxed(&self) -> bool {
+        self.inner.shared.req_awaiting_reply.is_relaxed()
+    }
+
     /// libzmq's `ZMQ_REQ_RELAXED` and `ZMQ_REQ_CORRELATE` for a REQ.
     #[doc(hidden)]
     pub fn set_req_rules(&self, relaxed: bool, correlate: bool) {

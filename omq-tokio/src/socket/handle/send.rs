@@ -147,6 +147,7 @@ impl Socket {
                     }
                 }
 
+                self.drop_old_replies();
                 // Canceling the send must allow the next send.
                 let mut claim = ReqSendClaim {
                     awaiting_reply: &self.inner.shared.req_awaiting_reply,
@@ -235,6 +236,7 @@ impl Socket {
                     )));
                 }
 
+                self.drop_old_replies();
                 let msg = self.inner.shared.req_awaiting_reply.envelope(msg);
                 let result = self
                     .send_submitter
@@ -448,6 +450,15 @@ impl Socket {
         self.send_submitter.set_router_mandatory(mandatory);
     }
 
+    /// No message that a REQ has received by now answers its next request. Its
+    /// peer can send several replies, or one after a relaxed REQ gave up.
+    #[inline]
+    fn drop_old_replies(&self) {
+        if self.inner.recv_rx.may_have_message() {
+            while self.inner.recv_rx.try_recv().is_ok() {}
+        }
+    }
+
     /// Whether a REP holds a request that it has not answered.
     fn has_request(&self) -> bool {
         self.inner
@@ -536,8 +547,12 @@ impl ReqAwaitingReply {
         self.is_set() || self.routes.lock().expect("REQ routes").selected.is_some()
     }
 
-    fn admits_request(&self) -> bool {
-        !self.is_set() || self.relaxed.load(Ordering::Relaxed)
+    pub(crate) fn admits_request(&self) -> bool {
+        !self.is_set() || self.is_relaxed()
+    }
+
+    pub(crate) fn is_relaxed(&self) -> bool {
+        self.relaxed.load(Ordering::Relaxed)
     }
 
     pub(crate) fn set_rules(&self, relaxed: bool, correlate: bool) {

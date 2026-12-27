@@ -458,21 +458,58 @@ fn wait_for_ready_peer(sock: &OmqSocket, timeout: Option<Duration>) -> Result<()
     Ok(())
 }
 
-/// Whether a REQ or REP has to receive the rest of a message before it sends.
+/// Whether a REQ or REP has to receive the rest of a message before it sends. A
+/// relaxed REQ drops it.
 fn owes_receive(sock: &OmqSocket) -> bool {
     use omq_tokio::SocketType::{Rep, Req};
+    let relaxed = || sock.inner.get().is_some_and(|inner| inner.req_is_relaxed());
     let has_more = || {
         let drain_nonempty = &sock.recv.drain_nonempty;
         drain_nonempty.load(std::sync::atomic::Ordering::Relaxed)
             || authenticated_recv_has_more(sock)
     };
-    matches!(sock.socket_type, Req | Rep) && has_more()
+    matches!(sock.socket_type, Req | Rep) && has_more() && !relaxed()
+}
+
+/// Drop what a REQ has received when it sends its next request. As in libzmq,
+/// none of that is the reply, also if it comes from the same peer.
+#[inline]
+fn drop_old_replies(sock: &OmqSocket) {
+    if sock.socket_type == omq_tokio::SocketType::Req && has_received(sock) {
+        drop_received(sock);
+    }
+}
+
+/// Whether a message or the rest of one waits.
+fn has_received(sock: &OmqSocket) -> bool {
+    let _turn = sock.recv_turn();
+    if authenticated_recv_configured(sock) {
+        return authenticated_recv_has_data(sock);
+    }
+
+    // SAFETY: this thread has the receive turn.
+    let queues = unsafe { sock.recv.consumers.get() };
+    let rest = &sock.recv.drain_nonempty;
+    rest.load(std::sync::atomic::Ordering::Relaxed)
+        || queues
+            .as_ref()
+            .is_some_and(crate::socket::RecvConsumers::has_message)
+}
+
+#[cold]
+fn drop_received(sock: &OmqSocket) {
+    // The send fails while a strict REQ waits for its reply.
+    let admits = |inner: &std::sync::Arc<omq_tokio::Socket>| inner.req_admits_request();
+    if sock.inner.get().is_some_and(admits) {
+        while matches!(try_recv_message(sock), Ok(Some(_))) {}
+    }
 }
 
 fn ensure_libzmq_send_route(sock: &OmqSocket, call: SendCall) -> Result<(), c_int> {
     if owes_receive(sock) {
         return Err(crate::error::EFSM);
     }
+    drop_old_replies(sock);
 
     if !round_robin_send_mutes_without_ready_peer(sock) {
         return Ok(());

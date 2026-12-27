@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `close()` with a linger time waits for these messages too. If the peer comes
   back through another connection instead, they are lost as before. A ROUTER with
   `WorkloadProfile::Latency` still has no such queue.
+- A REQ no longer takes a message that it received before its request for the
+  reply, as in libzmq. If its peer had sent two replies, each later request got
+  the reply to the one before.
 
 ## [0.45.1] - 2026-12-26
 

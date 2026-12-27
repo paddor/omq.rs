@@ -538,6 +538,17 @@ impl PeerRings {
         None
     }
 
+    /// Whether a message waits. Unlike [`Self::is_empty`], this does not ask for
+    /// a signal, which costs the sender of the next message a wake.
+    #[inline]
+    #[must_use]
+    #[expect(clippy::len_zero, reason = "`is_empty` has a side effect")]
+    pub fn has_message(&self) -> bool {
+        self.arrivals.any.load(Ordering::Acquire)
+            || self.direct.len() > 0
+            || self.turns.iter().any(|turn| turn.ring.consumer.len() > 0)
+    }
+
     /// Whether no message waits. The next one is signaled then.
     pub fn is_empty(&mut self) -> bool {
         self.accept_arrivals();

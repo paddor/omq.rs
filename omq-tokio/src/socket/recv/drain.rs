@@ -23,6 +23,12 @@ pub(super) struct DrainState {
     pub(super) latency: bool,
 }
 
+/// As `!is_empty()`, which also asks the producer for a wake.
+#[expect(clippy::len_zero, reason = "`is_empty` has a side effect")]
+fn holds_message(ring: &yring::Consumer<Message>) -> bool {
+    ring.len() > 0
+}
+
 /// Messages and rings that a closed socket no longer reads.
 pub(super) struct Unread {
     _rings: Vec<Arc<TcpYringConsumer>>,
@@ -551,6 +557,24 @@ impl SpscAwareRecv {
         }
 
         SourceDrain::default()
+    }
+
+    /// Whether a message may wait in the rings or the shared pipe. The senders
+    /// mark their signals, and only a receive that finds nothing clears them.
+    /// Unlike such a receive, this does not ask for a wake.
+    pub(in crate::socket) fn may_have_message(&self) -> bool {
+        if self.handles.recv_signal.is_idle() && self.recv_pipe_notify.is_idle() {
+            return false;
+        }
+
+        let state = self.drain_state.lock();
+        state.generation != self.handles.consumer_generation.load(Ordering::Acquire)
+            || !state.batch.is_empty()
+            || holds_message(&state.recv_consumer)
+            || state
+                .tcp
+                .iter()
+                .any(|tc| holds_message(&tc.consumer.lock()))
     }
 
     /// Waits for a ring that another handle or the actor holds, which they do

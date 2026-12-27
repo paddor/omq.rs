@@ -392,3 +392,70 @@ fn only_one_socket_that_can_reply_is_the_handler() {
     }
     zmq_ctx_term(ctx);
 }
+
+/// Two PUSH sockets that restart while their messages wait in a PULL, which
+/// dialed them. `late`: it asks the handler only since then.
+fn receives_in_order_after_restarts(late: bool) {
+    let ctx = zmq_ctx_new();
+    let handler = socket(ctx, ZMQ_REP);
+    assert_eq!(zmq_bind(handler, ZAP.as_ptr()), 0);
+    let running = run_handler(handler);
+    let pull = socket(ctx, ZMQ_PULL);
+    if !late {
+        set_bytes(pull, ZMQ_ZAP_DOMAIN, b"domain");
+    }
+
+    let send_ten = |push, sender: u8, first: u8| {
+        for number in first..first + 10 {
+            send(push, &[&[sender, number]]);
+        }
+    };
+    let pushes = [0, 1].map(|sender| {
+        let push = socket(ctx, ZMQ_PUSH);
+        let endpoint = helpers::bind_random_tcp(push);
+        assert_eq!(zmq_connect(pull, endpoint.as_ptr()), 0);
+        send_ten(push, sender, 0);
+        (push, endpoint)
+    });
+    // So that the messages arrive and wait there.
+    std::thread::sleep(Duration::from_millis(200));
+    if late {
+        set_bytes(pull, ZMQ_ZAP_DOMAIN, b"domain");
+        helpers::bind_random_tcp(pull);
+    }
+
+    let restarted = [0, 1].map(|sender| {
+        let (push, endpoint) = &pushes[usize::from(sender)];
+        zmq_close(*push);
+        let push = socket(ctx, ZMQ_PUSH);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while zmq_bind(push, endpoint.as_ptr()) != 0 {
+            assert!(Instant::now() < deadline, "errno {}", zmq_errno());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        send_ten(push, sender, 10);
+        push
+    });
+    std::thread::sleep(Duration::from_millis(300));
+
+    let mut next = [0; 2];
+    for _ in 0..40 {
+        let message = receive(pull).expect("a message is missing");
+        let sender = usize::from(message[0][0]);
+        assert_eq!(message[0][1], next[sender], "sender {sender}, late: {late}");
+        next[sender] += 1;
+    }
+
+    stop_handler(ctx, ZAP);
+    running.join().unwrap();
+    for socket in restarted.into_iter().chain([pull]) {
+        zmq_close(socket);
+    }
+    zmq_ctx_term(ctx);
+}
+
+#[test]
+fn messages_stay_in_order_when_their_sender_restarts() {
+    receives_in_order_after_restarts(false);
+    receives_in_order_after_restarts(true);
+}

@@ -1,5 +1,6 @@
 use super::*;
 use crate::engine::{RecvSinkConfig, Refused, StateSignal};
+use crate::socket::recv::latest::Lane;
 use omq_proto::Message;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -18,10 +19,22 @@ fn configured(capacity: usize) -> (RecvSinkConfig, AuthenticatedRecvReceiver) {
 
 fn peer(config: &RecvSinkConfig, id: u64, user: &'static [u8]) -> RecvSink {
     let mut sink = config.take_sink_for_peer(id, config.cap).unwrap();
+    authenticate(&mut sink, user);
+    sink
+}
+
+/// A connection to the one endpoint that the socket dialed.
+fn dialed_peer(config: &RecvSinkConfig, id: u64) -> RecvSink {
+    let lane = Lane::Dialed(7);
+    let mut sink = config.take_sink_in_lane(id, lane, config.cap).unwrap();
+    authenticate(&mut sink, b"dialed");
+    sink
+}
+
+fn authenticate(sink: &mut RecvSink, user: &'static [u8]) {
     let mut properties = omq_proto::proto::PeerProperties::default();
     properties.add("User-Id", bytes::Bytes::from_static(user));
     sink.set_peer_properties(Arc::new(properties));
-    sink
 }
 
 #[test]
@@ -110,6 +123,58 @@ fn a_one_peer_socket_empties_the_lanes_of_earlier_peers_first() {
         assert_eq!(message, Message::single(body));
     }
     assert!(receiver.is_empty());
+}
+
+/// The connections to an endpoint that the socket dialed are read one after the
+/// other. They take turns with other peers as one.
+#[test]
+fn a_reconnect_does_not_overtake_the_connection_before() {
+    let (config, mut receiver) = configured(4);
+    let deliver = |sink: &mut RecvSink, bodies: [&'static str; 2]| {
+        for body in bodies {
+            sink.try_deliver(Message::single(body)).unwrap();
+        }
+    };
+    let mut first = dialed_peer(&config, 1);
+    let mut accepted = peer(&config, 2, b"accepted");
+    let mut second = dialed_peer(&config, 3);
+    deliver(&mut second, ["c", "d"]);
+    assert!(receiver.is_empty(), "the connection before can send more");
+    deliver(&mut first, ["a", "b"]);
+    deliver(&mut accepted, ["x", "y"]);
+    assert_eq!(config.departed_queues(), 0);
+    drop((first, second));
+    assert_eq!(config.departed_queues(), 2);
+
+    for body in ["a", "x", "b", "y", "c", "d"] {
+        assert!(config.is_unread(7));
+        let (message, _) = receiver.try_recv().unwrap().into_parts();
+        assert_eq!(message, Message::single(body));
+    }
+    assert!(receiver.is_empty());
+    assert!(!config.is_unread(7));
+    assert_eq!(config.departed_queues(), 0);
+}
+
+/// The end of a connection makes the messages of the next one receivable. The
+/// application sleeps then, unless it is told.
+#[test]
+fn the_end_of_a_connection_tells_of_the_messages_behind_it() {
+    let signals = Arc::new(AtomicUsize::new(0));
+    let count = signals.clone();
+    let signal: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        count.fetch_add(1, Ordering::Relaxed);
+    });
+    let (sink, mut receiver) = channel(4, signal.clone());
+    let config = RecvSinkConfig::new(sink, signal, Arc::new(StateSignal::new()), 4);
+    let [first, mut second] = [1, 2].map(|id| dialed_peer(&config, id));
+    second.try_deliver(Message::single("waits")).unwrap();
+    assert!(receiver.try_recv().is_err());
+
+    let before = signals.load(Ordering::Relaxed);
+    drop(first);
+    assert!(signals.load(Ordering::Relaxed) > before);
+    assert!(receiver.try_recv().is_ok());
 }
 
 #[test]
@@ -251,7 +316,7 @@ fn the_last_message_of_a_leaving_peer_is_received() {
 
     let mut lost = 0;
     for round in 1..=ROUNDS {
-        let (sender, mut lane) = lane::channel(None, 1, signal.clone());
+        let (sender, mut lane) = lane::channel(None, None, 1, signal.clone());
         senders.send(sender).unwrap();
         turn.store(round, Ordering::Release);
         spin_until(|| match lane.try_recv() {

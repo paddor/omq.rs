@@ -1,5 +1,6 @@
 //! Metadata ring with cancel-safe admission and batched capacity returns.
 
+use std::collections::VecDeque;
 use std::sync::{
     Arc, Weak,
     atomic::{AtomicBool, Ordering},
@@ -11,12 +12,25 @@ use tokio::sync::{Semaphore, SemaphorePermit, TryAcquireError, mpsc};
 use super::AuthenticatedRecvItem;
 use crate::engine::{RingDrain, StateSignal};
 
+type Signal = Arc<dyn Fn() + Send + Sync>;
+
 struct Producer {
     ring: Mutex<yring::Producer<AuthenticatedRecvItem>>,
     credit: Arc<Semaphore>,
-    signal: Arc<dyn Fn() + Send + Sync>,
+    signal: Signal,
     space: Arc<StateSignal>,
     waiting: Arc<AtomicBool>,
+    /// After `ring`, so that the receiver sees the end once this runs.
+    _ended: Option<SignalOnDrop>,
+}
+
+/// Messages of the next connection to a dialed endpoint can wait for this end.
+struct SignalOnDrop(Signal);
+
+impl Drop for SignalOnDrop {
+    fn drop(&mut self) {
+        (self.0)();
+    }
 }
 
 #[derive(Clone)]
@@ -127,6 +141,10 @@ impl Sender {
 #[derive(Debug)]
 pub(super) struct Receiver {
     peer_id: Option<u64>,
+    dialed: Option<u64>,
+    /// Lanes of later connections to the same dialed endpoint. They are read
+    /// after this one, so that a reconnect does not change the order.
+    later: VecDeque<Receiver>,
     ring: yring::Consumer<AuthenticatedRecvItem>,
     producer: Weak<Producer>,
     watermark: usize,
@@ -141,22 +159,65 @@ impl Receiver {
         self.peer_id == Some(peer_id)
     }
 
-    pub(super) fn is_closed(&self) -> bool {
-        self.producer.strong_count() == 0
+    pub(super) fn is_dialed_to(&self, dialed: u64) -> bool {
+        self.dialed == Some(dialed)
     }
 
+    /// Queue the lane of the next connection to the same endpoint.
+    pub(super) fn add_later(&mut self, lane: Self) {
+        self.later.push_back(lane);
+    }
+
+    /// How many connections have ended and left messages.
+    pub(super) fn departed(&self) -> usize {
+        let lanes = std::iter::once(self).chain(&self.later);
+        lanes
+            .filter(|lane| lane.producer.strong_count() == 0 && !lane.ring.is_empty())
+            .count()
+    }
+
+    /// Whether there is nothing to receive now.
     pub(super) fn is_empty(&self) -> bool {
-        self.ring.is_empty()
+        for lane in std::iter::once(self).chain(&self.later) {
+            if !lane.ring.is_empty() {
+                return false;
+            }
+            if !lane.ring.is_disconnected() {
+                return true;
+            }
+        }
+        true
     }
 
-    /// The sender is gone and everything that it sent was received. An empty
-    /// lane whose sender [`is_closed`](Self::is_closed) proves less: the last
-    /// message may have come in between the two looks.
-    pub(super) fn is_finished(&self) -> bool {
-        self.ring.is_disconnected()
+    /// Go on to the next lane once this one's sender is gone and everything that
+    /// it sent was received. False if there is none. An empty lane without a
+    /// sender proves less: the last message may have come in between two looks.
+    pub(super) fn advance(&mut self) -> bool {
+        while self.ring.is_disconnected() {
+            let Some(mut next) = self.later.pop_front() else {
+                return false;
+            };
+            next.later = std::mem::take(&mut self.later);
+            *self = next;
+        }
+        true
     }
 
     pub(super) fn try_recv(&mut self) -> Result<AuthenticatedRecvItem, mpsc::error::TryRecvError> {
+        loop {
+            if let Some(item) = self.pop() {
+                return Ok(item);
+            }
+            if !self.ring.is_disconnected() {
+                return Err(mpsc::error::TryRecvError::Empty);
+            }
+            if !self.advance() {
+                return Err(mpsc::error::TryRecvError::Disconnected);
+            }
+        }
+    }
+
+    fn pop(&mut self) -> Option<AuthenticatedRecvItem> {
         let before = self.drain.popped;
         let (item, _) = self
             .drain
@@ -166,13 +227,7 @@ impl Receiver {
             self.credit.add_permits(released);
             signal_waiter(&self.waiting, &self.space);
         }
-        item.ok_or_else(|| {
-            if self.is_finished() {
-                mpsc::error::TryRecvError::Disconnected
-            } else {
-                mpsc::error::TryRecvError::Empty
-            }
-        })
+        item
     }
 }
 
@@ -185,8 +240,9 @@ impl Drop for Receiver {
 
 pub(super) fn channel(
     peer_id: Option<u64>,
+    dialed: Option<u64>,
     capacity: usize,
-    signal: Arc<dyn Fn() + Send + Sync>,
+    signal: Signal,
 ) -> (Sender, Receiver) {
     let (producer, consumer) = crate::engine::queue_ring(capacity);
     let credit = Arc::new(Semaphore::new(capacity));
@@ -195,12 +251,15 @@ pub(super) fn channel(
     let producer = Arc::new(Producer {
         ring: Mutex::new(producer),
         credit: credit.clone(),
+        _ended: dialed.map(|_| SignalOnDrop(signal.clone())),
         signal,
         space: space.clone(),
         waiting: waiting.clone(),
     });
     let receiver = Receiver {
         peer_id,
+        dialed,
+        later: VecDeque::new(),
         ring: consumer,
         producer: Arc::downgrade(&producer),
         watermark: RingDrain::lwm(capacity),

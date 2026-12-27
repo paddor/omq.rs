@@ -98,6 +98,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Security:** `ZMQ_BINDTODEVICE` binds TCP, WS and UDP sockets to the network
   interface, on Linux. It was accepted without an error, and the socket listened
   on every interface. Other systems refuse it with `EINVAL`.
+- A `ZMQ_REP` answers a request before it receives the next one, as in libzmq:
+  until then `zmq_recv` fails with `EFSM`, and `zmq_poll`, `ZMQ_EVENTS` and
+  `ZMQ_FD` report no input. A program that received on `ZMQ_POLLIN` and replied
+  later sent the reply to the wrong client, and the first one waited for ever.
+- `ZMQ_POLLOUT` of a REQ or REP waits until all parts of the last message are
+  received, as in libzmq. A send fails with `EFSM` before that.
 
 ## [0.19.1] - 2026-12-26
 

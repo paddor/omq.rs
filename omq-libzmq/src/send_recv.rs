@@ -19,8 +19,8 @@ mod send;
 
 pub(crate) use recv::{
     FirstFrame, ReceivedPart, authenticated_recv_configured, authenticated_recv_has_data,
-    authenticated_recv_has_more, direct_frame_recv, discard_unexpected_replies, pop_first_frame,
-    pop_recv_frame_with_properties, pop_recv_message_with_metadata,
+    authenticated_recv_has_more, direct_frame_recv, discard_unexpected_replies, owes_reply,
+    pop_first_frame, pop_recv_frame_with_properties, pop_recv_message_with_metadata,
 };
 pub use recv::{recv_frame_with, zmq_recv, zmq_recviov};
 use recv::{try_pop_dual, try_recv_authenticated_message};
@@ -147,7 +147,7 @@ pub(crate) fn send_ready(sock: &OmqSocket) -> bool {
         return false;
     }
 
-    inner.send_ready()
+    inner.send_ready() && !owes_receive(sock)
 }
 
 /// Whether a send never waits for a peer. Then a socket is writable even before
@@ -184,6 +184,11 @@ pub(crate) fn arm_send_wake(
 /// Run `ready` on the socket's runtime once [`send_ready`] may have turned
 /// true. `None` when nothing could make `sock` writable.
 fn spawn_send_wake(sock: &OmqSocket, ready: impl FnOnce() + Send + 'static) -> Option<SendWake> {
+    // Only its own receive does.
+    if owes_receive(sock) {
+        return None;
+    }
+
     let inner = sock.inner.get()?.clone();
     let gated = waits_for_ready_peer(sock);
 
@@ -453,16 +458,19 @@ fn wait_for_ready_peer(sock: &OmqSocket, timeout: Option<Duration>) -> Result<()
     Ok(())
 }
 
+/// Whether a REQ or REP has to receive the rest of a message before it sends.
+fn owes_receive(sock: &OmqSocket) -> bool {
+    use omq_tokio::SocketType::{Rep, Req};
+    let has_more = || {
+        let drain_nonempty = &sock.recv.drain_nonempty;
+        drain_nonempty.load(std::sync::atomic::Ordering::Relaxed)
+            || authenticated_recv_has_more(sock)
+    };
+    matches!(sock.socket_type, Req | Rep) && has_more()
+}
+
 fn ensure_libzmq_send_route(sock: &OmqSocket, call: SendCall) -> Result<(), c_int> {
-    if matches!(
-        sock.socket_type,
-        omq_tokio::SocketType::Req | omq_tokio::SocketType::Rep
-    ) && (sock
-        .recv
-        .drain_nonempty
-        .load(std::sync::atomic::Ordering::Relaxed)
-        || authenticated_recv_has_more(sock))
-    {
+    if owes_receive(sock) {
         return Err(crate::error::EFSM);
     }
 

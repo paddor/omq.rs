@@ -126,8 +126,10 @@ fn rep_route_is_admitted_at_application_receive(transport: &str, second_transpor
     assert_eq!(recv(rep), b"first");
 
     send(second, b"second");
-    // The second request has reached the C receive queue before replying.
-    readable(rep);
+    // The second request reaches the C receive queue before the reply. It is no
+    // input until then.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(!poll_in(rep, 0));
 
     send(rep, b"reply-first");
     assert_eq!(recv(first), b"reply-first");

@@ -293,6 +293,10 @@ pub(super) fn try_recv_authenticated_message(
         return Err(ETERM);
     };
 
+    if owes_reply(sock) {
+        return Ok(None);
+    }
+
     let mut budget = DrainBudget::WORKER;
     while !budget.exhausted() {
         let item = receiver.try_recv()?;
@@ -468,6 +472,10 @@ pub(super) fn try_pop_dual(
     cons: &mut crate::socket::RecvConsumers,
     sock: &crate::socket::OmqSocket,
 ) -> Option<omq_tokio::Message> {
+    if owes_reply(sock) {
+        return None;
+    }
+
     cons.refresh(sock.recv.sink_config.get());
     let mut released_full_slot = false;
     let mut budget = DrainBudget::WORKER;
@@ -634,7 +642,8 @@ impl RecvWait {
 }
 
 /// A receive that nothing can end fails at once, as in libzmq: `ENOTSUP` for a
-/// type that only sends, `EFSM` for a REQ without an open request.
+/// type that only sends, `EFSM` for a REQ without an open request or a REP that
+/// has not answered the last one.
 fn check_receivable(sock: &OmqSocket) -> Result<(), c_int> {
     use omq_tokio::SocketType;
     match sock.socket_type {
@@ -642,6 +651,7 @@ fn check_receivable(sock: &OmqSocket) -> Result<(), c_int> {
             Err(crate::error::ENOTSUP)
         }
         SocketType::Req if !req_expects_reply(sock) => Err(crate::error::EFSM),
+        SocketType::Rep if owes_reply(sock) => Err(crate::error::EFSM),
         _ => Ok(()),
     }
 }
@@ -651,6 +661,14 @@ fn req_expects_reply(sock: &OmqSocket) -> bool {
     sock.inner
         .get()
         .is_some_and(|inner| inner.req_expects_reply())
+}
+
+/// Whether `sock` is a REP that has to answer a request before it receives the
+/// next one. Its reply would go to the wrong peer otherwise.
+#[inline]
+pub(crate) fn owes_reply(sock: &OmqSocket) -> bool {
+    sock.socket_type == omq_tokio::SocketType::Rep
+        && sock.inner.get().is_some_and(|inner| inner.send_ready())
 }
 
 /// Drop what waits for a REQ without an open request, such as a second reply.

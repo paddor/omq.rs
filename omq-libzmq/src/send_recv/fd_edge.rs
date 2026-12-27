@@ -86,8 +86,18 @@ pub(crate) fn after_send(sock: &OmqSocket, result: c_int) -> c_int {
             ETERM => return fail(sock.ended().unwrap_or(ETERM)),
             _ => {}
         }
+    } else if sock.socket_type == omq_tokio::SocketType::Rep {
+        after_reply(sock);
     }
     result
+}
+
+/// The next request may have come before the reply was sent. It is input only
+/// now, so signal it.
+fn after_reply(sock: &OmqSocket) {
+    if sock.notify.is_watched() && crate::poll::recv_ready(sock) {
+        sock.notify.recv_notifier().signal();
+    }
 }
 
 /// Whether a peer can make a socket of this type writable. Receive-only

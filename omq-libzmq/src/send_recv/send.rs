@@ -258,6 +258,9 @@ fn admit_first_frame(sock: &Arc<OmqSocket>, data: &[u8], call: SendCall) -> Resu
         return Ok(());
     };
     match sock.socket_type {
+        SocketType::Req | SocketType::Rep if super::owes_receive(sock) => {
+            return Err(crate::error::EFSM);
+        }
         // Without a request there is nothing to reply to, whatever follows.
         SocketType::Rep if !inner.send_ready() => return Err(crate::error::EFSM),
         SocketType::Pull | SocketType::Sub | SocketType::Dish | SocketType::Gather => {

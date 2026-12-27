@@ -87,6 +87,11 @@ jobs:
         if: matrix.cross
         with:
           version: 0.17.0
+      # Otherwise napi installs it without its lockfile, and the newest
+      # dependencies need a newer Rust.
+      - name: Install cargo-zigbuild
+        if: matrix.cross
+        run: cargo install --locked cargo-zigbuild@0.25.1
       - name: Install npm deps
         working-directory: bindings/node
         run: npm ci

@@ -107,6 +107,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ZMQ_MAXMSGSIZE` limits the bytes of each frame, as in libzmq, and has no effect
   over inproc. OMQ added up all frames and some bytes for each, so messages of
   exactly that size, and larger ones in several frames, ended the connection.
+- A REQ drops what it has received when it sends a request, as in libzmq. With
+  `ZMQ_REQ_RELAXED`, it took the late reply to its last request for the one to the
+  new request, and could not send before it had read all parts of a reply.
 
 ## [0.19.1] - 2026-12-26
 

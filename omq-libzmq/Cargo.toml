@@ -228,6 +228,10 @@ name = "omq_libzmq_req_rep_admission"
 path = "tests/req_rep_admission.rs"
 
 [[test]]
+name = "omq_libzmq_old_replies"
+path = "tests/old_replies.rs"
+
+[[test]]
 name = "omq_libzmq_request_order"
 path = "tests/request_order.rs"
 

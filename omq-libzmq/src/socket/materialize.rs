@@ -119,6 +119,16 @@ impl RecvConsumers {
         self.rings.is_empty() && self.latest.as_ref().is_none_or(LatestReceiver::is_empty)
     }
 
+    /// Whether a message waits. The sender of the next one need not tell.
+    #[inline]
+    pub(crate) fn has_message(&self) -> bool {
+        self.rings.has_message()
+            || self
+                .latest
+                .as_ref()
+                .is_some_and(|latest| !latest.is_empty())
+    }
+
     #[inline(never)]
     fn take_latest(&self) -> Option<omq_tokio::Message> {
         let (message, _) = self.latest.as_ref()?.try_recv()?;

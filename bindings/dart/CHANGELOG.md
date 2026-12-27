@@ -2,9 +2,11 @@
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-27
+
 ### Changed
 
-- Pin `omq-libzmq` 0.19.1 on `omq-tokio` 0.45.1, with all fixes since 0.14.0.
+- Pin `omq-libzmq` 0.20.0 on `omq-tokio` 0.46.0, with all fixes since 0.14.0.
 
 ### Fixed
 

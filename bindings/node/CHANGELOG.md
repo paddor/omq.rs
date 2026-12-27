@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-27
+
+### Changed
+
+- Bundle `omq-tokio` 0.46.0 with lz4rip 0.12.23, with all fixes since 0.42.0.
+
 ### Fixed
 
 - With two receives on one socket at once, `recv()` could wait forever although

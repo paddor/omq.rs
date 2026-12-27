@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-27
+
+### Changed
+
+- Bundle `omq-libzmq` 0.20.0 on `omq-tokio` 0.46.0, with all fixes since 0.14.0.
+
 ### Fixed
 
 - When a part of a message exceeds the limit given to `recv_parts`, the whole

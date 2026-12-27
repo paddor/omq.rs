@@ -1,6 +1,6 @@
 [package]
 name = "omq_beam_native"
-version = "0.4.4"
+version = "0.4.5"
 edition = "2024"
 rust-version = "1.92"
 license = "ISC"

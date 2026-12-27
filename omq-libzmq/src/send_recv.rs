@@ -77,6 +77,13 @@ pub(crate) fn try_recv_message(sock: &OmqSocket) -> Result<Option<omq_tokio::Mes
     let _turn = sock.recv_turn();
 
     if authenticated_recv_configured(sock) {
+        // SAFETY: this thread has the receive turn.
+        let rest = unsafe { sock.recv.authenticated_drain.get() };
+        if !rest.is_empty() {
+            let parts = rest.drain(..).map(|(frame, _)| frame);
+            return Ok(Some(omq_tokio::Message::multipart(parts)));
+        }
+
         let item = try_recv_authenticated_message(sock)?;
         return Ok(item.map(|item| item.0));
     }

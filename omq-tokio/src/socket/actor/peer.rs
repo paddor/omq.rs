@@ -205,6 +205,7 @@ impl SocketDriver {
         let iroh_node = dialer.iroh_node.clone();
         let contested = dialer.contested.clone();
         let first_route = Some(dialer.first_route);
+        let peer_identity = self.kept_identity(dialer);
         let lane_start = dialer.lane_start;
         let needs_connection = Some(dialer.queue.needs_connection());
         // Local admission limits can clear. No peer handshake has failed.
@@ -222,6 +223,7 @@ impl SocketDriver {
                     iroh_node,
                     failed_attempts,
                     first_route,
+                    peer_identity,
                     queue,
                     needs_connection,
                     upstream,
@@ -310,6 +312,7 @@ impl SocketDriver {
             .and_then(|dialer| dialer.contested.clone())
             .map(ContestedIdentity::dialing);
         let first_route = dialer.map(|dialer| dialer.first_route);
+        let peer_identity = dialer.and_then(|dialer| self.kept_identity(dialer));
         let needs_connection = dialer.map(|dialer| dialer.queue.needs_connection());
         let first_delay = delay.or_else(|| {
             if head_start.is_zero() {
@@ -330,6 +333,7 @@ impl SocketDriver {
                 failed_attempts,
                 first_delay,
                 first_route,
+                peer_identity,
                 queue,
                 needs_connection,
                 upstream,
@@ -730,14 +734,15 @@ pub(super) struct LostRoute {
 }
 
 impl LostRoute {
-    /// The route of a replaced connection, once it may dial again.
+    /// The route of a replaced connection, once it may dial again. What a
+    /// ROUTER queued there is lost, as the identity led elsewhere since.
     pub(super) fn waiting(dialer: &DialerEntry) -> Self {
         Self {
             route_id: dialer.route_id,
             endpoint: dialer.task.endpoint.clone(),
             options: dialer.options.clone(),
             was_ready: true,
-            keep_queue: true,
+            keep_queue: dialer.peer_identity.is_some(),
             delay: None,
         }
     }

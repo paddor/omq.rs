@@ -463,26 +463,26 @@ impl SendStrategy {
     /// Route sends to a ready peer. Returns the producer of its connect
     /// route when the peer takes sends through its own.
     pub(crate) fn connection_added(&mut self, peer: AddedPeer<'_>) -> Option<SendPipeProducer> {
+        if let Self::Identity(s) = self {
+            return s.connection_added(peer);
+        }
+
         let AddedPeer {
             peer_id,
             route_id,
             handle,
-            identity: peer_identity,
-            is_inproc,
             io_thread,
             lane_start,
+            ..
         } = peer;
 
         match self {
-            Self::None => {}
+            Self::None | Self::Identity(_) => {}
             Self::RoundRobin(s) => return s.connection_added(route_id, &handle),
             Self::Latency(s) => s.connection_added(route_id, &handle),
             Self::Exclusive(s) => return s.connection_added(route_id, &handle),
             Self::FanOut(s) => s.connection_added(peer_id, handle, io_thread, lane_start),
             Self::Conflate(s) => s.connection_added(peer_id, &handle, false),
-            Self::Identity(s) => {
-                return s.connection_added(peer_id, handle, peer_identity, is_inproc);
-            }
         }
 
         None

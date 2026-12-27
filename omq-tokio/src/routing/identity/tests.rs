@@ -5,7 +5,19 @@ use std::time::Duration;
 use super::*;
 use crate::engine::driver::DirectRoutes;
 use crate::engine::send_pipe;
-use crate::engine::{PeerDriverData, SendPipeProducer};
+use crate::engine::{ActorPeerDriverHandle, PeerDriverData, SendPipeProducer};
+
+fn add_peer(send: &mut IdentitySend, peer_id: u64, handle: ActorPeerDriverHandle, identity: Bytes) {
+    send.connection_added(AddedPeer {
+        peer_id,
+        route_id: peer_id,
+        handle,
+        identity,
+        is_inproc: false,
+        io_thread: 0,
+        lane_start: &mut None,
+    });
+}
 
 /// A STREAM socket with peers "slow" and "fast". The "slow" lane is full.
 struct FullStreamLane {
@@ -21,8 +33,8 @@ fn stream_with_full_lane() -> FullStreamLane {
     let (fast_inbox, fast) = crate::engine::data_inbox::channel(1);
     let slow_id = Bytes::from_static(b"slow");
     let fast_id = Bytes::from_static(b"fast");
-    send.connection_added(7, inbox_handle(slow_inbox), slow_id, false);
-    send.connection_added(8, inbox_handle(fast_inbox), fast_id, false);
+    add_peer(&mut send, 7, inbox_handle(slow_inbox), slow_id);
+    add_peer(&mut send, 8, inbox_handle(fast_inbox), fast_id);
 
     let submitter = send.submitter();
     submitter
@@ -138,7 +150,12 @@ fn default_router_releases_full_messages_outside_routing_lock() {
 
     let mut send = IdentitySend::new(SocketType::Router, &Options::default());
     let (producer, _consumer) = send_pipe(1);
-    send.connection_added(7, peer_handle(producer), Bytes::from_static(b"id"), false);
+    add_peer(
+        &mut send,
+        7,
+        peer_handle(producer),
+        Bytes::from_static(b"id"),
+    );
     let submitter = send.submitter();
     submitter
         .try_send_to_message(b"id", Message::single("full"))
@@ -171,17 +188,17 @@ async fn default_router_drops_full_lane_and_can_send_to_another_peer() {
         cancel: tokio_util::sync::CancellationToken::new(),
         routes: DirectRoutes::default(),
     };
-    send.connection_added(
+    add_peer(
+        &mut send,
         7,
         make_handle(data_inbox),
         Bytes::from_static(b"slow"),
-        false,
     );
-    send.connection_added(
+    add_peer(
+        &mut send,
         8,
         make_handle(fast_inbox),
         Bytes::from_static(b"fast"),
-        false,
     );
 
     let submitter = send.submitter();
@@ -236,7 +253,7 @@ async fn fallback_clones_have_separate_lanes_and_binding_copies_share_fifo() {
         cancel: tokio_util::sync::CancellationToken::new(),
         routes: DirectRoutes::default(),
     };
-    send.connection_added(7, handle, Bytes::from_static(b"id"), false);
+    add_peer(&mut send, 7, handle, Bytes::from_static(b"id"));
 
     let first = send.submitter();
     first.try_send(Message::multipart(["id", "first"])).unwrap();
@@ -297,7 +314,12 @@ async fn server_progress_wait_registers_without_an_application_identity_frame() 
         let options = Options::default().workload_profile(omq_proto::WorkloadProfile::Throughput);
         let mut send = IdentitySend::new(SocketType::Server, &options);
         let (producer, mut consumer) = send_pipe(1);
-        send.connection_added(7, peer_handle(producer), Bytes::from_static(b"peer"), false);
+        add_peer(
+            &mut send,
+            7,
+            peer_handle(producer),
+            Bytes::from_static(b"peer"),
+        );
 
         let submitter = send.submitter();
         let message = Message::single("body").with_routing_id(8);
@@ -323,11 +345,11 @@ async fn server_progress_wait_registers_without_an_application_identity_frame() 
             _ => {
                 send.connection_removed(7);
                 let (producer, consumer) = send_pipe(1);
-                send.connection_added(
+                add_peer(
+                    &mut send,
                     7,
                     peer_handle(producer),
                     Bytes::from_static(b"replacement"),
-                    false,
                 );
 
                 Some(consumer)
@@ -372,7 +394,12 @@ fn a_reply_beyond_the_hwm_is_dropped_outside_the_routing_lock() {
     let options = Options::default().workload_profile(omq_proto::WorkloadProfile::Throughput);
     let mut send = IdentitySend::new(SocketType::Rep, &options);
     let (producer, mut consumer) = send_pipe(1);
-    send.connection_added(7, peer_handle(producer), Bytes::from_static(b"peer"), false);
+    add_peer(
+        &mut send,
+        7,
+        peer_handle(producer),
+        Bytes::from_static(b"peer"),
+    );
 
     let submitter = send.submitter();
     let envelope = RepEnvelope::new();
@@ -417,7 +444,12 @@ fn latency_peer_keeps_fanring_admission() {
     assert!(send.needs_transmit_slot());
 
     let (producer, mut receiver) = crate::engine::peer_send_pipe(1, &omq_proto::Options::default());
-    send.connection_added(1, peer_handle(producer), Bytes::from_static(b"id"), false);
+    add_peer(
+        &mut send,
+        1,
+        peer_handle(producer),
+        Bytes::from_static(b"id"),
+    );
 
     let first = send.submitter();
     let second = first.clone();
@@ -455,7 +487,7 @@ fn try_send_reports_full_and_preserves_routing_frame() {
         },
     };
 
-    send.connection_added(1, handle, Bytes::from_static(b"id"), false);
+    add_peer(&mut send, 1, handle, Bytes::from_static(b"id"));
 
     submitter
         .try_send(Message::multipart([
@@ -483,7 +515,12 @@ fn closed_peer_pipe_is_not_a_closed_socket() {
     let submitter = send.submitter();
     let (pipe_tx, pipe_rx) = send_pipe(1);
     drop(pipe_rx);
-    send.connection_added(1, peer_handle(pipe_tx), Bytes::from_static(b"id"), false);
+    add_peer(
+        &mut send,
+        1,
+        peer_handle(pipe_tx),
+        Bytes::from_static(b"id"),
+    );
 
     submitter
         .try_send(Message::multipart([
@@ -515,7 +552,7 @@ fn full_peer_retry_preserves_all_frames_and_metadata() {
             let mut send = IdentitySend::new(SocketType::Peer, &options);
             let submitter = send.submitter();
             let (pipe_tx, mut pipe_rx) = send_pipe(1);
-            send.connection_added(1, peer_handle(pipe_tx), identity.clone(), false);
+            add_peer(&mut send, 1, peer_handle(pipe_tx), identity.clone());
 
             let bodies = [
                 Message::new(),
@@ -593,7 +630,12 @@ async fn progress_wait_observes_capacity_released_before_registration() {
         let mut send = IdentitySend::new(SocketType::Peer, &options);
         let submitter = send.submitter();
         let (pipe_tx, mut pipe_rx) = send_pipe(4);
-        send.connection_added(1, peer_handle(pipe_tx), Bytes::from_static(b"id"), false);
+        add_peer(
+            &mut send,
+            1,
+            peer_handle(pipe_tx),
+            Bytes::from_static(b"id"),
+        );
         let message = Message::multipart(["id", "body"]);
 
         for _ in 0..4 {
@@ -632,7 +674,12 @@ async fn registered_progress_wait_wakes_for_drain_close_and_identity_handover() 
             let mut send = IdentitySend::new(SocketType::Peer, &options);
             let submitter = send.submitter();
             let (pipe_tx, mut pipe_rx) = send_pipe(1);
-            send.connection_added(1, peer_handle(pipe_tx), Bytes::from_static(b"id"), false);
+            add_peer(
+                &mut send,
+                1,
+                peer_handle(pipe_tx),
+                Bytes::from_static(b"id"),
+            );
 
             let message = Message::multipart(["id", "body"]);
             submitter.try_send(message.clone()).unwrap();
@@ -656,11 +703,11 @@ async fn registered_progress_wait_wakes_for_drain_close_and_identity_handover() 
                 }
                 _ => {
                     let (replacement_tx, replacement_rx) = send_pipe(1);
-                    send.connection_added(
+                    add_peer(
+                        &mut send,
                         2,
                         peer_handle(replacement_tx),
                         Bytes::from_static(b"id"),
-                        false,
                     );
 
                     Some(replacement_rx)
@@ -690,7 +737,7 @@ async fn send_retry_changes_wait_queue_after_handover_before_registration() {
         let mut send = IdentitySend::new(SocketType::Peer, &options);
         let submitter = send.submitter();
         let (old_tx, _old_rx) = send_pipe(1);
-        send.connection_added(1, peer_handle(old_tx), Bytes::from_static(b"id"), false);
+        add_peer(&mut send, 1, peer_handle(old_tx), Bytes::from_static(b"id"));
         submitter
             .try_send(Message::multipart(["id", "old queued"]))
             .unwrap();
@@ -705,7 +752,7 @@ async fn send_retry_changes_wait_queue_after_handover_before_registration() {
         // Replacement and its old-queue notification happen before the retry
         // captures the old signal's generation. No further old wake will arrive.
         let (new_tx, mut new_rx) = send_pipe(1);
-        send.connection_added(2, peer_handle(new_tx), Bytes::from_static(b"id"), false);
+        add_peer(&mut send, 2, peer_handle(new_tx), Bytes::from_static(b"id"));
         submitter
             .try_send(Message::multipart(["id", "new queued"]))
             .unwrap();
@@ -752,7 +799,12 @@ async fn server_send_retry_changes_wait_queue_after_replacement() {
     let mut send = IdentitySend::new(SocketType::Server, &options);
     let submitter = send.submitter();
     let (old_tx, _old_rx) = send_pipe(1);
-    send.connection_added(7, peer_handle(old_tx), Bytes::from_static(b"peer"), false);
+    add_peer(
+        &mut send,
+        7,
+        peer_handle(old_tx),
+        Bytes::from_static(b"peer"),
+    );
     assert!(matches!(
         submitter.try_send_server_to(7, Message::single("old queued")),
         Ok(Ok(()))
@@ -770,7 +822,12 @@ async fn server_send_retry_changes_wait_queue_after_replacement() {
     send.connection_removed(7);
     let (mut new_tx, mut new_rx) = send_pipe(1);
     new_tx.try_send(Message::single("new queued")).unwrap();
-    send.connection_added(7, peer_handle(new_tx), Bytes::from_static(b"peer"), false);
+    add_peer(
+        &mut send,
+        7,
+        peer_handle(new_tx),
+        Bytes::from_static(b"peer"),
+    );
     let old_space = old_space.expect("pipe space signal");
     let seen = old_space.generation();
     assert!(old_space.changed_after(seen).now_or_never().is_none());
@@ -818,7 +875,7 @@ async fn pending_send_follows_full_replacement_until_it_drains() {
         let mut send = IdentitySend::new(SocketType::Peer, &options);
         let submitter = send.submitter();
         let (old_tx, _old_rx) = send_pipe(1);
-        send.connection_added(1, peer_handle(old_tx), Bytes::from_static(b"id"), false);
+        add_peer(&mut send, 1, peer_handle(old_tx), Bytes::from_static(b"id"));
         submitter
             .try_send(Message::multipart(["id", "old queued"]))
             .unwrap();
@@ -828,7 +885,7 @@ async fn pending_send_follows_full_replacement_until_it_drains() {
 
         let (mut new_tx, mut new_rx) = send_pipe(1);
         new_tx.try_send(Message::single("new queued")).unwrap();
-        send.connection_added(2, peer_handle(new_tx), Bytes::from_static(b"id"), false);
+        add_peer(&mut send, 2, peer_handle(new_tx), Bytes::from_static(b"id"));
         assert!(pending.as_mut().now_or_never().is_none());
         send.connection_removed(1);
         assert_eq!(send.peer_for_identity(&Bytes::from_static(b"id")), Some(2));
@@ -862,7 +919,7 @@ fn stale_disconnects_do_not_remove_replacement_peer_routes() {
 
         for id in 1..=64u64 {
             let (tx, mut rx) = send_pipe(1);
-            send.connection_added(id, peer_handle(tx), Bytes::from_static(b"id"), false);
+            add_peer(&mut send, id, peer_handle(tx), Bytes::from_static(b"id"));
             send.connection_removed(id - 1);
             assert_eq!(send.peer_for_identity(&Bytes::from_static(b"id")), Some(id));
             let body = Message::from_slice(&id.to_le_bytes());
@@ -888,7 +945,12 @@ async fn closed_peer_pipe_is_unroutable_when_mandatory() {
     let submitter = send.submitter();
     let (pipe_tx, pipe_rx) = send_pipe(1);
     drop(pipe_rx);
-    send.connection_added(1, peer_handle(pipe_tx), Bytes::from_static(b"id"), false);
+    add_peer(
+        &mut send,
+        1,
+        peer_handle(pipe_tx),
+        Bytes::from_static(b"id"),
+    );
 
     let error = submitter
         .send(Message::multipart([

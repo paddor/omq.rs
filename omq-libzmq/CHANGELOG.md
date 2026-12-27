@@ -7,10 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-27
+
 ### Added
 
 - `zmq_sendiov`, which failed with `ENOTSUP`. With `ZMQ_SNDMORE` it sends all
   buffers as the frames of one message, or none of them.
+
+### Changed
+
+- Require `omq-tokio` 0.46.0.
 
 ### Fixed
 

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.48.0] - 2026-12-27
+
 ### Breaking
 
 - `Options` and `ConnectionConfig` have a new hidden field for the C library.

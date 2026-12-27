@@ -7,8 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-27
+
 ### Changed
 
+- Require `omq-proto` 0.48.0 and `omq-shm` 0.16.0.
 - Tokio's `parking_lot` feature is off again.
 
 ### Fixed

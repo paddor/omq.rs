@@ -7,8 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-27
+
 ### Changed
 
+- Bundle `omq-tokio` 0.46.0 with lz4rip 0.12.23 and zrip 0.8.38, with all fixes
+  since 0.43.1.
 - `Poller.register()` watches `POLLIN | POLLOUT` by default, as in pyzmq. It was
   `POLLIN`, so a poll of a sender never returned. Pass `POLLIN` for sockets that
   you only want to receive from.

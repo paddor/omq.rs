@@ -6,8 +6,9 @@
 //! The only test in its binary: no other test may hold a lock at the fork.
 #![cfg(unix)]
 
-use std::sync::mpsc;
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use omq_tokio::{Context, Message, Options, SocketType};
 
@@ -17,19 +18,23 @@ const HANG_SECONDS: libc::c_uint = 20;
 /// What a socket does for logins and large compressed messages, and a message.
 fn work(ctx: &Context, rounds: usize) -> Result<(), String> {
     for _ in 0..rounds {
-        let (done, finished) = mpsc::channel();
+        let finished = Arc::new(AtomicUsize::new(0));
         for _ in 0..24 {
-            let done = done.clone();
+            let finished = finished.clone();
             ctx.handle().spawn_blocking(move || {
                 std::thread::sleep(Duration::from_millis(1));
-                let _ = done.send(());
+                finished.fetch_add(1, Ordering::Relaxed);
             });
         }
 
-        for _ in 0..24 {
-            finished
-                .recv_timeout(TIMEOUT)
-                .map_err(|e| format!("blocking work: {e}"))?;
+        // Not with a channel of the standard library: on macOS, a thread that
+        // waited for one crashes when it does so again in a forked child.
+        let end = Instant::now() + TIMEOUT;
+        while finished.load(Ordering::Relaxed) < 24 {
+            if Instant::now() > end {
+                return Err("blocking work did not finish".into());
+            }
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 

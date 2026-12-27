@@ -308,7 +308,8 @@ fn poll_reports_a_ready_descriptor_without_waiting() {
 }
 
 /// Urgent data on a TCP connection, or a GPIO interrupt, is `ZMQ_POLLPRI`.
-#[cfg(unix)]
+/// `poll` of macOS does not report the former.
+#[cfg(target_os = "linux")]
 #[test]
 fn poll_reports_urgent_data_on_a_descriptor() {
     use std::os::fd::AsRawFd;

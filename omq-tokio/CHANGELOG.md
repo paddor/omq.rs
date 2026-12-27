@@ -34,6 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A REQ no longer takes a message that it received before its request for the
   reply, as in libzmq. If its peer had sent two replies, each later request got
   the reply to the one before.
+- `send` of a PUB, XPUB, or RADIO with `OnMute::DropNewest` or
+  `OnMute::DropOldest` no longer hangs when it drops a message because an I/O
+  thread is behind, and the owner of the payload uses the same socket when it is
+  dropped. All other users of the socket hung, too.
 
 ## [0.45.1] - 2026-12-26
 

@@ -61,11 +61,13 @@ pub(super) struct LaneInput {
 }
 
 impl LaneInput {
-    fn publish(&mut self, msg: Message) {
-        let _ = self.tx.push(msg);
+    /// Returns the message if the worker has ended.
+    fn publish(&mut self, msg: Message) -> Option<Message> {
+        let unwanted = self.tx.push(msg).err();
         self.published += 1;
         self.tx.flush();
         self.signal.mark();
+        unwanted
     }
 }
 
@@ -409,16 +411,24 @@ impl FanOutLanes {
             return Err(omq_proto::TrySendError::Closed);
         }
 
-        self.publish(&mut dist, msg, admission)
-            .map_err(omq_proto::TrySendError::Full)
+        let unwanted = self
+            .publish(&mut dist, msg, admission)
+            .map_err(omq_proto::TrySendError::Full)?;
+        // Payload owners may publish when dropped.
+        drop(dist);
+        drop(unwanted);
+
+        Ok(())
     }
 
+    /// Returns the message if no lane takes it, for the caller to drop it
+    /// without the lock.
     fn publish(
         &self,
         dist: &mut LaneDistributor,
         msg: Message,
         admission: LaneAdmission,
-    ) -> core::result::Result<(), Message> {
+    ) -> core::result::Result<Option<Message>, Message> {
         let mut selected: SmallVec<[usize; 4]> = SmallVec::new();
         for (index, input) in dist.lanes.iter_mut().enumerate() {
             if !self.active_flags[index].load(Ordering::Acquire)
@@ -442,16 +452,15 @@ impl FanOutLanes {
 
         // This lock owns every producer. Capacity cannot be stolen between
         // admission and publication; a disconnected consumer may drop data.
-        if let Some(last) = selected.pop() {
-            for index in selected {
-                let input = &mut dist.lanes[index];
-                input.publish(msg.clone());
-            }
+        let Some(last) = selected.pop() else {
+            return Ok(Some(msg));
+        };
 
-            dist.lanes[last].publish(msg);
+        for index in selected {
+            dist.lanes[index].publish(msg.clone());
         }
 
-        Ok(())
+        Ok(dist.lanes[last].publish(msg))
     }
 
     /// Hand the changed mute policy to the lanes. It applies to every message
@@ -485,7 +494,12 @@ impl FanOutLanes {
                 let seen = dist.space.generation();
 
                 match self.publish(&mut dist, msg, admission) {
-                    Ok(()) => return true,
+                    Ok(unwanted) => {
+                        // As in `try_dispatch`.
+                        drop(dist);
+                        drop(unwanted);
+                        return true;
+                    }
                     Err(returned) => {
                         msg = returned;
                         (dist.space.clone(), seen)

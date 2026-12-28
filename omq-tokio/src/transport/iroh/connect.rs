@@ -37,8 +37,8 @@ impl Node {
         if let Some(addr) = options.connect_addr {
             target = target.with_ip_addr(addr);
         }
-        if !options.connect_relay().is_empty() {
-            target = target.with_relay_url(options.connect_relay().parse().map_err(network_error)?);
+        for relay in options.connect_relays() {
+            target = target.with_relay_url(relay.parse().map_err(network_error)?);
         }
         let connection = Accepted(
             self.endpoint()

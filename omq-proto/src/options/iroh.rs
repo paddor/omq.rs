@@ -1,4 +1,4 @@
-use std::{fmt, net::SocketAddr};
+use std::{collections::BTreeSet, fmt, net::SocketAddr};
 
 use crate::{Error, Result, proto::z85};
 
@@ -10,35 +10,67 @@ pub enum IrohRelayMode {
     /// Iroh's public relay map.
     #[default]
     Default,
-    /// The configured private relay URL.
+    /// The configured private relay URL or comma-separated list of URLs.
     Custom,
 }
 
-/// Ways to look up a peer's addresses. Each one also publishes the addresses
-/// of this node. All are on by default.
+/// How an Iroh discovery service participates in address lookup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum IrohDiscoveryMode {
+    /// Neither resolve nor publish through this service.
+    #[default]
+    Off,
+    /// Resolve peer addresses without publishing this node's own addresses.
+    Passive,
+    /// Resolve peer addresses and publish this node's own addresses.
+    Active,
+}
+
+impl IrohDiscoveryMode {
+    /// Returns `true` when this service resolves peer addresses.
+    #[must_use]
+    pub const fn resolves(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    /// Returns `true` when this service publishes this node's addresses.
+    #[must_use]
+    pub const fn publishes(self) -> bool {
+        matches!(self, Self::Active)
+    }
+}
+
+/// Ways to look up and publish peer addresses. All are active by default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct IrohDiscovery {
     /// n0's public DNS and Pkarr servers.
-    pub dns: bool,
+    pub dns: IrohDiscoveryMode,
     /// Multicast DNS on the local network.
-    pub mdns: bool,
+    pub mdns: IrohDiscoveryMode,
     /// The public Mainline DHT.
-    pub dht: bool,
+    pub dht: IrohDiscoveryMode,
 }
 
 impl IrohDiscovery {
     /// No discovery.
     pub const NONE: Self = Self {
-        dns: false,
-        mdns: false,
-        dht: false,
+        dns: IrohDiscoveryMode::Off,
+        mdns: IrohDiscoveryMode::Off,
+        dht: IrohDiscoveryMode::Off,
     };
 
-    /// Every discovery service.
+    /// Resolve peers through every discovery service without publishing this node.
+    pub const PASSIVE: Self = Self {
+        dns: IrohDiscoveryMode::Passive,
+        mdns: IrohDiscoveryMode::Passive,
+        dht: IrohDiscoveryMode::Passive,
+    };
+
+    /// Every discovery service active (resolving and publishing).
     pub const ALL: Self = Self {
-        dns: true,
-        mdns: true,
-        dht: true,
+        dns: IrohDiscoveryMode::Active,
+        mdns: IrohDiscoveryMode::Active,
+        dht: IrohDiscoveryMode::Active,
     };
 }
 
@@ -164,19 +196,25 @@ impl IrohOptions {
             .ok_or_else(|| invalid("secret key is required"))
     }
 
-    /// Normalized local relay URL, or empty for none.
+    /// Normalized local relay URL or comma-separated list, or empty for none.
     #[must_use]
     pub fn relay_url(&self) -> &str {
         &self.relay_url
     }
 
-    /// Configure a custom relay, preserving an explicitly disabled relay policy.
-    /// Clearing the URL restores the default relay policy.
+    /// Iterator over configured local relay URLs.
+    pub fn relay_urls(&self) -> impl Iterator<Item = &str> {
+        split_normalized(&self.relay_url)
+    }
+
+    /// Configure a custom relay URL or comma-separated list of relay URLs,
+    /// preserving an explicitly disabled relay policy. Clearing the URL
+    /// restores the default relay policy.
     ///
     /// # Errors
     /// Rejects invalid HTTP(S) URLs without changing the configuration.
     pub fn set_relay_url(&mut self, value: &str) -> Result<()> {
-        let normalized = normalize_url(value)?;
+        let normalized = normalize_urls(value)?;
         if normalized.is_empty() {
             self.relay_mode = IrohRelayMode::Default;
         } else if self.relay_mode != IrohRelayMode::Disabled {
@@ -186,18 +224,23 @@ impl IrohOptions {
         Ok(())
     }
 
-    /// Normalized remote relay hint, or empty for none.
+    /// Normalized remote relay hint or comma-separated list, or empty for none.
     #[must_use]
     pub fn connect_relay(&self) -> &str {
         &self.connect_relay
     }
 
-    /// Set or clear the outgoing peer's relay hint.
+    /// Iterator over configured outgoing peer relay hints.
+    pub fn connect_relays(&self) -> impl Iterator<Item = &str> {
+        split_normalized(&self.connect_relay)
+    }
+
+    /// Set or clear the outgoing peer's relay hint or comma-separated list of hints.
     ///
     /// # Errors
     /// Rejects invalid HTTP(S) URLs without changing the hint.
     pub fn set_connect_relay(&mut self, value: &str) -> Result<()> {
-        self.connect_relay = normalize_url(value)?;
+        self.connect_relay = normalize_urls(value)?;
         Ok(())
     }
 
@@ -214,15 +257,37 @@ impl IrohOptions {
     }
 }
 
-fn normalize_url(value: &str) -> Result<String> {
-    if value.is_empty() {
-        return Ok(String::new());
+fn split_normalized(value: &str) -> impl Iterator<Item = &str> {
+    value.split(',').filter(|entry| !entry.is_empty())
+}
+
+fn normalize_single_url(value: &str) -> Result<iroh_base::RelayUrl> {
+    if value.is_empty() || !value.contains("://") || value.chars().any(char::is_whitespace) {
+        return Err(invalid("relay URL"));
     }
     let url: iroh_base::RelayUrl = value.parse().map_err(|_| invalid("relay URL"))?;
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
         return Err(invalid("relay URL must use HTTP(S) and have a host"));
     }
-    Ok(url.as_str().trim_end_matches('/').to_owned())
+    url.as_str()
+        .trim_end_matches('/')
+        .parse()
+        .map_err(|_| invalid("relay URL"))
+}
+
+fn normalize_urls(value: &str) -> Result<String> {
+    if value.is_empty() {
+        return Ok(String::new());
+    }
+    let mut urls = BTreeSet::new();
+    for entry in value.split(',') {
+        urls.insert(normalize_single_url(entry.trim())?);
+    }
+    Ok(urls
+        .iter()
+        .map(|url| url.as_str().trim_end_matches('/'))
+        .collect::<Vec<_>>()
+        .join(","))
 }
 
 fn invalid(reason: &str) -> Error {

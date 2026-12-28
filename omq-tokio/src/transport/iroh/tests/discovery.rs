@@ -1,20 +1,61 @@
 use super::*;
 
+fn expected_lookup_count(discovery: IrohDiscovery) -> usize {
+    // Active DNS adds a publisher and two resolvers; passive DNS adds only the two resolvers.
+    let dns = match discovery.dns {
+        IrohDiscoveryMode::Off => 0,
+        IrohDiscoveryMode::Passive => 2,
+        IrohDiscoveryMode::Active => 3,
+    };
+    dns + usize::from(discovery.mdns.resolves()) + usize::from(discovery.dht.resolves())
+}
+
 #[tokio::test]
 async fn discovery_settings_install_only_the_selected_lookup_services() {
-    tokio::time::timeout(std::time::Duration::from_secs(15), async {
-        for seed in 0..8_u8 {
-            let discovery = IrohDiscovery {
-                dns: seed & 1 != 0,
-                mdns: seed & 2 != 0,
-                dht: seed & 4 != 0,
-            };
-            // DNS adds a publisher and two resolvers.
-            let count = usize::from(discovery.dns) * 3
-                + usize::from(discovery.mdns)
-                + usize::from(discovery.dht);
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        let modes = [
+            IrohDiscoveryMode::Off,
+            IrohDiscoveryMode::Passive,
+            IrohDiscoveryMode::Active,
+        ];
+        let cases = [
+            IrohDiscovery::NONE,
+            IrohDiscovery::PASSIVE,
+            IrohDiscovery::ALL,
+            IrohDiscovery {
+                dns: IrohDiscoveryMode::Passive,
+                ..IrohDiscovery::NONE
+            },
+            IrohDiscovery {
+                dns: IrohDiscoveryMode::Active,
+                ..IrohDiscovery::NONE
+            },
+            IrohDiscovery {
+                mdns: IrohDiscoveryMode::Passive,
+                ..IrohDiscovery::NONE
+            },
+            IrohDiscovery {
+                mdns: IrohDiscoveryMode::Active,
+                ..IrohDiscovery::NONE
+            },
+            IrohDiscovery {
+                dht: IrohDiscoveryMode::Passive,
+                ..IrohDiscovery::NONE
+            },
+            IrohDiscovery {
+                dht: IrohDiscoveryMode::Active,
+                ..IrohDiscovery::NONE
+            },
+            IrohDiscovery {
+                dns: modes[2],
+                mdns: modes[1],
+                dht: modes[0],
+            },
+        ];
+        for (idx, discovery) in cases.into_iter().enumerate() {
+            let count = expected_lookup_count(discovery);
             let registry = Registry::default();
-            let mut config = options(110 + seed);
+            let mut config = options(110 + idx as u8);
             config.discovery = discovery;
             let node = registry.acquire(&config).unwrap();
             let endpoint = node.endpoint().await.unwrap();

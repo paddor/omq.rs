@@ -45,11 +45,27 @@ fn relay_normalization_and_mode_transitions() {
         .set_relay_url("https://RELAY.example.com/path///")
         .unwrap();
     assert_eq!(options.relay_url(), "https://relay.example.com/path");
+    assert_eq!(
+        options.relay_urls().collect::<Vec<_>>(),
+        vec!["https://relay.example.com/path"]
+    );
     assert_eq!(options.relay_mode, IrohRelayMode::Custom);
+    options
+        .set_relay_url("https://B.example.com///, https://a.example.com/, https://a.example.com")
+        .unwrap();
+    assert_eq!(
+        options.relay_url(),
+        "https://a.example.com,https://b.example.com"
+    );
+    assert_eq!(
+        options.relay_urls().collect::<Vec<_>>(),
+        vec!["https://a.example.com", "https://b.example.com"]
+    );
     options.relay_mode = IrohRelayMode::Disabled;
     options.set_relay_url("http://127.0.0.1:3340/").unwrap();
     assert_eq!(options.relay_mode, IrohRelayMode::Disabled);
     options.set_relay_url("").unwrap();
+    assert!(options.relay_urls().next().is_none());
     assert_eq!(options.relay_mode, IrohRelayMode::Default);
     options.set_secret_key(&[1; 32]).unwrap();
     options.relay_mode = IrohRelayMode::Custom;
@@ -61,18 +77,56 @@ fn relay_normalization_and_mode_transitions() {
 #[test]
 fn invalid_urls_do_not_modify_configuration() {
     let mut options = IrohOptions::default();
-    for url in ["no-url", "ftp://host", "https://", "file:///tmp/relay"] {
+    for url in [
+        "no-url",
+        "ftp://host",
+        "https://",
+        "file:///tmp/relay",
+        ",",
+        "   ",
+        "https://a.example.com,",
+        ",https://a.example.com",
+        "https://a.example.com,,https://b.example.com",
+        "https://a.example.com,file:///tmp/relay",
+        "https://bad host.example.com",
+    ] {
         assert!(options.set_relay_url(url).is_err(), "{url}");
         assert!(options.set_connect_relay(url).is_err(), "{url}");
         assert_eq!(options.relay_mode, IrohRelayMode::Default);
         assert_eq!(options.relay_url(), "");
     }
     options
-        .set_connect_relay("http://localhost:3340///")
+        .set_connect_relay("http://localhost:3341///, http://localhost:3340/")
         .unwrap();
-    assert_eq!(options.connect_relay(), "http://localhost:3340");
+    assert_eq!(
+        options.connect_relay(),
+        "http://localhost:3340,http://localhost:3341"
+    );
+    assert_eq!(
+        options.connect_relays().collect::<Vec<_>>(),
+        vec!["http://localhost:3340", "http://localhost:3341"]
+    );
     options.set_connect_relay("").unwrap();
     assert_eq!(options.connect_relay(), "");
+    assert!(options.connect_relays().next().is_none());
+}
+
+#[test]
+fn discovery_modes_distinguish_resolving_and_publishing() {
+    assert!(!IrohDiscoveryMode::Off.resolves());
+    assert!(!IrohDiscoveryMode::Off.publishes());
+    assert!(IrohDiscoveryMode::Passive.resolves());
+    assert!(!IrohDiscoveryMode::Passive.publishes());
+    assert!(IrohDiscoveryMode::Active.resolves());
+    assert!(IrohDiscoveryMode::Active.publishes());
+    assert_eq!(
+        IrohDiscovery::PASSIVE,
+        IrohDiscovery {
+            dns: IrohDiscoveryMode::Passive,
+            mdns: IrohDiscoveryMode::Passive,
+            dht: IrohDiscoveryMode::Passive,
+        }
+    );
 }
 
 #[test]

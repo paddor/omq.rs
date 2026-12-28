@@ -1,11 +1,17 @@
 use super::*;
 
+use omq_proto::IrohDiscoveryMode;
+
 const DNS_ONLY: IrohDiscovery = IrohDiscovery {
-    dns: true,
+    dns: IrohDiscoveryMode::Active,
     ..IrohDiscovery::NONE
 };
 const MDNS_ONLY: IrohDiscovery = IrohDiscovery {
-    mdns: true,
+    mdns: IrohDiscoveryMode::Active,
+    ..IrohDiscovery::NONE
+};
+const MDNS_PASSIVE: IrohDiscovery = IrohDiscovery {
+    mdns: IrohDiscoveryMode::Passive,
     ..IrohDiscovery::NONE
 };
 
@@ -82,6 +88,21 @@ async fn hints_and_routing_options_do_not_split_nodes() {
     opts.set_relay_url("https://inactive.example.com").unwrap();
     assert_eq!(opts.relay_mode, IrohRelayMode::Disabled);
     assert!(Arc::ptr_eq(&node, &registry.acquire(&opts).unwrap()));
+
+    let mut multi_a = options(33);
+    multi_a.relay_mode = IrohRelayMode::Custom;
+    multi_a
+        .set_relay_url("https://b.example.com/, https://a.example.com")
+        .unwrap();
+    let mut multi_b = options(33);
+    multi_b.relay_mode = IrohRelayMode::Custom;
+    multi_b
+        .set_relay_url("https://a.example.com,https://b.example.com")
+        .unwrap();
+    assert!(Arc::ptr_eq(
+        &registry.acquire(&multi_a).unwrap(),
+        &registry.acquire(&multi_b).unwrap()
+    ));
 }
 
 #[tokio::test]

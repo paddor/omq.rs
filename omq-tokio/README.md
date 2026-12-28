@@ -101,14 +101,18 @@ with `iroh://*/service` to obtain the resolved public-key URI.
 
 By default, every Iroh node uses n0's public relays and publishes its addresses
 through n0's DNS, mDNS on the local network, and the Mainline DHT. This includes
-nodes that only connect. To use no public infrastructure, turn both off and
-give connecting sockets the peer's address:
+nodes that only connect. Set `options.iroh.discovery = IrohDiscovery::PASSIVE`
+to look up peers without publishing this node's own addresses, or turn both
+discovery and relays off and give connecting sockets the peer's address:
 
 ```rust
 options.iroh.discovery = IrohDiscovery::NONE;
 options.iroh.relay_mode = IrohRelayMode::Disabled;
 options.iroh.connect_addr = Some("192.0.2.1:5555".parse()?);
 ```
+
+Both `set_relay_url` and `set_connect_relay` accept either a single HTTP(S) URL
+or a comma-separated list of relay URLs.
 
 Sockets in one `Context` share nodes with identical identity, discovery, and
 relay settings, while each service runs ZMTP NULL over an authenticated QUIC

@@ -23,12 +23,15 @@ pub(super) struct DeferredDht {
 }
 
 impl DeferredDht {
-    pub(super) fn new(key: iroh::SecretKey) -> Self {
+    pub(super) fn new(key: Option<iroh::SecretKey>) -> Self {
         Self::start(move || {
-            DhtAddressLookup::builder()
-                .secret_key(key)
-                .build()
-                .map_err(|error| error.to_string())
+            let mut builder = DhtAddressLookup::builder();
+            if let Some(key) = key {
+                builder = builder.secret_key(key);
+            } else {
+                builder = builder.no_publish();
+            }
+            builder.build().map_err(|error| error.to_string())
         })
     }
 

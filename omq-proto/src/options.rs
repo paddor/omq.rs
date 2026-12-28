@@ -16,7 +16,7 @@ mod ip_allowlist;
 #[cfg(feature = "iroh")]
 mod iroh;
 #[cfg(feature = "iroh")]
-pub use iroh::{IrohDiscovery, IrohOptions, IrohRelayMode};
+pub use iroh::{IrohDiscovery, IrohDiscoveryMode, IrohOptions, IrohRelayMode};
 mod libzmq;
 mod queue;
 mod receive;

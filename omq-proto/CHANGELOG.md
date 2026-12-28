@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.49.0] - 2026-12-28
+
 ### Breaking
 
 - `IrohDiscovery::{dns, mdns, dht}` changed from `bool` to `IrohDiscoveryMode`

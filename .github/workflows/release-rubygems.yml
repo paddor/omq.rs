@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ruby: ['3.3', '4.0']
+        ruby: ['3.3', '4.1']
     steps:
       - uses: actions/checkout@v7
         with:
@@ -49,7 +49,7 @@ jobs:
           persist-credentials: false
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: '4.0'
+          ruby-version: '4.1'
           bundler-cache: true
           working-directory: bindings/ruby
       - name: Verify tag version

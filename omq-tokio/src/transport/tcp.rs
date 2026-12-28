@@ -62,16 +62,19 @@ impl TcpTransport {
 
         let addr = super::dns::bind_addr(host, *port).await?;
         let listener = reuse_addr_bind(addr, options)?;
-        let local = listener.local_addr()?;
-        let bound = Endpoint::Tcp {
-            host: Host::Ip(local.ip()),
-            port: local.port(),
-        };
+        let endpoint = endpoint_of(listener.local_addr()?);
 
         Ok(TcpListener {
             inner: listener,
-            endpoint: bound,
+            endpoint,
         })
+    }
+}
+
+pub(crate) fn endpoint_of(local: SocketAddr) -> Endpoint {
+    Endpoint::Tcp {
+        host: Host::Ip(local.ip()),
+        port: local.port(),
     }
 }
 
@@ -80,6 +83,25 @@ impl TcpTransport {
 pub struct TcpListener {
     inner: TokioTcpListener,
     endpoint: Endpoint,
+}
+
+impl TcpListener {
+    /// Accept on a socket that already listens. Its backlog stays, the buffer
+    /// sizes of `options` apply as in [`reuse_addr_bind`].
+    pub(crate) fn adopt(
+        listener: std::net::TcpListener,
+        endpoint: Endpoint,
+        options: &Options,
+    ) -> Result<Self> {
+        listener.set_nonblocking(true)?;
+        options.apply_bind_device(&listener)?;
+        let _ = options.apply_socket_buffers(&listener);
+
+        Ok(Self {
+            inner: TokioTcpListener::from_std(listener)?,
+            endpoint,
+        })
+    }
 }
 
 impl Listener for TcpListener {

@@ -211,6 +211,34 @@ impl SocketFile {
     }
 }
 
+#[cfg(unix)]
+impl IpcListener {
+    /// Accept on a socket that already listens. Its file belongs to whoever
+    /// bound it and stays on drop.
+    pub(crate) fn adopt(
+        listener: std::os::unix::net::UnixListener,
+        endpoint: Endpoint,
+    ) -> Result<Self> {
+        let ident = match &endpoint {
+            Endpoint::Ipc(IpcPath::Filesystem(path)) => path.display().to_string(),
+            Endpoint::Ipc(IpcPath::Abstract(name)) => format!("@{name}"),
+            other => {
+                return Err(Error::InvalidEndpoint(format!(
+                    "ipc transport got non-ipc endpoint: {other}"
+                )));
+            }
+        };
+        listener.set_nonblocking(true)?;
+
+        Ok(Self {
+            inner: TokioUnixListener::from_std(listener)?,
+            endpoint,
+            socket_file: None,
+            ident: PeerIdent::Path(ident),
+        })
+    }
+}
+
 /// Bound IPC listener (Windows).
 /// Stores the pipe name to create new server instances for each connection.
 #[cfg(target_os = "windows")]

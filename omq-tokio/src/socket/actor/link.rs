@@ -80,6 +80,11 @@ pub(crate) enum SocketCommand {
         overrides: EndpointOverrides,
         ack: oneshot::Sender<Result<Endpoint>>,
     },
+    /// Bind to a socket that already listens.
+    BindListener {
+        listener: crate::transport::StdListener,
+        ack: oneshot::Sender<Result<Endpoint>>,
+    },
     Connect {
         endpoint: Endpoint,
         overrides: EndpointOverrides,

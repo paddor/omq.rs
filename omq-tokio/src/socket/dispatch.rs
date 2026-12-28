@@ -13,6 +13,7 @@ use std::sync::Arc;
 use omq_proto::endpoint::{Endpoint, Host};
 use omq_proto::error::{Error, Result};
 
+use crate::transport::std_listener::Adopted;
 use crate::transport::{
     InprocConn, InprocPeerSnapshot, IpcTransport, Listener as _, PeerIdent, TcpTransport,
     Transport as _, inproc as inproc_transport,
@@ -183,6 +184,18 @@ impl AnyListener {
                 })
             }
         }
+    }
+}
+
+impl From<Adopted> for BoundListener {
+    fn from(adopted: Adopted) -> Self {
+        let listener = match adopted {
+            Adopted::Tcp(listener) => AnyListener::Tcp(listener),
+            #[cfg(unix)]
+            Adopted::Ipc(listener) => AnyListener::Ipc(listener),
+        };
+        let endpoint = listener.local_endpoint().clone();
+        Self { listener, endpoint }
     }
 }
 

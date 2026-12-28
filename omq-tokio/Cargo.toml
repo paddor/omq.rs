@@ -134,6 +134,10 @@ path = "tests/copy_budget.rs"
 required-features = ["copy-stats"]
 
 [[test]]
+name = "omq_bind_listener"
+path = "tests/bind_listener.rs"
+
+[[test]]
 name = "omq_send_ready"
 path = "tests/send_ready.rs"
 

@@ -190,6 +190,15 @@ impl Socket {
         self.ctx.block_on(async move { s.bind(endpoint).await })
     }
 
+    /// Accept connections on a socket that already listens. See
+    /// [`Socket::bind_listener`](crate::Socket::bind_listener).
+    pub fn bind_listener(&self, listener: impl Into<crate::StdListener>) -> Result<Endpoint> {
+        let listener = listener.into();
+        let s = self.inner.clone_shared();
+        self.ctx
+            .block_on(async move { s.bind_listener(listener).await })
+    }
+
     /// Bind a URI string or typed endpoint before `timeout` elapses.
     pub fn bind_timeout(
         &self,

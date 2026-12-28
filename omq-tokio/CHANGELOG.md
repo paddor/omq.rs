@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Multi-relay custom home relay pools (`RelayMode::custom`) and multi-relay
   connect hints via comma-separated URLs in `IrohOptions::set_relay_url` and
   `set_connect_relay`.
+- `Socket::bind_listener` accepts connections on a TCP or Unix socket that
+  already listens, for example one inherited from a supervisor.
 
 ### Fixed
 

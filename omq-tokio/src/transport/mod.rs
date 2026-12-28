@@ -105,6 +105,7 @@ pub(crate) mod quic;
 pub(crate) mod setup;
 #[cfg(target_os = "linux")]
 pub(crate) mod shm;
+pub(crate) mod std_listener;
 pub(crate) mod stream_raw;
 pub mod tcp;
 #[cfg(any(feature = "ws", feature = "quic"))]
@@ -115,6 +116,7 @@ pub use backoff::{Canceled, dial_with_backoff};
 pub use inproc::{InprocConn, InprocListener};
 pub use ipc::IpcTransport;
 pub use omq_proto::inproc::{InboundFrame, InprocPeerSnapshot};
+pub use std_listener::StdListener;
 pub use tcp::TcpTransport;
 
 #[cfg(feature = "ws")]

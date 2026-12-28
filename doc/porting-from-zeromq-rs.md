@@ -73,7 +73,7 @@ High-water marks count messages, not bytes. With large messages, lower them.
 | `&mut self` methods | `&self` methods |
 | `split()`, or an `Arc<Mutex<_>>` around the socket | `socket.clone()`, one per task |
 | `bind` returns `Endpoint` | The same, with the real port for `:0` |
-| `bind_listener` | No equivalent |
+| `bind_listener` | The same, also with abstract Unix sockets. The socket file stays on close |
 | `unbind(endpoint)` | `unbind(endpoint)`; also `disconnect(endpoint)` |
 | `close()` returns `Vec<ZmqError>` | `close()` returns `Result<()>` |
 | `subscribe(&str)` | `subscribe(prefix)`, any bytes |

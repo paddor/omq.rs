@@ -59,6 +59,7 @@ High-water marks count messages, not bytes. With large messages, lower them.
 | --- | --- | --- | --- |
 | `connect` without a listener | Waits, then `ConnectTimeout` (30 s) | Returns at once, dials in the background | `wait_connected(1, timeout)` |
 | Peer restarts | Only SUB and XSUB reconnect | Every connecting socket reconnects | `ReconnectPolicy::Disabled` |
+| Messages left from a peer that restarted | Come before those of its new connection | May mix with them, as each connection keeps only its own order | One socket per connection, with `ReconnectPolicy::Disabled` |
 
 ## API
 

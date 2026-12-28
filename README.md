@@ -209,6 +209,8 @@ Pure implementations speak ZMTP without the Rust engine:
 - [doc/bindings.md](doc/bindings.md): C and language bindings.
 - [doc/libzmq/semantics.md](doc/libzmq/semantics.md): exact compatibility
   notes for no-peer sends, linger, and HWM.
+- [doc/porting-from-zeromq-rs.md](doc/porting-from-zeromq-rs.md): what changes
+  when you port from the `zeromq` crate (zmq.rs).
 - [doc/lz4-rfc.md](doc/lz4-rfc.md): LZ4 compression transport wire
   format and dictionary shipping rules.
 - [doc/zstd-rfc.md](doc/zstd-rfc.md): Zstd compression transport wire

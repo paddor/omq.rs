@@ -146,3 +146,5 @@ their order; clone once per sending task, not per message.
 - [doc/bindings.md](doc/bindings.md): C and other languages.
 - [doc/libzmq/semantics.md](doc/libzmq/semantics.md): differences from
   libzmq.
+- [doc/porting-from-zeromq-rs.md](doc/porting-from-zeromq-rs.md): porting from
+  the `zeromq` crate (zmq.rs).

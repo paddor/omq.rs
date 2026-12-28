@@ -336,8 +336,10 @@ impl Socket {
             };
 
             // No wait at all without time for one: a timer takes a tick.
+            let relieved = backlog.clone().relieved();
             let in_time = timeout != Some(std::time::Duration::ZERO)
-                && tokio::time::timeout_at(deadline, backlog.clone().relieved())
+                && self
+                    .timer(|| tokio::time::timeout_at(deadline, relieved))
                     .await
                     .is_ok();
             if !in_time {

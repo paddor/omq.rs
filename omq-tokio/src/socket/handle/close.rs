@@ -127,7 +127,8 @@ impl Socket {
             // Include admission: a full protocol inbox can block the actor's
             // current command before it can start its own linger timer.
             if let Some(duration) = effective_linger {
-                if let Ok(result) = tokio::time::timeout(duration, complete).await {
+                let complete = self.timer(|| tokio::time::timeout(duration, complete));
+                if let Ok(result) = complete.await {
                     Some(result)
                 } else {
                     self.inner.cancel.cancel();
@@ -190,7 +191,8 @@ impl Socket {
         let ended = self.drop_abandoned_queues_until(task);
         match linger {
             Some(duration) => {
-                if tokio::time::timeout(duration, ended).await.is_err() {
+                let ended = self.timer(|| tokio::time::timeout(duration, ended));
+                if ended.await.is_err() {
                     self.inner.cancel.cancel();
                 }
             }

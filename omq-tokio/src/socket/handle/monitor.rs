@@ -92,10 +92,9 @@ impl Socket {
 
             match deadline {
                 Some(deadline) => {
-                    if tokio::time::timeout_at(deadline, changed.changed_after(seen))
-                        .await
-                        .is_err()
-                    {
+                    let changed = changed.changed_after(seen);
+                    let changed = self.timer(|| tokio::time::timeout_at(deadline, changed));
+                    if changed.await.is_err() {
                         return Err(Error::Timeout);
                     }
                 }
@@ -130,8 +129,8 @@ impl Socket {
 
             let now = tokio::time::Instant::now();
             let poll_deadline = now + std::time::Duration::from_millis(5);
-            tokio::time::sleep_until(deadline.map_or(poll_deadline, |d| d.min(poll_deadline)))
-                .await;
+            let next = deadline.map_or(poll_deadline, |d| d.min(poll_deadline));
+            self.timer(|| tokio::time::sleep_until(next)).await;
         }
     }
 

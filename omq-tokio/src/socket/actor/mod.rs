@@ -686,6 +686,10 @@ impl SocketDriver {
             } => {
                 self.handle_bind_command(endpoint, overrides, ack).await;
             }
+            SocketCommand::BindListener { listener, ack } => {
+                self.keep_properties_from_now_on();
+                let _ = ack.send(self.bind_listener(listener));
+            }
             SocketCommand::Connect {
                 endpoint,
                 overrides,

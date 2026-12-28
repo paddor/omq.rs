@@ -1,5 +1,6 @@
 use super::Socket;
 use crate::socket::actor::{EndpointOverrides, SocketCommand};
+use crate::transport::StdListener;
 use futures::channel::oneshot;
 use omq_proto::{
     endpoint::Endpoint,
@@ -54,6 +55,26 @@ impl Socket {
             EndpointOverrides::default(),
         )
         .await
+    }
+
+    /// Accept connections on `listener`, a TCP or Unix socket that already
+    /// listens, for example one that a supervisor passed on. Returns its
+    /// `tcp://` or `ipc://` endpoint.
+    ///
+    /// The listen backlog is the one the listener was opened with. The file of
+    /// a Unix socket stays when this socket closes.
+    ///
+    /// # Errors
+    /// Returns an error for invalid configuration, a Unix socket without a
+    /// usable address, or a closed socket.
+    pub async fn bind_listener(&self, listener: impl Into<StdListener>) -> Result<Endpoint> {
+        self.inner.payload_pools.freeze();
+        let listener = listener.into();
+        let resolved = self
+            .request(|ack| SocketCommand::BindListener { listener, ack })
+            .await??;
+        *self.inner.last_bound_endpoint.write().unwrap() = Some(resolved.clone());
+        Ok(resolved)
     }
 
     /// Bind a URI string or typed endpoint with a compression-parameter snapshot.

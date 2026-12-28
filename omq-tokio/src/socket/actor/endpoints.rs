@@ -488,11 +488,7 @@ impl SocketDriver {
                 .await;
         }
 
-        if self.socket_type == SocketType::Stream && !endpoint.is_tcp_family() {
-            return Err(Error::Protocol(
-                "STREAM sockets only support tcp:// endpoints".into(),
-            ));
-        }
+        self.reject_stream_without_tcp(&endpoint)?;
 
         if matches!(endpoint, Endpoint::Udp { .. }) {
             let resolved = self.bind_udp(&endpoint, &options)?;
@@ -520,6 +516,30 @@ impl SocketDriver {
         let resolved = self.start_listener(bound, options, cancel);
         self.endpoints.note_bound(endpoint, &resolved);
         Ok(resolved)
+    }
+
+    /// Accept connections on a socket that already listens.
+    pub(super) fn bind_listener(
+        &mut self,
+        listener: crate::transport::StdListener,
+    ) -> Result<Endpoint> {
+        let endpoint = listener.endpoint()?;
+        let options = self.capture_bind_options(&endpoint, EndpointOverrides::default())?;
+        self.validate_setup_options(&endpoint, &options)?;
+        self.reject_stream_without_tcp(&endpoint)?;
+
+        let bound = listener.adopt(endpoint, &options)?.into();
+        let cancel = self.link.cancel.child_token();
+        Ok(self.start_listener(bound, options, cancel))
+    }
+
+    fn reject_stream_without_tcp(&self, endpoint: &Endpoint) -> Result<()> {
+        if self.socket_type == SocketType::Stream && !endpoint.is_tcp_family() {
+            return Err(Error::Protocol(
+                "STREAM sockets only support tcp:// endpoints".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Listener-side carrier settings, sharing the inbound setup admission.

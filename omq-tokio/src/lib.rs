@@ -56,6 +56,7 @@ pub use omq_proto::{SubscriptionAdmission, SubscriptionRequest};
 /// Preallocate shared-memory storage in an ordinary `PayloadPool` (Linux).
 #[cfg(target_os = "linux")]
 pub use omq_shm::payload_pool as shm_payload_pool;
+pub use transport::StdListener;
 #[cfg(feature = "dart")]
 pub use transport::dart::{DartCapabilities, DartStats};
 

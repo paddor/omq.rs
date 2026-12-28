@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-28
+
 ### Breaking
 
 - `IrohDiscovery::{dns, mdns, dht}` changed from `bool` to `IrohDiscoveryMode`
@@ -24,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `set_connect_relay`.
 - `Socket::bind_listener` accepts connections on a TCP or Unix socket that
   already listens, for example one inherited from a supervisor.
+
+### Changed
+
+- Require `omq-proto` 0.49.0 and `omq-shm` 0.17.0.
 
 ### Fixed
 

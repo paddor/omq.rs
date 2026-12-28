@@ -458,13 +458,20 @@ async fn output_framed_during_a_short_codec_write_stays_behind_its_tail() {
 
     tokio::select! {
         biased;
-        result = write_driver_progress(
-            &mut writer,
-            &mut eq,
-            &mut pending,
-            &mut connection,
-            &mut heartbeat,
-        ) => panic!("stalled write unexpectedly completed: {result:?}"),
+        // A write ends early on a thread that loses its processor.
+        result = async {
+            while connection.has_pending_transmit() {
+                write_driver_progress(
+                    &mut writer,
+                    &mut eq,
+                    &mut pending,
+                    &mut connection,
+                    &mut heartbeat,
+                )
+                .await?;
+            }
+            std::io::Result::Ok(())
+        } => panic!("stalled write unexpectedly completed: {result:?}"),
         () = tokio::time::sleep(Duration::from_millis(10)) => {}
     }
     assert!(connection.has_pending_transmit(), "the write was not short");

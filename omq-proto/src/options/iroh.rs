@@ -209,7 +209,8 @@ impl IrohOptions {
 
     /// Configure a custom relay URL or comma-separated list of relay URLs,
     /// preserving an explicitly disabled relay policy. Clearing the URL
-    /// restores the default relay policy.
+    /// restores the default relay policy. Individual URLs cannot contain
+    /// literal commas.
     ///
     /// # Errors
     /// Rejects invalid HTTP(S) URLs without changing the configuration.
@@ -235,7 +236,8 @@ impl IrohOptions {
         split_normalized(&self.connect_relay)
     }
 
-    /// Set or clear the outgoing peer's relay hint or comma-separated list of hints.
+    /// Set or clear the outgoing peer's relay hint or comma-separated list of
+    /// hints. Individual URLs cannot contain literal commas.
     ///
     /// # Errors
     /// Rejects invalid HTTP(S) URLs without changing the hint.

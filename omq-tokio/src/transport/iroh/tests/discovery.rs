@@ -13,11 +13,6 @@ fn expected_lookup_count(discovery: IrohDiscovery) -> usize {
 #[tokio::test]
 async fn discovery_settings_install_only_the_selected_lookup_services() {
     tokio::time::timeout(std::time::Duration::from_secs(20), async {
-        let modes = [
-            IrohDiscoveryMode::Off,
-            IrohDiscoveryMode::Passive,
-            IrohDiscoveryMode::Active,
-        ];
         let cases = [
             IrohDiscovery::NONE,
             IrohDiscovery::PASSIVE,
@@ -47,9 +42,9 @@ async fn discovery_settings_install_only_the_selected_lookup_services() {
                 ..IrohDiscovery::NONE
             },
             IrohDiscovery {
-                dns: modes[2],
-                mdns: modes[1],
-                dht: modes[0],
+                dns: IrohDiscoveryMode::Active,
+                mdns: IrohDiscoveryMode::Passive,
+                dht: IrohDiscoveryMode::Off,
             },
         ];
         for (idx, discovery) in cases.into_iter().enumerate() {

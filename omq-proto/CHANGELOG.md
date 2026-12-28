@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- `IrohDiscovery::{dns, mdns, dht}` changed from `bool` to `IrohDiscoveryMode`
+  (`true` -> `IrohDiscoveryMode::Active`, `false` -> `IrohDiscoveryMode::Off`).
+- `IrohOptions::set_relay_url` and `set_connect_relay` now split on commas, so
+  relay URLs in those fields cannot contain literal commas.
+
+### Added
+
+- `IrohDiscoveryMode::Passive` and `IrohDiscovery::PASSIVE` to resolve peers
+  without publishing the local node's addresses.
+- Comma-separated relay URL lists in `IrohOptions::set_relay_url` and
+  `set_connect_relay`, with `relay_urls()` and `connect_relays()` iterators.
+
 ## [0.48.0] - 2026-12-27
 
 ### Breaking

@@ -175,3 +175,43 @@ async fn mdns_discovers_a_peer_without_connect_hints_or_relays() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn a_passive_mdns_node_is_not_discoverable() {
+    let registry = Arc::new(Registry::default());
+    let mut hidden = options(77);
+    hidden.discovery = MDNS_PASSIVE;
+    let mut visible = options(78);
+    visible.discovery = MDNS_ONLY;
+    let mut seeker = options(79);
+    seeker.discovery = MDNS_ONLY;
+    let hidden = registry.acquire(&hidden).unwrap();
+    let visible = registry.acquire(&visible).unwrap();
+    let seeker = registry.acquire(&seeker).unwrap();
+    hidden.endpoint().await.unwrap();
+    visible.endpoint().await.unwrap();
+    let lookup = seeker.endpoint().await.unwrap().address_lookup().unwrap();
+    let find = |node: &Node| {
+        let id = iroh::PublicKey::from_bytes(&node.public_key).unwrap();
+        let mut found = Box::pin(lookup.resolve(id));
+        async move {
+            tokio::time::timeout(Duration::from_secs(12), async {
+                loop {
+                    match futures::StreamExt::next(&mut found).await {
+                        Some(Ok(Ok(_))) => return true,
+                        Some(_) => {}
+                        None => return false,
+                    }
+                }
+            })
+            .await
+            .unwrap_or(false)
+        }
+    };
+    let (sees_visible, sees_hidden) = tokio::join!(find(&visible), find(&hidden));
+    hidden.close().await;
+    visible.close().await;
+    seeker.close().await;
+    assert!(sees_visible, "control: an active node is found");
+    assert!(!sees_hidden, "a passive node was found");
+}

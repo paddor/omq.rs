@@ -137,7 +137,7 @@ impl Socket {
         prepare_options(socket_type, &mut options)?;
         let tuning = recv_tuning(socket_type, &options);
 
-        let cancel = CancellationToken::new();
+        let (cancel, ended) = (CancellationToken::new(), CancellationToken::new());
         let (cmd_tx, cmd_rx) = mpsc::channel(options.send_queue_capacity().max(16));
         let driver_linger = options.linger;
         let monitor = MonitorPublisher::new(options.monitor_capacity);
@@ -177,7 +177,6 @@ impl Socket {
         #[cfg(feature = "dart")]
         let dart = driver.dart.clone();
         let payload_pools = driver.resources.payload_pools.clone();
-        let ended = CancellationToken::new();
         let actor_task = spawn_driver(driver, placement.io_pool, ended.clone().drop_guard());
 
         Ok(Self {
@@ -185,6 +184,7 @@ impl Socket {
             receive_handle: recv.receive_handle,
             inner: Arc::new(Inner {
                 socket_type,
+                runtime: tokio::runtime::Handle::current(),
                 payload_pools,
                 #[cfg(feature = "dart")]
                 dart,

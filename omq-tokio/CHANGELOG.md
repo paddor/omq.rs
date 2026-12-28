@@ -23,6 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   connect hints via comma-separated URLs in `IrohOptions::set_relay_url` and
   `set_connect_relay`.
 
+### Fixed
+
+- `Socket::wait_connected`, `wait_subscribed`, and `close` with a linger no
+  longer panic when they are awaited outside a Tokio runtime.
+
 ## [0.46.0] - 2026-12-27
 
 ### Changed

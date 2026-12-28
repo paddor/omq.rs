@@ -75,6 +75,8 @@ pub struct Socket {
 #[derive(Debug)]
 struct Inner {
     socket_type: SocketType,
+    /// The runtime that the socket was created on.
+    runtime: tokio::runtime::Handle,
     payload_pools: Arc<super::pools::Configuration>,
     #[cfg(feature = "dart")]
     dart: Arc<crate::transport::dart::SocketState>,
@@ -105,6 +107,14 @@ impl AsRef<Self> for Socket {
 }
 
 impl Socket {
+    /// Create a timer. It belongs to the runtime of the caller, or outside
+    /// Tokio to the one of the socket. Awaiting it needs no runtime.
+    fn timer<T>(&self, create: impl FnOnce() -> T) -> T {
+        let outside = tokio::runtime::Handle::try_current().is_err();
+        let _entered = outside.then(|| self.inner.runtime.enter());
+        create()
+    }
+
     /// Set shared receive payload storage before the first bind/connect.
     /// Supplies incomplete bodies, reassembly, and supported decode destinations;
     /// contiguous buffered bodies keep their existing byte views.

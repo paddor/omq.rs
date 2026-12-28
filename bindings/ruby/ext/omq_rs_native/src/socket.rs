@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use bytes::Bytes;
-use rb_sys::{VALUE, rb_data_type_struct__bindgen_ty_1, rb_data_type_t, size_t};
+use rb_sys::{VALUE, rb_data_type_t, size_t};
 
 use crate::error::map_err;
 use crate::notify::{PipeNotify, Signals};
@@ -59,19 +59,16 @@ fn rust_socket_data_type() -> *const rb_data_type_t {
 }
 
 fn make_rust_socket_data_type() -> rb_data_type_t {
-    rb_data_type_t {
-        wrap_struct_name: c"omqrs_native_socket".as_ptr(),
-        function: rb_data_type_struct__bindgen_ty_1 {
-            dmark: Some(rust_socket_mark),
-            dfree: Some(rust_socket_free),
-            dsize: Some(rust_socket_size),
-            dcompact: None,
-            reserved: [std::ptr::null_mut(); 1],
-        },
-        parent: std::ptr::null(),
-        data: std::ptr::null_mut(),
-        flags: 1,
-    }
+    // Zero what isn't set here, whichever fields this Ruby has: 4.1 added some.
+    let mut data_type: rb_data_type_t = unsafe { std::mem::zeroed() };
+
+    data_type.wrap_struct_name = c"omqrs_native_socket".as_ptr();
+    data_type.function.dmark = Some(rust_socket_mark);
+    data_type.function.dfree = Some(rust_socket_free);
+    data_type.function.dsize = Some(rust_socket_size);
+    data_type.flags = 1;
+
+    data_type
 }
 
 unsafe extern "C" fn rust_socket_mark(ptr: *mut c_void) {

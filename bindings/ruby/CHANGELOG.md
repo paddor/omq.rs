@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Compile on Ruby 4.1, which added fields to the C struct that describes a
+  native type.
+
 ## [0.3.10] - 2026-12-27
 
 ### Changed

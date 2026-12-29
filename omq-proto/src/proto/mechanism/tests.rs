@@ -146,6 +146,32 @@ fn null_surfaces_error_reason() {
 }
 
 #[test]
+fn error_reason_cannot_inject_log_lines() {
+    let mut m = NullMechanism::new();
+    let mut out = Vec::new();
+    m.start(&mut out, PeerProperties::default()).unwrap();
+
+    let err = m
+        .on_command(
+            Command::Unknown {
+                name: bytes::Bytes::from_static(b"ERROR"),
+                body: bytes::Bytes::from_static(b"\x0c\x1b[2Jno\r\nline"),
+            },
+            &mut out,
+        )
+        .unwrap_err();
+
+    assert_eq!(
+        err.to_string(),
+        "handshake failed: NULL peer sent ERROR:  [2Jno  line"
+    );
+    let Error::HandshakeRefused(refusal) = err else {
+        panic!("expected HandshakeRefused, got {err:?}");
+    };
+    assert_eq!(refusal.reason, "\x1b[2Jno\r\nline");
+}
+
+#[test]
 fn wrapper_name_null() {
     let m = SecurityMechanism::Null(NullMechanism::new());
     assert_eq!(m.name(), MechanismName::NULL);

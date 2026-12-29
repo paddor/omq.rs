@@ -6,6 +6,7 @@ use std::{
 };
 
 use futures::future::BoxFuture;
+use omq_proto::peer_text;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use super::{Node, accept::Ready};
@@ -55,8 +56,7 @@ impl AsyncRead for NetworkStream {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        AsyncRead::poll_read(Pin::new(&mut self.ready.recv), cx, buf)
-            .map_err(super::sanitize_io_error)
+        AsyncRead::poll_read(Pin::new(&mut self.ready.recv), cx, buf).map_err(peer_text::io_error)
     }
 }
 
@@ -66,12 +66,11 @@ impl AsyncWrite for NetworkStream {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        AsyncWrite::poll_write(Pin::new(&mut self.ready.send), cx, buf)
-            .map_err(super::sanitize_io_error)
+        AsyncWrite::poll_write(Pin::new(&mut self.ready.send), cx, buf).map_err(peer_text::io_error)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        AsyncWrite::poll_flush(Pin::new(&mut self.ready.send), cx).map_err(super::sanitize_io_error)
+        AsyncWrite::poll_flush(Pin::new(&mut self.ready.send), cx).map_err(peer_text::io_error)
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -86,7 +85,7 @@ impl AsyncWrite for NetworkStream {
                     Err(StoppedError::ConnectionLost(ConnectionError::ApplicationClosed(
                         close,
                     ))) if close.error_code.into_inner() == 0 => return Ok(()),
-                    Err(error) => return Err(io::Error::other(super::sanitize_error(&error))),
+                    Err(error) => return Err(io::Error::other(peer_text::describe(&error))),
                     Ok(Some(_)) => {
                         return Err(io::Error::new(
                             io::ErrorKind::BrokenPipe,

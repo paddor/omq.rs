@@ -3,7 +3,7 @@ use super::{
     accept::{Accepted, Ready},
     network_error,
 };
-use omq_proto::{Error, IrohAddress, IrohOptions, Result};
+use omq_proto::{Error, IrohAddress, IrohOptions, Result, peer_text};
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -74,14 +74,14 @@ fn connect_error(error: iroh::endpoint::ConnectError) -> Error {
         }
         | ConnectError::Connection { source, .. } => {
             if let Some(kind) = retryable_close(source) {
-                return std::io::Error::new(kind, super::sanitize_error(&error)).into();
+                return std::io::Error::new(kind, peer_text::sanitize(&error.to_string())).into();
             }
             rejected_handshake(source)
         }
         _ => false,
     };
     if handshake {
-        Error::HandshakeFailed(super::sanitize_error(&error))
+        Error::HandshakeFailed(peer_text::sanitize(&error.to_string()))
     } else {
         network_error(error)
     }

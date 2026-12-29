@@ -11,6 +11,7 @@ use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
+use omq_proto::peer_text;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// Owner of the peer's QUIC connection or WebTransport session.
@@ -102,9 +103,13 @@ impl SendHalf {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         match self {
-            Self::Raw(stream) => AsyncWrite::poll_write(Pin::new(stream), cx, buf),
+            Self::Raw(stream) => {
+                AsyncWrite::poll_write(Pin::new(stream), cx, buf).map_err(peer_text::io_error)
+            }
             #[cfg(feature = "webtransport")]
-            Self::Web(stream) => AsyncWrite::poll_write(Pin::new(stream), cx, buf),
+            Self::Web(stream) => {
+                AsyncWrite::poll_write(Pin::new(stream), cx, buf).map_err(peer_text::io_error)
+            }
         }
     }
 
@@ -120,13 +125,13 @@ impl SendHalf {
         match self {
             Self::Raw(stream) => pin!(stream.write_chunks(bufs))
                 .poll(cx)
-                .map(|result| result.map(|written| written.bytes).map_err(io::Error::from)),
+                .map_ok(|written| written.bytes)
+                .map_err(|e| peer_text::io_error(e.into())),
             #[cfg(feature = "webtransport")]
-            Self::Web(stream) => pin!(stream.write_chunks(bufs)).poll(cx).map(|result| {
-                result
-                    .map(|written| written.bytes)
-                    .map_err(io::Error::other)
-            }),
+            Self::Web(stream) => pin!(stream.write_chunks(bufs))
+                .poll(cx)
+                .map_ok(|written| written.bytes)
+                .map_err(|e| io::Error::other(peer_text::describe(&e))),
         }
     }
 
@@ -149,7 +154,7 @@ impl SendHalf {
                     match stopped.await {
                         Ok(None) => Completion::Acknowledged,
                         Ok(Some(_)) => Completion::PeerStopped,
-                        Err(e) => Completion::Failed(io::Error::other(e)),
+                        Err(e) => Completion::Failed(io::Error::other(peer_text::describe(&e))),
                     }
                 })
             }
@@ -160,7 +165,7 @@ impl SendHalf {
                     match stopped.await {
                         Ok(None) => Completion::Acknowledged,
                         Ok(Some(_)) => Completion::PeerStopped,
-                        Err(e) => Completion::Failed(io::Error::other(e)),
+                        Err(e) => Completion::Failed(io::Error::other(peer_text::describe(&e))),
                     }
                 })
             }
@@ -175,9 +180,13 @@ impl RecvHalf {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         match self {
-            Self::Raw(stream) => AsyncRead::poll_read(Pin::new(stream), cx, buf),
+            Self::Raw(stream) => {
+                AsyncRead::poll_read(Pin::new(stream), cx, buf).map_err(peer_text::io_error)
+            }
             #[cfg(feature = "webtransport")]
-            Self::Web(stream) => AsyncRead::poll_read(Pin::new(stream), cx, buf),
+            Self::Web(stream) => {
+                AsyncRead::poll_read(Pin::new(stream), cx, buf).map_err(peer_text::io_error)
+            }
         }
     }
 }

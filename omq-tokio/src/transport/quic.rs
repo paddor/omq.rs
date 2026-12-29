@@ -14,7 +14,7 @@ use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 use omq_proto::endpoint::{Endpoint, Host};
-use omq_proto::{Error, Options, Result};
+use omq_proto::{Error, Options, Result, peer_text};
 
 use crate::context::IoThreadLease;
 use crate::transport::setup::{AcceptBudget, AcceptSetup, Refusal, SetupQueue, SetupState};
@@ -184,9 +184,14 @@ async fn handshake(
 ) -> Result<quinn::Connection> {
     endpoint
         .connect_with(client, addr, server_name)
-        .map_err(|e| Error::HandshakeFailed(format!("QUIC connect: {e}")))?
+        .map_err(|e| setup_failed("QUIC connect", &e))?
         .await
-        .map_err(|e| Error::HandshakeFailed(format!("QUIC handshake: {e}")))
+        .map_err(|e| setup_failed("QUIC handshake", &e))
+}
+
+/// The error can include the peer's close reason.
+fn setup_failed(step: &str, error: &impl std::fmt::Display) -> Error {
+    Error::HandshakeFailed(peer_text::sanitize(&format!("{step}: {error}")))
 }
 
 /// Check the connect-side TLS settings of a `quic://` endpoint without
@@ -327,11 +332,11 @@ async fn raw_stream(
         Side::Connect => connection
             .open_bi()
             .await
-            .map_err(|e| Error::HandshakeFailed(format!("QUIC open: {e}"))),
+            .map_err(|e| setup_failed("QUIC open", &e)),
         Side::Accept => connection
             .accept_bi()
             .await
-            .map_err(|e| Error::HandshakeFailed(format!("QUIC accept: {e}"))),
+            .map_err(|e| setup_failed("QUIC accept", &e)),
     }
 }
 
@@ -562,12 +567,12 @@ async fn accept_setup(
 ) -> Result<QuicStream> {
     let connecting = incoming
         .accept()
-        .map_err(|e| Error::HandshakeFailed(format!("QUIC accept: {e}")))?;
+        .map_err(|e| setup_failed("QUIC accept", &e))?;
     let timeout = || Error::HandshakeFailed("transport setup timeout".into());
     let connection = tokio::time::timeout_at(deadline.into(), connecting)
         .await
         .map_err(|_| timeout())?
-        .map_err(|e| Error::HandshakeFailed(format!("QUIC handshake: {e}")))?;
+        .map_err(|e| setup_failed("QUIC handshake", &e))?;
     let closer = connection.clone();
     let roles = tokio::time::timeout_at(deadline.into(), accept_roles(connection, &policy)).await;
 

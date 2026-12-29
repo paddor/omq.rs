@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Sanitize control characters and bound length in peer-influenced Iroh QUIC
+  error strings before returning them in errors or monitor events.
+
 ## [0.47.0] - 2026-12-28
 
 ### Breaking

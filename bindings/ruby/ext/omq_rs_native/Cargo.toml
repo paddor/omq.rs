@@ -1,6 +1,6 @@
 [package]
 name = "omq_rs_native"
-version = "0.3.10"
+version = "0.3.11"
 edition = "2024"
 rust-version = "1.92"
 license = "ISC"

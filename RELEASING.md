@@ -209,7 +209,7 @@ native ARM runner with the official manylinux containers.
 local gem version in `Gemfile.lock`, and running `cargo update -p omq_rs_native`
 inside `bindings/ruby`. Publish the required `omq-proto` and `omq-tokio`
 versions before pushing the Ruby tag. The release workflow installs the built
-source gem outside the checkout with a fresh `GEM_HOME` on Ruby 3.3 and 4.0,
+source gem outside the checkout with a fresh `GEM_HOME` on Ruby 3.3 and 4.1,
 then checks loading, features, CURVE keys, and TCP/LZ4/Zstd messaging before
 publication. Normal CI checks the packaged manifest without requiring
 unreleased core crates. After the PR is merged, push a tag:

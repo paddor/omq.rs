@@ -32,6 +32,8 @@ pub mod message;
 pub mod monitor;
 pub mod options;
 pub mod payload_pool;
+#[doc(hidden)]
+pub mod peer_text;
 pub mod proto;
 pub mod routing;
 /// Runtime-independent async socket interface.

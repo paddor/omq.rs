@@ -502,6 +502,7 @@ async fn explicit_endpoint_snapshots_do_not_change_existing_binds() {
 }
 
 mod patterns;
+mod peer_text;
 
 #[tokio::test]
 async fn redial_keeps_the_original_node_alive_until_disconnect() {

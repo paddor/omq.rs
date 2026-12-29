@@ -13,7 +13,8 @@ use crate::proto::greeting::MechanismName;
 pub struct HandshakeRefusal {
     /// Security mechanism used by the refused handshake.
     pub mechanism: MechanismName,
-    /// Peer-provided ERROR reason, without a local error prefix.
+    /// Peer-provided ERROR reason, without a local error prefix. This is the
+    /// raw text; `Display` replaces its control characters.
     pub reason: String,
 }
 
@@ -35,7 +36,7 @@ impl fmt::Display for HandshakeRefusal {
             formatter,
             "{} peer sent ERROR: {}",
             self.mechanism.as_str().unwrap_or("<invalid>"),
-            self.reason
+            crate::peer_text::sanitize(&self.reason)
         )
     }
 }

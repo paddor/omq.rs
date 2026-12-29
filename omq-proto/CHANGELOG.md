@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A peer's ZMTP ERROR reason can no longer put control characters into error
+  messages and monitor events, and is shortened to 256 bytes there.
+  `HandshakeRefusal::reason` keeps the raw text.
+
 ## [0.49.0] - 2026-12-28
 
 ### Breaking

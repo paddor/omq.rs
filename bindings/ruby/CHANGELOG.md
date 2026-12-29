@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.3.11] - 2026-12-29
+
+### Changed
+
+- Bundle `omq-tokio` 0.47.0.
+
 ### Fixed
 
 - Compile on Ruby 4.1, which added fields to the C struct that describes a

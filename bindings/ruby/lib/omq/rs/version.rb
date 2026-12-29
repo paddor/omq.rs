@@ -5,6 +5,6 @@ module OMQ
   module Rust
     # Ruby binding version.
     # @return [String]
-    VERSION = "0.3.10"
+    VERSION = "0.3.11"
   end
 end

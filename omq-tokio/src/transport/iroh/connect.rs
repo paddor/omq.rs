@@ -74,14 +74,14 @@ fn connect_error(error: iroh::endpoint::ConnectError) -> Error {
         }
         | ConnectError::Connection { source, .. } => {
             if let Some(kind) = retryable_close(source) {
-                return std::io::Error::new(kind, error.to_string()).into();
+                return std::io::Error::new(kind, super::sanitize_error(&error)).into();
             }
             rejected_handshake(source)
         }
         _ => false,
     };
     if handshake {
-        Error::HandshakeFailed(error.to_string())
+        Error::HandshakeFailed(super::sanitize_error(&error))
     } else {
         network_error(error)
     }

@@ -210,8 +210,40 @@ impl Drop for Node {
     }
 }
 
+const MAX_ERROR_LEN: usize = 256;
+
+/// Sanitize peer-influenced QUIC error strings before surfacing them in errors
+/// or monitor events: replace control characters and cap length.
+pub(super) fn sanitize_error(error: &impl std::fmt::Display) -> String {
+    sanitize_message(&error.to_string())
+}
+
+pub(super) fn sanitize_io_error(error: std::io::Error) -> std::io::Error {
+    if error.raw_os_error().is_some() {
+        return error;
+    }
+    std::io::Error::new(error.kind(), sanitize_message(&error.to_string()))
+}
+
+fn sanitize_message(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(MAX_ERROR_LEN));
+    let mut truncated = false;
+    for ch in raw.chars() {
+        let replacement = if ch.is_control() { ' ' } else { ch };
+        if out.len() + replacement.len_utf8() > MAX_ERROR_LEN {
+            truncated = true;
+            break;
+        }
+        out.push(replacement);
+    }
+    if truncated {
+        out.push_str("...");
+    }
+    out
+}
+
 fn network_error(error: impl std::fmt::Display) -> Error {
-    std::io::Error::other(error.to_string()).into()
+    std::io::Error::other(sanitize_error(&error)).into()
 }
 
 #[cfg(test)]

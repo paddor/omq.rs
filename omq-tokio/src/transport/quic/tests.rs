@@ -88,35 +88,42 @@ impl Fixture {
     }
 
     async fn raw_client(&self, alpn: &[u8]) -> std::result::Result<quinn::Connection, String> {
-        let options = omq_proto::options::QuicOptions {
-            trust_pem: Some(self.cert.clone()),
-            trust_system: false,
-            ..Default::default()
-        };
-        let mut tls =
-            crate::transport::tls::verified_client_config(false, Some(&self.cert)).unwrap();
-        tls.alpn_protocols = vec![alpn.to_vec()];
-        let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
-        let mut client = quinn::ClientConfig::new(Arc::new(crypto));
-
-        #[cfg(feature = "webtransport")]
-        let profile = if alpn == config::H3_ALPN {
-            config::Profile::Web
-        } else {
-            config::Profile::Raw
-        };
-
-        #[cfg(not(feature = "webtransport"))]
-        let profile = config::Profile::Raw;
-        client.transport_config(Arc::new(config::transport(&options, false, profile)));
-        let endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
-
-        endpoint
-            .connect_with(client, self.addr, "127.0.0.1")
-            .unwrap()
-            .await
-            .map_err(|e| e.to_string())
+        raw_connection(self.addr, &self.cert, alpn).await
     }
+}
+
+async fn raw_connection(
+    addr: SocketAddr,
+    cert: &[u8],
+    alpn: &[u8],
+) -> std::result::Result<quinn::Connection, String> {
+    let options = omq_proto::options::QuicOptions {
+        trust_pem: Some(cert.to_vec()),
+        trust_system: false,
+        ..Default::default()
+    };
+    let mut tls = crate::transport::tls::verified_client_config(false, Some(cert)).unwrap();
+    tls.alpn_protocols = vec![alpn.to_vec()];
+    let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+    let mut client = quinn::ClientConfig::new(Arc::new(crypto));
+
+    #[cfg(feature = "webtransport")]
+    let profile = if alpn == config::H3_ALPN {
+        config::Profile::Web
+    } else {
+        config::Profile::Raw
+    };
+
+    #[cfg(not(feature = "webtransport"))]
+    let profile = config::Profile::Raw;
+    client.transport_config(Arc::new(config::transport(&options, false, profile)));
+    let endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+
+    endpoint
+        .connect_with(client, addr, "127.0.0.1")
+        .unwrap()
+        .await
+        .map_err(|e| e.to_string())
 }
 
 async fn closed_code(connection: &quinn::Connection) -> Option<u32> {
@@ -830,17 +837,19 @@ fn skewed_initials_still_balance_connection_work_and_transfer_data() {
     });
 }
 
+mod peer_text;
+
 #[cfg(feature = "webtransport")]
 mod web_wire {
     use super::*;
 
-    async fn web_listener(allowed: &[&str]) -> Fixture {
+    pub(super) async fn web_listener(allowed: &[&str]) -> Fixture {
         let mut options = Options::default();
         options.quic.allowed_origins = allowed.iter().map(|o| (*o).to_string()).collect();
         listener_at("quic://127.0.0.1:0", options, Duration::from_secs(5)).await
     }
 
-    async fn web_session(
+    pub(super) async fn web_session(
         fixture: &Fixture,
         origin: Option<&str>,
     ) -> std::result::Result<omq_webtrans_quinn::Session, String> {

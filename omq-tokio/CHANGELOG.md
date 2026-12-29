@@ -9,9 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Sanitize control characters and bound length in peer-influenced Iroh QUIC
-  error strings before returning them in errors or monitor events.
-- Errors of a lost Iroh connection name the peer's close reason and
+- Sanitize control characters and bound length in peer-influenced Iroh, QUIC,
+  and WebTransport error strings before returning them in errors or monitor
+  events.
+- Errors of a lost Iroh or QUIC connection name the peer's close reason and
   code instead of only `connection lost`.
 
 ## [0.47.0] - 2026-12-28

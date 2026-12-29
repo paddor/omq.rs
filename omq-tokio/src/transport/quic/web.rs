@@ -16,7 +16,7 @@
 
 use omq_proto::options::QuicOptions;
 use omq_proto::proto::web_address::normalize_ws_origin;
-use omq_proto::{Error, Result};
+use omq_proto::{Error, Result, peer_text};
 use omq_webtrans_quinn::http::StatusCode;
 
 use super::carrier::{Carrier, RecvHalf, SendHalf};
@@ -24,8 +24,9 @@ use super::{Roles, liveness};
 
 pub(super) const DATA_PREFACE: [u8; 8] = [b'O', b'M', b'Q', b'D', 1, 0, 0, 0];
 
-fn failed(reason: impl Into<String>) -> Error {
-    Error::HandshakeFailed(reason.into())
+/// The reason can include text from the peer.
+fn failed(reason: impl AsRef<str>) -> Error {
+    Error::HandshakeFailed(peer_text::sanitize(reason.as_ref()))
 }
 
 /// Resource and Origin policy of one `quic://` listener.

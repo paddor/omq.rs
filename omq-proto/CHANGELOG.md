@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.49.1] - 2026-12-30
+
 ### Fixed
 
 - A peer's ZMTP ERROR reason can no longer put control characters into error

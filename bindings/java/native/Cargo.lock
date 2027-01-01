@@ -192,9 +192,7 @@ dependencies = [
 
 [[package]]
 name = "fanring"
-version = "0.3.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70feb5be6b313a093bfb3fc4ad78b6a95cd1f956d2e0dc61037e1c2ce06bc537"
+version = "0.3.18"
 dependencies = [
  "arc-swap",
  "atomic-waker",
@@ -1358,9 +1356,7 @@ dependencies = [
 
 [[package]]
 name = "yring"
-version = "0.3.25"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "24bb4c4f3d513f7bf34126f9162ddc83b3a13126462e2a8f183ef5cd36984216"
+version = "0.3.26"
 
 [[package]]
 name = "zeroize"

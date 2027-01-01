@@ -1,0 +1,90 @@
+<svg viewBox="0 0 1024 445" xmlns="http://www.w3.org/2000/svg" font-family="system-ui, -apple-system, sans-serif">
+<rect x="0" y="0" width="1024" height="445" opacity="1" fill="#0D1117" stroke="none"/>
+<text x="512" y="20" dy="0.5ex" text-anchor="middle" font-family="sans-serif" font-size="12.096774193548388" opacity="1" fill="#E6EDF3" font-weight="bold">
+MPMC blocking wake latency (lower is better)
+</text>
+<text x="512" y="40" dy="0.5ex" text-anchor="middle" font-family="sans-serif" font-size="8.064516129032258" opacity="1" fill="#7D8590">
+Linux VM on a 2018 Mac Mini, 6 cores, performance governor, turbo off; capacity 1; 10000 rounds; 25 µs spin settle
+</text>
+<polyline fill="none" opacity="1" stroke="#21262D" stroke-width="1" points="70,203 1000,203 "/>
+<text x="62" y="203" dy="0.5ex" text-anchor="end" font-family="sans-serif" font-size="8.064516129032258" opacity="1" fill="#7D8590">
+5 µs
+</text>
+<polyline fill="none" opacity="1" stroke="#21262D" stroke-width="1" points="70,111 1000,111 "/>
+<text x="62" y="111" dy="0.5ex" text-anchor="end" font-family="sans-serif" font-size="8.064516129032258" opacity="1" fill="#7D8590">
+10 µs
+</text>
+<polyline fill="none" opacity="1" stroke="#30363D" stroke-width="2" points="70,296 1000,296 "/>
+<rect x="151" y="125" width="44" height="171" opacity="0.3" fill="#F87171" stroke="none"/>
+<rect x="151" y="125" width="44" height="171" opacity="0.7" fill="none" stroke="#F87171"/>
+<rect x="151" y="152" width="44" height="144" opacity="1" fill="#F87171" stroke="none"/>
+<rect x="203" y="284" width="44" height="12" opacity="0.3" fill="#C94B4B" stroke="none"/>
+<rect x="203" y="284" width="44" height="12" opacity="0.7" fill="none" stroke="#C94B4B"/>
+<rect x="203" y="286" width="44" height="10" opacity="1" fill="#C94B4B" stroke="none"/>
+<rect x="255" y="130" width="44" height="166" opacity="0.3" fill="#60A5FA" stroke="none"/>
+<rect x="255" y="130" width="44" height="166" opacity="0.7" fill="none" stroke="#60A5FA"/>
+<rect x="255" y="156" width="44" height="140" opacity="1" fill="#60A5FA" stroke="none"/>
+<rect x="307" y="111" width="44" height="185" opacity="0.3" fill="#22D3EE" stroke="none"/>
+<rect x="307" y="111" width="44" height="185" opacity="0.7" fill="none" stroke="#22D3EE"/>
+<rect x="307" y="138" width="44" height="158" opacity="1" fill="#22D3EE" stroke="none"/>
+<rect x="359" y="132" width="44" height="164" opacity="0.3" fill="#F472B6" stroke="none"/>
+<rect x="359" y="132" width="44" height="164" opacity="0.7" fill="none" stroke="#F472B6"/>
+<rect x="359" y="158" width="44" height="138" opacity="1" fill="#F472B6" stroke="none"/>
+<rect x="411" y="274" width="44" height="22" opacity="0.3" fill="#F59E0B" stroke="none"/>
+<rect x="411" y="274" width="44" height="22" opacity="0.7" fill="none" stroke="#F59E0B"/>
+<rect x="411" y="279" width="44" height="17" opacity="1" fill="#F59E0B" stroke="none"/>
+<text x="303" y="318" dy="0.5ex" text-anchor="middle" font-family="sans-serif" font-size="9.67741935483871" opacity="1" fill="#E6EDF3" font-weight="bold">
+blocked receiver
+</text>
+<rect x="616" y="127" width="44" height="169" opacity="0.3" fill="#F87171" stroke="none"/>
+<rect x="616" y="127" width="44" height="169" opacity="0.7" fill="none" stroke="#F87171"/>
+<rect x="616" y="154" width="44" height="142" opacity="1" fill="#F87171" stroke="none"/>
+<rect x="668" y="285" width="44" height="11" opacity="0.3" fill="#C94B4B" stroke="none"/>
+<rect x="668" y="285" width="44" height="11" opacity="0.7" fill="none" stroke="#C94B4B"/>
+<rect x="668" y="287" width="44" height="9" opacity="1" fill="#C94B4B" stroke="none"/>
+<rect x="720" y="130" width="44" height="166" opacity="0.3" fill="#60A5FA" stroke="none"/>
+<rect x="720" y="130" width="44" height="166" opacity="0.7" fill="none" stroke="#60A5FA"/>
+<rect x="720" y="157" width="44" height="139" opacity="1" fill="#60A5FA" stroke="none"/>
+<rect x="772" y="93" width="44" height="203" opacity="0.3" fill="#22D3EE" stroke="none"/>
+<rect x="772" y="93" width="44" height="203" opacity="0.7" fill="none" stroke="#22D3EE"/>
+<rect x="772" y="119" width="44" height="177" opacity="1" fill="#22D3EE" stroke="none"/>
+<rect x="824" y="133" width="44" height="163" opacity="0.3" fill="#F472B6" stroke="none"/>
+<rect x="824" y="133" width="44" height="163" opacity="0.7" fill="none" stroke="#F472B6"/>
+<rect x="824" y="160" width="44" height="136" opacity="1" fill="#F472B6" stroke="none"/>
+<rect x="876" y="274" width="44" height="22" opacity="0.3" fill="#F59E0B" stroke="none"/>
+<rect x="876" y="274" width="44" height="22" opacity="0.7" fill="none" stroke="#F59E0B"/>
+<rect x="876" y="281" width="44" height="15" opacity="1" fill="#F59E0B" stroke="none"/>
+<text x="768" y="318" dy="0.5ex" text-anchor="middle" font-family="sans-serif" font-size="9.67741935483871" opacity="1" fill="#E6EDF3" font-weight="bold">
+blocked sender
+</text>
+<rect x="40" y="344" width="12" height="12" opacity="1" fill="#F87171" stroke="none"/>
+<text x="58" y="350" dy="0.5ex" text-anchor="start" font-family="sans-serif" font-size="8.064516129032258" opacity="1" fill="#E6EDF3">
+fanring
+</text>
+<rect x="280" y="344" width="12" height="12" opacity="1" fill="#C94B4B" stroke="none"/>
+<text x="298" y="350" dy="0.5ex" text-anchor="start" font-family="sans-serif" font-size="8.064516129032258" opacity="1" fill="#E6EDF3">
+fanring spin (50μs)
+</text>
+<rect x="520" y="344" width="12" height="12" opacity="1" fill="#60A5FA" stroke="none"/>
+<text x="538" y="350" dy="0.5ex" text-anchor="start" font-family="sans-serif" font-size="8.064516129032258" opacity="1" fill="#E6EDF3">
+crossbeam-channel 0.5.17
+</text>
+<rect x="760" y="344" width="12" height="12" opacity="1" fill="#22D3EE" stroke="none"/>
+<text x="778" y="350" dy="0.5ex" text-anchor="start" font-family="sans-serif" font-size="8.064516129032258" opacity="1" fill="#E6EDF3">
+crossfire 3.1.20
+</text>
+<rect x="40" y="364" width="12" height="12" opacity="1" fill="#F472B6" stroke="none"/>
+<text x="58" y="370" dy="0.5ex" text-anchor="start" font-family="sans-serif" font-size="8.064516129032258" opacity="1" fill="#E6EDF3">
+flume 0.12.0
+</text>
+<rect x="280" y="364" width="12" height="12" opacity="1" fill="#F59E0B" stroke="none"/>
+<text x="298" y="370" dy="0.5ex" text-anchor="start" font-family="sans-serif" font-size="8.064516129032258" opacity="1" fill="#E6EDF3">
+kanal 0.1.1*
+</text>
+<text x="512" y="400" dy="0.5ex" text-anchor="middle" font-family="sans-serif" font-size="7.258064516129032" opacity="1" fill="#7D8590">
+Solid bars reach p50; translucent extensions reach p99.
+</text>
+<text x="512" y="420" dy="0.5ex" text-anchor="middle" font-family="sans-serif" font-size="7.258064516129032" opacity="1" fill="#7D8590">
+* Kanal performs up to 256 sched_yield calls before parking
+</text>
+</svg>

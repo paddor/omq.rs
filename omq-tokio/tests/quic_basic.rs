@@ -7,7 +7,7 @@ use omq_proto::endpoint::Endpoint;
 use omq_proto::message::Message;
 use omq_proto::options::{Options, QuicOptions};
 use omq_proto::proto::SocketType;
-use omq_tokio::Socket;
+use omq_tokio::{MonitorEvent, Socket};
 
 struct Tls {
     cert: Vec<u8>,
@@ -377,6 +377,7 @@ async fn connect_before_bind_and_reconnect_after_rebind() {
     let tls = tls_for(&["127.0.0.1"]);
     let port = free_udp_port();
     let push = Socket::new(SocketType::Push, client_options(&tls));
+    let mut monitor = push.monitor();
     push.connect(quic(port)).await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
 
@@ -398,6 +399,17 @@ async fn connect_before_bind_and_reconnect_after_rebind() {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+
+    // The port can be bound again before PUSH has noticed the lost connection,
+    // and a message that the old connection took out is lost with it.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !matches!(
+            monitor.recv().await.unwrap(),
+            MonitorEvent::Disconnected { .. }
+        ) {}
+    })
+    .await
+    .expect("PUSH did not notice the disconnect");
 
     push.send(Message::single("second")).await.unwrap();
     assert_eq!(recv(&pull).await.part_bytes(0).unwrap(), &b"second"[..]);

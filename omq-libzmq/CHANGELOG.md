@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.2] - 2027-01-01
+
+### Changed
+
+- Require `omq-tokio` 0.47.2 and `yring` 0.3.27.
+
 ## [0.21.1] - 2026-12-30
 
 ### Changed

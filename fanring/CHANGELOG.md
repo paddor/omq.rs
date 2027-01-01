@@ -4,10 +4,13 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [0.3.19] - 2027-01-01
+
 ### Changed
 
 - The crate moved to the [omq.rs](https://github.com/paddor/omq.rs) repository.
   The code is unchanged.
+- Require `yring` 0.3.27.
 
 ## [0.3.18] - 2027-01-01
 

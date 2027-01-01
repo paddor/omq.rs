@@ -186,7 +186,7 @@ dependencies = [
 
 [[package]]
 name = "fanring"
-version = "0.3.18"
+version = "0.3.19"
 dependencies = [
  "arc-swap",
  "atomic-waker",
@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "omq-libzmq"
-version = "0.21.1"
+version = "0.21.2"
 dependencies = [
  "bytes",
  "libc",
@@ -524,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "omq-tokio"
-version = "0.47.1"
+version = "0.47.2"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -1228,7 +1228,7 @@ dependencies = [
 
 [[package]]
 name = "yring"
-version = "0.3.26"
+version = "0.3.27"
 
 [[package]]
 name = "zeroize"

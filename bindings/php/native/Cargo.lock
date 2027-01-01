@@ -495,7 +495,7 @@ checksum = "efa29f09b08e644d5dc1e76a318f758afc9dccbe92ccf84b4778e0433a78eecc"
 
 [[package]]
 name = "fanring"
-version = "0.3.18"
+version = "0.3.19"
 dependencies = [
  "arc-swap",
  "atomic-waker",
@@ -946,7 +946,7 @@ checksum = "521739c6d2bac4aa25192232afe6841231376b2b26d4d9fae5ecf8ca5772e441"
 
 [[package]]
 name = "omq-libzmq"
-version = "0.21.1"
+version = "0.21.2"
 dependencies = [
  "bytes",
  "libc",
@@ -1000,7 +1000,7 @@ dependencies = [
 
 [[package]]
 name = "omq-tokio"
-version = "0.47.1"
+version = "0.47.2"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -2090,7 +2090,7 @@ dependencies = [
 
 [[package]]
 name = "yring"
-version = "0.3.26"
+version = "0.3.27"
 
 [[package]]
 name = "zeroize"

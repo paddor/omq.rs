@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.27] - 2027-01-01
+
 ### Changed
 
 - The crate moved to the [omq.rs](https://github.com/paddor/omq.rs) repository.

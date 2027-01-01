@@ -3,7 +3,8 @@
 //! Resources match the exact configured path/query, without decoding or prefix
 //! matching. A present Origin must match the normalized explicit allowlist;
 //! native clients may omit it. Origin and proxy headers grant no authentication.
-//! Native profiles select the configured `ZWS2.0/NULL`, `/PLAIN`, or `/CURVE`.
+//! Native profiles select the configured `ZWS2.0/NULL`, `/PLAIN`, or `/CURVE`,
+//! or the same mechanism spelled `ZWS2.0+NULL`, `+PLAIN`, or `+CURVE`.
 //! Browser-compatible `ZWS2.0` still runs OMQ's NULL/PLAIN ZMTP handshake.
 //! No extensions are negotiated. Bytes following the HTTP head remain input
 //! for the codec, including when the first frame arrived with the upgrade.
@@ -16,7 +17,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 #[derive(Debug)]
 pub(super) struct ServerPolicy {
     path: String,
-    protocol: &'static str,
+    /// The configured mechanism in both spellings.
+    protocols: [&'static str; 2],
     allowed_origins: Vec<String>,
 }
 
@@ -24,7 +26,10 @@ impl ServerPolicy {
     pub(super) fn new(path: &str, options: &omq_proto::Options) -> Result<Self> {
         Ok(Self {
             path: path.into(),
-            protocol: mechanism_subprotocol(&options.mechanism),
+            protocols: [
+                mechanism_subprotocol(&options.mechanism),
+                token_subprotocol(&options.mechanism),
+            ],
             allowed_origins: options
                 .ws
                 .allowed_origins
@@ -48,17 +53,15 @@ impl ServerPolicy {
             }
         }
 
-        if request
-            .subprotocols
-            .iter()
-            .any(|offer| offer == self.protocol)
-        {
-            return Ok(self.protocol);
+        // The reply repeats the name that the client prefers.
+        let offered = |offer: &String| self.protocols.into_iter().find(|name| name == offer);
+        if let Some(protocol) = request.subprotocols.iter().find_map(offered) {
+            return Ok(protocol);
         }
 
         // OMQ's existing browser profile still runs configured NULL/PLAIN
         // authentication. It is not RFC 45's identity-first bare profile.
-        if matches!(self.protocol, "ZWS2.0/NULL" | "ZWS2.0/PLAIN")
+        if matches!(self.protocols[0], "ZWS2.0/NULL" | "ZWS2.0/PLAIN")
             && request.subprotocols.iter().any(|offer| offer == "ZWS2.0")
         {
             return Ok("ZWS2.0");
@@ -74,12 +77,25 @@ fn failed(reason: &str) -> Error {
     Error::HandshakeFailed(reason.into())
 }
 
+/// RFC 45's name of the mechanism. The "/" is not allowed in an HTTP token, so
+/// browsers and .NET refuse it.
 pub(super) fn mechanism_subprotocol(mechanism: &MechanismSetup) -> &'static str {
     use omq_proto::proto::greeting::MechanismName;
     match mechanism.wire_name() {
         MechanismName::NULL => "ZWS2.0/NULL",
         MechanismName::PLAIN => "ZWS2.0/PLAIN",
         MechanismName::CURVE => "ZWS2.0/CURVE",
+        _ => unreachable!("unsupported configured mechanism"),
+    }
+}
+
+/// The name that is a valid HTTP token, proposed in zeromq/libzmq#4951.
+fn token_subprotocol(mechanism: &MechanismSetup) -> &'static str {
+    use omq_proto::proto::greeting::MechanismName;
+    match mechanism.wire_name() {
+        MechanismName::NULL => "ZWS2.0+NULL",
+        MechanismName::PLAIN => "ZWS2.0+PLAIN",
+        MechanismName::CURVE => "ZWS2.0+CURVE",
         _ => unreachable!("unsupported configured mechanism"),
     }
 }

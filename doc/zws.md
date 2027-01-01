@@ -38,7 +38,9 @@ path and query without decoding or prefix matching. Typed endpoints also reject
 whitespace/control injection.
 
 The selected subprotocol must be offered and match the configured mechanism.
-Native names are `ZWS2.0/NULL`, `/PLAIN`, and `/CURVE`. The legacy OMQ browser
+Native names are `ZWS2.0/NULL`, `/PLAIN`, and `/CURVE`. Listeners also accept
+`ZWS2.0+NULL`, `+PLAIN`, and `+CURVE`, which browsers and .NET can offer, and
+reply with the spelling that the client prefers. The legacy OMQ browser
 name `ZWS2.0` is accepted for configured NULL/PLAIN and still runs that ZMTP
 handshake. It does not select RFC 45's identity-first bare profile. Slash names
 are a narrow native HTTP-token exception and cannot be browser subprotocol

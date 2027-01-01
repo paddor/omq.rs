@@ -2,7 +2,7 @@
 
 ## Workspace layout
 
-Seven-crate Cargo workspace; `bindings/` and `pure/` are excluded and built
+Nine-crate Cargo workspace; `bindings/` and `pure/` are excluded and built
 out-of-tree (maturin, npm, etc.).
 
 - **`omq-proto`** -- sans-I/O ZMTP 3.x core. Codec (`Connection`),
@@ -17,6 +17,10 @@ out-of-tree (maturin, npm, etc.).
 - **`omq-libzmq`** -- libzmq-compatible C interface (`libomq_zmq`
   dynamic/static library). Drop-in replacement: ships `zmq.h`,
   implements the `zmq_*` API.
+- **`fanring`** -- typed MPSC and MPMC channels with per-producer backpressure
+  ([`fanring/DESIGN.md`](fanring/DESIGN.md)).
+- **`yring`** -- bounded SPSC ring under `fanring` and the send and inproc
+  pipes. Holds the unsafe slot code of both.
 - **`omq-bench`** -- benchmark runner and SVG chart generator. Drives
   cross-implementation peers and reads/writes append-only JSONL data in
   `~/.cache/omq/`.
@@ -30,9 +34,9 @@ out-of-tree (maturin, npm, etc.).
   (`ws://`, `wss://`, `lz4+ws://`, WebTransport); its interop fixture builds
   against the workspace `omq-tokio`.
 
-The queue crates `yring` and `fanring` are external dependencies maintained
-in [fanring.rs](https://github.com/paddor/fanring.rs). Queue tests, Loom,
-Miri, and queue releases belong to that workspace.
+`yring` and `fanring` are also used without OMQ: keep them free of OMQ types
+and concepts. Their checks and benchmarks are in
+[`fanring/DEVELOPMENT.md`](fanring/DEVELOPMENT.md).
 
 `omq-tokio` re-exports `omq-proto`'s public API. Its public `Socket` API
 is covered by `tests/coverage_matrix.rs`.
@@ -185,9 +189,10 @@ Code shape:
 
 Safety and errors:
 
-- `omq-proto` and the `omq-tokio` library forbid `unsafe`. `omq-shm`
-  (mappings, ancillary IO) and `omq-libzmq` (C ABI) hold the unsafe code:
-  keep each block small, with a `// SAFETY:` comment.
+- `omq-proto`, `fanring` and the `omq-tokio` library forbid `unsafe`.
+  `yring` (slots), `omq-shm` (mappings, ancillary IO) and `omq-libzmq`
+  (C ABI) hold the unsafe code: keep each block small, with a `// SAFETY:`
+  comment. Unsafe changes in `yring` need Miri and Loom coverage.
 - Library errors use `thiserror`. Public error enums are `#[non_exhaustive]`
   and keep their source chain with `#[from]`/`#[source]`.
 - No `unwrap`, `expect` or panic in production code for recoverable
@@ -201,6 +206,7 @@ Tests:
   behavior.
 - Add a regression test before fixing a bug.
 - Wait on events with a timeout, not on sleeps.
+- New synchronization protocols get a Loom model.
 
 ## Socket fundamentals
 
@@ -226,6 +232,9 @@ bind/connect order. Implementation rules on top:
 - Every spawned task, timer, waiter and registry entry has an owner that
   removes it on every exit path, including errors and cancellation. Prefer
   drop guards to manual cleanup.
+- `fanring` and `yring` futures are cancel-safe: dropping a pending one loses
+  no value and leaves no registration behind. Send errors return the unsent
+  value, and dropping an endpoint never panics the other side.
 - `select!` arms must be cancel-safe, or say why losing the branch is fine.
 - Use the weakest correct atomic ordering, and comment why.
 - Bound every queue and buffer a peer can fill, by count or bytes.

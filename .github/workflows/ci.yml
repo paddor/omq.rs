@@ -42,6 +42,7 @@ jobs:
       run_ruby: ${{ steps.scope.outputs.ruby == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
       run_beam: ${{ steps.scope.outputs.beam == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
       run_node: ${{ steps.scope.outputs.node == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+      run_queues: ${{ steps.scope.outputs.queues == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
       run_typescript: ${{ steps.scope.outputs.typescript == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@v7
@@ -65,6 +66,8 @@ jobs:
               - 'bindings/pyomq/**'
               - 'omq-proto/**'
               - 'omq-tokio/**'
+              - 'fanring/**'
+              - 'yring/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - '.cargo/**'
@@ -75,6 +78,8 @@ jobs:
               - 'bindings/java/**'
               - 'omq-proto/**'
               - 'omq-tokio/**'
+              - 'fanring/**'
+              - 'yring/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - '.cargo/**'
@@ -83,6 +88,8 @@ jobs:
               - 'bindings/go/**'
               - 'omq-proto/**'
               - 'omq-tokio/**'
+              - 'fanring/**'
+              - 'yring/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - '.cargo/**'
@@ -92,6 +99,8 @@ jobs:
               - 'omq-libzmq/**'
               - 'omq-proto/**'
               - 'omq-tokio/**'
+              - 'fanring/**'
+              - 'yring/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - '.cargo/**'
@@ -101,6 +110,8 @@ jobs:
               - 'omq-libzmq/**'
               - 'omq-proto/**'
               - 'omq-tokio/**'
+              - 'fanring/**'
+              - 'yring/**'
               - 'scripts/test-php.sh'
               - 'scripts/test-php-matrix.rb'
               - 'Cargo.toml'
@@ -112,6 +123,8 @@ jobs:
               - 'omq-libzmq/**'
               - 'omq-proto/**'
               - 'omq-tokio/**'
+              - 'fanring/**'
+              - 'yring/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - '.cargo/**'
@@ -122,6 +135,8 @@ jobs:
               - 'omq-libzmq/**'
               - 'omq-proto/**'
               - 'omq-tokio/**'
+              - 'fanring/**'
+              - 'yring/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - '.cargo/**'
@@ -131,6 +146,8 @@ jobs:
               - 'omq-libzmq/**'
               - 'omq-proto/**'
               - 'omq-tokio/**'
+              - 'fanring/**'
+              - 'yring/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - '.cargo/**'
@@ -140,6 +157,8 @@ jobs:
               - 'omq-proto/**'
               - 'omq-shm/**'
               - 'omq-tokio/**'
+              - 'fanring/**'
+              - 'yring/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - '.cargo/**'
@@ -150,6 +169,8 @@ jobs:
               - 'omq-proto/**'
               - 'omq-shm/**'
               - 'omq-tokio/**'
+              - 'fanring/**'
+              - 'yring/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - '.cargo/**'
@@ -158,10 +179,18 @@ jobs:
               - 'bindings/node/**'
               - '.github/workflows/ci.yml'
               - '.github/workflows/release-node.yml'
+            queues:
+              - 'fanring/**'
+              - 'yring/**'
+              - 'Cargo.toml'
+              - '.cargo/**'
+              - '.github/workflows/ci.yml'
             typescript:
               - 'pure/typescript/**'
               - 'omq-proto/**'
               - 'omq-tokio/**'
+              - 'fanring/**'
+              - 'yring/**'
               - 'vendor/**'
               - 'Cargo.toml'
               - '.github/workflows/ci.yml'
@@ -741,7 +770,8 @@ jobs:
         with:
           tool: cargo-nextest
       - name: cargo nextest
-        run: cargo nextest run --profile ci --workspace
+        # `queues` runs the queue crates, apart from OMQ's timing tests.
+        run: cargo nextest run --profile ci --workspace --exclude fanring --exclude yring
 
   test:
     name: cargo nextest (${{ matrix.toolchain }}, ${{ matrix.os }})
@@ -764,10 +794,10 @@ jobs:
           tool: cargo-nextest
       - name: cargo nextest
         if: runner.os != 'macOS'
-        run: cargo nextest run --profile ci --workspace
+        run: cargo nextest run --profile ci --workspace --exclude fanring --exclude yring
       - name: cargo nextest (macOS)
         if: runner.os == 'macOS'
-        run: cargo nextest run --profile ci --workspace --test-threads=1
+        run: cargo nextest run --profile ci --workspace --exclude fanring --exclude yring --test-threads=1
 
   encryption:
     name: encryption (curve, ${{ matrix.os }})
@@ -1170,6 +1200,125 @@ jobs:
           bash scripts/ci-cross-test-timeout.sh ${{ matrix.target }} -p omq-libzmq --test omq_libzmq_proxy
           bash scripts/ci-cross-test-timeout.sh ${{ matrix.target }} -p omq-libzmq --test omq_libzmq_draft
 
+  queues:
+    name: fanring + yring (${{ matrix.toolchain }}, ${{ matrix.os }})
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.run_queues == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { toolchain: "1.92", os: ubuntu-latest }
+          - { toolchain: stable, os: ubuntu-latest, full: true }
+          - { toolchain: stable, os: macos-15 }
+          - { toolchain: stable, os: windows-latest }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          components: clippy
+          targets: ${{ matrix.full && 'wasm32-unknown-unknown' || '' }}
+      - uses: Swatinem/rust-cache@v2
+      - name: tests
+        run: cargo test -p fanring -p yring --all-features
+      - name: tests without optional features
+        run: cargo test -p fanring -p yring --no-default-features
+      - name: stress tests
+        if: matrix.full
+        run: cargo test -p fanring --release --test mpmc_stress --test stress -- --test-threads=1
+      - name: clippy without optional features
+        if: matrix.full
+        run: cargo clippy -p fanring -p yring --all-targets
+      - name: WebAssembly
+        if: matrix.full
+        run: cargo check -p fanring -p yring --all-features --target wasm32-unknown-unknown
+      - name: documentation
+        if: matrix.full
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc -p fanring -p yring --all-features --no-deps
+      - name: packages # together, in case fanring needs an unpublished yring
+        if: matrix.full
+        run: cargo package -p yring -p fanring --all-features
+      - name: chart generator
+        if: matrix.full
+        run: python3 -m unittest discover -s yring/scripts -p 'test_*.py'
+
+  queues-32bit:
+    name: fanring + yring (${{ matrix.target }})
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.run_queues == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # QEMU 5.1 in cross 0.2.5 grows memory during thread-heavy stress tests.
+      CROSS_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_IMAGE: ghcr.io/cross-rs/armv7-unknown-linux-gnueabihf@sha256:afef8332535916fad64f3c1143e1d2f15f97ef84e4cbffdcd82de674e691cbea
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - i686-unknown-linux-gnu
+          - armv7-unknown-linux-gnueabihf
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.92"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+      - uses: Swatinem/rust-cache@v2
+      - name: compile all targets
+        run: cross check --target ${{ matrix.target }} -p fanring -p yring --all-targets --all-features
+      - name: yring
+        run: timeout --kill-after=10s 25m cross test --target ${{ matrix.target }} -p yring --all-features
+      - name: fanring
+        run: timeout --kill-after=10s 25m cross test --target ${{ matrix.target }} -p fanring --all-features
+
+  queues-loom:
+    name: Loom (fanring, yring)
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.run_queues == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # No -D warnings: Loom builds leave some test imports unused.
+    env:
+      RUSTFLAGS: --cfg loom
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: fanring
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
+          CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
+        run: cargo test -p fanring --features async,loom --lib --test loom --test async_loom --test credit_loom --test lane_loom --release -- --test-threads=1
+      - name: yring
+        run: cargo test -p yring --features async,loom --test loom --release -- --test-threads=1
+
+  queues-miri:
+    name: Miri (yring)
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.run_queues == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # No -D warnings: nightly adds lints on its own schedule.
+    env:
+      RUSTFLAGS: ""
+      MIRIFLAGS: -Zmiri-disable-isolation
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@nightly # falls back if nightly lacks miri
+        with:
+          components: miri
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo miri setup
+      - name: yring
+        run: cargo miri test -p yring --features async
+
   cross-check:
     name: cross-target check (macOS, Windows)
     needs: [changes]
@@ -1377,6 +1526,10 @@ jobs:
         cppzmq,
         fuzz-smoke,
         linux-32bit,
+        queues,
+        queues-32bit,
+        queues-loom,
+        queues-miri,
         cross-check,
         lint,
         pyomq-test,

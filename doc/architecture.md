@@ -25,12 +25,12 @@ flowchart TD
 | `omq-proto` | ZMTP codec, messages, options, mechanisms, and transforms |
 | `omq-tokio` | Async and blocking sockets, routing, I/O drivers, and reconnects |
 | `omq-shm` | Shared mappings, payload storage, and remote leases; isolates unsafe mapping code |
+| `fanring`, `yring` | MPSC and MPMC channels, and the SPSC ring under them; also usable without OMQ |
 | `omq-libzmq` | libzmq-compatible C API |
 | `bindings/` | Language APIs over `omq-tokio` or `omq-libzmq` |
 | `omq-bench` | Benchmark peers, result storage, and charts |
 
-The codec owns no socket or runtime. The queue crates live in the
-[fanring.rs workspace](https://github.com/paddor/fanring.rs).
+The codec owns no socket or runtime.
 
 ## Threads and runtimes
 

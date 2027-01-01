@@ -78,6 +78,39 @@ jobs:
             cargo miri test -p omq-proto --lib slab
           done
 
+  queues-miri:
+    name: Miri (${{ matrix.name }})
+    if: github.repository == 'paddor/omq.rs'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: fanring
+            flags: ""
+            test: -p fanring --all-features -- --test-threads=1
+          - name: fanring, tree borrows
+            flags: -Zmiri-tree-borrows
+            test: -p fanring --all-features -- --test-threads=1
+          - name: yring, many seeds
+            flags: -Zmiri-disable-isolation -Zmiri-many-seeds=0..16
+            test: -p yring --features async
+    # No -D warnings: nightly adds lints on its own schedule.
+    env:
+      RUSTFLAGS: ""
+      MIRIFLAGS: ${{ matrix.flags }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@nightly # falls back if nightly lacks miri
+        with:
+          components: miri
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: queues-miri-${{ matrix.name }}
+      - run: cargo miri setup
+      - run: cargo miri test ${{ matrix.test }}
+
   fuzz:
     name: fuzz (${{ matrix.test }})
     if: github.repository == 'paddor/omq.rs'

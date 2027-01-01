@@ -81,17 +81,10 @@ Ruby binding tests: `bundle install --gemfile bindings/ruby/Gemfile`, then
 
 ## Queue crates
 
-`yring` and `fanring` live in [fanring.rs](https://github.com/paddor/fanring.rs);
-run their tests, Loom models, and Miri checks there. To test unpublished
-queue changes, override them locally (after the Cargo subcommand):
-
-```sh
-cargo test --config 'patch.crates-io.yring.path="../fanring/yring"' \
-  --config 'patch.crates-io.fanring.path="../fanring"' -p omq-tokio
-```
-
-From `bindings/pyomq`, use `../../../fanring` paths. Never commit these
-overrides. Publish the queue crates first, then refresh binding lockfiles.
+[fanring/DEVELOPMENT.md](fanring/DEVELOPMENT.md) covers the tests, Loom models,
+Miri checks, and benchmarks of `yring` and `fanring`. On PRs, their CI jobs run
+only if these crates change. After a change, also run the `omq-tokio` tests:
+`omq_dart_pool` checks that warmed-up rings do not allocate.
 
 ## Receive lane backpressure
 

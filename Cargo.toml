@@ -5,6 +5,8 @@ members = [
     "omq-shm",
     "omq-tokio",
     "omq-libzmq",
+    "fanring",
+    "yring",
     "vendor/omq-webtrans-proto",
     "vendor/omq-webtrans-quinn",
 ]

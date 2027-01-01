@@ -155,9 +155,9 @@ It needs no libzmq, libsodium, or C compiler. Optional features:
 
 ## Workspace
 
-Seven Cargo workspace crates. The protocol core, tokio backend, and
-WebTransport crates forbid unsafe Rust. SHM transport and native interfaces
-isolate unsafe operations.
+Nine Cargo workspace crates. The protocol core, tokio backend, channels, and
+WebTransport crates forbid unsafe Rust. The ring, SHM transport, and native
+interfaces isolate unsafe operations.
 
 | Crate | What it does |
 |-------|--------------|
@@ -165,6 +165,8 @@ isolate unsafe operations.
 | [`omq-tokio`](omq-tokio/) | Tokio backend for Linux, macOS, and Windows |
 | [`omq-shm`](omq-shm/) | Linux shared-memory transport |
 | [`omq-libzmq`](omq-libzmq/) | libzmq-compatible C interface (`libomq_zmq` dynamic/static library) |
+| [`fanring`](fanring/) | MPSC and MPMC channels with per-producer backpressure |
+| [`yring`](yring/) | Bounded SPSC ring under `fanring` |
 | [`omq-bench`](omq-bench/) | Benchmark runner and SVG chart generator |
 | [`omq-webtrans-proto`](vendor/omq-webtrans-proto/), [`omq-webtrans-quinn`](vendor/omq-webtrans-quinn/) | WebTransport over HTTP/3, adapted from `webtrans` (MIT) |
 

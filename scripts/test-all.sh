@@ -251,10 +251,12 @@ wait_for_perf_quiet() {
 # that work before the test suite.
 run cargo clippy --all-targets --no-deps -- -D warnings
 run cargo clippy -p omq-libzmq --all-targets --no-deps -- -D warnings
+run cargo clippy -p fanring -p yring --all-targets --no-deps -- -D warnings
 run cargo clippy -p omq-webtrans-proto -p omq-webtrans-quinn --all-targets --no-deps -- -D warnings
 run cargo test
 run cargo test -p omq-libzmq
 run cargo test -p omq-bench
+run cargo test -p fanring -p yring --all-features
 run cargo test -p omq-webtrans-proto -p omq-webtrans-quinn
 if command -v "${CXX:-c++}" >/dev/null 2>&1 \
     && command -v pkg-config >/dev/null 2>&1 \
@@ -359,6 +361,8 @@ if [[ "${OMQ_LOOM:-}" == "1" ]]; then
     run cargo test -p omq-tokio --test omq_loom_signal
     run cargo test -p omq-tokio --features dart --test omq_loom_dart_pool
     RUSTFLAGS="${RUSTFLAGS:-} --cfg loom" run cargo test -p omq-proto --features dart,loom --test omq_proto_loom_dart
+    RUSTFLAGS="${RUSTFLAGS:-} --cfg loom" run cargo test -p fanring --features async,loom --release --lib --test loom --test async_loom --test credit_loom --test lane_loom -- --test-threads=1
+    RUSTFLAGS="${RUSTFLAGS:-} --cfg loom" run cargo test -p yring --features async,loom --release --test loom -- --test-threads=1
     if [[ "$(uname -s)" == "Linux" ]]; then
         RUSTFLAGS="${RUSTFLAGS:-} --cfg loom" run cargo test -p omq-shm --test omq_shm_loom
     fi

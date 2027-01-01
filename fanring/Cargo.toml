@@ -1,0 +1,100 @@
+[package]
+name = "fanring"
+version = "0.3.18"
+edition.workspace = true
+rust-version.workspace = true
+autobins = false
+license.workspace = true
+description = "High-throughput typed MPSC and MPMC channels with per-producer backpressure"
+repository.workspace = true
+documentation = "https://docs.rs/fanring"
+readme = "README.md"
+keywords = ["mpsc", "mpmc", "ring-buffer", "lock-free", "batching"]
+categories = ["concurrency", "data-structures"]
+include = [
+    "src/*.rs",
+    "src/mpmc/**/*.rs",
+    "src/mpsc/**/*.rs",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "DESIGN.md",
+    "GETTING_STARTED.md",
+    "BENCHMARKS.md",
+]
+
+[lints.rust]
+missing_debug_implementations = "deny"
+unsafe_code = "forbid"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(loom)"]
+
+[lints.clippy]
+too_many_lines = "warn"
+
+[features]
+default = []
+async = ["dep:atomic-waker"]
+# Loom models only: takes effect together with RUSTFLAGS="--cfg loom".
+loom = ["dep:loom", "concurrent-queue/loom", "yring/loom"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+atomic-waker = { version = "1.1", optional = true }
+arc-swap = "1.7"
+concurrent-queue = "2.5"
+yring = { version = "0.3.26", path = "../yring" }
+
+[target.'cfg(target_pointer_width = "64")'.dependencies]
+loom = { version = "0.7", optional = true }
+
+[dev-dependencies]
+futures-lite = "2"
+core_affinity = "0.8.3"
+crossbeam-channel = "0.5.17"
+crossfire = "3.1.20"
+flume = "0.12"
+kanal = "0.1"
+plotters = { version = "0.3", default-features = false, features = ["svg_backend"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thingbuf = "0.1"
+
+[[bench]]
+name = "fanring_comparison"
+path = "benches/comparison/main.rs"
+harness = false
+test = false
+
+[[bench]]
+name = "fanring_wake_latency"
+path = "benches/wake_latency.rs"
+harness = false
+test = false
+
+[[bench]]
+name = "fanring_mpmc"
+path = "benches/mpmc/main.rs"
+harness = false
+test = false
+
+[[bench]]
+name = "fanring_batch"
+path = "benches/batch.rs"
+harness = false
+test = false
+
+[[example]]
+name = "fanring-chart"
+path = "src/bin/chart.rs"
+test = true
+
+[[example]]
+name = "fanring-perf-gate"
+path = "src/bin/perf_gate.rs"
+test = true

@@ -482,6 +482,12 @@ async fn listener_applies_configured_origin_path_and_profile_before_upgrade() {
 
     for (path, origin, profile, allowed) in [
         ("/app?tenant=1", "https://app.example.com", "ZWS2.0", true),
+        (
+            "/app?tenant=1",
+            "https://app.example.com",
+            "ZWS2.0+NULL",
+            true,
+        ),
         ("/app?tenant=1", "https://evil.example.com", "ZWS2.0", false),
         ("/app?tenant=2", "https://app.example.com", "ZWS2.0", false),
         (

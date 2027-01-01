@@ -27,6 +27,13 @@ fn selection_requires_configured_mechanism_and_preserves_legacy_browser_profile(
         ("ZWS2.0/PLAIN, ZWS2.0/NULL", Some("ZWS2.0/NULL")),
         ("ZWS2.0/PLAIN", None),
         ("ZWS2.0/CURVE", None),
+        ("ZWS2.0+NULL", Some("ZWS2.0+NULL")),
+        ("ZWS2.0+NULL, ZWS2.0/NULL, ZWS2.0", Some("ZWS2.0+NULL")),
+        ("ZWS2.0/NULL, ZWS2.0+NULL", Some("ZWS2.0/NULL")),
+        ("ZWS2.0, ZWS2.0+NULL", Some("ZWS2.0+NULL")),
+        ("ZWS2.0+PLAIN", None),
+        ("ZWS2.0+CURVE", None),
+        ("ZWS2.0+null", None),
         ("unknown", None),
     ] {
         let req = ws_handshake::parse_client_upgrade(&request("/", offers, None)).unwrap();
@@ -47,6 +54,24 @@ fn selection_requires_configured_mechanism_and_preserves_legacy_browser_profile(
             ("ZWS2.0", Some("ZWS2.0")),
             ("ZWS2.0, ZWS2.0/PLAIN", Some("ZWS2.0/PLAIN")),
             ("ZWS2.0/NULL", None),
+            ("ZWS2.0+NULL, ZWS2.0+PLAIN", Some("ZWS2.0+PLAIN")),
+            ("ZWS2.0+NULL", None),
+        ] {
+            let req = ws_handshake::parse_client_upgrade(&request("/", offers, None)).unwrap();
+            assert_eq!(policy.select(&req).ok(), expected, "{offers}");
+        }
+    }
+
+    #[cfg(feature = "curve")]
+    {
+        let options = Options::default().curve_server(omq_proto::CurveKeypair::generate());
+        let policy = ServerPolicy::new("/", &options).unwrap();
+
+        for (offers, expected) in [
+            ("ZWS2.0+CURVE, ZWS2.0/CURVE", Some("ZWS2.0+CURVE")),
+            ("ZWS2.0/CURVE", Some("ZWS2.0/CURVE")),
+            // Never an unauthenticated profile.
+            ("ZWS2.0+NULL, ZWS2.0/NULL, ZWS2.0", None),
         ] {
             let req = ws_handshake::parse_client_upgrade(&request("/", offers, None)).unwrap();
             assert_eq!(policy.select(&req).ok(), expected, "{offers}");

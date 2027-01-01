@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `ws://` and `wss://` listeners accept the subprotocols `ZWS2.0+NULL`,
+  `ZWS2.0+PLAIN`, and `ZWS2.0+CURVE`, as proposed in zeromq/libzmq#4951. They
+  mean the same as the names with `/`, which browsers and .NET refuse to offer.
+
 ## [0.47.1] - 2026-12-30
 
 ### Changed

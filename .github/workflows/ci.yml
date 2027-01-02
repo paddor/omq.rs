@@ -818,10 +818,10 @@ jobs:
           tool: cargo-nextest
       - name: cargo nextest (curve)
         if: runner.os != 'macOS'
-        run: cargo nextest run --profile ci -p omq-tokio --features curve
+        run: cargo nextest run --profile ci -p omq-proto -p omq-tokio --features "omq-proto/crypt omq-tokio/crypt"
       - name: cargo nextest (curve, macOS)
         if: runner.os == 'macOS'
-        run: cargo nextest run --profile ci -p omq-tokio --features curve --test-threads=1
+        run: cargo nextest run --profile ci -p omq-proto -p omq-tokio --features "omq-proto/crypt omq-tokio/crypt" --test-threads=1
 
   compression:
     name: compression (${{ matrix.os }})
@@ -1013,7 +1013,7 @@ jobs:
       - name: interop (CURVE)
         env:
           OMQ_PYTHON3: ${{ steps.python.outputs.python-path }}
-        run: cargo nextest run --profile ci -p omq-tokio --features curve --test omq_interop_pyzmq_curve
+        run: cargo nextest run --profile ci -p omq-tokio --features crypt --test omq_interop_pyzmq_curve
 
   dotnet:
     name: .NET binding
@@ -1174,10 +1174,12 @@ jobs:
             features=(
               omq-proto/plain
               omq-proto/curve
+              omq-proto/crypt
               omq-proto/lz4
               omq-proto/zstd
               omq-tokio/plain
               omq-tokio/curve
+              omq-tokio/crypt
               omq-tokio/lz4
               omq-tokio/zstd
             )
@@ -1339,10 +1341,12 @@ jobs:
           features=(
             omq-proto/plain
             omq-proto/curve
+            omq-proto/crypt
             omq-proto/lz4
             omq-proto/zstd
             omq-tokio/plain
             omq-tokio/curve
+            omq-tokio/crypt
             omq-tokio/lz4
             omq-tokio/zstd
             omq-tokio/dart

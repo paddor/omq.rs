@@ -237,6 +237,19 @@ fn pair_configurations() -> Vec<(ConnectionConfig, ConnectionConfig)> {
         ));
     }
 
+    // CRYPT needs the ZMTP greetings, which a WebSocket lacks.
+    #[cfg(feature = "crypt")]
+    {
+        use omq_proto::{Options, XWingKeypair};
+        let (client, server) = configurations[0].clone();
+        let keypair = XWingKeypair::generate();
+        let public = keypair.public().clone();
+        configurations.push((
+            client.mechanism(Options::default().crypt_client(public).mechanism),
+            server.mechanism(Options::default().crypt_server(keypair).mechanism),
+        ));
+    }
+
     configurations
         .into_iter()
         .flat_map(|(client, server)| [(client.clone(), server.clone()), (server, client)])

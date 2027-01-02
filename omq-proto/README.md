@@ -32,6 +32,7 @@ All opt-in. Default build needs no C compiler and no crypto deps.
 |---------|------|--------------|
 | `plain` | PLAIN mechanism | none |
 | `curve` | CURVE mechanism (RFC 26) | `salsabox`, `x25519-dalek` |
+| `crypt` | Experimental CRYPT mechanism (draft RFC 56); implies `curve` | `x-wing`, `hkdf`, `sha2` |
 | `lz4` | LZ4 compression | `lz4rip` |
 | `zstd` | zstd compression | `zrip` |
 | `ws` | WebSocket transport | - (backends add `rustls`) |

@@ -1,9 +1,13 @@
-//! PLAIN and CURVE mechanism setters.
+//! PLAIN, CURVE, and CRYPT mechanism setters.
 
 use super::Options;
 use crate::proto::mechanism::MechanismSetup;
 #[cfg(feature = "plain")]
 use crate::proto::mechanism::{Authenticator, MechanismPeerInfo};
+#[cfg(feature = "crypt")]
+use crate::proto::mechanism::{
+    CryptClientOptions, CryptServerOptions, XWingKeypair, XWingPublicKey,
+};
 #[cfg(feature = "curve")]
 use crate::proto::mechanism::{CurveKeypair, CurvePublicKey, CurveServerOptions};
 
@@ -45,6 +49,56 @@ impl Options {
         self.mechanism = MechanismSetup::CurveClient {
             our_keypair,
             server_public,
+        };
+
+        self
+    }
+
+    /// Configure this socket as a CRYPT server that admits every client.
+    /// CRYPT is experimental: its RFC is a draft, and peers of a later
+    /// version may not connect.
+    #[cfg(feature = "crypt")]
+    #[must_use]
+    pub fn crypt_server(self, our_keypair: XWingKeypair) -> Self {
+        self.crypt_server_with_options(our_keypair, CryptServerOptions::default())
+    }
+
+    /// Configure this socket as a CRYPT server with explicit options.
+    #[cfg(feature = "crypt")]
+    #[must_use]
+    pub fn crypt_server_with_options(
+        mut self,
+        our_keypair: XWingKeypair,
+        options: CryptServerOptions,
+    ) -> Self {
+        self.mechanism = MechanismSetup::CryptServer {
+            our_keypair,
+            options,
+        };
+
+        self
+    }
+
+    /// Configure this socket as an anonymous CRYPT client of
+    /// `server_public`. See [`Self::crypt_server`] on its draft status.
+    #[cfg(feature = "crypt")]
+    #[must_use]
+    pub fn crypt_client(self, server_public: XWingPublicKey) -> Self {
+        self.crypt_client_with_options(server_public, CryptClientOptions::default())
+    }
+
+    /// Configure this socket as a CRYPT client with explicit options, such
+    /// as a keypair that identifies it.
+    #[cfg(feature = "crypt")]
+    #[must_use]
+    pub fn crypt_client_with_options(
+        mut self,
+        server_public: XWingPublicKey,
+        options: CryptClientOptions,
+    ) -> Self {
+        self.mechanism = MechanismSetup::CryptClient {
+            server_public,
+            options,
         };
 
         self

@@ -2,12 +2,9 @@ use super::*;
 
 fn peer(mechanism: omq_tokio::proto::MechanismName) -> omq_tokio::MechanismPeerInfo {
     omq_tokio::MechanismPeerInfo {
-        mechanism,
         public_key: [7; 32],
-        identity: None,
         peer_address: Some("127.0.0.1".into()),
-        username: None,
-        password: None,
+        ..omq_tokio::MechanismPeerInfo::new(mechanism)
     }
 }
 

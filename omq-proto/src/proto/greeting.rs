@@ -33,6 +33,14 @@ pub const ZMTP_MAJOR: u8 = 3;
 /// Our sent minor version. Effective minor is `min(our, peer)`.
 pub const ZMTP_MINOR: u8 = 1;
 
+/// The minor version that announces CRYPT (draft RFC 55).
+#[cfg(feature = "crypt")]
+pub(crate) const ZMTP_MINOR_CRYPT: u8 = 2;
+
+/// Octets of a greeting through the minor version.
+#[cfg(feature = "crypt")]
+pub(crate) const VERSION_LEN: usize = VERSION_SNIFF_LEN + 1;
+
 /// The fixed 10-byte ZMTP greeting signature.
 pub(crate) const SIGNATURE: [u8; 10] = [0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0x7F];
 
@@ -50,6 +58,10 @@ impl MechanismName {
 
     /// CURVE mechanism (`CurveZMQ`, RFC 26).
     pub const CURVE: Self = Self::from_ascii_panic(b"CURVE");
+
+    /// CRYPT mechanism (draft RFC 56).
+    #[cfg(feature = "crypt")]
+    pub const CRYPT: Self = Self::from_ascii_panic(b"CRYPT");
 
     /// PLAIN mechanism (RFC 24, username + password, no encryption).
     pub const PLAIN: Self = Self::from_ascii_panic(b"PLAIN");

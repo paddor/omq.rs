@@ -15,6 +15,10 @@ pub enum PeerPublicKey {
     Iroh([u8; 32]),
     /// CURVE long-term public key, verified during the handshake.
     Curve([u8; 32]),
+    /// Permanent public key of the CRYPT suite XWING-KEY, verified during the
+    /// handshake.
+    #[cfg(feature = "crypt")]
+    XWing(crate::XWingPublicKey),
 }
 
 /// Locally established authentication facts. Never decoded from peer metadata.
@@ -23,6 +27,9 @@ pub enum PeerPublicKey {
 pub struct PeerAuthentication {
     /// Mechanism that verified the key or supplied the admission callback result.
     pub mechanism: Option<MechanismName>,
+    /// Suite of a CRYPT connection, `None` for every other mechanism.
+    #[cfg(feature = "crypt")]
+    pub crypt_suite: Option<crate::CryptSuite>,
     /// Verified key, available even without an admission callback.
     pub public_key: Option<PeerPublicKey>,
     /// PLAIN username accepted by the handshake.
@@ -104,6 +111,10 @@ impl Identity {
         retained = retained.saturating_add(
             std::mem::size_of_val(&properties) + std::mem::size_of_val(&auth) + 256,
         );
+        #[cfg(feature = "crypt")]
+        if let Some(PeerPublicKey::XWing(_)) = &auth.public_key {
+            retained = retained.saturating_add(crate::XWingPublicKey::LEN);
+        }
         retained = retained.saturating_add(info.diagnostics.endpoint.capacity());
 
         for address in [

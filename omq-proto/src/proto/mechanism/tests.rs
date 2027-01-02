@@ -7,12 +7,10 @@ use bytes::Bytes;
 #[test]
 fn peer_info_debug_redacts_plain_password() {
     let info = super::MechanismPeerInfo {
-        mechanism: super::MechanismName::PLAIN,
-        public_key: [0; 32],
-        identity: None,
         peer_address: Some("127.0.0.1".into()),
         username: Some("alice".into()),
         password: Some("password-sentinel".into()),
+        ..super::MechanismPeerInfo::new(super::MechanismName::PLAIN)
     };
 
     let debug = format!("{info:?}");

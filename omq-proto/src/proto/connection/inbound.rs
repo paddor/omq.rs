@@ -9,20 +9,20 @@ use crate::flow::DrainBudget;
 use crate::message::{FrameFlags, Message, Payload};
 
 use super::super::command::{self, Command};
-use super::super::greeting::{self, MechanismName, effective_minor};
+use super::super::greeting::{self, MechanismName};
 use super::super::mechanism::{AuthenticationRequest, AuthenticationResult, MechanismStep};
 use super::super::{frame, is_compatible};
-#[cfg(feature = "curve")]
-use super::FrameTransform;
 use super::{Connection, Event, NextFrameInfo, State, decode_command_raw};
 
+#[cfg(feature = "crypt")]
+mod crypt;
 #[cfg(feature = "ws")]
 mod ws;
 
 /// Absolute ceiling for a handshake command frame when the connection has
 /// no `max_message_size` configured. Real handshake commands (socket-type
-/// and identity properties, CURVE handshake messages) are a few
-/// hundred bytes at most; this only exists to stop a pre-auth peer from
+/// and identity properties, CURVE and CRYPT handshake messages) are a few
+/// kilobytes at most; this only exists to stop a pre-auth peer from
 /// making us buffer unbounded data during the handshake.
 const MAX_HANDSHAKE_COMMAND: usize = 256 * 1024;
 
@@ -166,6 +166,13 @@ impl Connection {
     }
 
     fn try_advance_greeting(&mut self) -> Result<bool> {
+        #[cfg(feature = "crypt")]
+        if !self.choose_mechanism()? {
+            return Ok(false);
+        }
+
+        #[cfg(feature = "crypt")]
+        let raw = self.in_buf.peek_array();
         let Some(g) = greeting::try_decode(&mut self.in_buf)? else {
             return Ok(false);
         };
@@ -187,11 +194,16 @@ impl Connection {
             ));
         }
 
+        let our_minor = self.config.mechanism.zmtp_minor();
         self.peer_minor = if g.major > greeting::ZMTP_MAJOR {
-            greeting::ZMTP_MINOR
+            our_minor
         } else {
-            effective_minor(g.minor)
+            g.minor.min(our_minor)
         };
+        #[cfg(feature = "crypt")]
+        if let Some(raw) = raw {
+            self.bind_greetings(&raw);
+        }
 
         self.start_mechanism()?;
         Ok(true)
@@ -251,9 +263,17 @@ impl Connection {
                 .ok_or_else(|| Error::HandshakeFailed("peer did not declare socket type".into()))?;
 
             if !is_compatible(self.config.socket_type, peer_type) {
-                self.write_outbound_commands(&[Command::Error {
-                    reason: "Incompatible socket types".into(),
-                }])?;
+                // A CRYPT server sealed an ERROR in place of READY, and a
+                // CRYPT client sends none.
+                #[cfg(feature = "crypt")]
+                let may_send = self.mechanism.name() != MechanismName::CRYPT;
+                #[cfg(not(feature = "crypt"))]
+                let may_send = true;
+                if may_send {
+                    self.write_outbound_commands(&[Command::Error {
+                        reason: "Incompatible socket types".into(),
+                    }])?;
+                }
 
                 return Err(Error::HandshakeFailed(format!(
                     "incompatible socket types: ours={:?} peer={:?}",
@@ -325,15 +345,13 @@ impl Connection {
     /// [`Self::peek_next_frame_payload_size`] accepts it under a finite limit.
     pub fn receive_frame_size_limit(&self, command: bool) -> Option<usize> {
         #[cfg(feature = "curve")]
-        if self.has_frame_transform() {
+        if let Some(transform) = &self.transform {
             // MESSAGE prefix, nonce, tag, and inner flags are wire overhead.
             // The outer command bit cannot identify the inner payload kind.
-            const MESSAGE_OVERHEAD: usize = 8 + 8 + 16 + 1;
-
             return self
                 .config
                 .max_frame_size_limit()
-                .map(|max| max.saturating_add(MESSAGE_OVERHEAD));
+                .map(|max| max.saturating_add(transform.message_frame_len(0)));
         }
 
         self.config.frame_size_limit(command)
@@ -374,25 +392,22 @@ impl Connection {
     #[inline]
     fn decode_assembled_frame(&mut self, flags: FrameFlags, payload: Payload) -> Result<()> {
         #[cfg(feature = "curve")]
-        use super::super::mechanism::curve::MESSAGE_PREFIX as CURVE_MESSAGE_PREFIX;
+        use super::super::mechanism::curve::MESSAGE_PREFIX;
 
         // CURVE: wire body is `\x07 "MESSAGE" nonce(8) box(flags(1) || data)`.
+        // CRYPT has the same without the nonce.
         // The MORE and COMMAND bits live in the *encrypted* inner flags byte
         // (libzmq msg flags: MORE 0x01, COMMAND 0x02), so the command-vs-data
         // demux must use the decrypted flag — the outer wire frame is never
-        // COMMAND-flagged for CURVE traffic.
+        // COMMAND-flagged for this traffic.
         #[cfg(feature = "curve")]
-        if let Some(FrameTransform::Curve(tx)) = self.transform.as_mut() {
-            let body = payload.as_slice();
-            if body.len() >= CURVE_MESSAGE_PREFIX.len()
-                && &body[..CURVE_MESSAGE_PREFIX.len()] == CURVE_MESSAGE_PREFIX
-            {
-                let (more, command, plaintext) =
-                    tx.decrypt_message(&body[CURVE_MESSAGE_PREFIX.len()..])?;
-                return self.dispatch_decrypted(command, more, plaintext);
-            }
+        if let Some(tx) = self.transform.as_mut() {
+            let Some(body) = payload.as_slice().strip_prefix(MESSAGE_PREFIX) else {
+                return Err(expected_encrypted_message());
+            };
 
-            return Err(expected_curve_message());
+            let (more, command, plaintext) = tx.decrypt_message(body)?;
+            return self.dispatch_decrypted(command, more, plaintext);
         }
 
         if flags.command {
@@ -716,11 +731,11 @@ impl Connection {
         let flags = self.claim_supplied_frame(frame.len())?;
 
         #[cfg(feature = "curve")]
-        if let Some(FrameTransform::Curve(tx)) = self.transform.as_mut() {
+        if let Some(tx) = self.transform.as_mut() {
             use super::super::mechanism::curve::MESSAGE_PREFIX;
 
             if !frame.starts_with(MESSAGE_PREFIX) {
-                return Err(expected_curve_message());
+                return Err(expected_encrypted_message());
             }
 
             let prefix = MESSAGE_PREFIX.len();
@@ -760,6 +775,6 @@ impl Connection {
 }
 
 #[cfg(feature = "curve")]
-fn expected_curve_message() -> Error {
-    Error::Protocol("expected CURVE-wrapped MESSAGE on data-phase connection".into())
+fn expected_encrypted_message() -> Error {
+    Error::Protocol("expected encrypted MESSAGE on data-phase connection".into())
 }

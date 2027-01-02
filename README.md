@@ -145,6 +145,7 @@ It needs no libzmq, libsodium, or C compiler. Optional features:
 |---------|------|
 | `plain` | PLAIN username/password authentication (RFC 24) |
 | `curve` | CURVE authentication and encryption (RFC 26) |
+| `crypt` | Experimental: CRYPT (draft RFC 56), which also protects recorded traffic against later quantum computers. Drafts may not interoperate. Not used over WebSocket |
 | `lz4` | `lz4+tcp://` compression ([RFC](doc/lz4-rfc.md)) |
 | `zstd` | `zstd+tcp://` compression with a level that adapts to the sender bottleneck ([RFC](doc/zstd-rfc.md)) |
 | `ws` | WebSocket (`ws://`) and verified TLS (`wss://`) |

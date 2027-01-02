@@ -262,6 +262,13 @@ impl ConnectionConfig {
         self
     }
 
+    fn build_mechanism(&self) -> SecurityMechanism {
+        let mut mechanism = self.mechanism.clone().build(self.peer_address.clone());
+        mechanism.set_defer_authentication(self.defer_authentication);
+
+        mechanism
+    }
+
     /// Wire-level mechanism name derived from the configured mechanism.
     pub fn mechanism_name(&self) -> MechanismName {
         self.mechanism.wire_name()
@@ -336,6 +343,9 @@ pub struct Connection {
     config: ConnectionConfig,
     state: State,
     mechanism: SecurityMechanism,
+    /// The peer's minor version has yet to choose CRYPT or CURVE.
+    #[cfg(feature = "crypt")]
+    mechanism_open: bool,
     /// Per-direction frame transform installed once a security mechanism
     /// completes. `None` for NULL. Compiled out when no encrypting
     /// mechanism is built in. CURVE wraps payloads in MESSAGE
@@ -376,8 +386,7 @@ impl Connection {
     /// Create a new connection and queue our greeting into the out buffer.
     /// Supports every configured security mechanism.
     pub fn new(config: ConnectionConfig) -> Self {
-        let mut mechanism = config.mechanism.clone().build(config.peer_address.clone());
-        mechanism.set_defer_authentication(config.defer_authentication);
+        let mechanism = config.build_mechanism();
         #[cfg(feature = "ws")]
         let ws_role = config.ws_role;
 
@@ -385,6 +394,8 @@ impl Connection {
             state: State::AwaitingGreeting,
             peer_minor: greeting::ZMTP_MINOR,
             mechanism,
+            #[cfg(feature = "crypt")]
+            mechanism_open: false,
             #[cfg(feature = "curve")]
             transform: None,
             #[cfg(feature = "curve")]
@@ -477,13 +488,31 @@ impl Connection {
         result
     }
 
+    /// Queue our greeting. With CURVE keys beside the CRYPT ones, the peer's
+    /// minor version chooses the mechanism. Then only the octets up to ours
+    /// go out, and [`Self::choose_mechanism`] queues the rest.
     fn queue_greeting(&mut self) {
-        let mech = self.config.mechanism_name();
-        let as_server = self.config.mechanism.as_server();
-        let g = Greeting::current(mech, as_server);
+        let greeting = self.our_greeting();
+        #[cfg(feature = "crypt")]
+        if self.config.mechanism.curve_fallback().is_some() {
+            self.mechanism_open = true;
+            self.out.push(greeting.slice(..greeting::VERSION_LEN));
+            return;
+        }
+
+        self.out.push(greeting);
+    }
+
+    fn our_greeting(&self) -> bytes::Bytes {
+        let mechanism = &self.config.mechanism;
+        let greeting = Greeting {
+            minor: mechanism.zmtp_minor(),
+            ..Greeting::current(mechanism.wire_name(), mechanism.as_server())
+        };
         let mut buf = BytesMut::new();
-        g.encode(&mut buf);
-        self.out.push(buf.freeze());
+        greeting.encode(&mut buf);
+
+        buf.freeze()
     }
 
     /// Whether the handshake is complete. Claiming an inbound payload does
@@ -495,7 +524,7 @@ impl Connection {
         )
     }
 
-    /// Whether a frame-level crypto transform (CURVE) is active.
+    /// Whether a frame-level crypto transform (CURVE, CRYPT) is active.
     /// When false, frames are plain ZMTP DATA; callers may encode directly
     /// into their own flat buffer via [`Self::send_message_flat`] rather than
     /// going through [`Self::send_message`] + [`Self::transmit_chunks`].

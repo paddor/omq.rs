@@ -1,7 +1,7 @@
 //! Sans-I/O core for omq.
 //!
 //! ZMTP codec, message + payload types, frame parsing, mechanism
-//! handshakes (NULL / PLAIN / CURVE), compression transforms
+//! handshakes (NULL / PLAIN / CURVE / CRYPT), compression transforms
 //! (lz4), endpoint parsing, options, and the prefix-
 //! subscription matcher. None of this depends on a runtime.
 #![forbid(unsafe_code)]
@@ -71,6 +71,11 @@ pub use proto::mechanism::MechanismSetup;
 pub use proto::mechanism::{
     AuthenticationRequest, AuthenticationResult, AuthenticationStatus, Authenticator,
     MechanismPeerInfo,
+};
+#[cfg(feature = "crypt")]
+pub use proto::mechanism::{
+    CryptClientOptions, CryptServerOptions, CryptSuite, XWingKeypair, XWingPublicKey,
+    XWingSecretKey,
 };
 #[cfg(feature = "curve")]
 pub use proto::mechanism::{CurveKeypair, CurvePublicKey, CurveSecretKey, CurveServerOptions};

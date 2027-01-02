@@ -1,19 +1,38 @@
-//! Security-mechanism handshakes: NULL (default), CURVE (RFC 26).
+//! Security-mechanism handshakes: NULL (default), CURVE (RFC 26), CRYPT
+//! (draft RFC 56).
 //!
 //! Each mechanism runs a small state machine that consumes [`Command`]s and
 //! may emit more. When the peer's properties have been accepted, the
 //! mechanism returns `MechanismStep::Complete` and the [`crate::proto::Connection`]
 //! transitions to `Ready`.
 
+#[cfg(feature = "crypt")]
+mod crypt;
+#[cfg(feature = "crypt")]
+mod crypt_keys;
+#[cfg(feature = "crypt")]
+mod crypt_options;
 #[cfg(feature = "curve")]
 pub mod curve;
 #[cfg(feature = "curve")]
 pub mod curve_keys;
+#[cfg(feature = "curve")]
+mod frame_transform;
 
+#[cfg(feature = "crypt")]
+pub use crypt::CryptSuite;
+#[cfg(feature = "crypt")]
+pub(crate) use crypt::{CryptClient, CryptServer, CryptTransform, Prologue, prologue};
+#[cfg(feature = "crypt")]
+pub use crypt_keys::{XWingKeypair, XWingPublicKey, XWingSecretKey};
+#[cfg(feature = "crypt")]
+pub use crypt_options::{CryptClientOptions, CryptServerOptions};
 #[cfg(feature = "curve")]
 pub(crate) use curve::{CurveClient, CurveServer, CurveTransform};
 #[cfg(feature = "curve")]
 pub use curve_keys::{CurveKeypair, CurvePublicKey, CurveSecretKey};
+#[cfg(feature = "curve")]
+pub use frame_transform::FrameTransform;
 
 #[cfg(feature = "curve")]
 use curve::DEFAULT_COOKIE_LIFETIME;
@@ -74,6 +93,22 @@ pub enum MechanismSetup {
         /// Expected server long-term public key.
         server_public: CurvePublicKey,
     },
+    /// CRYPT server side (draft RFC 56, experimental).
+    #[cfg(feature = "crypt")]
+    CryptServer {
+        /// Local permanent X-Wing keypair.
+        our_keypair: XWingKeypair,
+        /// Client admission policy and CURVE keys for older clients.
+        options: CryptServerOptions,
+    },
+    /// CRYPT client side (draft RFC 56, experimental).
+    #[cfg(feature = "crypt")]
+    CryptClient {
+        /// Expected server permanent public key.
+        server_public: XWingPublicKey,
+        /// Client keypair and CURVE keys for an older server.
+        options: CryptClientOptions,
+    },
     /// PLAIN server side (RFC 24): authenticates incoming clients by
     /// username + password. No encryption. The authenticator is
     /// required. PLAIN without auth serves no purpose.
@@ -118,6 +153,24 @@ impl std::fmt::Debug for MechanismSetup {
                 .field("our_keypair", our_keypair)
                 .field("server_public", server_public)
                 .finish(),
+            #[cfg(feature = "crypt")]
+            Self::CryptServer {
+                our_keypair,
+                options,
+            } => f
+                .debug_struct("CryptServer")
+                .field("our_keypair", our_keypair)
+                .field("options", options)
+                .finish(),
+            #[cfg(feature = "crypt")]
+            Self::CryptClient {
+                server_public,
+                options,
+            } => f
+                .debug_struct("CryptClient")
+                .field("server_public", server_public)
+                .field("options", options)
+                .finish(),
             #[cfg(feature = "plain")]
             Self::PlainServer { authenticator } => f
                 .debug_struct("PlainServer")
@@ -142,6 +195,10 @@ impl MechanismSetup {
             Self::CurveServer { .. } => true,
             #[cfg(feature = "curve")]
             Self::CurveClient { .. } => false,
+            // CRYPT does not use the field. Both sides of the RFC's test
+            // vectors send zero.
+            #[cfg(feature = "crypt")]
+            Self::CryptServer { .. } | Self::CryptClient { .. } => false,
             #[cfg(feature = "plain")]
             Self::PlainServer { .. } => true,
             #[cfg(feature = "plain")]
@@ -159,6 +216,10 @@ impl MechanismSetup {
             Self::CurveServer { options, .. } => options.authenticator.is_some(),
             #[cfg(feature = "curve")]
             Self::CurveClient { .. } => false,
+            #[cfg(feature = "crypt")]
+            Self::CryptServer { options, .. } => options.authenticator.is_some(),
+            #[cfg(feature = "crypt")]
+            Self::CryptClient { .. } => false,
             #[cfg(feature = "plain")]
             Self::PlainServer { .. } => true,
             #[cfg(feature = "plain")]
@@ -172,17 +233,22 @@ impl MechanismSetup {
             Self::Null | Self::NullServer { .. } => MechanismName::NULL,
             #[cfg(feature = "curve")]
             Self::CurveServer { .. } | Self::CurveClient { .. } => MechanismName::CURVE,
+            #[cfg(feature = "crypt")]
+            Self::CryptServer { .. } | Self::CryptClient { .. } => MechanismName::CRYPT,
             #[cfg(feature = "plain")]
             Self::PlainServer { .. } | Self::PlainClient { .. } => MechanismName::PLAIN,
         }
     }
 
-    /// Whether this mechanism installs a per-frame crypto transform (CURVE).
+    /// Whether this mechanism installs a per-frame crypto transform (CURVE,
+    /// CRYPT).
     pub fn has_frame_transform(&self) -> bool {
         match self {
             Self::Null | Self::NullServer { .. } => false,
             #[cfg(feature = "curve")]
             Self::CurveServer { .. } | Self::CurveClient { .. } => true,
+            #[cfg(feature = "crypt")]
+            Self::CryptServer { .. } | Self::CryptClient { .. } => true,
             #[cfg(feature = "plain")]
             Self::PlainServer { .. } | Self::PlainClient { .. } => false,
         }
@@ -202,8 +268,52 @@ impl MechanismSetup {
                 Some(&our_keypair.secret)
             }
             Self::Null | Self::NullServer { .. } => None,
+            #[cfg(feature = "crypt")]
+            Self::CryptServer { .. } | Self::CryptClient { .. } => None,
             #[cfg(feature = "plain")]
             Self::PlainServer { .. } | Self::PlainClient { .. } => None,
+        }
+    }
+
+    /// The CURVE config for a peer that cannot use CRYPT: one that speaks
+    /// ZMTP 3.0 or 3.1, or a WebSocket. `None` for every other mechanism,
+    /// and for CRYPT without CURVE keys.
+    #[cfg(feature = "crypt")]
+    #[must_use]
+    pub fn curve_fallback(&self) -> Option<Self> {
+        match self {
+            Self::CryptServer { options, .. } => options.fallback(),
+            Self::CryptClient { options, .. } => options.fallback(),
+            _ => None,
+        }
+    }
+
+    /// Whether this config dials the server that owns `key`.
+    #[must_use]
+    pub fn dials_server(&self, key: &crate::PeerPublicKey) -> bool {
+        match (self, key) {
+            #[cfg(feature = "curve")]
+            (Self::CurveClient { server_public, .. }, crate::PeerPublicKey::Curve(key)) => {
+                server_public.as_bytes() == key
+            }
+            #[cfg(feature = "crypt")]
+            (Self::CryptClient { server_public, .. }, crate::PeerPublicKey::XWing(key)) => {
+                server_public == key
+            }
+            #[cfg(feature = "crypt")]
+            (Self::CryptClient { options, .. }, crate::PeerPublicKey::Curve(_)) => options
+                .fallback()
+                .is_some_and(|fallback| fallback.dials_server(key)),
+            _ => false,
+        }
+    }
+
+    /// The minor version that a greeting for this mechanism announces.
+    pub(crate) fn zmtp_minor(&self) -> u8 {
+        match self.wire_name() {
+            #[cfg(feature = "crypt")]
+            MechanismName::CRYPT => super::greeting::ZMTP_MINOR_CRYPT,
+            _ => super::greeting::ZMTP_MINOR,
         }
     }
 
@@ -225,6 +335,22 @@ impl MechanismSetup {
                 our_keypair,
                 server_public,
             } => SecurityMechanism::CurveClient(CurveClient::new(our_keypair, server_public)),
+            #[cfg(feature = "crypt")]
+            Self::CryptServer {
+                our_keypair,
+                options,
+            } => SecurityMechanism::CryptServer(CryptServer::new(
+                our_keypair,
+                options.authenticator,
+                peer_address,
+            )),
+            #[cfg(feature = "crypt")]
+            Self::CryptClient {
+                server_public,
+                options,
+            } => {
+                SecurityMechanism::CryptClient(CryptClient::new(server_public, options.our_keypair))
+            }
             #[cfg(feature = "plain")]
             Self::PlainServer { authenticator } => {
                 SecurityMechanism::PlainServer(PlainServer::new(authenticator, peer_address))
@@ -336,6 +462,10 @@ pub(crate) enum SecurityMechanism {
     CurveClient(CurveClient),
     #[cfg(feature = "curve")]
     CurveServer(CurveServer),
+    #[cfg(feature = "crypt")]
+    CryptClient(CryptClient),
+    #[cfg(feature = "crypt")]
+    CryptServer(CryptServer),
     #[cfg(feature = "plain")]
     PlainClient(PlainClient),
     #[cfg(feature = "plain")]
@@ -349,8 +479,32 @@ impl SecurityMechanism {
             Self::Null(_) => MechanismName::NULL,
             #[cfg(feature = "curve")]
             Self::CurveClient(_) | Self::CurveServer(_) => MechanismName::CURVE,
+            #[cfg(feature = "crypt")]
+            Self::CryptClient(_) | Self::CryptServer(_) => MechanismName::CRYPT,
             #[cfg(feature = "plain")]
             Self::PlainClient(_) | Self::PlainServer(_) => MechanismName::PLAIN,
+        }
+    }
+
+    /// The peer's version made us use CURVE beside our CRYPT keys: let the
+    /// server refuse a client that supports CRYPT too (draft RFC 55).
+    #[cfg(feature = "crypt")]
+    pub(crate) fn detect_downgrade(&mut self) {
+        match self {
+            Self::CurveClient(client) => client.supports_crypt = true,
+            Self::CurveServer(server) => server.supports_crypt = true,
+            _ => {}
+        }
+    }
+
+    /// Hand both greetings to CRYPT, which authenticates them. The other
+    /// mechanisms ignore them.
+    #[cfg(feature = "crypt")]
+    pub(crate) fn set_prologue(&mut self, prologue: Prologue) {
+        match self {
+            Self::CryptClient(c) => c.set_prologue(prologue),
+            Self::CryptServer(s) => s.set_prologue(prologue),
+            _ => {}
         }
     }
 
@@ -370,6 +524,10 @@ impl SecurityMechanism {
                 s.start(our_props);
                 Ok(())
             }
+            #[cfg(feature = "crypt")]
+            Self::CryptClient(c) => c.start(out, our_props),
+            #[cfg(feature = "crypt")]
+            Self::CryptServer(s) => s.start(our_props),
             #[cfg(feature = "plain")]
             Self::PlainClient(c) => c.start(out, our_props),
             #[cfg(feature = "plain")]
@@ -392,6 +550,10 @@ impl SecurityMechanism {
             Self::CurveClient(c) => c.on_command(cmd, out),
             #[cfg(feature = "curve")]
             Self::CurveServer(s) => s.on_command(cmd, out),
+            #[cfg(feature = "crypt")]
+            Self::CryptClient(c) => c.on_command(cmd, out),
+            #[cfg(feature = "crypt")]
+            Self::CryptServer(s) => s.on_command(cmd, out),
             #[cfg(feature = "plain")]
             Self::PlainClient(c) => c.on_command(cmd, out),
             #[cfg(feature = "plain")]
@@ -428,10 +590,14 @@ impl SecurityMechanism {
             Self::Null(m) => m.complete_authentication(result, out),
             #[cfg(feature = "curve")]
             Self::CurveServer(s) => s.complete_authentication(result, out),
+            #[cfg(feature = "crypt")]
+            Self::CryptServer(s) => s.complete_authentication(result, out),
             #[cfg(feature = "plain")]
             Self::PlainServer(s) => s.complete_authentication(result, out),
             #[cfg(feature = "curve")]
             Self::CurveClient(_) => Err(no_pending_authentication()),
+            #[cfg(feature = "crypt")]
+            Self::CryptClient(_) => Err(no_pending_authentication()),
             #[cfg(feature = "plain")]
             Self::PlainClient(_) => Err(no_pending_authentication()),
         }
@@ -443,6 +609,10 @@ impl SecurityMechanism {
             Self::Null(m) => m.auth.as_ref(),
             #[cfg(feature = "curve")]
             Self::CurveServer(s) => s.auth.as_ref(),
+            #[cfg(feature = "crypt")]
+            Self::CryptServer(s) => s.auth.as_ref(),
+            #[cfg(feature = "crypt")]
+            Self::CryptClient(_) => None,
             #[cfg(feature = "plain")]
             Self::PlainServer(s) => Some(&s.auth),
             #[cfg(feature = "curve")]
@@ -457,6 +627,10 @@ impl SecurityMechanism {
             Self::Null(m) => m.auth.as_mut(),
             #[cfg(feature = "curve")]
             Self::CurveServer(s) => s.auth.as_mut(),
+            #[cfg(feature = "crypt")]
+            Self::CryptServer(s) => s.auth.as_mut(),
+            #[cfg(feature = "crypt")]
+            Self::CryptClient(_) => None,
             #[cfg(feature = "plain")]
             Self::PlainServer(s) => Some(&mut s.auth),
             #[cfg(feature = "curve")]
@@ -467,80 +641,22 @@ impl SecurityMechanism {
     }
 
     /// Build the post-handshake frame transform. Only present when
-    /// CURVE produces a per-part MESSAGE-command transform.
+    /// CURVE or CRYPT produces a per-part MESSAGE-command transform.
     #[cfg(feature = "curve")]
     pub(crate) fn build_transform(&mut self) -> Result<Option<FrameTransform>> {
         let transform = match self {
-            Self::CurveClient(c) => c.build_transform()?,
-            Self::CurveServer(s) => s.build_transform()?,
+            Self::CurveClient(c) => FrameTransform::Curve(c.build_transform()?),
+            Self::CurveServer(s) => FrameTransform::Curve(s.build_transform()?),
+            #[cfg(feature = "crypt")]
+            Self::CryptClient(c) => FrameTransform::Crypt(c.build_transform()?),
+            #[cfg(feature = "crypt")]
+            Self::CryptServer(s) => FrameTransform::Crypt(s.build_transform()?),
             Self::Null(_) => return Ok(None),
             #[cfg(feature = "plain")]
             Self::PlainClient(_) | Self::PlainServer(_) => return Ok(None),
         };
 
-        Ok(Some(FrameTransform::Curve(transform)))
-    }
-}
-
-/// Per-connection frame transform installed after a security
-/// mechanism's handshake completes. CURVE wraps each part as a
-/// `MESSAGE` command (so the wire frame is a COMMAND frame). The
-/// distinction matters at the codec layer - see Connection's
-/// send/recv dispatch.
-#[cfg(feature = "curve")]
-#[derive(Debug)]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "created once per connection, inline avoids per-frame indirection"
-)]
-pub enum FrameTransform {
-    /// Authenticated CURVE encryption and decryption state.
-    #[cfg(feature = "curve")]
-    Curve(CurveTransform),
-}
-
-#[cfg(feature = "curve")]
-impl FrameTransform {
-    /// Encrypt all parts of a message, returning `(flags, encrypted_payload)`
-    /// pairs ready for [`crate::proto::Connection::emit_encrypted_frames`]. Advances the
-    /// internal counter. The caller must hold `&mut self` exclusively.
-    pub fn encrypt_message(
-        &mut self,
-        msg: &crate::message::Message,
-    ) -> crate::error::Result<smallvec::SmallVec<[(crate::message::FrameFlags, bytes::Bytes); 4]>>
-    {
-        let parts = msg.parts_payload();
-        let n = parts.len();
-        let mut out = smallvec::SmallVec::with_capacity(n);
-
-        for (i, part) in parts.iter().enumerate() {
-            let more = i + 1 < n;
-            let (flags, payload) = self.encrypt_part(more, part)?;
-            out.push((flags, payload));
-        }
-
-        Ok(out)
-    }
-
-    fn encrypt_part(
-        &mut self,
-        more: bool,
-        part: &crate::message::Payload,
-    ) -> crate::error::Result<(crate::message::FrameFlags, bytes::Bytes)> {
-        use crate::message::FrameFlags;
-        match self {
-            #[cfg(feature = "curve")]
-            Self::Curve(tx) => {
-                let flags = if more {
-                    FrameFlags::MORE
-                } else {
-                    FrameFlags::LAST
-                };
-
-                let wire = tx.encrypt_message_frame(flags, part.as_slice())?;
-                Ok((flags, wire))
-            }
-        }
+        Ok(Some(transform))
     }
 }
 

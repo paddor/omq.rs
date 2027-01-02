@@ -195,8 +195,16 @@ impl Options {
 
     #[cfg(feature = "curve")]
     fn validate_curve(&self) -> crate::error::Result<()> {
+        // CRYPT keys are valid by construction, its CURVE keys may not be.
+        #[cfg(feature = "crypt")]
+        let fallback = self.mechanism.curve_fallback();
+        #[cfg(feature = "crypt")]
+        let mechanism = fallback.as_ref().unwrap_or(&self.mechanism);
+        #[cfg(not(feature = "crypt"))]
+        let mechanism = &self.mechanism;
+
         if let MechanismSetup::CurveServer { our_keypair, .. }
-        | MechanismSetup::CurveClient { our_keypair, .. } = &self.mechanism
+        | MechanismSetup::CurveClient { our_keypair, .. } = mechanism
             && our_keypair.secret.derive_public() != our_keypair.public
         {
             return Err(crate::error::Error::Config(

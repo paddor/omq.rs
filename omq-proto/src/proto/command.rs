@@ -35,6 +35,12 @@ pub(crate) const NAME_WELCOME: &[u8] = b"WELCOME";
 #[cfg(any(feature = "plain", feature = "curve"))]
 pub(crate) const NAME_INITIATE: &[u8] = b"INITIATE";
 
+#[cfg(feature = "crypt")]
+pub(crate) const NAME_OFFER: &[u8] = b"OFFER";
+
+#[cfg(feature = "crypt")]
+pub(crate) const NAME_SELECT: &[u8] = b"SELECT";
+
 /// Maximum context length inside PING / PONG bodies (RFC 37).
 pub const PING_CONTEXT_MAX: usize = 16;
 
@@ -339,7 +345,7 @@ pub(crate) fn decode_properties_inner(mut body: Bytes) -> Result<PeerProperties>
 
 /// Split one `name-len name value-len value` property off the front of
 /// `body`, validating the name and both lengths.
-fn split_property(body: &mut Bytes) -> Result<(Bytes, Bytes)> {
+pub(crate) fn split_property(body: &mut Bytes) -> Result<(Bytes, Bytes)> {
     let name_len = body[0] as usize;
     if name_len == 0 {
         return Err(Error::Protocol("READY property name is empty".into()));

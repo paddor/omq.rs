@@ -30,6 +30,10 @@ pub(crate) struct CurveServer {
     cookie_lifetime: std::time::Duration,
     /// Admission after vouch verification; `None` admits every client.
     pub(crate) auth: Option<ServerAuth>,
+    /// Refuse clients that support CRYPT too. An attacker changed their
+    /// version, or they would use it.
+    #[cfg(feature = "crypt")]
+    pub(crate) supports_crypt: bool,
     our_props: PeerProperties,
     out_counter: u64,
     pub(super) state: CurveServerState,
@@ -94,6 +98,8 @@ impl CurveServer {
             auth: options
                 .authenticator
                 .map(|authenticator| ServerAuth::new(authenticator, peer_address)),
+            #[cfg(feature = "crypt")]
+            supports_crypt: false,
             our_props: PeerProperties::default(),
             out_counter: 0,
             state: CurveServerState::Init(our_lt_secret),
@@ -134,6 +140,11 @@ impl CurveServer {
             }
             (command::NAME_INITIATE, CurveServerState::AwaitingInitiate(cookie_key)) => {
                 let initiate = parse_initiate(&cookie_key, &self.our_lt_public, &body)?;
+                #[cfg(feature = "crypt")]
+                if self.supports_crypt {
+                    check_downgrade(&initiate.peer_props)?;
+                }
+
                 self.authenticate(initiate, out)
             }
             (n, state) => Err(Error::HandshakeFailed(format!(
@@ -356,6 +367,21 @@ fn parse_initiate(
         peer_props: command::decode_properties(&init_pt[INITIATE_METADATA_OFFSET..])?,
         peer_lt_public: *peer_lt_public,
     })
+}
+
+/// A client has the property only if it supports CRYPT and read an older
+/// version in our greeting. We sent 3.2, so somebody changed it.
+#[cfg(feature = "crypt")]
+fn check_downgrade(client: &PeerProperties) -> Result<()> {
+    let supports_crypt =
+        |(name, _): &(String, Bytes)| name.eq_ignore_ascii_case(super::CRYPT_SUPPORTED);
+    if client.other.iter().any(supports_crypt) {
+        return Err(Error::HandshakeFailed(
+            "downgrade from CRYPT to CURVE detected".into(),
+        ));
+    }
+
+    Ok(())
 }
 
 /// Check that the client's long-term key vouches for its transient key

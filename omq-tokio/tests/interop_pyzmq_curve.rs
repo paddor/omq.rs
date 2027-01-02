@@ -13,7 +13,9 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use omq_proto::endpoint::Host;
-use omq_tokio::{CurveKeypair, Endpoint, Message, MonitorEvent, Options, Socket, SocketType};
+use omq_tokio::{
+    CurveKeypair, CurvePublicKey, Endpoint, Message, MonitorEvent, Options, Socket, SocketType,
+};
 
 fn python3_command() -> Command {
     Command::new(std::env::var_os("OMQ_PYTHON3").unwrap_or_else(|| "python3".into()))
@@ -232,6 +234,23 @@ ctx.term()
 
 #[tokio::test]
 async fn rust_curve_rep_from_pyzmq_req() {
+    check_rep_from_pyzmq_req(Options::curve_server).await;
+}
+
+/// A server with CRYPT and CURVE keys serves libzmq 4.3 with CURVE.
+#[cfg(feature = "crypt")]
+#[tokio::test]
+async fn rust_crypt_rep_falls_back_for_pyzmq_req() {
+    use omq_tokio::{CryptServerOptions, XWingKeypair};
+
+    check_rep_from_pyzmq_req(|options, old| {
+        let fallback = CryptServerOptions::new().curve_fallback(old);
+        options.crypt_server_with_options(XWingKeypair::generate(), fallback)
+    })
+    .await;
+}
+
+async fn check_rep_from_pyzmq_req(configure: impl FnOnce(Options, CurveKeypair) -> Options) {
     if skip_if_no_pyzmq_curve() {
         return;
     }
@@ -242,7 +261,7 @@ async fn rust_curve_rep_from_pyzmq_req() {
     let client_pub_z85 = client_kp.public.to_z85();
     let client_sec_z85 = client_kp.secret.to_z85();
 
-    let rep = Socket::new(SocketType::Rep, Options::default().curve_server(server_kp));
+    let rep = Socket::new(SocketType::Rep, configure(Options::default(), server_kp));
     let port = bind_loopback(&rep).await;
 
     let script = r#"
@@ -294,6 +313,26 @@ ctx.term()
 
 #[tokio::test]
 async fn rust_curve_push_to_pyzmq_pull() {
+    check_push_to_pyzmq_pull(Options::curve_client).await;
+}
+
+/// A client with CRYPT and CURVE keys uses CURVE with libzmq 4.3.
+#[cfg(feature = "crypt")]
+#[tokio::test]
+async fn rust_crypt_push_falls_back_for_pyzmq_pull() {
+    use omq_tokio::{CryptClientOptions, XWingKeypair};
+
+    check_push_to_pyzmq_pull(|options, client, old_server| {
+        let fallback = CryptClientOptions::new().curve_fallback(client, old_server);
+        let new_server = XWingKeypair::generate().public().clone();
+        options.crypt_client_with_options(new_server, fallback)
+    })
+    .await;
+}
+
+async fn check_push_to_pyzmq_pull(
+    configure: impl FnOnce(Options, CurveKeypair, CurvePublicKey) -> Options,
+) {
     if skip_if_no_pyzmq_curve() {
         return;
     }
@@ -326,7 +365,7 @@ ctx.term()
 
     let push = Socket::new(
         SocketType::Push,
-        Options::default().curve_client(client_kp, server_kp.public),
+        configure(Options::default(), client_kp, server_kp.public),
     );
     push.connect(loopback(port)).await.unwrap();
     wait_for_curve_handshake(&push).await;

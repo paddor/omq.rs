@@ -124,30 +124,12 @@ impl CurveTransform {
     /// from application data. Small plaintexts decrypt on the stack into an
     /// inline payload.
     pub(crate) fn decrypt_message(&mut self, body: &[u8]) -> Result<(bool, bool, Payload)> {
-        const INLINE_BOX: usize = 1 + MAX_INLINE_PAYLOAD;
-
         let (counter, nonce, tag) = self.open_body(body)?;
-        let ct = &body[BODY_BOX_OFFSET..];
-
-        let (flags, plaintext) = if ct.len() <= INLINE_BOX {
-            let mut stack = [0u8; INLINE_BOX];
-            let buf = &mut stack[..ct.len()];
-            buf.copy_from_slice(ct);
+        let (flags, plaintext) = open_payload(&body[BODY_BOX_OFFSET..], |buf| {
             self.salsa
                 .decrypt_detached(&nonce, buf, &tag)
-                .map_err(decrypt_failed)?;
-
-            (buf[0], Payload::from_slice(&buf[1..]))
-        } else {
-            let mut buf = BytesMut::from(ct);
-            self.salsa
-                .decrypt_detached(&nonce, &mut buf, &tag)
-                .map_err(decrypt_failed)?;
-            let flags = buf[0];
-            buf.advance(1);
-
-            (flags, Payload::from_bytes(buf.freeze()))
-        };
+                .map_err(decrypt_failed)
+        })?;
 
         self.in_counter = counter;
         let (more, command) = inner_flags(flags);
@@ -192,6 +174,33 @@ impl CurveTransform {
 
         Ok((counter, nonce, tag))
     }
+}
+
+/// Decrypt a copy of `ciphertext`, which holds at least the flags byte, with
+/// `decrypt`. Returns the flags byte and the frame data. Small ones decrypt on
+/// the stack into an inline payload.
+#[inline]
+pub(in super::super) fn open_payload(
+    ciphertext: &[u8],
+    decrypt: impl FnOnce(&mut [u8]) -> Result<()>,
+) -> Result<(u8, Payload)> {
+    const INLINE_BOX: usize = 1 + MAX_INLINE_PAYLOAD;
+
+    if ciphertext.len() <= INLINE_BOX {
+        let mut stack = [0u8; INLINE_BOX];
+        let buf = &mut stack[..ciphertext.len()];
+        buf.copy_from_slice(ciphertext);
+        decrypt(buf)?;
+
+        return Ok((buf[0], Payload::from_slice(&buf[1..])));
+    }
+
+    let mut buf = BytesMut::from(ciphertext);
+    decrypt(&mut buf)?;
+    let flags = buf[0];
+    buf.advance(1);
+
+    Ok((flags, Payload::from_bytes(buf.freeze())))
 }
 
 /// MORE and COMMAND bits of a decrypted MESSAGE's inner flags byte.

@@ -33,8 +33,8 @@ struct Principal<'a> {
 }
 
 impl Principal<'_> {
-    /// The same principal has the same mechanism, CURVE key, PLAIN username,
-    /// and authenticator user ID.
+    /// The same principal has the same mechanism, CURVE or X-Wing key, PLAIN
+    /// username, and authenticator user ID.
     fn is(self, other: Self) -> bool {
         let (ours, theirs) = (self.authentication, other.authentication);
         ours.mechanism == theirs.mechanism
@@ -49,16 +49,13 @@ impl Principal<'_> {
     /// runs for it, so it never has a user ID. It proved that it owns the key
     /// that the application asked for, so the key alone names it.
     fn named_by_server_key(self) -> bool {
-        match &self.origin.options.mechanism {
-            #[cfg(feature = "curve")]
-            omq_proto::MechanismSetup::CurveClient { server_public, .. } => {
-                let dialed = omq_proto::PeerPublicKey::Curve(server_public.0);
-                self.origin.side.is_connect()
-                    && self.authentication.user_id.is_none()
-                    && self.authentication.public_key == Some(dialed)
-            }
-            _ => false,
-        }
+        let (authentication, options) = (self.authentication, &self.origin.options);
+        self.origin.side.is_connect()
+            && authentication.user_id.is_none()
+            && authentication
+                .public_key
+                .as_ref()
+                .is_some_and(|key| options.mechanism.dials_server(key))
     }
 }
 

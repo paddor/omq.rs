@@ -18,6 +18,14 @@ pub struct MechanismPeerInfo {
     pub mechanism: MechanismName,
     /// Peer's long-term 32-byte public key (CURVE). Zeroed for PLAIN.
     pub public_key: [u8; 32],
+    /// The suite that a CRYPT client uses. `None` for every other mechanism.
+    /// An authenticator must refuse the suites that it does not know.
+    #[cfg(feature = "crypt")]
+    pub crypt_suite: Option<super::CryptSuite>,
+    /// The client's permanent key for the CRYPT suite XWING-KEY. `None` for
+    /// an anonymous CRYPT client and for every other mechanism.
+    #[cfg(feature = "crypt")]
+    pub xwing_public_key: Option<super::XWingPublicKey>,
     /// Peer's routing identity from the READY metadata.
     pub identity: Option<Bytes>,
     /// Remote transport address, when available.
@@ -30,10 +38,15 @@ pub struct MechanismPeerInfo {
 
 impl MechanismPeerInfo {
     /// Info for `mechanism` with no key, identity, address, or credentials.
-    pub(crate) fn new(mechanism: MechanismName) -> Self {
+    #[must_use]
+    pub const fn new(mechanism: MechanismName) -> Self {
         Self {
             mechanism,
             public_key: [0; 32],
+            #[cfg(feature = "crypt")]
+            crypt_suite: None,
+            #[cfg(feature = "crypt")]
+            xwing_public_key: None,
             identity: None,
             peer_address: None,
             username: None,
@@ -44,10 +57,14 @@ impl MechanismPeerInfo {
 
 impl std::fmt::Debug for MechanismPeerInfo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MechanismPeerInfo")
-            .field("mechanism", &self.mechanism)
-            .field("public_key", &self.public_key)
-            .field("identity", &self.identity)
+        let mut out = f.debug_struct("MechanismPeerInfo");
+        out.field("mechanism", &self.mechanism)
+            .field("public_key", &self.public_key);
+        #[cfg(feature = "crypt")]
+        out.field("crypt_suite", &self.crypt_suite)
+            .field("xwing_public_key", &self.xwing_public_key);
+
+        out.field("identity", &self.identity)
             .field("peer_address", &self.peer_address)
             .field("username", &self.username)
             .field("password", &self.password.as_ref().map(|_| "<redacted>"))
@@ -328,11 +345,16 @@ pub(super) fn check_authentication(
         });
     }
 
-    Err(Error::AuthenticationFailed {
+    Err(authentication_error(result, mechanism))
+}
+
+/// The error of a handshake that `result` ended.
+pub(super) fn authentication_error(result: &AuthenticationResult, mechanism: &str) -> Error {
+    Error::AuthenticationFailed {
         status: result.status,
         reason: format!(
             "{mechanism} authentication failed with status {}",
             result.status.code()
         ),
-    })
+    }
 }

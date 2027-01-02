@@ -64,6 +64,24 @@ fn shares_socket(endpoint: &Endpoint) -> bool {
     }
 }
 
+/// The options for a transport without ZMTP greetings, which CRYPT needs
+/// to agree on a mechanism. It uses the CURVE keys, if there are any.
+#[cfg(all(feature = "crypt", feature = "ws"))]
+fn without_greetings(mut options: Arc<Options>) -> Result<Arc<Options>> {
+    use omq_proto::MechanismSetup;
+
+    if let MechanismSetup::CryptServer { .. } | MechanismSetup::CryptClient { .. } =
+        &options.mechanism
+    {
+        let curve = options.mechanism.curve_fallback().ok_or_else(|| {
+            Error::Config("CRYPT over WebSocket requires CURVE fallback keys".into())
+        })?;
+        Arc::make_mut(&mut options).mechanism = curve;
+    }
+
+    Ok(options)
+}
+
 impl SocketDriver {
     /// Capture the options of one bind.
     pub(super) fn capture_bind_options(
@@ -132,7 +150,10 @@ impl SocketDriver {
         })
     }
 
-    #[cfg_attr(not(feature = "iroh"), expect(clippy::unnecessary_wraps))]
+    #[cfg_attr(
+        not(any(feature = "iroh", all(feature = "crypt", feature = "ws"))),
+        expect(clippy::unnecessary_wraps)
+    )]
     fn capture_transport_options(
         &self,
         endpoint: &Endpoint,
@@ -162,7 +183,11 @@ impl SocketDriver {
             }
             return Ok(Arc::new(options));
         }
-        #[cfg(not(feature = "iroh"))]
+        #[cfg(all(feature = "crypt", feature = "ws"))]
+        if endpoint.is_ws_family() {
+            return without_greetings(options);
+        }
+
         let _ = endpoint;
         Ok(options)
     }

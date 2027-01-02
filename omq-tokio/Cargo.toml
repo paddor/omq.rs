@@ -22,6 +22,8 @@ workspace = true
 default = []
 iroh = ["omq-proto/iroh", "dep:iroh", "dep:iroh-mdns-address-lookup", "dep:iroh-mainline-address-lookup", "dep:zeroize"]
 curve = ["omq-proto/curve"]
+# Experimental: the RFC is a draft, so later versions may not interoperate.
+crypt = ["curve", "omq-proto/crypt"]
 plain = ["omq-proto/plain"]
 lz4 = ["omq-proto/lz4"]
 zstd = ["omq-proto/zstd"]
@@ -279,6 +281,10 @@ path = "tests/coverage_matrix.rs"
 [[test]]
 name = "omq_curve"
 path = "tests/curve.rs"
+
+[[test]]
+name = "omq_crypt"
+path = "tests/crypt.rs"
 
 [[test]]
 name = "omq_curve_server_key"

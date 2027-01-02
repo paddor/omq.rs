@@ -17,6 +17,9 @@ use crate::proto::command::{self, Command, PeerProperties};
 const WELCOME_COOKIE_OFFSET: usize = 32;
 
 pub(crate) struct CurveClient {
+    /// Tell the server that we support CRYPT too.
+    #[cfg(feature = "crypt")]
+    pub(crate) supports_crypt: bool,
     out_counter: u64,
     state: CurveClientState,
 }
@@ -92,6 +95,8 @@ impl CurveClient {
         };
 
         Self {
+            #[cfg(feature = "crypt")]
+            supports_crypt: false,
             out_counter: 0,
             state: CurveClientState::Init(keys),
         }
@@ -105,6 +110,8 @@ impl CurveClient {
         let CurveClientState::Init(keys) = self.take_state() else {
             return Err(Error::HandshakeFailed("CURVE client started twice".into()));
         };
+        #[cfg(feature = "crypt")]
+        let our_props = self.announce_crypt(our_props);
 
         let hello_box = CurveBox::new(&keys.peer_lt_public, &keys.our_eph_secret)?;
         let our_eph_public = PublicKey::from(&keys.our_eph_secret);
@@ -122,6 +129,15 @@ impl CurveClient {
         });
 
         Ok(())
+    }
+
+    #[cfg(feature = "crypt")]
+    fn announce_crypt(&self, mut our_props: PeerProperties) -> PeerProperties {
+        if self.supports_crypt {
+            our_props.add(super::CRYPT_SUPPORTED, Bytes::new());
+        }
+
+        our_props
     }
 
     pub(crate) fn on_command(

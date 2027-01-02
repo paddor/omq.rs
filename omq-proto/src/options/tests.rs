@@ -122,12 +122,9 @@ fn fixed_plain_credentials_match_exactly() {
     };
 
     let peer = |username: &str, password: &str| MechanismPeerInfo {
-        mechanism: crate::proto::MechanismName::PLAIN,
-        public_key: [0; 32],
-        identity: None,
-        peer_address: None,
         username: Some(username.to_owned()),
         password: Some(password.to_owned()),
+        ..MechanismPeerInfo::new(crate::proto::MechanismName::PLAIN)
     };
 
     assert_eq!(

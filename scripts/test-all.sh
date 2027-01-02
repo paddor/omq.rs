@@ -309,9 +309,10 @@ fi
 #    test files need re-running. Step 3 (all features) catches
 #    cross-feature interactions.
 # ---------------------------------------------------------------- #
-for feature in plain curve; do
+for feature in plain curve crypt; do
     par run cargo test -p omq-tokio  --features "$feature" --test "omq_$feature"
 done
+par run cargo test -p omq-proto  --features crypt --lib --test omq_proto_crypt
 par run cargo test -p omq-tokio  --features lz4 --test omq_lz4_tcp --test omq_lz4_pub_sub
 par run cargo test -p omq-tokio  --features zstd --test omq_zstd_tcp
 par run cargo test -p omq-proto  --features "lz4 ws" --test omq_proto_endpoint
@@ -323,7 +324,7 @@ par run cargo test -p omq-tokio  --features webtransport --test omq_webtransport
 par run cargo test -p omq-libzmq --features webtransport --test omq_libzmq_quic
 par run cargo test -p omq-tokio --features iroh --lib
 par run cargo test -p omq-tokio  --features plain --test omq_interop_pyzmq_plain
-par run cargo test -p omq-tokio  --features curve --test omq_interop_pyzmq_curve
+par run cargo test -p omq-tokio  --features crypt --test omq_interop_pyzmq_curve
 par_wait
 
 # ---------------------------------------------------------------- #
@@ -331,7 +332,7 @@ par_wait
 #    cross-feature interactions and internal #[cfg(feature)] items
 #    inside otherwise-ungated test files (connect_before_bind lz4).
 # ---------------------------------------------------------------- #
-all_features='plain curve lz4 zstd ws quic webtransport dart iroh'
+all_features='plain curve crypt lz4 zstd ws quic webtransport dart iroh'
 par run cargo test -p omq-proto  --features "$all_features"
 par run cargo test -p omq-tokio  --features "$all_features"
 par_wait

@@ -135,3 +135,40 @@ fn a_user_id_separates_peers_without_a_key() {
     assert!(dialed.same_principal(&peer(Side::Bind, None)));
     assert!(!dialed.same_principal(&peer(Side::Bind, Some("alice"))));
 }
+
+/// A dialed CRYPT server is named by its X-Wing key, or by its CURVE key
+/// when the connection fell back to CURVE.
+#[cfg(feature = "crypt")]
+#[test]
+fn a_dialed_crypt_server_is_the_client_with_its_key() {
+    use omq_proto::{CryptClientOptions, XWingKeypair};
+
+    let (server, other) = (XWingKeypair::generate(), XWingKeypair::generate());
+    let old_server = key();
+    let to_server = |mechanism, public_key| {
+        let options =
+            CryptClientOptions::new().curve_fallback(CurveKeypair::generate(), old_server);
+        let options =
+            Options::default().crypt_client_with_options(server.public().clone(), options);
+        let mut connection = Connection::new(Side::Connect, options, old_server, None);
+        connection.authentication.mechanism = Some(mechanism);
+        connection.authentication.public_key = Some(public_key);
+        connection
+    };
+    let from_client = |mechanism, public_key| {
+        let mut connection = Connection::from_client(Side::Bind, old_server, Some("alice"));
+        connection.authentication.mechanism = Some(mechanism);
+        connection.authentication.public_key = Some(public_key);
+        connection
+    };
+
+    let crypt = |pair: &XWingKeypair| PeerPublicKey::XWing(pair.public().clone());
+    let dialed = to_server(MechanismName::CRYPT, crypt(&server));
+    assert!(dialed.same_principal(&from_client(MechanismName::CRYPT, crypt(&server))));
+    assert!(!dialed.same_principal(&from_client(MechanismName::CRYPT, crypt(&other))));
+
+    let curve = || PeerPublicKey::Curve(old_server.0);
+    let fell_back = to_server(MechanismName::CURVE, curve());
+    assert!(fell_back.same_principal(&from_client(MechanismName::CURVE, curve())));
+    assert!(!fell_back.same_principal(&dialed));
+}

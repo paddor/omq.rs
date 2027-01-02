@@ -10,15 +10,11 @@ use crate::message::{Message, Payload};
 
 use super::super::command::{self, Command};
 use super::super::frame;
-#[cfg(feature = "curve")]
-use super::super::mechanism::curve::CurveTransform;
 #[cfg(feature = "ws")]
 use super::super::ws_codec;
 #[cfg(feature = "ws")]
 use super::super::zws;
 use super::Connection;
-#[cfg(feature = "curve")]
-use super::FrameTransform;
 
 impl Connection {
     #[allow(clippy::unnecessary_wraps)]
@@ -27,11 +23,11 @@ impl Connection {
             let mut body = BytesMut::new();
             command::encode(c, &mut body);
 
-            // CURVE post-handshake: commands traverse MESSAGE encryption.
+            // CURVE and CRYPT post-handshake: commands traverse MESSAGE encryption.
             // The inner flags byte carries COMMAND (0x02) for the peer.
             #[cfg(feature = "curve")]
             if self.is_ready() && self.has_frame_transform() {
-                self.emit_curve_frame(crate::message::FrameFlags::COMMAND, &body)
+                self.emit_encrypted_frame(crate::message::FrameFlags::COMMAND, &body)
                     .map_err(|_| Error::Protocol("command encryption failed".into()))?;
                 continue;
             }
@@ -125,13 +121,9 @@ impl Connection {
         for (i, part) in parts.iter().enumerate() {
             let more = i + 1 < n;
             #[cfg(feature = "curve")]
-            match self.transform.as_mut() {
-                #[cfg(feature = "curve")]
-                Some(FrameTransform::Curve(_)) => {
-                    self.send_part_curve(more, part)?;
-                    continue;
-                }
-                None => {}
+            if self.has_frame_transform() {
+                self.send_encrypted_part(more, part)?;
+                continue;
             }
 
             {
@@ -249,56 +241,57 @@ impl Connection {
         }
     }
 
-    /// CURVE-encrypted data part: wrap the plaintext per RFC 26 and queue
-    /// it as one ZMTP DATA frame. The inner flags byte carries MORE (0x01);
-    /// COMMAND (0x02) is clear since this is application data.
+    /// Encrypted data part: wrap the plaintext per RFC 26, or draft RFC 56,
+    /// and queue it as one ZMTP DATA frame. The inner flags byte carries MORE
+    /// (0x01); COMMAND (0x02) is clear since this is application data.
     #[cfg(feature = "curve")]
-    fn send_part_curve(&mut self, more: bool, part: &Payload) -> Result<()> {
+    fn send_encrypted_part(&mut self, more: bool, part: &Payload) -> Result<()> {
         let flags = if more {
             crate::message::FrameFlags::MORE
         } else {
             crate::message::FrameFlags::LAST
         };
 
-        self.emit_curve_frame(flags, part.as_slice())
+        self.emit_encrypted_frame(flags, part.as_slice())
     }
 
-    /// Encrypt `plaintext` as one MESSAGE frame. `flags` set both the outer
-    /// frame flags and the inner MORE and COMMAND bits. The frame header and
+    /// Encrypt `plaintext` as one MESSAGE frame. `flags` set the inner MORE
+    /// and COMMAND bits, and for CURVE the outer ones. The frame header and
     /// payload become one chunk: small frames share the header scratch
     /// allocation, larger ones get their own. The plaintext is copied once
     /// and encrypted in place.
     #[cfg(feature = "curve")]
-    fn emit_curve_frame(
+    fn emit_encrypted_frame(
         &mut self,
         flags: crate::message::FrameFlags,
         plaintext: &[u8],
     ) -> Result<()> {
-        let Some(FrameTransform::Curve(tx)) = self.transform.as_mut() else {
-            unreachable!("emit_curve_frame called without curve transform");
+        let Some(tx) = self.transform.as_mut() else {
+            unreachable!("emit_encrypted_frame called without a transform");
         };
+        let outer = tx.outer_flags(flags);
 
         #[cfg(feature = "ws")]
         if self.ws.role.is_some() {
             let wire = tx.encrypt_message_frame(flags, plaintext)?;
-            self.emit_frame(flags, Payload::from_bytes(wire));
+            self.emit_frame(outer, Payload::from_bytes(wire));
             return Ok(());
         }
 
         let counter = tx.next_out_counter()?;
-        let len = CurveTransform::message_frame_len(plaintext.len());
+        let len = tx.message_frame_len(plaintext.len());
         let total = frame::header_len_for(len) + len;
 
         let chunk = if total <= crate::frame_buffer::ARENA_THRESHOLD {
             self.out.reserve_scratch(total);
             let scratch = &mut self.out.header_scratch;
-            frame::write_header(scratch, flags, len);
+            frame::write_header(scratch, outer, len);
             tx.seal_message_into(counter, flags, plaintext, scratch);
 
             scratch.split().freeze()
         } else {
             let mut owned = BytesMut::with_capacity(total);
-            frame::write_header(&mut owned, flags, len);
+            frame::write_header(&mut owned, outer, len);
             tx.seal_message_into(counter, flags, plaintext, &mut owned);
 
             owned.freeze()

@@ -47,6 +47,7 @@ is covered by `tests/coverage_matrix.rs`.
 |---------|------|------|
 | `plain` | PLAIN auth (RFC 24) | - |
 | `curve` | CURVE handshake (RFC 26) | `salsabox`, `x25519-dalek` |
+| `crypt` | experimental CRYPT handshake (draft RFC 56) with X-Wing keys; implies `curve` | `x-wing`, `hkdf`, `sha2` |
 | `lz4` | `lz4+tcp://` transform | `lz4rip` |
 | `zstd` | `zstd+tcp://` transform | `zrip` |
 | `ws` | `ws://` / `wss://` WebSocket transport | `rustls`, `rustls-native-certs` (backend-level) |

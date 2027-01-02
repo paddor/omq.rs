@@ -2,7 +2,7 @@
 //!
 //! Wire-compatible with libzmq. Supports 20 socket types, TCP / IPC /
 //! inproc / UDP transports, Linux SHM for all but STREAM sockets,
-//! NULL / PLAIN / CURVE mechanisms, and the
+//! NULL / PLAIN / CURVE / CRYPT mechanisms, and the
 //! lz4+tcp / zstd+tcp compression transports.
 //!
 //! The codec, message types, mechanism handshakes, and routing
@@ -45,6 +45,11 @@ pub use omq_proto::{
     MechanismSetup, Message, MessageIter, MessagePool, MonitorFailure, OnMute, Options,
     PartCountError, Payload, PayloadMut, ReconnectPolicy, Result, RouterHandover, SocketType,
     TrySendError, is_compatible,
+};
+#[cfg(feature = "crypt")]
+pub use omq_proto::{
+    CryptClientOptions, CryptServerOptions, CryptSuite, XWingKeypair, XWingPublicKey,
+    XWingSecretKey,
 };
 #[cfg(feature = "curve")]
 pub use omq_proto::{CurveKeypair, CurvePublicKey, CurveSecretKey, CurveServerOptions};

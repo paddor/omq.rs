@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Experimental feature `crypt` with the CRYPT mechanism of draft RFC 56 and
+  the ZMTP 3.2 greeting of draft RFC 55. Peers negotiate a suite. OMQ has
+  the post-quantum suite XWING-KEY, which uses X-Wing keys. Set it with
+  `Options::crypt_server` and `Options::crypt_client`. Clients may be
+  anonymous. Optional CURVE keys serve peers that lack CRYPT. Two peers that
+  have both detect an attacker who makes them use CURVE.
+- `PeerAuthentication` and `MechanismPeerInfo` name the suite of a CRYPT
+  connection in `crypt_suite`.
+- `MechanismPeerInfo::new` is public, and `MechanismSetup::dials_server` tells
+  whether a peer key is that of the dialed server.
+
 ## [0.49.1] - 2026-12-30
 
 ### Fixed
